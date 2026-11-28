@@ -17,6 +17,7 @@ pub mod decoder;
 pub mod export;
 pub mod lane_store;
 pub mod lanes;
+pub mod listen;
 #[cfg(target_arch = "wasm32")]
 pub mod picker;
 #[cfg(target_arch = "wasm32")]

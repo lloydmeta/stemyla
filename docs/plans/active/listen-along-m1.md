@@ -202,7 +202,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 * [x] 2026-11-28: the milestone plan, with 2 rounds of plan review.
 * [x] 2026-11-28: Step 1: the float WAV header, and a decode bit for bit.  `engine/tests/float_wav.rs` has 6 tests.  First failure, with a stub `header_f32` that gives zeros: each of the 6 failed on an assert.  The two decode tests gave "no known format at the start of the file", `head_length` gave `Unstated` for `Frames(10008)`, the field test read `[0, 0, 0, 0]` for `RIFF`, the limit test read a data size of 0, and the panic test did not panic.  Symphonia 0.6.1 decodes the float WAV bit for bit, with both headers and in both decodes, so M1 adds no reader.
-* [ ] Step 2: the capture core and its UI, native.
+* [x] 2026-11-28: Step 2: the capture core and its UI, native.  `app/src/listen.rs` has 20 unit tests, and `app/tests/listen.rs` has 8 tests with the snapshots `listen_dialog` and `listening`.  First failure, with a stub module: every text `""`, `BLOCK_FRAMES` and `MAX_WAITING_BLOCKS` 0, and each function a wrong value (`push` writes nothing, `TabCheck::of` gives `Ready`, `Backlog::push` gives `Ok(None)`, `listed` keeps all, `line` empty).  Each of the 20 unit tests failed on an assert.  In `app/tests/listen.rs`, 6 failed on a missing label (kittest's `get_by_label` or a `query_by_label` assert) and the snapshots were missing.  `cancel_and_escape_close_the_dialog` passed with the stub texts, so a second stub gave `Open` from `dialog`, and it failed on `assert_eq!` (`Open` for `Cancelled`).
 * [ ] Step 3: the browser glue and the capture file.
 * [ ] Step 4: the app.
 * [ ] Step 5: the e2e scenario `capture`.
