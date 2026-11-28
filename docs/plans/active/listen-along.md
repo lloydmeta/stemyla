@@ -1,0 +1,209 @@
+# Listen-along: separate the audio of another app while it plays
+
+## Purpose
+
+A musician wants to practise a part of a song that they have only from a streaming source, with no file.  Today Stemyla separates only a file.  This plan lets the page capture the audio of a browser tab, or of a loopback input device.  The page keeps the capture as a song in browser storage.  It separates the song while the capture continues, and plays the stems about 17 s behind the music.  When the user stops, the capture is a normal kept song, with loop, tempo and saves.
+
+The delay comes from the model's window, not from the GPU, so a faster GPU does not remove it (see "The delay").  The user does not hear the original, so a fixed delay is acceptable for practice.
+
+## Context and orientation
+
+The state on 2026-11-28, at `b2a7718` on `main`.  The machine is the maintainer's Apple M2 Pro (arm64), macOS 27.2, Chrome 158.0.8127.88, Safari 27.2.
+
+### How a song opens today
+
+* `open_picked` (`app/src/lib.rs`) and `open_chosen_now` take a dropped or picked file.  `store::save_sources` (`app/src/store.rs`) writes the original file to `sessions/<id>/src/<i>.<ext>` through the write worker, then writes `meta`.
+* `open_saved` gets `StoredSong::NeedsDecode`, and `decode_session` posts a `DecodeRequest` (`protocol/src/decode.rs`) to the decode worker.  `decoder/src/pass.rs` writes `mix.f32` and `decoded/<i>.f32` (raw `f32` little-endian, interleaved stereo, 44.1 kHz, no header) and the overviews.
+* `store::keep_decoded` moves the files into place.  `store::stored_sources` makes `lanes::Shown`, whose lanes read their audio from storage (`LaneAudio::Stored`).
+* A session's id is its creation time in milliseconds.  `store::list` lists the kept songs, newest first.  The layout of a session is at the top of `app/src/store.rs`.
+
+### How a separation runs today
+
+* `start_separation` (`app/src/lib.rs`) posts `Request::Separate { mix, session }` (`protocol/src/lib.rs`).  On the storage path, `Mix::Stored { path, frames }` sends no samples.
+* `separate_mix` (`worker/src/web.rs`) makes a `roformer::demix::Demixer` over `StoredMix` (`worker/src/web/mix.rs`).  `StoredMix::open` requires a file of exactly `8 * frames` bytes.  After the last chunk, `unchanged()` fails if the file's size or `lastModified` changed.
+* `separate_chunks` runs one chunk at a time and gives each finished span to `StemWriter::put` (`worker/src/web/stems.rs`).  `StemWriter::open(len)` needs the length.  `finish` needs `frames == len` before it writes the WAV header.
+* The page shows the stems only after `Done` (`keep_stored_stems`, `app/src/store.rs`).  No code plays a `.part` file while it is written.
+
+### The demixer
+
+`Demixer::new` (`roformer/src/demix.rs`) reads `source.frames()` once.  These depend on it: the choice to reflect-pad (`padded`), the right-hand reflect pad, the last chunk's window (no fade-out), `total()`, `num_chunks()`, `output_len()` and the trim in `take_ready`.  `take_ready` already gives the finished samples after each chunk.  The tests `streamed_segments_match_the_whole_song_result_exactly` and `finish_alone_matches_the_whole_song_result_exactly` show that the incremental output equals the whole-song output.
+
+### Playback
+
+* `engine::player::Player` gets a fixed `frames` in `with_sources`.  `next_run`, `loop_in_force`, the stop at the end and `jump_to` use it.
+* On the storage path, `engine::readahead::ReadAhead` (decision 0017) reads blocks of `BLOCK_FRAMES` (32,768) from the lane files, up to a fixed `frames`.  `StemSource::ready` tells the player whether a block is in memory.
+* The output is cpal 0.18.2's Web Audio host (`engine/src/live.rs`).  `LiveOutput` keeps the stream private; `live.rs` reaches its `AudioContext` through `audio_context()`.  The app has no accessor to it today.
+* Tempo is 0.5 to 1.5 (`engine/src/params.rs`).
+
+### Samples above full scale
+
+The 16-bit writers clamp: `engine::wav::write_pcm16` and the worker's `pcm16` (stems, FLAC, ALAC).  The player clamps its output.  A one-source `mix.f32` keeps the decoded samples as they are.  So a capture with peaks above 1.0 keeps them in `f32`, and only a 16-bit save of the original clamps them, as for a decoded MP3 today.
+
+### Browser glue
+
+No crate uses `getUserMedia`, `getDisplayMedia`, `MediaStream`, `AudioWorklet` or `MediaStreamTrackProcessor`.  The app has no hand-written `.js` file.  Its JavaScript is in `wasm_bindgen(inline_js)` blocks, for example in `app/src/store.rs`.
+
+### Tests
+
+* UI snapshots: `app/tests/ui.rs`.  Browser tests: `xtask web-test`.  Scenarios: `xtask e2e` (`xtask/src/e2e.rs`), through WebDriver (`xtask/src/webdriver.rs`), with Chrome flags in `Session::new`.  No scenario uses a fake media device today.
+* `e2e` writes some protocol messages by hand (`xtask/e2e/worker.js`, PROTO-1).
+* `synth` writes the demo song's stems as WAV files for `e2e` at run time, so no audio is committed (ASSET-1).
+
+### The delay
+
+A chunk is 13.35 s (588,800 frames), and a new chunk starts every 6.68 s (`docs/ARCHITECTURE.md`).  With the left reflect pad, chunk k needs the input up to (k + 1) x 6.68 s.  When it ends, the stems are final up to (k - 1) x 6.68 s.  So a sample is final 13.35 s after it arrives, plus the time of one chunk.  At 3.43 s for each chunk (Chrome on this Mac, `plans/completed/gpu-speed.md`), playback can start about 17 s after the music, then play with no gaps.  Separation keeps up while one chunk takes less than 6.68 s.
+
+### M0: what the probe found (2026-11-28)
+
+A probe page (not committed) captured a tab with `getDisplayMedia` in Chrome 158 on this Mac.  The maintainer ran it on a web music player.
+
+* The track gives real stereo sound, not silence: 16.6 s of sound in 16.6 s; the two channels differ.  The maintainer heard the song through the probe page.
+* `getSettings()`: `sampleRate` 44100, `channelCount` 2, `echoCancellation`, `autoGainControl` and `noiseSuppression` false, `suppressLocalAudioPlayback` true.  The captured tab went quiet.
+* Peaks reach +1.5 dBFS.
+* Before the song starts, the track gives exact zeros (2.3 s in one run).
+* Chrome has `AudioContext.setSinkId` and `restrictOwnAudio`.
+* Safari 27.2 gives no tab audio, as WebKit bug 186294 says.
+
+`docs/references/browser-quirks.md` holds these facts (M0's commit).
+
+## Plan of work
+
+Four milestones after M0, in order.  Each one ships a working step.  The user interface text never names a music app or a streaming source.  The page finds what a browser can do by feature detection and by checks of the stream.  It never reads the user agent to decide (maintainer, 2026-11-28).
+
+### M0: the probe's findings (done in the plan's commit)
+
+The findings above go into `docs/references/browser-quirks.md`.  No code.  No review rounds: it only records a measurement.
+
+### M1: capture a tab, keep it as a song, then separate
+
+The user presses "Listen…", picks a tab, and plays a song.  The page captures it until the user presses "Stop listening", or the tab's sharing stops.  The capture becomes a kept song, which opens as a dropped file does.  The user then presses "Separate 6 stems" as today.
+
+* Simplest first: the capture is written as a 32-bit float WAV file (`WAVE_FORMAT_IEEE_FLOAT`) in the session's `src/`.  At the stop, the page writes the header and runs the existing open path, decode included.  So M1 adds no new kind of stored song.  First, a test shows that `engine::decode` reads such a file bit for bit.  If it does not, M1 adds that reader.
+* The capture keeps `f32`, so peaks above 1.0 stay (Context, "Samples above full scale").
+* The page gets the samples from the `MediaStream` with an `AudioWorklet` in an `AudioContext` at 44,100 Hz.  The worklet's module is a JavaScript string in Rust, loaded through a Blob URL, as the other `inline_js` code is.  So the build stays Rust only (BUILD-1).  The worklet posts blocks of about 1 s, transferred (MEM-2).  Each write to browser storage passes a whole array (MEM-5).
+* Capability checks: offer "A browser tab" only when `getDisplayMedia` exists.  After the pick, check for an audio track and `suppressLocalAudioPlayback`.  Without an audio track, tell the user, and keep that result for the browser in `localStorage`.  Without suppression, ask the user to mute the source.
+* Capture starts at the first sample that is not zero.  The page warns after 10 s of exact zeros ("This tab shares only silence").
+* A capture stops at the decode limit (decision 0013, 1 GiB of `f32`, about 50 minutes).
+* A notice in the source dialog: capture only what you have the right to record; the capture stays in this browser.  A proposed decision record says that a capture is kept as a song, with this notice.  The maintainer's answer of 2026-11-28 accepts it.
+* Automated checks (VERIFY-1):
+  * A browser test feeds a `MediaStreamAudioDestinationNode` that plays the `synth` demo song into the capture code.  The kept song's samples equal the source's.
+  * A browser test of the silence check and the start at the first sound.
+  * An `e2e` scenario `capture` tries `--auto-select-tab-capture-source-by-title` with a page that plays the demo song.  Community reports say that this flag cannot tick "Share tab audio".  If no flag gives tab audio, the scenario uses Chrome's fake input device with a `synth` WAV (`--use-file-for-fake-audio-capture`) through the same capture code.  The `getDisplayMedia` call itself then gets a TD entry and a hand check in the PR.
+  * UI snapshots of the source dialog and the "Listening" status.
+* Acceptance: `xtask web-test` runs the new tests, which fail before the change.  `xtask e2e capture` passes in Chrome.
+
+### M2: separate while the capture continues
+
+The separation starts when the capture has enough input for the first chunk, and goes on while it grows.  When the capture stops, the last chunks finish.  The stems are the same as a separation of the whole capture.
+
+* `Demixer` gets a source whose length is known only at its end.  It always reflect-pads.  It runs a chunk only when the input for that chunk is there.  At the end, it makes the right-hand pad and the last window as today.  A capture of 13.35 s or less separates after the stop with the whole-song path, as `Demixer::new` decides today.
+* A native test: for songs of several lengths, the growing source's stems equal `Demixer::new`'s stems exactly, as the existing streaming tests do.
+* The worker reads the growing capture.  Simplest first: the worker reads the capture file in spans, as `StoredMix` does, with a new `getFile()` for each span.  Chrome refuses a read of a `File` after a write (`browser-quirks.md`, "Safari reads a stored file as it is when read").  A sync access handle can also lock the file.  So a browser test measures this first.  If the reads fail, the page also posts each block to the worker, transferred.  The worker then keeps at most two chunks of input (MEM-1).
+* New messages for the input that grows and for its end, with one encoder and one decoder (PROTO-1), and the same change in `xtask/e2e/worker.js`.  `StemWriter` gets a length only at the end.
+* GPU speed: the worker reports each chunk's time.  If a chunk takes longer than 6.68 s, the page says that separation falls behind, and the capture continues.
+* Acceptance: the native equality test; a browser test of the growing source; `xtask e2e` with the model (`stored-stems` or a new `capture-separate`) shows the stems of a growing capture equal those of the same song separated whole.
+
+### M3: play the stems while the song grows
+
+The stems play about 17 s behind the music, with no gaps, while the capture and the separation continue.
+
+* The player gets the length of the capture's limit and a "ready" frame count that grows.  A block past the ready count is not ready, so the player waits there, as it waits for a block from storage today.  `ReadAhead` and `Playback` read the stem files up to the ready count.  The page reads a file that grows with a new `getFile()` for each block (M2's measurement).
+* Playback starts by itself when the ready count is a margin ahead of the playhead.  The margin comes from the measured chunk time.  "Go live" jumps to the newest ready frame less the margin.  Pause leaves the capture running.  A tempo below 100 % works; the lag grows.  The loop works on the ready part.
+* RT-1: the callback never waits and never allocates.  The ready count is an atomic in `SharedParams`.  The allocation test covers a growing song.
+* The UI: the original lane grows to a "live" edge; the stems grow to the "ready" edge; a hatched band shows "separating" between them.  The status line says: "Captured 2:41.  Stems ready to 2:27.  Playing 2:24, 17 s behind the music."
+* At the stop, the song becomes a normal kept song, as at the end of M1 and M2.
+* Acceptance: a native test of the player with a growing ready count (it waits, then plays on, with no allocation); `xtask e2e` with the model shows playback that starts within the expected delay and never runs out of ready frames on this Mac; UI snapshots of the listening view.
+
+### M4: a loopback input, setup steps and polish
+
+The user can capture any app through a loopback input device: BlackHole on macOS, VB-CABLE on Windows.
+
+* `getUserMedia` with `echoCancellation`, `autoGainControl` and `noiseSuppression` false and `channelCount` 2.  The page checks `getSettings()`, and warns about a mono device (L and R stay equal).  The device list needs the permission first.  The page selects a device whose label names a known loopback driver.
+* The stems' output: `engine::live` gets an accessor to cpal's `AudioContext`, and the page calls `setSinkId` when the browser has it.  The page refuses to start when the output is the loopback input's device.  Without `setSinkId`, the setup steps say that the stems play on the system output.
+* The setup steps for macOS and for Windows, from the mocks of 2026-11-28 (the canvas "Stemyla listen-along mocks").  The page shows the steps for the platform first, from `navigator.userAgentData` or `navigator.platform`.  This picks text only; it gates no feature.
+* Trim exact zeros at the end at the stop.
+* Acceptance: `xtask e2e` with Chrome's fake input device and a `synth` WAV; a browser test of the sink choice and the refusal; UI snapshots of the setup steps.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push` passes at the end of each milestone.
+* `xtask web-test` and `xtask e2e capture` pass in Chrome on this Mac.  The GPU scenarios of M2 and M3 pass with the local model file.
+* By hand, once, in the PR: a tab of a web music player in Chrome, listen-along from the start to "Stop listening", with the drums muted.  The result goes under "Not verified" if no person did it.
+
+## Idempotence and recovery
+
+Each milestone is commits on one branch.  A milestone can stop after any commit, and the next session reads Progress.  A capture in progress when the tab closes keeps its written blocks.  M1 makes the open path handle a capture file with no final header: it either writes the header from the file's size, or removes the session.
+
+### How the work runs
+
+#### Mode
+
+Orchestrated mode (decision 0023), with the `orchestrate` skill: a plan of 4 milestones after M0, with decision points in more than one.  One team leader for each milestone.  The maintainer chose the mode on 2026-11-28.
+
+#### Branch and PR
+
+The branch is `listen-along/capture-2026-11-28`, from `main` at `b2a7718`.  The maintainer allowed a push of the branch and a draft PR into `main` on 2026-11-28.  The orchestrator pushes between milestones and review rounds, as the skill says.  It never pushes `main` or `gh-pages`, and never merges (GIT-1).
+
+#### Maintainer steps
+
+None before the start.  The weights are in `third_party/models/`, which git ignores (ASSET-1).  The chromedriver of Chrome 158 is outside the repo; the kick-off prompt names it.  The hand check of a real tab (Validation) is after the PR.
+
+#### Preflight
+
+The skill's preflight, and:
+
+* `caffeinate -dimsu` runs for the length of the run.
+* `cargo run -p xtask -- setup --check` passes.
+* The weights file and the chromedriver of the kick-off prompt exist, and the chromedriver's major version is Chrome's.
+* Browser runs: one browser run at a time, across all agents (TD-105).  Run each browser test through `xtask web-test` with a filter (TD-104).  No agent quits Safari or deletes its swap files (TD-103).
+
+#### Decision points
+
+See "Decisions for the maintainer".
+
+#### Review rule
+
+Decision 0024, through the `review-rounds` skill.  M0 has no review rounds.
+
+#### Kick-off prompt
+
+```text
+/orchestrate docs/plans/active/listen-along.md.  Weights: third_party/models/bs_roformer_sw.f16.safetensors.  CHROMEDRIVER: $CHROMEDRIVER, the driver of Chrome for Testing 158 (mac-arm64).
+```
+
+#### Extra stop conditions
+
+None beyond the skill's.  The orchestrator decides these cases, records them in the Decision log, and goes on:
+
+* No Chrome flag gives tab audio under WebDriver: M1 uses the fake input device, adds a TD entry, and lists the hand check in the PR.
+* The worker cannot read a file that grows (M2): the page posts the blocks to the worker too.
+
+### Decisions for the maintainer
+
+1. The first route.  Options: a browser tab; a loopback input device.  Recommendation: the tab, if M0 finds sound.  Answer (2026-11-28): the tab first; M0 found sound.
+2. Keep the capture?  Options: keep it as a song with a rights notice; keep it for the session only; keep only the stems.  Recommendation: keep it, with the notice, because loop and tempo need it.  Answer (2026-11-28): keep it, with the notice.
+3. The delay of about 17 s.  Recommendation: accept it; a shorter window is research with a quality cost.  Answer (2026-11-28): accepted.
+4. A native app with Core Audio taps.  Answer (2026-11-28): no native app.
+5. The mode.  Answer (2026-11-28): orchestrated.
+6. Which browsers.  Options: Chrome and Edge only; the input route in other browsers too.  Answer (2026-11-28): find what each browser can do by probes, never by the browser's name.
+7. The loopback input in this plan?  Recommendation: yes, as the last milestone.  Answer (2026-11-28): yes, last.
+8. May the run push the branch and keep a draft PR into `main`?  Recommendation: yes, as in earlier plans.  Answer (2026-11-28): yes, the branch and a draft PR into `main`.
+
+## Progress
+
+* [x] 2026-11-28: M0: the probe's findings; the maintainer's decisions 1 to 8; the plan written.
+
+## Surprises and discoveries
+
+* 2026-11-28: the session runs on Claude Opus 5.5 (the system prompt; `~/.claude/settings.json` has `"model": "opus"`).  `~/.claude/settings.json` has `effortLevel` `xhigh` and `modelSettings.effortLevel` `high`; it does not show which one this session uses.
+* 2026-11-28: Chrome on this Mac is 158, and the chromedriver of 157 refuses it.  The orchestrator installed the chromedriver of Chrome for Testing 158.0.8127.88 (mac-arm64) outside the repo, as `README.md` says.
+
+## Decision log
+
+* 2026-11-28, maintainer: the answers in "Decisions for the maintainer".
+* 2026-11-28, agent: M0 has no review rounds, since it only records a measurement.  The maintainer said on 2026-10-25 that a step that only measures can skip them.
+* 2026-11-28, agent: M1 keeps the capture as a float WAV source and reuses the open path, the simplest form that keeps samples above 1.0.
+
+## Outcomes and retrospective
+
+Not started.

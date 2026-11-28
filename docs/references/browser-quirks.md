@@ -126,3 +126,17 @@ Seen in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro, on 2026-11-14 (Step 3 o
 * The code: the stem worker writes the model and `matmul_kernels` through a sync access handle (`write_file` in `worker/src/web.rs`), which writes in place.  The decode worker, and the stem worker's stem and encode writes, use sync access handles too.  The page's main thread has no sync access handle.  So the page sends its song-sized files to the write worker (`writer/`, `app::writer`, decision 0032), which writes them through sync access handles.  Its small files (`meta`, `current`) stay on write streams, and still leak, about 0.3 KB for each song open (TD-103).
 * Each WebDriver session also leaves one empty `BlobRegistryFiles-*` folder there.  `NetworkSessionCocoa` makes it for each network session that is not ephemeral ([NetworkSessionCocoa.mm in WebKit's Source/WebKit/NetworkProcess/cocoa, line 1163](https://github.com/WebKit/WebKit/blob/c526785513/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm#L1163)).
 * Rule: none.  Each Safari `e2e` and `web-test` run prints what it left (`references/local-browser-testing.md`).  `the_model_writes_open_no_write_stream` checks that the model writes open no write stream.
+
+## Chrome captures a tab's audio, and mutes the tab; Safari gives no tab audio
+
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (M0 of `plans/active/listen-along.md`).  A probe page called `getDisplayMedia` with `suppressLocalAudioPlayback: true` and `echoCancellation`, `autoGainControl` and `noiseSuppression` false.  The maintainer picked the tab of a web music player.
+
+* The track gives the player's sound, not silence: 16.6 s of sound in a capture of 16.6 s, and the two channels differ.  The maintainer heard the song through the probe page.
+* `getSettings()` gives `sampleRate` 44100, `channelCount` 2, the three kinds of processing false and `suppressLocalAudioPlayback` true.  The captured tab went quiet.
+* Peaks reach +1.5 dBFS, so the samples go above 1.0.
+* Before the song starts, the track gives exact zeros (2.3 s in one run).
+* `getSupportedConstraints()` names `restrictOwnAudio`, and `AudioContext` has `setSinkId`.
+* `getDisplayMedia` needs a video track: a call with `video: false` fails with `TypeError` ([Screen Capture](https://www.w3.org/TR/screen-capture/)).
+* Safari 27.2 shares a screen or a window, with no tab audio ([WebKit bug 186294](https://bugs.webkit.org/show_bug.cgi?id=186294)).
+* The code: none yet.  `plans/active/listen-along.md` uses these facts.
+* Rule: none.
