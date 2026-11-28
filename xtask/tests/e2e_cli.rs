@@ -157,6 +157,11 @@ fn audio_resume_with_no_driver_fails_before_a_browser_starts() {
     fails_before_a_browser_starts("audio-resume", "audio-resume", false);
 }
 
+#[test]
+fn capture_with_no_driver_fails_before_a_browser_starts() {
+    fails_before_a_browser_starts("capture", "capture", false);
+}
+
 /// Review round 1 of the catch-up plan: a `bench` that does nothing fails
 /// this test.
 #[test]

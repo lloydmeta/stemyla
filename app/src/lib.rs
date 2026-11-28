@@ -3286,6 +3286,8 @@ impl StemApp {
         let (pending, opens) = (self.pending.clone(), self.opens.clone());
 
         let (decoder, memory_limit) = (self.decoder.clone(), self.memory_limit);
+        // The result shows at once, not at the next input event.
+        let repaint = self.ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let Some(r) = restore_stored(&id, &decoder, memory_limit).await else {
                 {
@@ -3316,6 +3318,9 @@ impl StemApp {
                         inbox.put_song(token, Err(e.context("could not open the stored song")));
                     }
                 }
+            }
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint();
             }
             refresh_storage(&pending).await;
         });

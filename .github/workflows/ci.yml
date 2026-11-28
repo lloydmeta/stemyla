@@ -220,6 +220,9 @@ jobs:
       - run: cargo run --locked -p xtask -- e2e playback --browser chrome
       - run: cargo run --locked -p xtask -- e2e old-session --browser chrome
       - run: cargo run --locked -p xtask -- e2e audio-resume --browser chrome
+      - run: cargo run --locked -p xtask -- e2e capture --browser chrome
+        # "Listen…" with Chrome's fake input device (TD-109).  It took about
+        # 25 s on the M2 Pro (M1 of docs/plans/active/listen-along.md).
       - run: cargo run --locked -p xtask -- e2e storage --browser chrome
       - run: cargo run --locked -p xtask -- e2e flac --browser chrome
       - run: cargo run --locked -p xtask -- e2e save --browser chrome
