@@ -119,6 +119,16 @@ flowchart TD
   TRIM --> STEMS["6 stems, each as long as the song"]
 ```
 
+### A capture that grows
+
+With the model loaded, "Listen…" separates the capture while it grows (M2 of `plans/active/listen-along.md`).  The page posts `separate` with the capture's number at the click of "A browser tab", while the app's tab is in front, if browser storage has room for 10 minutes of capture and stems (TD-113).  The capture's job takes the one job slot until its `done`, `error` or `unstored`.  So "Separate 6 stems" is off while the page listens, and "Listen…" is off while a separation runs.
+
+The capture's code posts `capture_grow` after each block that the write worker wrote, with the frames that the capture file holds, and once at the stop, with its end (`Feed`, `app/src/separator.rs`).  It posts from the worklet's handler, not from egui frames, since a hidden tab gets no animation frames.  `capture_grow` waits for no turn in the worker, so it reaches a separation that runs, or one that waits.  An end with no session cancels: the capture kept nothing, or its session is gone.  A `Feed` that drops with no end cancels too, so the worker's turn is never held for ever.
+
+The worker (`worker/src/web/capture.rs`) waits for the session, then until the known frames pass `2 * border` (13.35 s at the default chunk), or the end comes.  `Demixer::growing` then runs chunk `k` only when the known frames reach `(k + 1) * step`, so no chunk before the end reads the right reflection.  Its input, its length and its weights are those of `Demixer::new` over the whole song, so the stems are equal bit for bit.  At the end, the last chunks run as in `Demixer::new`.  If the end comes first, the worker separates the whole capture.  `CaptureMix` reads the capture file from byte 44, with a new `File` before each read, and never past the known frames (`docs/references/browser-quirks.md`).  Each `progress` says whether its chunk took longer than its step of audio (`behind`), and the status row then says that the separation falls behind.
+
+The page copies the capture's session into the job at the top of `poll_separator`, before any reply of the frame, so the stems go to the capture's own session also when the stop and `done` come while the tab is hidden.  At the stop, the page opens the session as the Storage menu does (`restore_stored`), so the capture opens with the stems that `meta` lists.  `e2e capture-separate` checks the flow with the model, and that "Separate 6 stems" of the opened capture gives the same stem files.
+
 ## The model
 
 BS-RoFormer SW separates a stereo 44.1 kHz song into six stems: bass, drums, other, vocals, guitar and piano.  Inside the network, one chunk's grid goes through:
