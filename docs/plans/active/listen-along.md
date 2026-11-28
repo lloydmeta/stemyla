@@ -94,7 +94,7 @@ The user presses "Listen…", picks a tab, and plays a song.  The page captures 
 
 ### M2: separate while the capture continues
 
-The separation starts when the capture has enough input for the first chunk, and goes on while it grows.  When the capture stops, the last chunks finish.  The stems are the same as a separation of the whole capture.
+The separation starts when the capture has enough input for the first chunk, and goes on while it grows.  When the capture stops, the last chunks finish.  The stems are the same as a separation of the whole capture.  This holds for a capture with no exact zeros at its end.  After M4 trims those zeros, the stems are the untrimmed separation, cut to the trimmed length.
 
 * `Demixer` gets a source whose length is known only at its end.  It always reflect-pads.  It runs a chunk only when the input for that chunk is there.  At the end, it makes the right-hand pad and the last window as today.  A capture of 13.35 s or less separates after the stop with the whole-song path, as `Demixer::new` decides today.
 * A native test: for songs of several lengths, the growing source's stems equal `Demixer::new`'s stems exactly, as the existing streaming tests do.
@@ -106,7 +106,7 @@ The separation starts when the capture has enough input for the first chunk, and
   * After the stop, the capture opens with its stems.
 * New messages for the input that grows and for its end, with one encoder and one decoder (PROTO-1), and the same change in `xtask/e2e/worker.js`.  `StemWriter` gets a length only at the end.
 * GPU speed: the worker reports each chunk's time.  If a chunk takes longer than 6.68 s, the page says that separation falls behind, and the capture continues.
-* Acceptance: the native equality test; a browser test of the growing source; `xtask e2e` with the model (`stored-stems` or a new `capture-separate`) shows the stems of a growing capture equal those of the stopped capture file, separated whole.  The browser's track changes some samples (`app/src/listen/holding.rs`), so the compare is never against the source song.
+* Acceptance: the native equality test; a browser test of the growing source; `xtask e2e` with the model (`stored-stems` or a new `capture-separate`) shows the stems of a growing capture equal those of the stopped capture file, separated whole.  The scenario stops the capture before the source goes silent, so the compare still holds after M4.  The browser's track changes some samples (`app/src/listen/holding.rs`), so the compare is never against the source song.
 
 ### M3: play the stems while the song grows
 
@@ -137,7 +137,7 @@ The user can capture any app through a loopback input device: BlackHole on macOS
 * Goal: the kept song has no exact zeros at its end.  M4's plan designs how.  Facts: `Capture` writes each zero at once today, so M2 and M3 never wait in a quiet part.  The decode reads the smaller of the header's data size and the file's bytes (`engine/src/decode.rs`), so a final header with fewer frames may be enough.  Test cases:
   * A capture with 5 s of zeros at its end opens 5 s shorter.
   * A lost last block still fails `write-end` (`writer/src/web.rs`).
-  * The stems of the kept song have the length of the trimmed song.  M2's equality test still holds for a capture with no zeros at its end.
+  * The stems of the kept song have the length of the trimmed song.  They are the untrimmed separation, cut to that length, as M2 says.  M2's scenario stops before the source goes silent, so it still passes.
 * With a loopback input, the monitor stays off, or plays only to an output that is not the loopback device.  The monitor plays in the capture's own audio context, so that context also calls `setSinkId`.
 * The text for a tab with no sound also covers a browser whose picker cannot share a tab's sound.  It names no browser.
 * Acceptance: `xtask e2e` with Chrome's fake input device and a `synth` WAV; a browser test of the sink choice and the refusal; UI snapshots of the setup steps.
@@ -228,6 +228,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-11-29, agent (intent review of M1, round 1): `holding` stays, with TD-111 and decision 9 for the maintainer.  Reason: it passed CI in each browser, and its replacement is weaker.
 * 2026-11-29, agent (intent review of M1, round 2): M3 mutes the monitor with a gain node, and makes the capture the open song with no second open at the stop.  M2 writes the stems into the capture's session, and compares against the stopped capture file.  The zero trim happens at the stop, so a quiet part never stalls M2 or M3.  Reason: each line of round 1 left M2 to M4 a step that the code does not allow, or a test that cannot pass.
 * 2026-11-29, agent (intent review of M1, round 3): the hand-over lines of M2, M3 and M4 are now goals with test cases, and each milestone's plan designs the rest.  Reason: each round found a new case in the same lines (the orchestrate skill, "The intent review").
+* 2026-11-29, agent (intent review of M1, round 4): M2's equality holds for a capture with no zeros at its end.  After M4's trim, the stems are cut to the trimmed length.  Reason: the growing separation has already used the zeros as input, so a trimmed song separated whole differs at its end.
 
 ## Outcomes and retrospective
 
