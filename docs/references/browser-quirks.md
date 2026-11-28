@@ -138,5 +138,24 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (M
 * `getSupportedConstraints()` names `restrictOwnAudio`, and `AudioContext` has `setSinkId`.
 * `getDisplayMedia` needs a video track: a call with `video: false` fails with `TypeError` ([Screen Capture](https://www.w3.org/TR/screen-capture/)).
 * Safari 27.2 shares a screen or a window, with no tab audio ([WebKit bug 186294](https://bugs.webkit.org/show_bug.cgi?id=186294)).
-* The code: none yet.  `plans/active/listen-along.md` uses these facts.
+* Under WebDriver, in headless Chrome 158 on macOS 27.2 (M1, 2026-11-28), `--auto-select-tab-capture-source-by-title` picked a tab with its sound: an audio track, `suppressLocalAudioPlayback` true, and the tab's sound.  The page stopped the video track after the pick, and the audio track went on.  The capture also raised the macOS prompt to allow "Google Chrome" "Screen & System Audio Recording", which a person must answer.  So no automated check runs the tab route (TD-109).
+* Chromium's access check for `getDisplayMedia` on macOS asks for the system permission only for a screen, or a window with no window id: `NeedsSystemScreenCapturePermission` in [system_media_capture_permissions_mac.mm](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm), called from `OnDisplaySurfaceSelected` in [display_media_access_handler.cc](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/media/webrtc/display_media_access_handler.cc) (read on 2026-11-28).  A tab is not in that list.  Whether the picker's lists of windows and screens raise the prompt for a user who shares a tab was not found.
+* The code: `app/src/listen/web.rs` asks for these settings, stops the video track, and reads the audio track's settings (`check`).  `e2e capture` replaces `getDisplayMedia` with Chrome's fake input device (`xtask/e2e/capture_fake.js`).
+* Rule: none.
+
+## Chrome's audio track between two audio contexts is bit for bit, but not at its start and end
+
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 3 of `plans/active/listen-along-m1.md`).  A `MediaStreamAudioDestinationNode` of one `AudioContext` at 44,100 Hz fed a `MediaStreamAudioSourceNode` of another at 44,100 Hz.
+
+* The samples arrive bit for bit.
+* In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
+* The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
+* The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410, at one alignment, and lets the last chunk of the source be silence.
+* Rule: VERIFY-1.
+
+## Chrome's fake input device cannot read its file in the sandboxed audio service
+
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 5 of `plans/active/listen-along-m1.md`).  With `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>`, the track gave exact zeros, for a file in the repo's `target/` and in the temporary folder.  With no file, it gave Chrome's beep.  With `--disable-features=AudioServiceOutOfProcess`, it played the file.
+
+* The code: `e2e capture` passes that flag, and writes the device's 16-bit WAV in the temporary folder, which macOS does not guard (`xtask/src/e2e/capture.rs`).
 * Rule: none.

@@ -99,6 +99,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `decisions/0032-a-write-worker-crate.md`: a page-side worker crate writes the page's song-sized files through sync access handles, since Safari keeps a swap file of each write stream that closes (accepted).
 * `decisions/0033-share-tags-and-a-drawn-share-image.md`: the head tags for search and link previews, and the icons and share image that `xtask brand` draws (accepted).
 * `decisions/0034-the-share-image-at-the-site-root.md`: `publish` copies the newest build's `og.png` to the site's root, so the share image's URL stays the same across builds (accepted).
+* `decisions/0035-a-capture-is-kept-as-a-song.md`: a tab capture of "Listen…" is kept as a song in browser storage, with a rights notice in the source dialog (accepted).
 * `reviews/`: the log of the review rounds of each PR branch, one file for each branch, which step 11 of the `review-rounds` skill writes.  Read it to see what a review found and what it cost.  Beside the branch logs, `reviews/replay.md` records harness phase 3's replay of six old review rounds (M5), with its ground truth.
 
 ## References
