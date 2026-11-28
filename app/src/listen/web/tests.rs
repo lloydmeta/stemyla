@@ -24,21 +24,29 @@ export async function lt_source(left, right, rate) {
   buffer.copyToChannel(right, 1);
   // A bounded wait: Safari can hold the context back for ever (TD-96).
   if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
+  // No wait for the clock here: a source context that runs long before the
+  // capture starts makes the stream drop the start of the sound.  The
+  // guard checks a clock, and the wait for `ended` checks this one.
+  const runs = ctx.state === "running";
   const src = ctx.createBufferSource();
   src.buffer = buffer;
   const dest = ctx.createMediaStreamDestination();
   dest.channelCount = 2;
   src.connect(dest);
   const ended = new Promise((r) => { src.onended = r; });
-  return { ctx, src, stream: dest.stream, ended };
+  return { ctx, src, stream: dest.stream, ended, runs };
 }
+export function lt_runs(source) { return source.runs; }
 export function lt_stream(source) { return source.stream; }
 export function lt_play(source) { source.src.start(); }
 // Whether the source ended within `ms`.
 export async function lt_ended(source, ms) {
   return Promise.race([source.ended.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]);
 }
-export function lt_close(source) { source.ctx.close().catch(() => {}); }
+// Closes the source's context, and waits until it is gone.
+export async function lt_close(source) { await source.ctx.close().catch(() => {}); }
+// Whether the monitor of a capture's graph plays to its context's output.
+export function lt_plays_to_the_output(graph) { return graph.target === graph.node.context.destination; }
 // An analyser in `ctx` that plays to its output, for the monitor to play
 // to; `lt_peak` gives its peak.
 export function lt_analyser_in(ctx) {
@@ -67,13 +75,14 @@ export function lt_end_track(stream) {
 }
 export function lt_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 // The state of a new audio context of the page after at most `ms` of
-// waiting for it to run.
+// waiting for its clock to move, as TD-96's older guards check: "running"
+// only when its clock moved.  It waits until the context is gone.
 export async function lt_context_state(ms) {
   const ctx = new AudioContext({ sampleRate: 44100 });
   ctx.resume().catch(() => {});
   const end = performance.now() + ms;
-  while (ctx.state !== "running" && performance.now() < end) await new Promise((r) => setTimeout(r, 20));
-  const state = ctx.state;
+  while (ctx.currentTime < 0.05 && performance.now() < end) await new Promise((r) => setTimeout(r, 20));
+  const state = ctx.currentTime >= 0.05 ? ctx.state : `, clock at `;
   await ctx.close().catch(() => {});
   return state;
 }
@@ -84,7 +93,9 @@ extern "C" {
     fn lt_stream(source: &JsValue) -> JsValue;
     fn lt_play(source: &JsValue);
     async fn lt_ended(source: &JsValue, ms: u32) -> bool;
-    fn lt_close(source: &JsValue);
+    async fn lt_close(source: &JsValue);
+    fn lt_runs(source: &JsValue) -> bool;
+    fn lt_plays_to_the_output(graph: &JsValue) -> bool;
     fn lt_analyser_in(ctx: &JsValue) -> JsValue;
     fn lt_peak(analyser: &JsValue) -> f64;
     fn lt_video_stream() -> JsValue;
@@ -96,28 +107,7 @@ extern "C" {
 
 const RATE: u32 = CAPTURE_RATE;
 
-/// The frames of one chunk of Chrome's audio track: 10 ms.
-const CHUNK_FRAMES: usize = 441;
-
-/// The most frames at the end of the source that a capture can lose: four
-/// chunks of 10 ms.  Chrome lost 256 in each of 5 runs, and Safari 1,584 in
-/// CI run 46109890366 (Surprises of the M1 plan).
-const MOST_LOST_TAIL: usize = 4 * CHUNK_FRAMES;
-
-/// The most frames that a glitch after the settle frames can spoil before a
-/// new alignment: two chunks of 10 ms.
-const MOST_GLITCH_FRAMES: usize = 2 * CHUNK_FRAMES;
-
-/// The frames at the start of a capture in which Chrome's track between two
-/// audio contexts can repeat or drop a chunk of 10 ms: 100 ms.  In the runs
-/// of the M1 plan's Surprises, the alignment was constant from frame 2,646
-/// at the latest.
-const SETTLE_FRAMES: usize = 4_410;
-
-/// The most frames between the first sound of the source and the shift of
-/// the capture after it settles: three chunks of 10 ms.  The runs gave 185
-/// and -256.
-const MOST_SHIFT_FRAMES: i64 = 3 * CHUNK_FRAMES as i64;
+use crate::listen::holding::{SETTLE_FRAMES, holding};
 
 /// Options for a test: small blocks, so a block ends soon after a stop.
 fn options(limit_frames: usize, silence_frames: usize) -> Options {
@@ -132,14 +122,49 @@ fn options(limit_frames: usize, silence_frames: usize) -> Options {
     }
 }
 
-/// Starts a capture of `source` with `options`.
-async fn capture(source: &JsValue, options: Options) -> Running {
-    let started = start(context(), lt_stream(source), options).await;
-    assert!(started.is_ok(), "{:?}", started.err());
-    started.unwrap()
+thread_local! {
+    /// Each capture that a test started, so the next test can end one that
+    /// a failed test left running: a panic runs no destructor in wasm, and
+    /// all the tests share one page (finding 3-18 of review round 3).
+    static STARTED: RefCell<Vec<Running>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Waits up to 10 s for the capture to end its writes.
+/// Notes a capture that a test started.
+fn started(running: &Running) {
+    STARTED.with_borrow_mut(|all| all.push(running.clone()));
+}
+
+/// Ends what a failed test left: its write client, and each capture that
+/// did not finish, which `store::close` would wait for.
+async fn end_leftovers() {
+    crate::writer::end_test_client();
+    let left = STARTED.with_borrow_mut(std::mem::take);
+    for running in left {
+        if running.finished().is_none() {
+            running.abort().await;
+        }
+    }
+}
+
+/// A source of `left` and `right` whose audio context runs.  It fails a test
+/// where it does not: the guard has seen the page's audio run.
+async fn running_source(left: &[f32], right: &[f32]) -> JsValue {
+    let source = lt_source(left, right, RATE).await;
+    assert!(lt_runs(&source), "the source's audio context runs");
+    source
+}
+
+/// Starts a capture of `source` with `options`.
+async fn capture(source: &JsValue, options: Options) -> Running {
+    let started_capture = start(context(), lt_stream(source), options).await;
+    assert!(started_capture.is_ok(), "{:?}", started_capture.err());
+    let running = started_capture.unwrap();
+    started(&running);
+    running
+}
+
+/// Waits up to 10 s for the capture to end its writes.  Else it ends the
+/// capture, then fails the test.
 async fn finished(running: &Running) -> Finished {
     for _ in 0..500 {
         if let Some(finished) = running.finished() {
@@ -147,6 +172,7 @@ async fn finished(running: &Running) -> Finished {
         }
         lt_sleep(20).await;
     }
+    running.abort().await;
     panic!("the capture did not finish");
 }
 
@@ -170,6 +196,7 @@ async fn decoded(session: &str) -> (Vec<f32>, Vec<f32>) {
 /// `safaridriver` no capabilities, so the page gets Safari's autoplay rule
 /// (TD-96).  A context held back in Chrome is a fault, and fails the test.
 async fn held_back_by_the_browser() -> bool {
+    end_leftovers().await;
     let state = lt_context_state(1_000).await.as_string();
     if state.as_deref() == Some("running") {
         return false;
@@ -214,14 +241,16 @@ fn tone(frames: usize, level: f32) -> (Vec<f32>, Vec<f32>) {
 /// Plays `left` and `right` through a capture with `options`, then stops
 /// it after the source ends: the finished capture.
 async fn play_through(left: &[f32], right: &[f32], options: Options) -> (Running, Finished) {
-    let source = lt_source(left, right, RATE).await;
+    let source = running_source(left, right).await;
     let running = capture(&source, options).await;
     lt_play(&source);
-    assert!(lt_ended(&source, 10_000).await, "the source ended");
+    let ended = lt_ended(&source, 10_000).await;
     lt_sleep(200).await;
     running.stop();
     let finished = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
+    // After the capture ended, so a failure leaves nothing running.
+    assert!(ended, "the source ended");
     (running, finished)
 }
 
@@ -237,23 +266,25 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let mix = synth::generate().mix;
     let frames = 3 * RATE as usize;
     let (left, right) = (&mix.left[..frames], &mix.right[..frames]);
-    let source = lt_source(left, right, RATE).await;
+    let source = running_source(left, right).await;
     // The monitor plays to an analyser that the test reads (finding 2-2).
     let ctx = context();
     let analyser = lt_analyser_in(&ctx);
     let mut monitored = options(usize::MAX, usize::MAX);
     monitored.monitor = Some(analyser.clone());
-    let started = start(ctx, lt_stream(&source), monitored).await;
-    assert!(started.is_ok(), "{:?}", started.err());
-    let running = started.unwrap();
+    let begun = start(ctx, lt_stream(&source), monitored).await;
+    assert!(begun.is_ok(), "{:?}", begun.err());
+    let running = begun.unwrap();
+    started(&running);
     lt_play(&source);
     lt_sleep(1_000).await;
     let monitor_peak = lt_peak(&analyser);
-    assert!(lt_ended(&source, 10_000).await, "the source ended");
+    let ended = lt_ended(&source, 10_000).await;
     lt_sleep(200).await;
     running.stop();
     let done = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
+    assert!(ended, "the source ended");
     assert_eq!(done.stop, Stop::User);
     assert_eq!(done.text, None);
     assert!(monitor_peak > 0.0, "the monitor plays the capture");
@@ -280,101 +311,9 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     );
     let held = holding(&got_left, &got_right, left, right, start);
     web_sys::console::log_1(&format!("listen test: the capture holds the source: {held:?}").into());
+    // `holding` checks each bound (`listen/holding.rs`).
     assert!(held.is_ok(), "{held:?}");
-    let held = held.unwrap_or_else(|_| unreachable!());
-    assert!(
-        held.shifts.len() <= 2,
-        "at most one new alignment: {held:?}"
-    );
-    assert!(
-        held.shifts
-            .iter()
-            .all(|s| (s - start).abs() <= MOST_SHIFT_FRAMES),
-        "{held:?}"
-    );
-    assert!(held.lost_tail <= MOST_LOST_TAIL, "{held:?}");
-    let last = held.shifts.last().copied().unwrap_or_default();
-    let source_end = (frames as i64 - last).max(0) as usize;
-    assert!(
-        got_left.len() >= source_end,
-        "the capture ends at {} before the source, at {source_end}",
-        got_left.len()
-    );
     store::test_wipe().await;
-}
-
-/// How a capture holds its source, from `SETTLE_FRAMES` on.
-#[derive(Debug)]
-struct Holding {
-    /// The shift of each alignment: the frame of the source at frame 0 of
-    /// the capture.
-    shifts: Vec<i64>,
-    /// The frames that a glitch spoiled, between two alignments.
-    glitch_frames: usize,
-    /// The frames at the end of the source that are silence.
-    lost_tail: usize,
-}
-
-/// How the capture `got_left` and `got_right` holds the source `left` and
-/// `right`, whose first sound is at `start`: each frame equals the source
-/// at the shift in force, or is in a glitch of at most `MOST_GLITCH_FRAMES`
-/// before a new alignment, or is silence at the end of the source.  An
-/// error says where the capture stops to hold it.
-fn holding(
-    got_left: &[f32],
-    got_right: &[f32],
-    left: &[f32],
-    right: &[f32],
-    start: i64,
-) -> Result<Holding, String> {
-    let frames = left.len() as i64;
-    let same = |shift: i64, i: usize| {
-        let j = i as i64 + shift;
-        let (l, r) = if (0..frames).contains(&j) {
-            (left[j as usize], right[j as usize])
-        } else {
-            (0.0, 0.0)
-        };
-        got_left[i].to_bits() == l.to_bits() && got_right[i].to_bits() == r.to_bits()
-    };
-    let silent = |i: usize| got_left[i] == 0.0 && got_right[i] == 0.0;
-    let shift_at = |at: usize, around: i64| {
-        (-MOST_SHIFT_FRAMES..=MOST_SHIFT_FRAMES)
-            .map(|d| around + d)
-            .find(|&shift| at + 64 <= got_left.len() && (at..at + 64).all(|i| same(shift, i)))
-    };
-    let first = shift_at(SETTLE_FRAMES, start).ok_or("no alignment at the settle frame")?;
-    let mut held = Holding {
-        shifts: vec![first],
-        glitch_frames: 0,
-        lost_tail: 0,
-    };
-    let mut shift = first;
-    let mut i = SETTLE_FRAMES;
-    while i < got_left.len() {
-        if same(shift, i) {
-            i += 1;
-            continue;
-        }
-        let source_end = (frames - shift).max(0) as usize;
-        if i + MOST_LOST_TAIL >= source_end
-            && (i..got_left.len()).all(|k| silent(k) || same(shift, k))
-        {
-            held.lost_tail = source_end.saturating_sub(i);
-            return Ok(held);
-        }
-        let last = (i + MOST_GLITCH_FRAMES).min(got_left.len().saturating_sub(64));
-        let Some((at, new)) = (i..=last).find_map(|at| shift_at(at, shift).map(|s| (at, s))) else {
-            return Err(format!(
-                "frames differ from frame {i}, at shift {shift}, with no new alignment within {MOST_GLITCH_FRAMES} frames"
-            ));
-        };
-        held.glitch_frames += at - i;
-        held.shifts.push(new);
-        shift = new;
-        i = at;
-    }
-    Ok(held)
 }
 
 /// Samples above full scale stay in the capture file.
@@ -395,8 +334,15 @@ async fn peaks_above_full_scale_stay() {
     );
     // After Chrome's track settles.
     let settled = SETTLE_FRAMES..2 * SETTLE_FRAMES;
-    assert!(got_left[settled.clone()].iter().all(|&x| x == 1.5));
-    assert!(got_right[settled].iter().all(|&x| x == -1.5));
+    let wrong = settled
+        .clone()
+        .find(|&i| got_left[i] != 1.5 || got_right[i] != -1.5);
+    assert_eq!(
+        wrong.map(|i| (i, got_left[i], got_right[i])),
+        None,
+        "the first frame that is not the peak, of {} frames",
+        got_left.len()
+    );
     store::test_wipe().await;
 }
 
@@ -412,7 +358,7 @@ async fn the_capture_starts_at_the_first_sound() {
     let (tone_left, tone_right) = tone(RATE as usize, 0.5);
     let left: Vec<f32> = vec![0.0; silence].into_iter().chain(tone_left).collect();
     let right: Vec<f32> = vec![0.0; silence].into_iter().chain(tone_right).collect();
-    let source = lt_source(&left, &right, RATE).await;
+    let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, RATE as usize / 2)).await;
     lt_play(&source);
     lt_sleep(800).await;
@@ -421,7 +367,7 @@ async fn the_capture_starts_at_the_first_sound() {
     let after = running.listening();
     running.stop();
     let done = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
     assert!(before.waiting && before.silent, "{before:?}");
     assert!(!after.waiting && !after.silent, "{after:?}");
     let (got_left, got_right) = decoded(&kept(&done)).await;
@@ -457,11 +403,11 @@ async fn the_limit_stops_the_capture() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = lt_source(&left, &right, RATE).await;
+    let source = running_source(&left, &right).await;
     let running = capture(&source, options(RATE as usize, usize::MAX)).await;
     lt_play(&source);
     let done = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
     assert_eq!(done.stop, Stop::Limit);
     assert_eq!(done.text, Some(LIMIT_TEXT));
     assert_eq!(done.frames, RATE as usize);
@@ -496,15 +442,21 @@ async fn the_end_of_the_track_stops_the_capture() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = lt_source(&left, &right, RATE).await;
+    let source = running_source(&left, &right).await;
     let stream = lt_stream(&source);
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
     lt_sleep(500).await;
     lt_end_track(&stream);
     let done = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
     assert_eq!(done.stop, Stop::Ended);
+    // The page's capture has no monitor node: it plays to the context's
+    // output, so the user hears the tab (finding 3-3 of review round 3).
+    assert!(
+        lt_plays_to_the_output(&running.graph()),
+        "the monitor plays to the page's output by default"
+    );
     assert_eq!(done.text, None);
     assert!(done.frames > 0);
     let session = kept(&done);
@@ -565,6 +517,7 @@ async fn capture_writes_pass_whole_arrays() {
 #[wasm_bindgen_test]
 async fn a_pick_with_no_audio_is_kept_for_the_browser() {
     lc_keep(TAB_AUDIO_KEY, None);
+    assert_eq!(lc_kept(TAB_AUDIO_KEY), None, "None removes the key");
     let checked = check(&lt_video_stream());
     assert_eq!(checked.tab, TabCheck::NoAudio);
     assert!(no_tab_audio_before());
@@ -573,9 +526,14 @@ async fn a_pick_with_no_audio_is_kept_for_the_browser() {
     let checked = check(&lt_stream(&source));
     // Nothing stays open for a later test of the same page.
     lc_stop_tracks(&lt_stream(&source));
-    lt_close(&source);
+    lt_close(&source).await;
     assert_ne!(checked.tab, TabCheck::NoAudio);
     assert!(!no_tab_audio_before());
+    assert_eq!(
+        lc_kept(TAB_AUDIO_KEY),
+        None,
+        "an audio track removes the key"
+    );
 }
 
 /// A request that the scripted port saw.
@@ -753,7 +711,7 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
     let release = Rc::new(Cell::new(false));
     let (_guard, seen) = scripted(Script::Hold, release.clone());
     let (left, right) = tone(RATE as usize, 0.25);
-    let source = lt_source(&left, &right, RATE).await;
+    let source = running_source(&left, &right).await;
     let mut small = options(usize::MAX, usize::MAX);
     small.max_waiting = 3;
     let running = capture(&source, small).await;
@@ -767,7 +725,7 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
     assert_eq!(running.state.borrow().stop, Some(Stop::Backlog));
     release.set(true);
     let done = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
     assert_eq!(done.text, Some(BACKLOG_TEXT));
     let seen = seen.borrow().clone();
     let mut at = 0;
@@ -799,7 +757,7 @@ async fn a_reset_during_a_capture_leaves_no_session() {
     store::test_wipe().await;
     let before = listed().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = lt_source(&left, &right, RATE).await;
+    let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
     for _ in 0..250 {
@@ -808,9 +766,10 @@ async fn a_reset_during_a_capture_leaves_no_session() {
         }
         lt_sleep(20).await;
     }
-    assert!(running.session().is_some(), "the capture keeps a session");
+    let session = running.session();
     crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::DeleteStored).await;
-    lt_close(&source);
+    lt_close(&source).await;
+    assert!(session.is_some(), "the capture keeps a session");
     assert_eq!(listed().await, before, "no session is left");
     assert_eq!(store::test_writes(), 0, "no write is left open");
     store::test_wipe().await;
@@ -904,7 +863,7 @@ async fn a_block_after_a_full_backlog_is_never_written() {
     feed();
     let listening = running.listening();
     let done = finished(&running).await;
-    lt_close(&source);
+    lt_close(&source).await;
     let data: Vec<u64> = seen
         .borrow()
         .iter()
@@ -937,7 +896,7 @@ async fn a_refresh_during_a_capture_keeps_its_session() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = lt_source(&left, &right, RATE).await;
+    let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
     for _ in 0..250 {
@@ -947,10 +906,11 @@ async fn a_refresh_during_a_capture_keeps_its_session() {
         lt_sleep(20).await;
     }
     let session = running.session();
+    crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::RefreshFiles).await;
+    lt_close(&source).await;
+    // After the capture ended, so a failure leaves nothing running.
     assert!(session.is_some(), "the capture keeps a session");
     let session = session.unwrap_or_default();
-    crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::RefreshFiles).await;
-    lt_close(&source);
     assert!(listed().await.contains(&session), "the session stays");
     assert_eq!(store::test_writes(), 0, "no write is left open");
     let path = format!(

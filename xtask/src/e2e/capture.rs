@@ -38,7 +38,7 @@
 
 use super::save::WASM_MEMORY;
 use super::{Opts, Page, in_page, number_after, start_server};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -109,12 +109,59 @@ pub(super) fn tries_the_tab_route(on_macos: bool) -> bool {
     !on_macos
 }
 
+/// The words of `STEMYLA_REQUIRE`, as `test_support` has them.  The
+/// scenarios of `xtask` are not tests, so they cannot call `test_support`,
+/// a dev-dependency only (LAYER-1); a test checks that the words agree.
+pub(super) const REQUIRE_WORDS: [&str; 6] =
+    ["gpu", "timestamps", "f16", "fixtures", "aac", "tab-capture"];
+
 /// Whether the value of `STEMYLA_REQUIRE` has `tab-capture`, which makes a
-/// run that does not take the tab route fail (TD-109).  `test_support`
-/// knows the word too; `xtask` reads it itself, since its scenarios take no
-/// dev-dependency.
-pub(super) fn requires_tab_capture(list: Option<&str>) -> bool {
-    list.is_some_and(|list| list.split(',').any(|word| word.trim() == "tab-capture"))
+/// run that does not take the tab route fail (TD-109).  An unknown word is
+/// an error, so a typo cannot turn the check off.
+pub(super) fn requires_tab_capture(list: Option<&str>) -> std::result::Result<bool, String> {
+    let Some(list) = list else {
+        return Ok(false);
+    };
+    let mut tab = false;
+    for word in list
+        .split(',')
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+    {
+        if !REQUIRE_WORDS.contains(&word) {
+            return Err(format!(
+                "VERIFY-1: {REQUIRE} has the unknown word \"{word}\".  Fix: use only {}, separated by commas.",
+                REQUIRE_WORDS.join(", ")
+            ));
+        }
+        tab = tab || word == "tab-capture";
+    }
+    Ok(tab)
+}
+
+/// After the tab route did not run, for `why`: the note of the fake route,
+/// or, when `tab-capture` is required, the error that fails the run.
+pub(super) fn fallback(why: &str, required: bool) -> std::result::Result<String, String> {
+    if required {
+        Err(format!(
+            "VERIFY-1: {REQUIRE} has tab-capture, but the tab route did not run: {why}.  Fix: run it off macOS, in a Chrome that picks a tab with its sound, or remove tab-capture from {REQUIRE} (TD-109)."
+        ))
+    } else {
+        Ok(format!("capture: {why}"))
+    }
+}
+
+/// The page of the source tab, which loads again before each pick: on the
+/// tab route only.
+pub(super) fn source_url(route: Route, url: String) -> Option<String> {
+    (route == Route::Tab).then_some(url)
+}
+
+/// Whether `line` ends the wait for a pick: its stream, or why it failed.
+pub(super) fn ends_the_pick(line: &str) -> bool {
+    line.contains("listen: the stream of the pick")
+        || line.contains("listen: the pick failed")
+        || line.contains("listen: the capture could not start")
 }
 
 /// Whether the page's tab was hidden in a window that started with the
@@ -252,8 +299,9 @@ struct Tabs {
 type TabRoute = std::result::Result<(Page, Tabs, Option<String>), String>;
 
 pub(super) fn run(o: &Opts) -> Result<()> {
+    let required =
+        requires_tab_capture(std::env::var(REQUIRE).ok().as_deref()).map_err(anyhow::Error::msg)?;
     let source = SourceWav::write()?;
-    let required = requires_tab_capture(std::env::var(REQUIRE).ok().as_deref());
     let on_macos = cfg!(target_os = "macos");
     let tab: TabRoute = if tries_the_tab_route(on_macos) {
         try_the_tab_route(o, &source)?
@@ -262,12 +310,10 @@ pub(super) fn run(o: &Opts) -> Result<()> {
     };
     let (mut p, tabs, route, session) = match tab {
         Ok((p, tabs, session)) => (p, tabs, Route::Tab, session),
-        Err(why) if required => bail!(
-            "VERIFY-1: {REQUIRE} has tab-capture, but the tab route did not run: {why}.  Fix: run it off macOS, in a Chrome that picks a tab with its sound, or remove tab-capture from {REQUIRE} (TD-109)."
-        ),
         Err(why) => {
+            let note = fallback(&why, required).map_err(anyhow::Error::msg)?;
             let (mut p, tabs) = open(o, &source, Route::Fake)?;
-            p.note(&format!("capture: {why}"));
+            p.note(&note);
             let session = start_capture(o, &mut p, &tabs)?;
             (p, tabs, Route::Fake, session)
         }
@@ -314,7 +360,7 @@ fn open(o: &Opts, source: &SourceWav, route: Route) -> Result<(Page, Tabs)> {
     p.session.switch_to(&tab)?;
     p.session.goto(&url)?;
     p.session.switch_to(&app)?;
-    let source_url = (route == Route::Tab).then_some(url);
+    let source_url = source_url(route, url);
     Ok((
         p,
         Tabs {
@@ -359,11 +405,7 @@ fn pick(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<(usize, Option<String>)> 
     p.idle(0.5)?;
     let from = p.mark();
     p.click_at(o.tab_x, o.tab_y, "A browser tab")?;
-    let picked = p.wait_for(from, 30, "the pick", |l| {
-        l.contains("listen: the stream of the pick")
-            || l.contains("listen: the pick failed")
-            || l.contains("listen: the capture could not start")
-    })?;
+    let picked = p.wait_for(from, 30, "the pick", ends_the_pick)?;
     Ok((from, picked))
 }
 
@@ -589,11 +631,20 @@ mod tests {
     /// Finding 2-3, 2-18 and the mutants of review round 2.
     #[test]
     fn the_need_the_visibility_and_the_replies() {
-        assert!(requires_tab_capture(Some("tab-capture")));
-        assert!(requires_tab_capture(Some("gpu, tab-capture ,aac")));
-        assert!(!requires_tab_capture(Some("gpu,aac")));
-        assert!(!requires_tab_capture(Some("tab-captures")));
-        assert!(!requires_tab_capture(None));
+        assert_eq!(requires_tab_capture(Some("tab-capture")), Ok(true));
+        assert_eq!(
+            requires_tab_capture(Some("gpu, tab-capture ,aac")),
+            Ok(true)
+        );
+        assert_eq!(requires_tab_capture(Some("gpu,aac")), Ok(false));
+        assert_eq!(requires_tab_capture(Some("")), Ok(false));
+        assert_eq!(requires_tab_capture(None), Ok(false));
+        let typo = requires_tab_capture(Some("gpu,tab-captures"));
+        assert!(
+            typo.as_ref()
+                .is_err_and(|e| e.contains("unknown word \"tab-captures\"")),
+            "{typo:?}"
+        );
         let lines = |l: &[&str]| -> Vec<String> { l.iter().map(|s| s.to_string()).collect() };
         assert!(hidden_in_window(
             Some("hidden"),
@@ -616,6 +667,42 @@ mod tests {
         assert!(memory_of(&Value::Null).is_nan());
         assert!(!memory_flat(memory_of(&Value::Null), 8.0e6));
         assert!(!memory_flat(8.0e6, memory_of(&Value::Null)));
+    }
+
+    /// The words of `STEMYLA_REQUIRE` are those of `test_support` (finding 3-5
+    /// of review round 3).
+    #[test]
+    fn the_words_of_the_need_agree_with_test_support() {
+        assert_eq!(REQUIRE_WORDS.to_vec(), test_support::words());
+    }
+
+    /// A run that does not take the tab route fails under `tab-capture`,
+    /// and notes why otherwise; the source tab and the end of a pick
+    /// (findings 3-6 and the mutants of review round 3).
+    #[test]
+    fn the_choice_of_route_and_the_end_of_a_pick() {
+        let failed = fallback("the tab route gave no sound", true);
+        assert!(
+            failed.as_ref().is_err_and(|e| e.contains(
+                "has tab-capture, but the tab route did not run: the tab route gave no sound"
+            )),
+            "{failed:?}"
+        );
+        assert_eq!(
+            fallback("the tab route gave no sound", false),
+            Ok("capture: the tab route gave no sound".to_string())
+        );
+        assert_eq!(
+            source_url(Route::Tab, "http://x/s".into()),
+            Some("http://x/s".into())
+        );
+        assert_eq!(source_url(Route::Fake, "http://x/s".into()), None);
+        assert!(ends_the_pick(
+            "listen: the stream of the pick: Checked { tab: Ready }"
+        ));
+        assert!(ends_the_pick("listen: the pick failed: NotAllowedError"));
+        assert!(ends_the_pick("listen: the capture could not start: x"));
+        assert!(!ends_the_pick("listen: capture started"));
     }
 
     #[test]

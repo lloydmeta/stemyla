@@ -11,6 +11,8 @@ use eframe::egui;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+#[cfg(test)]
+pub(crate) mod holding;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 

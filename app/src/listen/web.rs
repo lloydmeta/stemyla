@@ -97,11 +97,14 @@ export async function lc_start(ctx, stream, block_frames, on_block, on_flushed, 
   };
   const source = ctx.createMediaStreamSource(stream);
   source.connect(node);
-  node.connect(monitor || ctx.destination);
-  return { node, source };
+  // The monitor: the user hears the tab that the browser mutes.
+  const target = monitor || ctx.destination;
+  node.connect(target);
+  return { node, source, target };
 }
 export function lc_flush(graph) { graph.node.port.postMessage("flush"); }
 // Stops each track of the stream, ends the graph and closes the context.
+// Gives the close, so a caller can wait until the context is gone.
 export function lc_stop(ctx, stream, graph) {
   for (const t of stream.getTracks()) t.stop();
   if (graph) {
@@ -109,7 +112,7 @@ export function lc_stop(ctx, stream, graph) {
     try { graph.source.disconnect(); } catch (_) {}
     try { graph.node.disconnect(); } catch (_) {}
   }
-  ctx.close().catch(() => {});
+  return ctx.close().catch(() => {});
 }
 // Calls `on_ended` when an audio track of the stream ends: the tab's
 // sharing stopped.
@@ -150,7 +153,8 @@ export function lc_stop_video(stream) { for (const t of stream.getVideoTracks())
 export function lc_stop_tracks(stream) { for (const t of stream.getTracks()) t.stop(); }
 export function lc_kept(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
 export function lc_keep(key, value) {
-  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (_) {}
+  // `None` reaches here as `undefined`: `== null` takes both.
+  try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (_) {}
 }
 // The local date and time: [year, month, day, hour, minute].
 export function lc_now() {
@@ -170,7 +174,7 @@ extern "C" {
         monitor: &JsValue,
     ) -> Result<JsValue, JsValue>;
     fn lc_flush(graph: &JsValue);
-    fn lc_stop(ctx: &JsValue, stream: &JsValue, graph: &JsValue);
+    fn lc_stop(ctx: &JsValue, stream: &JsValue, graph: &JsValue) -> js_sys::Promise;
     fn lc_on_ended(stream: &JsValue, on_ended: &js_sys::Function);
     fn lc_close(ctx: &JsValue);
     fn lc_has_display_media() -> bool;
@@ -429,7 +433,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
     {
         Ok(graph) => graph,
         Err(e) => {
-            lc_stop(&ctx, &stream, &JsValue::NULL);
+            let _ = lc_stop(&ctx, &stream, &JsValue::NULL);
             return Err(js_text(&e));
         }
     };
@@ -514,7 +518,8 @@ impl Running {
             s.stop.get_or_insert(Stop::User);
             s.backlog.clear();
         }
-        lc_stop(&self.handles.ctx, &self.handles.stream, &self.handles.graph);
+        let closing = lc_stop(&self.handles.ctx, &self.handles.stream, &self.handles.graph);
+        let _ = wasm_bindgen_futures::JsFuture::from(closing).await;
         while !self.state.borrow().backlog.idle() {
             sleep(20).await;
         }
@@ -530,6 +535,13 @@ impl Running {
             stop: Stop::User,
             frames: 0,
         });
+    }
+
+    /// The worklet's graph: its node, its source and the target of the
+    /// monitor, for a test.
+    #[cfg(test)]
+    pub(crate) fn graph(&self) -> JsValue {
+        self.handles.graph.clone()
     }
 
     /// The blocks that the worklet posted, and whether each post detached
@@ -691,9 +703,12 @@ fn on_flushed(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, posts: u32, det
         s.posts = posts;
         s.detached = detached;
     }
-    lc_stop(&handles.ctx, &handles.stream, &handles.graph);
+    let closing = lc_stop(&handles.ctx, &handles.stream, &handles.graph);
     let state = state.clone();
     wasm_bindgen_futures::spawn_local(async move {
+        // The capture ends once its context is gone, so it holds no audio
+        // resources of the browser after it ends.
+        let _ = wasm_bindgen_futures::JsFuture::from(closing).await;
         let finished = finish(&state).await;
         log::info!(
             "listen: capture stopped ({:?}): {} frames in session {}",

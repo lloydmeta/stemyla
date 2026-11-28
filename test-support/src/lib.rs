@@ -38,8 +38,10 @@ pub enum Need {
     Aac,
     /// A Chrome that picks a tab with its sound under WebDriver with no
     /// prompt of the system, so `xtask e2e capture` runs the tab route
-    /// (TD-109).  `xtask` reads this word itself, since it takes no
-    /// dev-dependency in its scenarios.
+    /// (TD-109).  The scenarios of `xtask` are not tests, so they cannot
+    /// call this crate, which is a dev-dependency only (LAYER-1).  So
+    /// `xtask` keeps the same words, and a test of `xtask` checks them
+    /// against [`words`].
     TabCapture,
 }
 
@@ -82,6 +84,11 @@ impl Need {
             }
         }
     }
+}
+
+/// The word of each need, in the order of [`NEEDS`].
+pub fn words() -> Vec<&'static str> {
+    NEEDS.into_iter().map(Need::word).collect()
 }
 
 /// The words of a list, or the message for the first unknown word.  Items
