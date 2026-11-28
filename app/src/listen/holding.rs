@@ -446,4 +446,20 @@ mod tests {
             );
         }
     }
+
+    /// Finding 9-1: the window of a new alignment can end at the end window
+    /// of the new shift, and not one frame later.
+    #[test]
+    fn a_new_alignment_fits_up_to_the_end_window_of_its_shift() {
+        let (l, r) = source();
+        let e = FRAMES - END_FRAMES - 626;
+        let moved = |at: usize| {
+            let mut got = moved_at(&l, &r, 185, at, 626, FRAMES + 2_000);
+            spoil(&mut got, at - 100, at);
+            holding(&got.0, &got.1, &l, &r, 0).map(|h| h.shifts)
+        };
+        assert_eq!(moved(e - 64), Ok(vec![185, 626]), "an exact fit");
+        let held = moved(e - 63);
+        assert!(held.is_err(), "one frame later: {held:?}");
+    }
 }
