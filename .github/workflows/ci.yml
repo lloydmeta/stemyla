@@ -194,7 +194,7 @@ jobs:
     # GitHub's 6 h default.  `the_ci_job_limit_holds_its_save_steps`
     # (xtask/src/e2e/save.rs) checks that the limit holds the save step.
     # M1 of docs/plans/active/listen-along.md adds `e2e capture`, about 25 s
-    # on the M2 Pro, and 22 capture tests to `web-test`, about 20 s; both
+    # on the M2 Pro, and 23 capture tests to `web-test`, about 20 s; both
     # fit the spare minutes.
     timeout-minutes: 85
     steps:

@@ -1199,11 +1199,15 @@ async fn a_suspended_source_has_a_stopped_clock() {
     let stopped = suspended && lt_clock_stopped(&source, 200).await;
     let clock = lt_clock(&source);
     let _ = lt_close_within(&source, 1_000).await;
-    if !suspended {
-        skip_as_the_browser_holds_audio_back(&format!(
-            "the suspend of a new source context did not settle in 1 s: {clock}"
-        ));
-        return;
+    // A skip needs evidence: a new audio context of the page stays
+    // suspended too (finding 12-1).  The guard fails in Chrome.
+    let held_back = !suspended && held_back_by_the_browser().await;
+    match after_suspend(suspended, held_back) {
+        AfterSuspend::Check => {}
+        AfterSuspend::Skip => return,
+        AfterSuspend::Fail => panic!(
+            "the suspend of a new source context did not settle in 1 s, but the page's audio runs: {clock}"
+        ),
     }
     assert!(stopped, "a suspended clock stays still");
     if held_back_by_the_browser().await {
@@ -1213,6 +1217,34 @@ async fn a_suspended_source_has_a_stopped_clock() {
     let moved = !lt_clock_stopped(&source, 200).await;
     lt_close(&source).await;
     assert!(moved, "a running clock moves");
+}
+
+/// What `a_suspended_source_has_a_stopped_clock` does after the suspend.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterSuspend {
+    Check,
+    Skip,
+    Fail,
+}
+
+/// The test checks the clock once the suspend settled.  Else it skips only
+/// where the browser holds the audio back, and fails otherwise.
+fn after_suspend(settled: bool, held_back: bool) -> AfterSuspend {
+    match (settled, held_back) {
+        (true, _) => AfterSuspend::Check,
+        (false, true) => AfterSuspend::Skip,
+        (false, false) => AfterSuspend::Fail,
+    }
+}
+
+/// An unsettled suspend skips only where the browser holds the audio back
+/// (finding 12-1).
+#[wasm_bindgen_test]
+fn an_unsettled_suspend_skips_only_where_the_audio_is_held_back() {
+    assert_eq!(after_suspend(true, false), AfterSuspend::Check);
+    assert_eq!(after_suspend(true, true), AfterSuspend::Check);
+    assert_eq!(after_suspend(false, true), AfterSuspend::Skip);
+    assert_eq!(after_suspend(false, false), AfterSuspend::Fail);
 }
 
 /// A bounded wait ends on a promise that never settles, and sees one that
