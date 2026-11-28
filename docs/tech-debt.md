@@ -593,6 +593,13 @@ It breaks no rule.  It concerns `no_tracked_file_holds_a_machine_path` in `xtask
 
 ## Known breaches
 
+### TD-113: a capture longer than 10 minutes can fill browser storage
+
+It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  At the click of "A browser tab", the page starts the capture's separation only if browser storage has room for 10 minutes of capture and its stems (`listen::CAPTURE_ROOM_FRAMES`, `storage_path_needs`).  It reads the usage that it last read, since `store::usage` is async.  A longer capture, or another tab that writes meanwhile, can still fill browser storage.  Then the first write that fails decides.  A stem write gives `unstored`, the worker removes its `.part` files, and the capture goes on.  A write of the capture stops listening, as in M1.
+
+* What guards it: `the_click_posts_the_capture_separation_only_with_the_model_and_room` and `unstored_of_the_capture_leaves_it_listening_and_says_so`.
+* Fix: the page reads the usage while the capture grows, and stops the separation before the capture's writes fail.
+
 ### TD-112: a forget in another tab fails while a capture separates
 
 It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  While a separation writes its stems, the stem worker holds a sync access handle on each `.part` file in the session.  A recursive removal of the session folder then fails with NoModificationAllowedError, and removes nothing, in Chrome 158 and Safari 27.2 (`a_removal_of_the_session_while_the_stems_are_written_is_measured`, `docs/references/browser-quirks.md`).  This was already so for a separation of a song.  A capture separates from "A browser tab" to its stop, so a forget or a reset of browser storage in another tab of the app fails for the whole capture.  The capture file stays, so the capture goes on, and the rule of M1 holds: a capture stops with `Gone` only when its file goes.

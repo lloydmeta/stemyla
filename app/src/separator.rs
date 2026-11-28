@@ -171,6 +171,9 @@ pub struct Separator {
     pub bench_pending: bool,
     /// Bytes downloaded and expected while the model downloads.
     pub download: Option<(f64, f64)>,
+    /// The number of the last capture that [`Separator::separate_capture`]
+    /// posted.
+    captures: u32,
 }
 
 fn has_param(name: &str) -> bool {
@@ -464,6 +467,7 @@ impl Separator {
             selftest_pending: has_param("selftest"),
             bench_pending: has_param("bench"),
             download: None,
+            captures: 0,
         })
     }
 
@@ -614,6 +618,105 @@ impl Separator {
             self.stems.clear();
         }
         sent
+    }
+
+    /// Starts the separation of a capture that grows, by a new number, on
+    /// the storage path (M2 of `plans/active/listen-along.md`).  `session`
+    /// is the cell that the capture sets to its session id at its first
+    /// sound.  The [`Feed`] posts the capture's growth and its end.  `None`
+    /// if the request could not be sent.
+    pub fn separate_capture(&mut self, session: Rc<RefCell<Option<String>>>) -> Option<Feed> {
+        self.captures = self.captures.wrapping_add(1);
+        let capture = self.captures;
+        let request = Request::Separate {
+            mix: Mix::Capture { capture },
+            session: None,
+        };
+        if !post(&self.worker, &request, &self.settings) {
+            return None;
+        }
+        self.separations
+            .borrow_mut()
+            .push_back(Posted::Storage(None));
+        self.running = true;
+        self.progress = (0, 0, 0.0);
+        self.stems.clear();
+        Some(Feed {
+            worker: self.worker.clone(),
+            capture,
+            settings: self.settings.clone(),
+            session,
+            ended: false,
+        })
+    }
+}
+
+/// The growth of one capture, for the worker's separation of it: each
+/// `capture_grow` names the capture's session folder, from the shared cell.
+/// It is not `Clone`: a clone that drops would cancel the live capture.
+/// Dropped with no end, it posts a cancel, so the worker's turn is never
+/// held for ever.
+pub struct Feed {
+    worker: Worker,
+    capture: u32,
+    settings: Settings,
+    session: Rc<RefCell<Option<String>>>,
+    ended: bool,
+}
+
+impl Feed {
+    /// The capture's session id, at its first sound: the job of the
+    /// capture reads it from the same cell.
+    pub fn set_session(&self, id: &str) {
+        *self.session.borrow_mut() = Some(id.to_string());
+    }
+
+    fn post(&self, frames: usize, end: bool, named: bool) {
+        let session = named
+            .then(|| {
+                self.session
+                    .borrow()
+                    .as_deref()
+                    .map(crate::store::session_folder)
+            })
+            .flatten();
+        let request = Request::CaptureGrow {
+            capture: self.capture,
+            session,
+            frames,
+            end,
+        };
+        if !post(&self.worker, &request, &self.settings) {
+            log::warn!(
+                "separator: capture_grow of capture {} was not sent",
+                self.capture
+            );
+        }
+    }
+
+    /// The capture file holds `frames` frames.
+    pub fn grow(&self, frames: usize) {
+        self.post(frames, false, true);
+    }
+
+    /// The capture stopped, and its file holds `frames` frames.
+    pub fn end(mut self, frames: usize) {
+        self.post(frames, true, true);
+        self.ended = true;
+    }
+
+    /// The capture kept nothing, or its session is gone.
+    pub fn cancel(mut self) {
+        self.post(0, true, false);
+        self.ended = true;
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.post(0, true, false);
+        }
     }
 }
 

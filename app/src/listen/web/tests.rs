@@ -191,6 +191,7 @@ fn options(limit_frames: usize, silence_frames: usize) -> Options {
         name: "Tab capture 2026-11-28 14-05".into(),
         repaint: Rc::new(|| {}),
         monitor: None,
+        feed: None,
     }
 }
 
@@ -607,13 +608,7 @@ async fn the_limit_stops_the_capture() {
     let (got_left, _) = decoded(&session).await;
     assert_eq!(got_left.len(), RATE as usize);
     let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
-    let opened = crate::open_capture(
-        &session,
-        &done.name,
-        &decoder,
-        crate::MEMORY_PATH_MAX_FRAMES,
-    )
-    .await;
+    let opened = crate::open_capture(&session, &decoder, crate::MEMORY_PATH_MAX_FRAMES).await;
     assert!(opened.is_ok(), "{:?}", opened.err());
     store::test_wipe().await;
 }
@@ -655,13 +650,7 @@ async fn the_end_of_the_track_stops_the_capture() {
     assert!(done.frames > 0);
     let session = kept(&done);
     let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
-    let opened = crate::open_capture(
-        &session,
-        &done.name,
-        &decoder,
-        crate::MEMORY_PATH_MAX_FRAMES,
-    )
-    .await;
+    let opened = crate::open_capture(&session, &decoder, crate::MEMORY_PATH_MAX_FRAMES).await;
     assert!(opened.is_ok(), "{:?}", opened.err());
     store::test_wipe().await;
 }
@@ -678,7 +667,7 @@ async fn a_failed_open_of_a_capture_keeps_its_session() {
     let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
     let session = kept(&done);
     let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
-    let opened = crate::open_capture(&session, &done.name, &decoder, 10).await;
+    let opened = crate::open_capture(&session, &decoder, 10).await;
     assert!(opened.is_err(), "the page decode refuses 10 frames");
     assert!(
         listed().await.contains(&session),
@@ -993,6 +982,7 @@ async fn a_newer_open_wins_over_the_open_of_a_capture() {
     let ctx = eframe::egui::Context::default();
     crate::open_finished_capture(
         done,
+        None,
         &decoder,
         &pending,
         &ctx,
@@ -1311,3 +1301,5 @@ async fn the_cleanup_ends_a_connect_spy_that_a_failed_test_left() {
     end_leftovers().await;
     assert!(!lt_connects_spied(), "the cleanup ends the spy");
 }
+
+mod separate;

@@ -4,8 +4,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use app::listen::{
-    DialogOutcome, Listening, NO_TAB_AUDIO_BEFORE, NOT_MUTED_TEXT, NOTICE, Offer, SILENT_TEXT,
-    STOP_BUTTON, TAB_OPTION, VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, status,
+    BEHIND_TEXT, DialogOutcome, Listening, NO_TAB_AUDIO_BEFORE, NOT_MUTED_TEXT, NOTICE, Offer,
+    SILENT_TEXT, STOP_BUTTON, TAB_OPTION, UNSTORED_LISTENING_TEXT, VOICE_PROCESSING_TEXT,
+    WAITING_TEXT, dialog, status,
 };
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
@@ -110,6 +111,7 @@ fn the_status_shows_the_time_captured_and_each_warning() {
         silent: true,
         not_muted: true,
         voice_processing: true,
+        ..Listening::default()
     });
     assert!(
         h.query_by_label("Listening to a tab: 1:23 captured.")
@@ -142,6 +144,35 @@ fn snapshots() {
         silent: true,
         not_muted: false,
         voice_processing: false,
+        ..Listening::default()
     });
     results.add(s.try_snapshot("listening"));
+}
+
+/// M2 of `plans/active/listen-along.md`: the status row says when the
+/// capture's separation falls behind, and when browser storage refused its
+/// stems, which wins over falling behind.
+#[test]
+fn the_status_says_when_the_separation_falls_behind_or_is_not_kept() {
+    let behind = status_harness(Listening {
+        frames: 44_100,
+        behind: true,
+        ..Listening::default()
+    });
+    assert!(behind.query_by_label(BEHIND_TEXT).is_some());
+    assert!(behind.query_by_label(UNSTORED_LISTENING_TEXT).is_none());
+    let unstored = status_harness(Listening {
+        frames: 44_100,
+        behind: true,
+        unstored: true,
+        ..Listening::default()
+    });
+    assert!(unstored.query_by_label(UNSTORED_LISTENING_TEXT).is_some());
+    assert!(unstored.query_by_label(BEHIND_TEXT).is_none());
+    let neither = status_harness(Listening {
+        frames: 44_100,
+        ..Listening::default()
+    });
+    assert!(neither.query_by_label(BEHIND_TEXT).is_none());
+    assert!(neither.query_by_label(UNSTORED_LISTENING_TEXT).is_none());
 }

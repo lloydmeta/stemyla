@@ -78,6 +78,25 @@ pub const VOICE_PROCESSING_TEXT: &str =
     "This browser changes the tab's sound, so the capture is not exact.";
 /// Shown when a capture stops before its first sound.
 pub const NOTHING_CAPTURED_TEXT: &str = "Nothing was captured: the tab shared only silence.";
+/// The hover text of a disabled [`LISTEN_BUTTON`] while a separation runs
+/// (M2 of `plans/active/listen-along.md`).
+pub const LISTEN_BUSY_HOVER: &str = "A separation runs.  Listen after it ends.";
+/// The hover text of a disabled "Separate 6 stems" while the page listens.
+pub const SEPARATE_LISTENING_HOVER: &str = "Stop listening first.";
+/// The status row, when the last `progress` of the capture's separation
+/// said that it falls behind.
+pub const BEHIND_TEXT: &str = "The separation falls behind the music on this device.  Listening goes on, and the stems end after the stop.";
+/// The status row, after browser storage refused the stems of the
+/// capture while the page listens.
+pub const UNSTORED_LISTENING_TEXT: &str =
+    "Browser storage is full, so the stems of this capture are not kept.  Listening goes on.";
+/// The status line, after browser storage refused the stems of the
+/// capture, after the stop.
+pub const UNSTORED_TEXT: &str =
+    "Browser storage is full, so the stems of this capture are not kept.";
+/// The frames of capture that browser storage must have room for, with
+/// their stems, before a capture separates while it grows: 10 minutes.
+pub const CAPTURE_ROOM_FRAMES: usize = 10 * 60 * 44_100;
 
 /// The status with sound: the minutes and seconds of the kept frames.
 pub fn captured_text(frames: usize) -> String {
@@ -291,9 +310,10 @@ pub fn listen_offered(has_display_media: bool) -> bool {
     has_display_media
 }
 
-/// "Listen…" is enabled unless a capture or a reset runs.
-pub fn listen_enabled(capturing: bool, resetting: bool) -> bool {
-    !capturing && !resetting
+/// "Listen…" is enabled unless a capture, a reset or a separation runs.
+/// A separation holds the one job slot that a capture's separation takes.
+pub fn listen_enabled(capturing: bool, resetting: bool, separating: bool) -> bool {
+    !capturing && !resetting && !separating
 }
 
 /// The sessions that the Storage menu lists: all but the one that a
@@ -362,6 +382,10 @@ pub struct Listening {
     pub not_muted: bool,
     /// The browser changes the tab's sound.
     pub voice_processing: bool,
+    /// The capture's separation falls behind the music.
+    pub behind: bool,
+    /// Browser storage refused the stems of the capture.
+    pub unstored: bool,
 }
 
 impl Listening {
@@ -380,6 +404,8 @@ impl Listening {
             (self.silent, SILENT_TEXT),
             (self.not_muted, NOT_MUTED_TEXT),
             (self.voice_processing, VOICE_PROCESSING_TEXT),
+            (self.behind && !self.unstored, BEHIND_TEXT),
+            (self.unstored, UNSTORED_LISTENING_TEXT),
         ]
         .into_iter()
         .filter_map(|(shown, text)| shown.then_some(text))
@@ -599,10 +625,14 @@ mod tests {
     fn the_app_choices() {
         assert!(listen_offered(true));
         assert!(!listen_offered(false));
-        assert!(listen_enabled(false, false));
-        assert!(!listen_enabled(true, false));
-        assert!(!listen_enabled(false, true));
-        assert!(!listen_enabled(true, true));
+        assert!(listen_enabled(false, false, false));
+        assert!(!listen_enabled(true, false, false));
+        assert!(!listen_enabled(false, true, false));
+        assert!(!listen_enabled(true, true, false));
+        assert!(
+            !listen_enabled(false, false, true),
+            "a separation holds the job slot"
+        );
     }
 
     #[test]
@@ -695,6 +725,24 @@ mod tests {
             NOTHING_CAPTURED_TEXT,
             "Nothing was captured: the tab shared only silence."
         );
+        assert_eq!(
+            LISTEN_BUSY_HOVER,
+            "A separation runs.  Listen after it ends."
+        );
+        assert_eq!(SEPARATE_LISTENING_HOVER, "Stop listening first.");
+        assert_eq!(
+            BEHIND_TEXT,
+            "The separation falls behind the music on this device.  Listening goes on, and the stems end after the stop."
+        );
+        assert_eq!(
+            UNSTORED_LISTENING_TEXT,
+            "Browser storage is full, so the stems of this capture are not kept.  Listening goes on."
+        );
+        assert_eq!(
+            UNSTORED_TEXT,
+            "Browser storage is full, so the stems of this capture are not kept."
+        );
+        assert_eq!(CAPTURE_ROOM_FRAMES, 26_460_000, "10 minutes");
         assert_eq!(TAB_AUDIO_KEY, "stemyla.listen.tab-audio");
         assert_eq!(TAB_AUDIO_NONE, "none");
     }
@@ -713,6 +761,8 @@ mod tests {
             silent: true,
             not_muted: true,
             voice_processing: true,
+            behind: false,
+            unstored: false,
         };
         assert_eq!(all.line(), "Listening to a tab: 1:01 captured.");
         assert_eq!(
@@ -724,5 +774,20 @@ mod tests {
             ..Listening::default()
         };
         assert_eq!(muted_ok.warnings(), [NOT_MUTED_TEXT]);
+        let behind = Listening {
+            behind: true,
+            ..Listening::default()
+        };
+        assert_eq!(behind.warnings(), [BEHIND_TEXT]);
+        let unstored = Listening {
+            behind: true,
+            unstored: true,
+            ..Listening::default()
+        };
+        assert_eq!(
+            unstored.warnings(),
+            [UNSTORED_LISTENING_TEXT],
+            "the stems are not kept, so falling behind does not matter"
+        );
     }
 }

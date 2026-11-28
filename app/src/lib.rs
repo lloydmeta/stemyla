@@ -575,21 +575,27 @@ impl ListenStage {
 /// Opens the kept capture of `finished`, with a token taken now, at its
 /// stop, as `open_picked` takes one (D12 of the M7 plan): so an open that
 /// starts later wins.  A capture that kept nothing says why.  The result
-/// arrives through the inbox.
+/// arrives through the inbox.  `note`, if any, follows the open's text.
+///
+/// It opens the stored session as the Storage menu does (`restore_stored`),
+/// so the stems that `meta` lists show as lanes (M2 of listen-along).  It
+/// gives the token and the session, for `opening`; the open sets
+/// `open_done` at its end.  The open is new, so a reload restores it.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 fn open_finished_capture(
     finished: listen::web::Finished,
+    note: Option<&'static str>,
     decoder: &decoder::DecodeClient,
     pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
     ctx: &egui::Context,
     opens: &std::rc::Rc<std::cell::Cell<u64>>,
     memory_limit: usize,
-) {
+) -> Option<(u64, String)> {
     let Some(id) = finished.session else {
         pending.borrow_mut().status = finished.text.map(str::to_string);
         ctx.request_repaint();
-        return;
+        return None;
     };
     let token = next_token(opens);
     let name = finished.name;
@@ -597,22 +603,25 @@ fn open_finished_capture(
     ctx.request_repaint();
     let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
     let opens = std::rc::Rc::clone(opens);
-    let text = finished.text;
+    let note = finished.text.or(note);
+    let opening = id.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let opened = open_capture(&id, &name, &decoder, memory_limit)
+        let opened = open_capture(&id, &decoder, memory_limit)
             .await
             .map(|opened| Opened {
-                note: text.map(str::to_string),
+                note: note.map(str::to_string).or(opened.note.clone()),
                 ..opened
             });
         {
             let mut inbox = pending.borrow_mut();
             inbox.status_of_open(token, opens.get(), None);
             inbox.put_song(token, opened);
+            inbox.open_done = Some(token);
         }
         ctx.request_repaint();
         refresh_storage(&pending).await;
     });
+    Some((token, opening))
 }
 
 /// Ends a capture for a reset of mode `choice`, so `store::close` does not
@@ -880,33 +889,30 @@ async fn open_chosen_now(
     opened
 }
 
-/// Opens the kept capture of session `id`, named `name` (M1 of
-/// listen-along), as the end of [`open_chosen_now`] opens a saved drop:
-/// through the decode worker, or on the page.  The session becomes current
-/// once the song shows.  A failed open keeps the session, unlike a failed
-/// drop: the capture is the user's only copy, and the Storage menu can
-/// open it again.
+/// Opens the kept capture of session `id` (M1 of listen-along) as the
+/// Storage menu opens a kept song (`restore_stored`), so the stems that its
+/// `meta` lists show as lanes (M2).  The open is new, so the session
+/// becomes current once the song shows, and a reload restores it.  A
+/// failed open keeps the session: the capture is the user's only copy, and
+/// the Storage menu can open it again.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 async fn open_capture(
     id: &str,
-    name: &str,
     decoder: &decoder::DecodeClient,
     memory_limit: usize,
 ) -> anyhow::Result<Opened> {
-    let started = js_sys::Date::now();
-    let Some(file) = store::capture_source(id).await else {
-        return Err(anyhow::anyhow!(
-            "browser storage could not give the capture file"
-        ));
-    };
-    let chosen: Chosen = vec![(format!("{name}.wav"), file)];
-    let name = Some(name.to_string());
-    let mut opened = open_saved(&chosen, id, name, started, decoder, memory_limit).await;
-    if let Ok(opened) = &mut opened {
-        opened.new_session = true;
+    match restore_stored(id, decoder, memory_limit).await {
+        None => Err(anyhow::anyhow!(
+            "browser storage could not give the capture"
+        )),
+        Some(Err(e)) => Err(e),
+        Some(Ok((opened, _, note))) => Ok(Opened {
+            note: note.map(|n| format!("It was {n}.")),
+            new_session: true,
+            ..opened
+        }),
     }
-    opened
 }
 
 /// Opens the files of a pick, with the pick's token, taken once files are
@@ -1552,6 +1558,10 @@ pub struct StemApp {
     /// Where "Listen…" is (M1 of listen-along).
     #[cfg(target_arch = "wasm32")]
     listen: ListenStage,
+    /// Browser storage refused the stems of the capture that runs (M2 of
+    /// listen-along): its status row says so, and the stop's open too.
+    #[cfg(target_arch = "wasm32")]
+    capture_unstored: bool,
     /// The save in progress, one at a time.
     #[cfg(target_arch = "wasm32")]
     saving: Option<Saving>,
@@ -1676,6 +1686,13 @@ pub struct SeparationJob {
     /// The lanes that its song holds in memory after a separation on the
     /// memory path ([`lanes_of`]), for the memory path's checks.
     pub lanes: usize,
+    /// The session cell of a capture's job (M2 of
+    /// `plans/active/listen-along.md`).  The capture sets it at its first
+    /// sound, outside egui frames, and [`SeparationJob::take_capture_session`]
+    /// copies it into `session`.
+    capture_session: Option<std::rc::Rc<std::cell::RefCell<Option<String>>>>,
+    /// The last `progress` of a capture's job said that it falls behind.
+    behind: bool,
 }
 
 /// How far a separation has got.
@@ -2081,8 +2098,8 @@ pub fn separation_path(
 /// Whether the page offers Separate: not while a separation starts
 /// (`separating`, until the worker runs it) or while the page reads the
 /// stems of a storage-path separation back (`reading_stems`, D6 of M3).
-pub fn separate_enabled(separating: bool, reading_stems: bool) -> bool {
-    !separating && !reading_stems
+pub fn separate_enabled(separating: bool, reading_stems: bool, listening: bool) -> bool {
+    !separating && !reading_stems && !listening
 }
 
 /// Whether the Storage menu offers "Forget" for session `id` while `job`
@@ -2135,6 +2152,43 @@ pub enum StemsGo {
 }
 
 impl SeparationJob {
+    /// The job of the separation of a capture named `name`, which posts at
+    /// the click of "A browser tab".  Its serial is one that no song has,
+    /// and it has no session until the capture sets `session` at its first
+    /// sound.  The worker writes its stems, so its stage is `Storage`.
+    pub fn capture(name: String, session: std::rc::Rc<std::cell::RefCell<Option<String>>>) -> Self {
+        Self {
+            serial: u64::MAX,
+            session: None,
+            name: Some(name),
+            stage: JobStage::Storage,
+            keeps_stems: true,
+            lanes: LANE_BUDGET,
+            capture_session: Some(session),
+            behind: false,
+        }
+    }
+
+    /// Whether this is the job of a capture's separation.
+    pub fn is_capture(&self) -> bool {
+        self.capture_session.is_some()
+    }
+
+    /// Whether the last `progress` of a capture's job fell behind.
+    pub fn behind(&self) -> bool {
+        self.behind
+    }
+
+    /// Copies the capture's session id into `session`, once the capture
+    /// has one.  So each reader of `session` works for a capture's job.
+    pub fn take_capture_session(&mut self) {
+        if self.session.is_none()
+            && let Some(cell) = &self.capture_session
+        {
+            self.session = cell.borrow().clone();
+        }
+    }
+
     /// The job's song is shown if it has stayed open since Separate, or
     /// has been opened again from its stored session.
     pub fn destination(&self, shown_serial: u64, shown_session: Option<&str>) -> StemsGo {
@@ -2220,6 +2274,8 @@ impl Default for StemApp {
             reset: ResetStage::Closed,
             #[cfg(target_arch = "wasm32")]
             listen: ListenStage::Closed,
+            #[cfg(target_arch = "wasm32")]
+            capture_unstored: false,
             #[cfg(target_arch = "wasm32")]
             saving: None,
             #[cfg(target_arch = "wasm32")]
@@ -2352,6 +2408,15 @@ impl StemApp {
         self.song.as_ref().map(|s| s.files()).unwrap_or_default()
     }
 
+    /// Whether the page listens: from the source dialog to the end of the
+    /// capture's writes (M2 of listen-along).
+    pub fn listening(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return !matches!(self.listen, ListenStage::Closed);
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
     /// The shown song, as the one a separation starting now belongs to.
     pub fn separation_job(&self) -> Option<SeparationJob> {
         self.song.as_ref()?;
@@ -2368,6 +2433,8 @@ impl StemApp {
             stage: JobStage::Starting,
             keeps_stems: true,
             lanes: self.song.as_deref().map_or(LANE_BUDGET, lanes_of),
+            capture_session: None,
+            behind: false,
         })
     }
 
@@ -3531,11 +3598,16 @@ impl StemApp {
         if self.song.is_none() {
             return;
         }
-        if !separate_enabled(self.separating.is_some(), self.reading_stems)
-            || self.shown_session_decoding()
+        if !separate_enabled(
+            self.separating.is_some(),
+            self.reading_stems,
+            self.listening(),
+        ) || self.shown_session_decoding()
             || self.classic_running()
         {
-            let why = if self.classic_running() {
+            let why = if self.listening() {
+                listen::SEPARATE_LISTENING_HOVER
+            } else if self.classic_running() {
                 "Making classic drums…"
             } else if self.reading_stems {
                 "Reading the separated stems from browser storage…"
@@ -3564,8 +3636,11 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn start_separation(&mut self, ctx: &egui::Context) {
-        if !separate_enabled(self.separating.is_some(), self.reading_stems)
-            || self.shown_session_decoding()
+        if !separate_enabled(
+            self.separating.is_some(),
+            self.reading_stems,
+            self.listening(),
+        ) || self.shown_session_decoding()
             || self.classic_running()
         {
             return;
@@ -3931,6 +4006,16 @@ impl StemApp {
         let Some(job) = self.separating.take() else {
             return;
         };
+        // M2 of listen-along: the capture goes on, and keeps its mix file
+        // after the stop.  The user can press "Separate 6 stems" later.
+        if job.is_capture() {
+            if self.listening() {
+                self.capture_unstored = true;
+            } else {
+                self.status = listen::UNSTORED_TEXT.into();
+            }
+            return;
+        }
         if let Some(id) = job.session.clone() {
             // D6 of M4: the next start writes the mix again.  The removal
             // counts as a save from here, so the next start waits for it.
@@ -4193,10 +4278,17 @@ impl StemApp {
         }
         let capturing = !matches!(self.listen, ListenStage::Closed);
         let resetting = self.reset != ResetStage::Closed;
-        let enabled = listen::listen_enabled(capturing, resetting);
+        let separating = self.separating.is_some();
+        let enabled = listen::listen_enabled(capturing, resetting, separating);
+        let disabled_hover = if separating && !capturing {
+            listen::LISTEN_BUSY_HOVER
+        } else {
+            listen::LISTEN_HOVER
+        };
         if ui
             .add_enabled(enabled, egui::Button::new(listen::LISTEN_BUTTON))
             .on_hover_text(listen::LISTEN_HOVER)
+            .on_disabled_hover_text(disabled_hover)
             .clicked()
         {
             self.listen = ListenStage::Asking;
@@ -4208,10 +4300,18 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_status(&mut self, ui: &mut egui::Ui) {
-        if let ListenStage::Running(running) = &self.listen
-            && listen::status(ui, &running.listening())
-        {
-            running.stop();
+        if let ListenStage::Running(running) = &self.listen {
+            let listening = listen::Listening {
+                behind: self
+                    .separating
+                    .as_ref()
+                    .is_some_and(|j| j.is_capture() && j.behind()),
+                unstored: self.capture_unstored,
+                ..running.listening()
+            };
+            if listen::status(ui, &listening) {
+                running.stop();
+            }
         }
     }
 
@@ -4233,14 +4333,19 @@ impl StemApp {
             ListenStage::Running(running) => {
                 if let Some(finished) = running.finished() {
                     self.listen = ListenStage::Closed;
-                    open_finished_capture(
+                    let note = self.capture_unstored.then_some(listen::UNSTORED_TEXT);
+                    let opening = open_finished_capture(
                         finished,
+                        note,
                         &self.decoder,
                         &self.pending,
                         ctx,
                         &self.opens,
                         self.memory_limit,
                     );
+                    if opening.is_some() {
+                        self.opening = opening;
+                    }
                 }
             }
             ListenStage::Closed | ListenStage::Starting => {}
@@ -4255,6 +4360,10 @@ impl StemApp {
     fn start_listening(&mut self, ctx: &egui::Context) {
         self.listen = ListenStage::Starting;
         let audio = listen::web::context();
+        let name = listen::web::name_now();
+        // In the click's frame, while the app's tab is in front.  A pick
+        // that fails drops the feed, which cancels the separation.
+        let feed = self.begin_capture_separation(&name);
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let started = match listen::web::pick_tab().await {
@@ -4271,7 +4380,10 @@ impl StemApp {
                         let ctx = ctx.clone();
                         std::rc::Rc::new(move || ctx.request_repaint()) as std::rc::Rc<dyn Fn()>
                     };
-                    let options = listen::web::Options::page(listen::web::name_now(), repaint);
+                    let options = listen::web::Options {
+                        feed,
+                        ..listen::web::Options::page(name, repaint)
+                    };
                     match listen::web::start(audio, stream, options).await {
                         Ok(running) => {
                             running.set_checked(checked);
@@ -4287,6 +4399,35 @@ impl StemApp {
             pending.borrow_mut().listen_started = Some(started);
             ctx.request_repaint();
         });
+    }
+
+    /// Posts the separation of the capture named `name`, at the click of "A
+    /// browser tab" (M2 of listen-along).  It needs the model ready, no
+    /// separation in the job slot, and the room in browser storage for
+    /// [`listen::CAPTURE_ROOM_FRAMES`] of capture and its stems, from the
+    /// usage that the page last read.  The job takes the job slot until its
+    /// `done`, `error` or `unstored`.  `None` if it does not post.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn begin_capture_separation(&mut self, name: &str) -> Option<separator::Feed> {
+        self.capture_unstored = false;
+        let sep = self.separator.as_mut()?;
+        if !sep.model_ready || sep.model_loading || sep.running || self.separating.is_some() {
+            return None;
+        }
+        let (used, quota) = self.usage;
+        if quota - used < storage_path_needs(listen::CAPTURE_ROOM_FRAMES, false) {
+            log::info!(
+                "listen: the capture separates after the stop: {:.0} MB of browser storage is free",
+                (quota - used) / 1e6
+            );
+            return None;
+        }
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let feed = sep.separate_capture(cell.clone())?;
+        self.separating = Some(SeparationJob::capture(name.to_string(), cell));
+        log::info!("listen: the capture separates while it grows");
+        Some(feed)
     }
 
     /// The Reset dialog, then its progress until the page reloads, or what
@@ -4545,6 +4686,11 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn poll_separator(&mut self, ctx: &egui::Context) {
         use separator::Event;
+        // M2 of listen-along: the capture sets its session outside egui
+        // frames, so its job reads it here, before any reply of this frame.
+        if let Some(job) = &mut self.separating {
+            job.take_capture_session();
+        }
         let Some(sep) = &mut self.separator else {
             return;
         };
@@ -4630,9 +4776,15 @@ impl StemApp {
                     self.status = text;
                 }
                 Event::Progress {
-                    done, total, secs, ..
+                    done,
+                    total,
+                    secs,
+                    behind,
                 } => {
                     sep.progress = (done, total, secs);
+                    if let Some(job) = self.separating.as_mut().filter(|j| j.is_capture()) {
+                        job.behind = behind;
+                    }
                     log::info!("separator: chunk {done}/{total} after {secs:.1} s");
                 }
                 Event::Stem { name, left, right } => sep.stems.push((name, left, right)),
@@ -4655,6 +4807,14 @@ impl StemApp {
                 Event::Error { of, text } => {
                     log::error!("separator: {of}: {text}");
                     let what = match of.as_str() {
+                        // M1's text of a capture that kept nothing stays.
+                        stem_protocol::kind::SEPARATE
+                            if text == stem_protocol::CAPTURE_KEPT_NOTHING =>
+                        {
+                            sep.running = false;
+                            self.separating = None;
+                            continue;
+                        }
                         stem_protocol::kind::SEPARATE => {
                             sep.running = false;
                             self.separating = None;
@@ -7094,6 +7254,8 @@ mod tests {
             stage: JobStage::Starting,
             keeps_stems: true,
             lanes: LANE_BUDGET,
+            capture_session: None,
+            behind: false,
         }
     }
 
@@ -7329,14 +7491,59 @@ mod tests {
     }
 
     #[test]
-    fn separate_waits_for_a_start_and_for_stored_stems() {
-        assert!(separate_enabled(false, false));
-        assert!(!separate_enabled(true, false), "a separation is starting");
+    fn separate_waits_for_a_start_for_stored_stems_and_for_the_end_of_listening() {
+        assert!(separate_enabled(false, false, false));
         assert!(
-            !separate_enabled(false, true),
+            !separate_enabled(true, false, false),
+            "a separation is starting"
+        );
+        assert!(
+            !separate_enabled(false, true, false),
             "stored stems are being read"
         );
-        assert!(!separate_enabled(true, true));
+        assert!(!separate_enabled(true, true, false));
+        assert!(
+            !separate_enabled(false, false, true),
+            "the page listens (M2 of listen-along)"
+        );
+    }
+
+    /// M2 of listen-along: a capture's job has no session until its cell is
+    /// set and copied.  Then its stems go to its session, and show once the
+    /// shown session is the capture's.  Forget is off for its session.
+    #[test]
+    fn a_capture_job_takes_its_session_from_its_cell() {
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut job = SeparationJob::capture("Tab capture 2026-11-29 10-00".into(), cell.clone());
+        assert!(job.is_capture() && !job.behind());
+        job.take_capture_session();
+        assert_eq!(
+            job.destination(0, Some("1")),
+            StemsGo::Discarded,
+            "no session yet"
+        );
+        *cell.borrow_mut() = Some("1792640000000".to_string());
+        assert_eq!(
+            job.destination(0, None),
+            StemsGo::Discarded,
+            "not copied yet"
+        );
+        job.take_capture_session();
+        assert_eq!(job.destination(0, Some("1")), StemsGo::Kept);
+        assert_eq!(job.destination(0, None), StemsGo::Kept);
+        assert_eq!(job.destination(0, Some("1792640000000")), StemsGo::Show);
+        assert_eq!(
+            job.destination(u64::MAX - 1, Some("1")),
+            StemsGo::Kept,
+            "no song has its serial"
+        );
+        assert!(!forget_enabled("1792640000000", Some(&job), false));
+        assert!(forget_enabled("1", Some(&job), false));
+        assert!(!job_of_a_song_is_a_capture());
+    }
+
+    fn job_of_a_song_is_a_capture() -> bool {
+        job(1, Some("1")).is_capture()
     }
 
     #[test]
@@ -8317,7 +8524,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let stage = app.separating.as_ref().map(|j| j.stage);
         deliver_stored_and_done(&mut app);
         let reading = app.reading_stems;
-        let enabled = separate_enabled(app.separating.is_some(), app.reading_stems);
+        let enabled =
+            separate_enabled(app.separating.is_some(), app.reading_stems, app.listening());
         settle(&mut app).await;
         let read = app.reading_stems;
         let mut files = Vec::new();
@@ -8560,7 +8768,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         settle(&mut app).await;
         let writing = app.separating.as_ref().map(|j| j.stage);
         let writing_forget = forget_enabled(&id, app.separating.as_ref(), false);
-        let writing_separate = separate_enabled(app.separating.is_some(), app.reading_stems);
+        let writing_separate =
+            separate_enabled(app.separating.is_some(), app.reading_stems, app.listening());
         let writing_posts = posts.length();
         settle(&mut app).await;
         let sent = sessions(&posts);

@@ -17,6 +17,7 @@ use super::{
     MAX_WAITING_BLOCKS, NOTHING_CAPTURED_TEXT, TAB_AUDIO_KEY, TAB_AUDIO_NONE, TabCheck,
     WRITE_FAILED_TEXT,
 };
+use crate::separator::Feed;
 use crate::store::{self, CaptureError, CaptureFile};
 use js_sys::{Float32Array, Uint8Array};
 use std::cell::RefCell;
@@ -272,8 +273,8 @@ fn js_text(e: &JsValue) -> String {
         .unwrap_or_else(|| format!("{e:?}"))
 }
 
-/// The settings of a capture.
-#[derive(Clone)]
+/// The settings of a capture.  Not `Clone`: its [`Feed`] cancels the
+/// capture's separation when it drops.
 pub struct Options {
     /// The most frames, at [`CAPTURE_RATE`].
     pub limit_frames: usize,
@@ -290,6 +291,9 @@ pub struct Options {
     /// The node that the monitor plays to: the capture context's output
     /// when `None`.  A test gives a node that it reads.
     pub monitor: Option<JsValue>,
+    /// The growth of the capture's separation, when the model was ready at
+    /// the start (M2 of `plans/active/listen-along.md`).
+    pub feed: Option<Feed>,
 }
 
 impl Options {
@@ -304,6 +308,7 @@ impl Options {
             name,
             repaint,
             monitor: None,
+            feed: None,
         }
     }
 }
@@ -364,6 +369,9 @@ struct State {
     /// array to scan it.
     scan: Vec<f32>,
     repaint: Rc<dyn Fn()>,
+    /// The growth of the capture's separation: a grow after each block
+    /// written, and one end.
+    feed: Option<Feed>,
 }
 
 /// A running capture.  Dropping it does not stop it: call [`Running::stop`]
@@ -401,6 +409,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         finished: None,
         scan: Vec::with_capacity(2 * options.block_frames),
         repaint: options.repaint,
+        feed: options.feed,
     }));
     // The handlers reach the handles through a weak link, so the handles and
     // their closures form no cycle.
@@ -479,6 +488,8 @@ impl Running {
             silent: s.capture.silent(),
             not_muted: s.not_muted,
             voice_processing: s.voice_processing,
+            behind: false,
+            unstored: false,
         }
     }
 
@@ -526,6 +537,10 @@ impl Running {
         let file = self.state.borrow_mut().file.take();
         if let Some(file) = file {
             store::capture_abort(&file).await;
+        }
+        let feed = self.state.borrow_mut().feed.take();
+        if let Some(feed) = feed {
+            feed.cancel();
         }
         let name = self.state.borrow().name.clone();
         self.state.borrow_mut().finished = Some(Finished {
@@ -662,7 +677,13 @@ async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uin
                     Ok(file) => {
                         let file = Rc::new(file);
                         log::info!("listen: capture file of session {} opened", file.id());
-                        state.borrow_mut().file = Some(file.clone());
+                        let mut s = state.borrow_mut();
+                        s.file = Some(file.clone());
+                        // Before the first grow, which names the session.
+                        if let Some(feed) = &s.feed {
+                            feed.set_session(file.id());
+                        }
+                        drop(s);
                         file
                     }
                     Err(e) => {
@@ -674,7 +695,13 @@ async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uin
             }
         };
         match store::capture_put(&file, &bytes).await {
-            Ok(()) => {}
+            // A post, with no reply: the block loop does not wait for the
+            // worker.
+            Ok(()) => {
+                if let Some(feed) = &state.borrow().feed {
+                    feed.grow(file.frames());
+                }
+            }
             Err(CaptureError::Gone) => {
                 log::warn!("listen: the session of the capture is gone");
                 fail(&state, &handles, Stop::Gone);
@@ -740,11 +767,19 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
     while !state.borrow().backlog.idle() {
         sleep(20).await;
     }
-    let (stop, file, name) = {
-        let s = state.borrow();
-        (s.stop.unwrap_or(Stop::User), s.file.clone(), s.name.clone())
+    let (stop, file, name, feed) = {
+        let mut s = state.borrow_mut();
+        (
+            s.stop.unwrap_or(Stop::User),
+            s.file.clone(),
+            s.name.clone(),
+            s.feed.take(),
+        )
     };
     let Some(file) = file else {
+        if let Some(feed) = feed {
+            feed.cancel();
+        }
         let text = match stop {
             Stop::WriteFailed | Stop::Gone => WRITE_FAILED_TEXT,
             _ => NOTHING_CAPTURED_TEXT,
@@ -762,6 +797,9 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
     let text = match stop {
         Stop::Gone => {
             store::capture_gone(&file);
+            if let Some(feed) = feed {
+                feed.cancel();
+            }
             return Finished {
                 session: None,
                 name,
@@ -790,6 +828,10 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
             }
         }
     };
+    // After the header, so the worker's last reads meet no write.
+    if let Some(feed) = feed {
+        feed.end(frames);
+    }
     Finished {
         session,
         name,
