@@ -53,7 +53,7 @@ pub(super) const FRAMES_BEFORE_SEEN: f64 = 44_100.0;
 /// stop, and [`FRAMES_BEFORE_SEEN`]: 0.5 s.  The scenario reads the log
 /// every 250 ms through WebDriver.  In 3 runs on the M2 Pro, the capture
 /// held 0.24 to 0.25 s more than that (Surprises of
-/// `plans/active/listen-along-m1.md`).
+/// `plans/completed/listen-along-m1.md`).
 pub(super) const MOST_FRAMES_OFF: f64 = 0.5 * 44_100.0;
 
 /// The most growth of the page's WebAssembly memory from the first sound
@@ -257,7 +257,7 @@ impl Drop for SourceWav {
 
 /// Chrome's flags for its fake input device, which plays `wav`.  Audio runs
 /// in the browser process: the sandboxed audio service gives silence, since
-/// it cannot read the file (Surprises of `plans/active/listen-along-m1.md`).
+/// it cannot read the file (Surprises of `plans/completed/listen-along-m1.md`).
 pub(super) fn fake_device_args(wav: &Path) -> Vec<String> {
     vec![
         "--autoplay-policy=no-user-gesture-required".into(),

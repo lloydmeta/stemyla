@@ -5,7 +5,7 @@
 //! The audio track between two audio contexts repeats or drops part of a
 //! chunk of 10 ms while it starts, can drop or repeat a chunk once more
 //! under load, and changes the end of the source, in its own way in each
-//! browser (Surprises of `plans/active/listen-along-m1.md`, and
+//! browser (Surprises of `plans/completed/listen-along-m1.md`, and
 //! `references/browser-quirks.md`).  So from [`SETTLE_FRAMES`] on, up to the
 //! last [`END_FRAMES`] of the source, a capture holds its source bit for bit.
 //! It holds it at most at two shifts, each within [`MOST_SHIFT_FRAMES`] of

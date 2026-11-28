@@ -437,7 +437,7 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     // The audio track between two audio contexts repeats or drops part of a
     // chunk of 10 ms while it starts, can drop or repeat a chunk once more
     // under load, and changes the end of the source in each browser's own
-    // way (Surprises of `plans/active/listen-along-m1.md`, and
+    // way (Surprises of `plans/completed/listen-along-m1.md`, and
     // `references/browser-quirks.md`).
     // `holding` (`listen/holding.rs`) gives the bounds that the capture
     // keeps.

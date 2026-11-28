@@ -145,7 +145,7 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (M
 
 ## Chrome's audio track between two audio contexts is bit for bit, but not at its start and end
 
-Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 3 of `plans/active/listen-along-m1.md`).  A `MediaStreamAudioDestinationNode` of one `AudioContext` at 44,100 Hz fed a `MediaStreamAudioSourceNode` of another at 44,100 Hz.
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 3 of `plans/completed/listen-along-m1.md`).  A `MediaStreamAudioDestinationNode` of one `AudioContext` at 44,100 Hz fed a `MediaStreamAudioSourceNode` of another at 44,100 Hz.
 
 * The samples arrive bit for bit.
 * In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
@@ -158,7 +158,7 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 
 ## Chrome's fake input device cannot read its file in the sandboxed audio service
 
-Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 5 of `plans/active/listen-along-m1.md`).  With `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>`, the track gave exact zeros, for a file in the repo's `target/` and in the temporary folder.  With no file, it gave Chrome's beep.  With `--disable-features=AudioServiceOutOfProcess`, it played the file.
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 5 of `plans/completed/listen-along-m1.md`).  With `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>`, the track gave exact zeros, for a file in the repo's `target/` and in the temporary folder.  With no file, it gave Chrome's beep.  With `--disable-features=AudioServiceOutOfProcess`, it played the file.
 
 * The code: `e2e capture` passes that flag, and writes the device's 16-bit WAV in the temporary folder, which macOS does not guard (`xtask/src/e2e/capture.rs`).
 * Rule: none.
