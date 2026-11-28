@@ -138,8 +138,9 @@ pub fn port() -> JsValue {
 }
 
 /// A new fake port that serves each request with the JS function `serve`.
-/// A test of the fake's queue gives its own `serve`.
-pub(super) fn port_with(serve: &js_sys::Function) -> JsValue {
+/// A test of the fake's queue, or of the capture's failures, gives its own
+/// `serve`.
+pub(crate) fn port_with(serve: &js_sys::Function) -> JsValue {
     let (ready, transfer) = WriteReply::Ready.to_js();
     // One closure for each port, which lives as long as the port.
     let failed = Closure::<dyn Fn(String) -> Object>::new(|text: String| {
@@ -164,8 +165,9 @@ fn outcome(answer: &JsValue) -> Outcome {
     }
 }
 
-/// Serves one request: the reply and its transfer list, as a pair.
-async fn serve(data: JsValue) -> JsValue {
+/// Serves one request: the reply and its transfer list, as a pair.  A
+/// test's own `serve` can pass a request on to it.
+pub(crate) async fn serve(data: JsValue) -> JsValue {
     let reply = match WriteRequest::from_js(&data) {
         Err(bad) => WriteReply::Done {
             outcome: Outcome::Failed(bad.text),

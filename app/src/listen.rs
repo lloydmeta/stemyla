@@ -11,6 +11,9 @@ use eframe::egui;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
 /// The rate of the capture context, in Hz: the rate of the song.
 pub const CAPTURE_RATE: u32 = 44_100;
 

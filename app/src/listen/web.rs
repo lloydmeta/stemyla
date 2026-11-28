@@ -1,0 +1,743 @@
+//! The browser glue of "Listen…": the capture context, the worklet, the
+//! monitor and the writes of the capture file (M1 of
+//! `docs/plans/active/listen-along.md`).  Web only.
+//!
+//! The capture context is an `AudioContext` at 44,100 Hz.  The stream
+//! feeds an `AudioWorkletNode` of two channels, so Web Audio mixes a mono
+//! track up to two equal channels.  The worklet copies its input to its
+//! output, which goes to the context's output: the monitor, since the
+//! browser mutes the captured tab.  It posts blocks of [`BLOCK_FRAMES`]
+//! interleaved frames through its port, transferred (MEM-2).  The port's
+//! handler runs the block loop, not egui's frames, since a hidden tab gets
+//! no animation frames.  At most one capture write is in flight; the other
+//! blocks wait in a [`Backlog`].
+
+use super::{
+    BACKLOG_TEXT, BLOCK_FRAMES, Backlog, CAPTURE_RATE, Capture, Full, LIMIT_TEXT, Listening,
+    MAX_WAITING_BLOCKS, NOTHING_CAPTURED_TEXT, TAB_AUDIO_KEY, TAB_AUDIO_NONE, TabCheck,
+    WRITE_FAILED_TEXT,
+};
+use crate::store::{self, CaptureError, CaptureFile};
+use js_sys::{Float32Array, Uint8Array};
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(inline_js = r#"
+// The worklet: it copies its input to its output (the monitor), and
+// copies each render quantum into an interleaved block of `blockFrames`
+// frames.  It posts each full block, transferred.  On "flush", it posts
+// the part block, then says that it is empty, with the count of blocks
+// posted and whether each block's buffer was detached by its post.
+const WORKLET = `
+class StemylaCapture extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.frames = options.processorOptions.blockFrames;
+    this.block = new Float32Array(2 * this.frames);
+    this.at = 0;
+    this.posts = 0;
+    this.detached = true;
+    this.port.onmessage = (e) => {
+      if (e.data !== "flush") return;
+      if (this.at > 0) this.post(this.block.slice(0, 2 * this.at));
+      this.port.postMessage({ flushed: true, posts: this.posts, detached: this.detached });
+    };
+  }
+  post(block) {
+    this.port.postMessage({ block }, [block.buffer]);
+    this.posts++;
+    this.detached = this.detached && block.byteLength === 0;
+    this.block = new Float32Array(2 * this.frames);
+    this.at = 0;
+  }
+  process(inputs, outputs) {
+    const input = inputs[0];
+    const output = outputs[0];
+    const n = output[0].length;
+    const left = input.length > 0 ? input[0] : null;
+    const right = input.length > 1 ? input[1] : left;
+    for (let i = 0; i < n; i++) {
+      const l = left ? left[i] : 0;
+      const r = right ? right[i] : 0;
+      output[0][i] = l;
+      if (output.length > 1) output[1][i] = r;
+      this.block[2 * this.at] = l;
+      this.block[2 * this.at + 1] = r;
+      this.at++;
+      if (this.at === this.frames) this.post(this.block);
+    }
+    return true;
+  }
+}
+registerProcessor("stemyla-capture", StemylaCapture);
+`;
+let worklet_url = null;
+export function lc_context(rate) { return new AudioContext({ sampleRate: rate }); }
+export async function lc_start(ctx, stream, block_frames, on_block, on_flushed) {
+  if (ctx.state !== "running") await ctx.resume();
+  if (ctx.state !== "running") throw new Error(`the page's audio is ${ctx.state}`);
+  if (!worklet_url) worklet_url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+  await ctx.audioWorklet.addModule(worklet_url);
+  const node = new AudioWorkletNode(ctx, "stemyla-capture", {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+    channelCount: 2,
+    channelCountMode: "explicit",
+    channelInterpretation: "speakers",
+    processorOptions: { blockFrames: block_frames },
+  });
+  node.port.onmessage = (e) => {
+    const d = e.data;
+    if (d.block) on_block(d.block);
+    else if (d.flushed) on_flushed(d.posts, d.detached);
+  };
+  const source = ctx.createMediaStreamSource(stream);
+  source.connect(node);
+  node.connect(ctx.destination);
+  return { node, source };
+}
+export function lc_flush(graph) { graph.node.port.postMessage("flush"); }
+// Stops each track of the stream, ends the graph and closes the context.
+export function lc_stop(ctx, stream, graph) {
+  for (const t of stream.getTracks()) t.stop();
+  if (graph) {
+    graph.node.port.onmessage = null;
+    try { graph.source.disconnect(); } catch (_) {}
+    try { graph.node.disconnect(); } catch (_) {}
+  }
+  ctx.close().catch(() => {});
+}
+// Calls `on_ended` when an audio track of the stream ends: the tab's
+// sharing stopped.
+export function lc_on_ended(stream, on_ended) {
+  for (const t of stream.getAudioTracks()) t.addEventListener("ended", () => on_ended());
+}
+export function lc_has_display_media() {
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+}
+// The tab route, with the settings of the M0 probe.  The page's own tab
+// stays out of the picker, since the monitor would feed back into the
+// capture.
+export async function lc_pick_tab() {
+  return navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: {
+      suppressLocalAudioPlayback: true,
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    },
+    systemAudio: "exclude",
+    selfBrowserSurface: "exclude",
+  });
+}
+// What the stream gives: [has an audio track, suppressLocalAudioPlayback
+// (or null), voice processing on].
+export function lc_check(stream) {
+  const track = stream.getAudioTracks()[0];
+  if (!track) return [false, null, false];
+  const s = track.getSettings ? track.getSettings() : {};
+  const suppressed = typeof s.suppressLocalAudioPlayback === "boolean" ? s.suppressLocalAudioPlayback : null;
+  const voice = s.echoCancellation === true || s.autoGainControl === true || s.noiseSuppression === true;
+  return [true, suppressed, voice];
+}
+export function lc_stop_video(stream) { for (const t of stream.getVideoTracks()) t.stop(); }
+export function lc_stop_tracks(stream) { for (const t of stream.getTracks()) t.stop(); }
+export function lc_kept(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+export function lc_keep(key, value) {
+  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (_) {}
+}
+// The local date and time: [year, month, day, hour, minute].
+export function lc_now() {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes()];
+}
+"#)]
+extern "C" {
+    fn lc_context(rate: f64) -> JsValue;
+    #[wasm_bindgen(catch)]
+    async fn lc_start(
+        ctx: &JsValue,
+        stream: &JsValue,
+        block_frames: u32,
+        on_block: &js_sys::Function,
+        on_flushed: &js_sys::Function,
+    ) -> Result<JsValue, JsValue>;
+    fn lc_flush(graph: &JsValue);
+    fn lc_stop(ctx: &JsValue, stream: &JsValue, graph: &JsValue);
+    fn lc_on_ended(stream: &JsValue, on_ended: &js_sys::Function);
+    fn lc_has_display_media() -> bool;
+    #[wasm_bindgen(catch)]
+    async fn lc_pick_tab() -> Result<JsValue, JsValue>;
+    fn lc_check(stream: &JsValue) -> js_sys::Array;
+    fn lc_stop_video(stream: &JsValue);
+    fn lc_stop_tracks(stream: &JsValue);
+    fn lc_kept(key: &str) -> Option<String>;
+    fn lc_keep(key: &str, value: Option<String>);
+    fn lc_now() -> Vec<u32>;
+}
+
+/// Whether this browser has a route to capture a tab.
+pub fn has_display_media() -> bool {
+    lc_has_display_media()
+}
+
+/// Whether the last pick in this browser gave no audio track.
+pub fn no_tab_audio_before() -> bool {
+    lc_kept(TAB_AUDIO_KEY).as_deref() == Some(TAB_AUDIO_NONE)
+}
+
+/// A new capture context at [`CAPTURE_RATE`].  Make it in the click
+/// handler, before an await: after the await, a click no longer counts as
+/// a user gesture, and the context could stay suspended.
+pub fn context() -> JsValue {
+    lc_context(f64::from(CAPTURE_RATE))
+}
+
+/// The song's name from the local date and time now.
+pub fn name_now() -> String {
+    match lc_now()[..] {
+        [year, month, day, hour, minute] => super::capture_name(year, month, day, hour, minute),
+        _ => "Tab capture".into(),
+    }
+}
+
+/// What a stream gives, after the pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub tab: TabCheck,
+    /// The browser changes the sound.
+    pub voice_processing: bool,
+}
+
+/// Checks the stream of a pick, and keeps the result for this browser:
+/// [`TAB_AUDIO_NONE`] after a pick with no audio track, which also stops
+/// each track.  An audio track removes the key.
+pub fn check(stream: &JsValue) -> Checked {
+    let found = lc_check(stream);
+    let has_audio = found.get(0).as_bool() == Some(true);
+    let suppressed = found.get(1).as_bool();
+    let voice_processing = found.get(2).as_bool() == Some(true);
+    let tab = TabCheck::of(has_audio, suppressed);
+    if tab == TabCheck::NoAudio {
+        lc_stop_tracks(stream);
+        lc_keep(TAB_AUDIO_KEY, Some(TAB_AUDIO_NONE.into()));
+    } else {
+        lc_keep(TAB_AUDIO_KEY, None);
+    }
+    Checked {
+        tab,
+        voice_processing,
+    }
+}
+
+/// The tab route: the browser's picker, then the check of the stream.  The
+/// page stops each video track: only the sound is captured.  An error when
+/// the user cancels the pick, or the browser refuses it.
+pub async fn pick_tab() -> Result<(JsValue, Checked), String> {
+    let stream = lc_pick_tab().await.map_err(|e| js_text(&e))?;
+    let checked = check(&stream);
+    if checked.tab != TabCheck::NoAudio {
+        lc_stop_video(&stream);
+    }
+    Ok((stream, checked))
+}
+
+/// The text of a JS error.
+fn js_text(e: &JsValue) -> String {
+    e.dyn_ref::<js_sys::Error>()
+        .map(|e| format!("{}: {}", e.name(), e.message()))
+        .unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// The settings of a capture.
+#[derive(Clone)]
+pub struct Options {
+    /// The most frames, at [`CAPTURE_RATE`].
+    pub limit_frames: usize,
+    /// The frames of exact zeros that are silence.
+    pub silence_frames: usize,
+    /// The frames of a block of the worklet.
+    pub block_frames: usize,
+    /// The most blocks that wait for the write worker.
+    pub max_waiting: usize,
+    /// The song's name.
+    pub name: String,
+    /// Called at each change that the page shows.
+    pub repaint: Rc<dyn Fn()>,
+}
+
+impl Options {
+    /// The page's settings: the decode limit, 10 s of silence, blocks of
+    /// about 1 s and a backlog of [`MAX_WAITING_BLOCKS`].
+    pub fn page(name: String, repaint: Rc<dyn Fn()>) -> Self {
+        Self {
+            limit_frames: super::LIMIT_FRAMES,
+            silence_frames: super::SILENCE_FRAMES,
+            block_frames: BLOCK_FRAMES,
+            max_waiting: MAX_WAITING_BLOCKS,
+            name,
+            repaint,
+        }
+    }
+}
+
+/// Why a capture stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// "Stop listening".
+    User,
+    /// The audio track ended: the tab's sharing stopped.
+    Ended,
+    /// The capture kept its limit of frames.
+    Limit,
+    /// More than [`MAX_WAITING_BLOCKS`] blocks waited.
+    Backlog,
+    /// A write failed.
+    WriteFailed,
+    /// The session folder is gone.
+    Gone,
+}
+
+/// A capture that has stopped, with its writes ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finished {
+    /// The session of the capture file, if it is kept.
+    pub session: Option<String>,
+    /// The song's name.
+    pub name: String,
+    /// What the status line says, if more than the open.
+    pub text: Option<&'static str>,
+    /// Why it stopped.
+    pub stop: Stop,
+    /// The frames that the capture file holds.
+    pub frames: usize,
+}
+
+/// The state of a running capture, shared by the handlers.
+struct State {
+    capture: Capture,
+    backlog: Backlog<Uint8Array>,
+    name: String,
+    /// The capture file, from the first sound.
+    file: Option<Rc<CaptureFile>>,
+    /// Why it stops, once it does.
+    stop: Option<Stop>,
+    /// The worklet has posted its last block.
+    flushed: bool,
+    /// The blocks that the worklet posted, and whether each post detached
+    /// its buffer (MEM-2), from its last message.
+    posts: u32,
+    detached: bool,
+    not_muted: bool,
+    voice_processing: bool,
+    finished: Option<Finished>,
+    /// The samples of the block in hand, copied once from the worklet's
+    /// array to scan it.
+    scan: Vec<f32>,
+    repaint: Rc<dyn Fn()>,
+}
+
+/// A running capture.  Dropping it does not stop it: call [`Running::stop`]
+/// or [`Running::abort`].
+#[derive(Clone)]
+pub struct Running {
+    state: Rc<RefCell<State>>,
+    handles: Rc<Handles>,
+}
+
+/// The browser objects of a capture, and the closures that they call.
+struct Handles {
+    ctx: JsValue,
+    stream: JsValue,
+    graph: JsValue,
+    _closures: Vec<Box<dyn std::any::Any>>,
+}
+
+/// Starts a capture of `stream`, which has an audio track, in the capture
+/// context `ctx` (from [`context`]).  It takes any `MediaStream`, so the
+/// browser tests and the input route use it too.
+pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Running, String> {
+    let state = Rc::new(RefCell::new(State {
+        capture: Capture::new(options.limit_frames, options.silence_frames),
+        backlog: Backlog::new(options.max_waiting),
+        name: options.name,
+        file: None,
+        stop: None,
+        flushed: false,
+        posts: 0,
+        detached: true,
+        not_muted: false,
+        voice_processing: false,
+        finished: None,
+        scan: Vec::with_capacity(2 * options.block_frames),
+        repaint: options.repaint,
+    }));
+    // The handlers reach the handles through a weak link, so the handles and
+    // their closures form no cycle.
+    let graph_slot: Rc<RefCell<Weak<Handles>>> = Rc::new(RefCell::new(Weak::new()));
+    let on_block = {
+        let (state, slot) = (state.clone(), graph_slot.clone());
+        Closure::<dyn FnMut(Float32Array)>::new(move |block: Float32Array| {
+            if let Some(handles) = slot.borrow().upgrade() {
+                on_block(&state, &handles, &block);
+            }
+        })
+    };
+    let on_flushed = {
+        let (state, slot) = (state.clone(), graph_slot.clone());
+        Closure::<dyn FnMut(u32, bool)>::new(move |posts: u32, detached: bool| {
+            if let Some(handles) = slot.borrow().upgrade() {
+                on_flushed(&state, &handles, posts, detached);
+            }
+        })
+    };
+    let graph = match lc_start(
+        &ctx,
+        &stream,
+        options.block_frames as u32,
+        on_block.as_ref().unchecked_ref(),
+        on_flushed.as_ref().unchecked_ref(),
+    )
+    .await
+    {
+        Ok(graph) => graph,
+        Err(e) => {
+            lc_stop(&ctx, &stream, &JsValue::NULL);
+            return Err(js_text(&e));
+        }
+    };
+    let on_ended = {
+        let (state, slot) = (state.clone(), graph_slot.clone());
+        Closure::<dyn FnMut()>::new(move || {
+            if let Some(handles) = slot.borrow().upgrade() {
+                request_stop(&state, &handles, Stop::Ended);
+            }
+        })
+    };
+    lc_on_ended(&stream, on_ended.as_ref().unchecked_ref());
+    let handles = Rc::new(Handles {
+        ctx,
+        stream,
+        graph,
+        _closures: vec![Box::new(on_block), Box::new(on_flushed), Box::new(on_ended)],
+    });
+    *graph_slot.borrow_mut() = Rc::downgrade(&handles);
+    log::info!("listen: capture started");
+    Ok(Running { state, handles })
+}
+
+impl Running {
+    /// "Stop listening".
+    pub fn stop(&self) {
+        request_stop(&self.state, &self.handles, Stop::User);
+    }
+
+    /// Notes what the check after the pick found, for the status row.
+    pub fn set_checked(&self, checked: Checked) {
+        let mut s = self.state.borrow_mut();
+        s.not_muted = checked.tab == TabCheck::NotMuted;
+        s.voice_processing = checked.voice_processing;
+    }
+
+    /// What the status row shows.
+    pub fn listening(&self) -> Listening {
+        let s = self.state.borrow();
+        Listening {
+            frames: s.capture.frames(),
+            waiting: s.capture.waiting(),
+            silent: s.capture.silent(),
+            not_muted: s.not_muted,
+            voice_processing: s.voice_processing,
+        }
+    }
+
+    /// The session that the capture writes, from its first sound.
+    pub fn session(&self) -> Option<String> {
+        self.state
+            .borrow()
+            .file
+            .as_ref()
+            .map(|f| f.id().to_string())
+    }
+
+    /// The capture once it has stopped and its writes have ended.
+    pub fn finished(&self) -> Option<Finished> {
+        self.state.borrow().finished.clone()
+    }
+
+    /// Stops the capture at once, and forgets its session, for a reset.
+    /// The writes in flight end first.
+    pub async fn abort(&self) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.stop.get_or_insert(Stop::User);
+            s.backlog.clear();
+        }
+        lc_stop(&self.handles.ctx, &self.handles.stream, &self.handles.graph);
+        while !self.state.borrow().backlog.idle() {
+            sleep(20).await;
+        }
+        let file = self.state.borrow_mut().file.take();
+        if let Some(file) = file {
+            store::capture_abort(&file).await;
+        }
+        let name = self.state.borrow().name.clone();
+        self.state.borrow_mut().finished = Some(Finished {
+            session: None,
+            name,
+            text: None,
+            stop: Stop::User,
+            frames: 0,
+        });
+    }
+
+    /// The blocks that the worklet posted, and whether each post detached
+    /// its buffer, once it has flushed.
+    #[cfg(test)]
+    pub(crate) fn posts(&self) -> (u32, bool) {
+        let s = self.state.borrow();
+        (s.posts, s.detached)
+    }
+
+    /// The worklet node, for a test of the monitor.
+    #[cfg(test)]
+    pub(crate) fn node(&self) -> JsValue {
+        js_sys::Reflect::get(&self.handles.graph, &"node".into()).unwrap_or(JsValue::UNDEFINED)
+    }
+}
+
+/// Asks the worklet for its last block, once, for the first reason.  A
+/// failure or a lost session wins over a stop already asked.
+fn request_stop(state: &Rc<RefCell<State>>, handles: &Handles, stop: Stop) {
+    let first = {
+        let mut s = state.borrow_mut();
+        let failure = matches!(stop, Stop::WriteFailed | Stop::Gone);
+        let first = s.stop.is_none();
+        if first || failure {
+            s.stop = Some(stop);
+        }
+        first
+    };
+    if first {
+        log::info!("listen: stopping ({stop:?})");
+        lc_flush(&handles.graph);
+    }
+}
+
+/// Takes one block from the worklet.
+fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Array) {
+    let (bytes, at_limit) = {
+        let mut s = state.borrow_mut();
+        if matches!(s.stop, Some(Stop::WriteFailed | Stop::Gone)) {
+            return;
+        }
+        let len = block.length() as usize;
+        let mut scan = std::mem::take(&mut s.scan);
+        scan.resize(len, 0.0);
+        block.copy_to(&mut scan);
+        let pushed = s.capture.push(&scan);
+        s.scan = scan;
+        (bytes_of(block, &pushed.write), pushed.at_limit)
+    };
+    if let Some(bytes) = bytes {
+        let queued = state.borrow_mut().backlog.push(bytes);
+        match queued {
+            Ok(Some(now)) => {
+                let (state, handles) = (state.clone(), handles.clone());
+                wasm_bindgen_futures::spawn_local(write_chain(state, handles, now));
+            }
+            Ok(None) => {}
+            Err(Full) => request_stop(state, handles, Stop::Backlog),
+        }
+    }
+    if at_limit {
+        request_stop(state, handles, Stop::Limit);
+    }
+    (state.borrow().repaint)();
+}
+
+/// The bytes of `range` of the samples of `block`, as a whole array
+/// (MEM-5): the block's own buffer when the range is the whole block, else
+/// a copy in JS.  `None` for an empty range.
+fn bytes_of(block: &Float32Array, range: &std::ops::Range<usize>) -> Option<Uint8Array> {
+    if range.is_empty() {
+        return None;
+    }
+    let all = Uint8Array::new(&block.buffer());
+    let whole = range.start == 0
+        && range.end == block.length() as usize
+        && block.byte_offset() == 0
+        && block.byte_length() == all.length();
+    Some(if whole {
+        all
+    } else {
+        all.slice(
+            block.byte_offset() + 4 * range.start as u32,
+            block.byte_offset() + 4 * range.end as u32,
+        )
+    })
+}
+
+/// Writes `first`, then each block that waits, one at a time.  The first
+/// write opens the capture file.  A failure drops the waiting blocks and
+/// stops the capture.
+async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uint8Array) {
+    let mut next = Some(first);
+    while let Some(bytes) = next {
+        let file = state.borrow().file.clone();
+        let file = match file {
+            Some(file) => file,
+            None => {
+                let name = state.borrow().name.clone();
+                match store::capture_open(&name, CAPTURE_RATE).await {
+                    Ok(file) => {
+                        let file = Rc::new(file);
+                        log::info!("listen: capture file of session {} opened", file.id());
+                        state.borrow_mut().file = Some(file.clone());
+                        file
+                    }
+                    Err(e) => {
+                        log::warn!("listen: the capture file could not start: {e}");
+                        fail(&state, &handles, Stop::WriteFailed);
+                        return;
+                    }
+                }
+            }
+        };
+        match store::capture_put(&file, &bytes).await {
+            Ok(()) => {}
+            Err(CaptureError::Gone) => {
+                log::warn!("listen: the session of the capture is gone");
+                fail(&state, &handles, Stop::Gone);
+                return;
+            }
+            Err(CaptureError::Failed(e)) => {
+                log::warn!("listen: {e}");
+                fail(&state, &handles, Stop::WriteFailed);
+                return;
+            }
+        }
+        next = state.borrow_mut().backlog.done();
+    }
+}
+
+/// A write failed: drop the waiting blocks, end the write chain and stop.
+fn fail(state: &Rc<RefCell<State>>, handles: &Handles, stop: Stop) {
+    {
+        let mut s = state.borrow_mut();
+        s.backlog.clear();
+        let _ = s.backlog.done();
+    }
+    request_stop(state, handles, stop);
+}
+
+/// The worklet posted its last block: stop the tracks and the context,
+/// then end the writes.
+fn on_flushed(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, posts: u32, detached: bool) {
+    {
+        let mut s = state.borrow_mut();
+        if s.flushed {
+            return;
+        }
+        s.flushed = true;
+        s.posts = posts;
+        s.detached = detached;
+    }
+    lc_stop(&handles.ctx, &handles.stream, &handles.graph);
+    let state = state.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let finished = finish(&state).await;
+        log::info!(
+            "listen: capture stopped ({:?}): {} frames in session {}",
+            finished.stop,
+            finished.frames,
+            finished.session.as_deref().unwrap_or("none")
+        );
+        let repaint = {
+            let mut s = state.borrow_mut();
+            s.finished = Some(finished);
+            s.repaint.clone()
+        };
+        repaint();
+    });
+}
+
+/// Waits for the writes in flight, then ends the capture file: with the
+/// final header, or, after a failed write, with the streaming header.
+async fn finish(state: &Rc<RefCell<State>>) -> Finished {
+    while !state.borrow().backlog.idle() {
+        sleep(20).await;
+    }
+    let (stop, file, name) = {
+        let s = state.borrow();
+        (s.stop.unwrap_or(Stop::User), s.file.clone(), s.name.clone())
+    };
+    let Some(file) = file else {
+        let text = match stop {
+            Stop::WriteFailed | Stop::Gone => WRITE_FAILED_TEXT,
+            _ => NOTHING_CAPTURED_TEXT,
+        };
+        return Finished {
+            session: None,
+            name,
+            text: Some(text),
+            stop,
+            frames: 0,
+        };
+    };
+    let frames = file.frames();
+    let session = Some(file.id().to_string());
+    let text = match stop {
+        Stop::Gone => {
+            store::capture_gone(&file);
+            return Finished {
+                session: None,
+                name,
+                text: Some(WRITE_FAILED_TEXT),
+                stop,
+                frames,
+            };
+        }
+        Stop::WriteFailed => {
+            if let Err(e) = store::capture_close(&file, false).await {
+                log::warn!("listen: {e}");
+            }
+            Some(WRITE_FAILED_TEXT)
+        }
+        Stop::User | Stop::Ended | Stop::Limit | Stop::Backlog => {
+            match store::capture_close(&file, true).await {
+                Ok(()) => match stop {
+                    Stop::Limit => Some(LIMIT_TEXT),
+                    Stop::Backlog => Some(BACKLOG_TEXT),
+                    _ => None,
+                },
+                Err(e) => {
+                    log::warn!("listen: {e}");
+                    Some(WRITE_FAILED_TEXT)
+                }
+            }
+        }
+    };
+    Finished {
+        session,
+        name,
+        text,
+        stop,
+        frames,
+    }
+}
+
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+#[cfg(test)]
+mod tests;

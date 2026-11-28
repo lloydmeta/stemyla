@@ -793,6 +793,42 @@ async fn open_chosen_now(
     opened
 }
 
+/// Opens the kept capture of session `id`, named `name` (M1 of
+/// listen-along), as the end of [`open_chosen_now`] opens a saved drop:
+/// through the decode worker, or on the page.  The session becomes current
+/// once the song shows.  A failed open keeps the session, unlike a failed
+/// drop: the capture is the user's only copy, and the Storage menu can
+/// open it again.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Step 4 of M1 of listen-along calls it from the app"
+    )
+)]
+async fn open_capture(
+    id: &str,
+    name: &str,
+    decoder: &decoder::DecodeClient,
+    memory_limit: usize,
+) -> anyhow::Result<Opened> {
+    let started = js_sys::Date::now();
+    let Some(file) = store::capture_source(id).await else {
+        return Err(anyhow::anyhow!(
+            "browser storage could not give the capture file"
+        ));
+    };
+    let chosen: Chosen = vec![(format!("{name}.wav"), file)];
+    let name = Some(name.to_string());
+    let mut opened = open_saved(&chosen, id, name, started, decoder, memory_limit).await;
+    if let Ok(opened) = &mut opened {
+        opened.new_session = true;
+    }
+    opened
+}
+
 /// Opens the files of a pick, with the pick's token, taken once files are
 /// chosen (D12 of the M7 plan).
 #[cfg(target_arch = "wasm32")]

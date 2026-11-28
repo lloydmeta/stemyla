@@ -21,6 +21,6 @@ mod client;
 #[cfg(target_arch = "wasm32")]
 pub use client::*;
 #[cfg(all(target_arch = "wasm32", any(test, feature = "fake-writer")))]
-mod fake;
+pub(crate) mod fake;
 #[cfg(all(test, target_arch = "wasm32"))]
 mod routing_tests;

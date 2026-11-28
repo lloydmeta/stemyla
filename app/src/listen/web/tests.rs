@@ -1,0 +1,653 @@
+//! Browser tests of the capture (`cargo run -p xtask -- web-test --browser
+//! chrome <filter>`).  A `MediaStreamAudioDestinationNode` of a second
+//! audio context plays a known source into [`start`].  The write worker is
+//! the page-side fake, which keeps a file's blocks in one write stream
+//! until `write-end`.  So each test reads the capture file after the
+//! capture ends, and decodes it with `engine::decode_bytes`.
+
+use super::*;
+use crate::store::tests::{spy, stop_spy};
+use std::cell::{Cell, RefCell};
+use stem_protocol::write::{Outcome, WriteReply, WriteRequest};
+use wasm_bindgen_test::*;
+
+wasm_bindgen_test_configure!(run_in_browser);
+
+#[wasm_bindgen(inline_js = r#"
+// A source of `left` and `right` at `rate` Hz in its own audio context,
+// into a MediaStream of two channels.  `lt_play` starts it.
+export async function lt_source(left, right, rate) {
+  // The samples are views into wasm memory: copy them before any await.
+  const ctx = new AudioContext({ sampleRate: rate });
+  const buffer = ctx.createBuffer(2, left.length, rate);
+  buffer.copyToChannel(left, 0);
+  buffer.copyToChannel(right, 1);
+  if (ctx.state !== "running") await ctx.resume();
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  const dest = ctx.createMediaStreamDestination();
+  dest.channelCount = 2;
+  src.connect(dest);
+  const ended = new Promise((r) => { src.onended = r; });
+  return { ctx, src, stream: dest.stream, ended };
+}
+export function lt_stream(source) { return source.stream; }
+export function lt_play(source) { source.src.start(); }
+// Whether the source ended within `ms`.
+export async function lt_ended(source, ms) {
+  return Promise.race([source.ended.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]);
+}
+export function lt_close(source) { source.ctx.close().catch(() => {}); }
+// An analyser on the output of `node`, whose peak `lt_peak` gives.
+export function lt_analyser(node) {
+  const a = node.context.createAnalyser();
+  a.fftSize = 2048;
+  node.connect(a);
+  return a;
+}
+export function lt_peak(a) {
+  const d = new Float32Array(a.fftSize);
+  a.getFloatTimeDomainData(d);
+  let peak = 0;
+  for (const x of d) peak = Math.max(peak, Math.abs(x));
+  return peak;
+}
+// A stream of video only.
+export function lt_video_stream() {
+  const c = document.createElement("canvas");
+  c.width = 16; c.height = 16;
+  c.getContext("2d").fillRect(0, 0, 16, 16);
+  return c.captureStream();
+}
+// The audio track of the stream ends, as when the tab's sharing stops.
+export function lt_end_track(stream) {
+  stream.getAudioTracks()[0].dispatchEvent(new Event("ended"));
+}
+export function lt_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+"#)]
+extern "C" {
+    async fn lt_source(left: &[f32], right: &[f32], rate: u32) -> JsValue;
+    fn lt_stream(source: &JsValue) -> JsValue;
+    fn lt_play(source: &JsValue);
+    async fn lt_ended(source: &JsValue, ms: u32) -> bool;
+    fn lt_close(source: &JsValue);
+    fn lt_analyser(node: &JsValue) -> JsValue;
+    fn lt_peak(analyser: &JsValue) -> f64;
+    fn lt_video_stream() -> JsValue;
+    fn lt_end_track(stream: &JsValue);
+    async fn lt_sleep(ms: u32);
+}
+
+const RATE: u32 = CAPTURE_RATE;
+
+/// The frames of one chunk of Chrome's audio track: 10 ms.
+const CHUNK_FRAMES: usize = 441;
+
+/// The frames at the start of a capture in which Chrome's track between two
+/// audio contexts can repeat or drop a chunk of 10 ms: 100 ms.  In the runs
+/// of the M1 plan's Surprises, the alignment was constant from frame 2,646
+/// at the latest.
+const SETTLE_FRAMES: usize = 4_410;
+
+/// The most frames between the first sound of the source and the shift of
+/// the capture after it settles: three chunks of 10 ms.  The runs gave 185
+/// and -256.
+const MOST_SHIFT_FRAMES: i64 = 3 * CHUNK_FRAMES as i64;
+
+/// Options for a test: small blocks, so a block ends soon after a stop.
+fn options(limit_frames: usize, silence_frames: usize) -> Options {
+    Options {
+        limit_frames,
+        silence_frames,
+        block_frames: 4_096,
+        max_waiting: MAX_WAITING_BLOCKS,
+        name: "Tab capture 2026-11-28 14-05".into(),
+        repaint: Rc::new(|| {}),
+    }
+}
+
+/// Starts a capture of `source` with `options`.
+async fn capture(source: &JsValue, options: Options) -> Running {
+    let started = start(context(), lt_stream(source), options).await;
+    assert!(started.is_ok(), "{:?}", started.err());
+    started.unwrap()
+}
+
+/// Waits up to 10 s for the capture to end its writes.
+async fn finished(running: &Running) -> Finished {
+    for _ in 0..500 {
+        if let Some(finished) = running.finished() {
+            return finished;
+        }
+        lt_sleep(20).await;
+    }
+    panic!("the capture did not finish");
+}
+
+/// The capture file of `session`, decoded: its left and right channels.
+async fn decoded(session: &str) -> (Vec<f32>, Vec<f32>) {
+    let path = format!("{}/{}", store::session_folder(session), store::CAPTURE_FILE);
+    let bytes = store::test_read(&path).await;
+    assert!(bytes.is_some(), "no capture file at {path}");
+    let audio = engine::decode_bytes(bytes.unwrap(), Some("wav"));
+    assert!(audio.is_ok(), "{:?}", audio.err());
+    let audio = audio.unwrap();
+    assert_eq!(audio.sample_rate, RATE);
+    let mut channels = audio.channels.into_iter();
+    let left = channels.next().unwrap_or_default();
+    let right = channels.next().unwrap_or_default();
+    (left, right)
+}
+
+/// The session of a capture that kept one.
+fn kept(done: &Finished) -> String {
+    assert!(done.session.is_some(), "no session: {done:?}");
+    done.session.clone().unwrap_or_default()
+}
+
+/// The ids of the stored sessions.
+async fn listed() -> Vec<String> {
+    store::list().await.into_iter().map(|(id, _)| id).collect()
+}
+
+/// The first frame of `left` and `right` with a sample that is not zero.
+fn first_sound(left: &[f32], right: &[f32]) -> usize {
+    (0..left.len())
+        .find(|&i| left[i] != 0.0 || right[i] != 0.0)
+        .unwrap_or(left.len())
+}
+
+/// A tone of `frames` frames at `level`, with no zero sample.
+fn tone(frames: usize, level: f32) -> (Vec<f32>, Vec<f32>) {
+    let left = (0..frames)
+        .map(|i| level * (0.6 + 0.4 * (i as f32 * 0.05).sin()))
+        .collect();
+    let right = (0..frames)
+        .map(|i| -level * (0.6 + 0.4 * (i as f32 * 0.03).cos()))
+        .collect();
+    (left, right)
+}
+
+/// Plays `left` and `right` through a capture with `options`, then stops
+/// it after the source ends: the finished capture.
+async fn play_through(left: &[f32], right: &[f32], options: Options) -> (Running, Finished) {
+    let source = lt_source(left, right, RATE).await;
+    let running = capture(&source, options).await;
+    lt_play(&source);
+    assert!(lt_ended(&source, 10_000).await, "the source ended");
+    lt_sleep(200).await;
+    running.stop();
+    let finished = finished(&running).await;
+    lt_close(&source);
+    (running, finished)
+}
+
+/// The capture file holds the source bit for bit, once Chrome's track has
+/// settled, and is silent after the source.  The monitor plays it, and
+/// each block that the worklet posts moves its buffer (MEM-2).
+#[wasm_bindgen_test]
+async fn a_capture_keeps_the_demo_song_bit_for_bit() {
+    store::test_wipe().await;
+    let mix = synth::generate().mix;
+    let frames = 3 * RATE as usize;
+    let (left, right) = (&mix.left[..frames], &mix.right[..frames]);
+    let source = lt_source(left, right, RATE).await;
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    let analyser = lt_analyser(&running.node());
+    lt_play(&source);
+    lt_sleep(1_000).await;
+    let monitor_peak = lt_peak(&analyser);
+    assert!(lt_ended(&source, 10_000).await, "the source ended");
+    lt_sleep(200).await;
+    running.stop();
+    let done = finished(&running).await;
+    lt_close(&source);
+    assert_eq!(done.stop, Stop::User);
+    assert_eq!(done.text, None);
+    assert!(monitor_peak > 0.0, "the monitor plays the capture");
+    let (posts, detached) = running.posts();
+    assert!(posts > 1, "{posts} blocks");
+    assert!(detached, "MEM-2: each posted block's buffer moved");
+    let session = kept(&done);
+    let (got_left, got_right) = decoded(&session).await;
+    assert_eq!(got_left.len(), done.frames);
+    // Chrome's track between two audio contexts repeats or drops a chunk
+    // of 10 ms while it starts, then keeps one alignment, and can lose the
+    // last 256 frames of the source (Surprises of
+    // `plans/active/listen-along-m1.md`).  So from `SETTLE_FRAMES` on, the
+    // capture holds the source bit for bit, at one shift within
+    // `MOST_SHIFT_FRAMES` of the first sound, and is silent after it.  Each
+    // frame of the last chunk of the source is the source or silence.
+    let start = first_sound(left, right) as i64;
+    let same = |shift: i64, i: usize| {
+        let j = i as i64 + shift;
+        let (l, r) = if (0..frames as i64).contains(&j) {
+            (left[j as usize], right[j as usize])
+        } else {
+            (0.0, 0.0)
+        };
+        got_left[i].to_bits() == l.to_bits() && got_right[i].to_bits() == r.to_bits()
+    };
+    assert!(
+        got_left.len() > SETTLE_FRAMES + 64,
+        "{} frames",
+        got_left.len()
+    );
+    let shift = (-MOST_SHIFT_FRAMES..=MOST_SHIFT_FRAMES)
+        .map(|d| start + d)
+        .find(|&shift| (SETTLE_FRAMES..SETTLE_FRAMES + 64).all(|i| same(shift, i)));
+    assert!(
+        shift.is_some(),
+        "no shift within {MOST_SHIFT_FRAMES} frames"
+    );
+    let shift = shift.unwrap_or_default();
+    let settled = (0..SETTLE_FRAMES)
+        .rev()
+        .take_while(|&i| same(shift, i))
+        .last()
+        .unwrap_or(SETTLE_FRAMES);
+    web_sys::console::log_1(
+        &format!("listen test: shift {shift}, one alignment from frame {settled}").into(),
+    );
+    let source_end = (frames as i64 - shift) as usize;
+    assert!(
+        got_left.len() >= source_end,
+        "the capture ends at {} before the source, at {source_end}",
+        got_left.len()
+    );
+    // The last chunk of the source can be lost: it is then silence.
+    let tail = source_end.saturating_sub(CHUNK_FRAMES);
+    let silent = |i: usize| got_left[i] == 0.0 && got_right[i] == 0.0;
+    let differ: Vec<usize> = (SETTLE_FRAMES..got_left.len())
+        .filter(|&i| !same(shift, i) && !((tail..source_end).contains(&i) && silent(i)))
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} frames differ, from {:?} to {:?} of {}",
+        differ.len(),
+        differ.first(),
+        differ.last(),
+        got_left.len()
+    );
+    store::test_wipe().await;
+}
+
+/// Samples above full scale stay in the capture file.
+#[wasm_bindgen_test]
+async fn peaks_above_full_scale_stay() {
+    store::test_wipe().await;
+    let frames = 4 * SETTLE_FRAMES;
+    let (left, right) = (vec![1.5f32; frames], vec![-1.5f32; frames]);
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let (got_left, got_right) = decoded(&kept(&done)).await;
+    assert!(
+        got_left.len() >= 2 * SETTLE_FRAMES,
+        "{} frames",
+        got_left.len()
+    );
+    // After Chrome's track settles.
+    let settled = SETTLE_FRAMES..2 * SETTLE_FRAMES;
+    assert!(got_left[settled.clone()].iter().all(|&x| x == 1.5));
+    assert!(got_right[settled].iter().all(|&x| x == -1.5));
+    store::test_wipe().await;
+}
+
+/// 1 s of zeros, then a tone: the capture starts at the tone, and the
+/// silence flag is up before the tone and down after.
+#[wasm_bindgen_test]
+async fn the_capture_starts_at_the_first_sound() {
+    store::test_wipe().await;
+    let silence = RATE as usize;
+    let (tone_left, tone_right) = tone(RATE as usize, 0.5);
+    let left: Vec<f32> = vec![0.0; silence].into_iter().chain(tone_left).collect();
+    let right: Vec<f32> = vec![0.0; silence].into_iter().chain(tone_right).collect();
+    let source = lt_source(&left, &right, RATE).await;
+    let running = capture(&source, options(usize::MAX, RATE as usize / 2)).await;
+    lt_play(&source);
+    lt_sleep(800).await;
+    let before = running.listening();
+    assert!(lt_ended(&source, 10_000).await, "the source ended");
+    let after = running.listening();
+    running.stop();
+    let done = finished(&running).await;
+    lt_close(&source);
+    assert!(before.waiting && before.silent, "{before:?}");
+    assert!(!after.waiting && !after.silent, "{after:?}");
+    let (got_left, got_right) = decoded(&kept(&done)).await;
+    assert_eq!(first_sound(&got_left, &got_right), 0);
+    assert_eq!(got_left[..100], left[silence..silence + 100]);
+    assert_eq!(got_right[..100], right[silence..silence + 100]);
+    store::test_wipe().await;
+}
+
+/// Zeros only, then the stop: no session.
+#[wasm_bindgen_test]
+async fn a_capture_of_silence_stores_nothing() {
+    store::test_wipe().await;
+    let before = listed().await;
+    let zeros = vec![0.0f32; RATE as usize / 2];
+    let (_, done) = play_through(&zeros, &zeros, options(usize::MAX, RATE as usize / 4)).await;
+    assert_eq!(done.session, None);
+    assert_eq!(done.text, Some(NOTHING_CAPTURED_TEXT));
+    assert_eq!(listed().await, before, "no session is made");
+    assert_eq!(store::test_writes(), 0, "no write is left open");
+    store::test_wipe().await;
+}
+
+/// The limit: the capture stops at the limit, writes the final header,
+/// opens, and says why.
+#[wasm_bindgen_test]
+async fn the_limit_stops_the_capture() {
+    store::test_wipe().await;
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = lt_source(&left, &right, RATE).await;
+    let running = capture(&source, options(RATE as usize, usize::MAX)).await;
+    lt_play(&source);
+    let done = finished(&running).await;
+    lt_close(&source);
+    assert_eq!(done.stop, Stop::Limit);
+    assert_eq!(done.text, Some(LIMIT_TEXT));
+    assert_eq!(done.frames, RATE as usize);
+    let session = kept(&done);
+    let path = format!(
+        "{}/{}",
+        store::session_folder(&session),
+        store::CAPTURE_FILE
+    );
+    let head = store::test_read(&path).await.expect("the file");
+    let length = engine::decode::head_length(&head[..44], head.len() as u64);
+    assert_eq!(length, engine::decode::HeadLength::Frames(RATE as u64));
+    let (got_left, _) = decoded(&session).await;
+    assert_eq!(got_left.len(), RATE as usize);
+    let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
+    let opened = crate::open_capture(
+        &session,
+        &done.name,
+        &decoder,
+        crate::MEMORY_PATH_MAX_FRAMES,
+    )
+    .await;
+    assert!(opened.is_ok(), "{:?}", opened.err());
+    store::test_wipe().await;
+}
+
+/// The end of the track stops the capture, and the song opens.
+#[wasm_bindgen_test]
+async fn the_end_of_the_track_stops_the_capture() {
+    store::test_wipe().await;
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = lt_source(&left, &right, RATE).await;
+    let stream = lt_stream(&source);
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    lt_play(&source);
+    lt_sleep(500).await;
+    lt_end_track(&stream);
+    let done = finished(&running).await;
+    lt_close(&source);
+    assert_eq!(done.stop, Stop::Ended);
+    assert_eq!(done.text, None);
+    assert!(done.frames > 0);
+    let session = kept(&done);
+    let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
+    let opened = crate::open_capture(
+        &session,
+        &done.name,
+        &decoder,
+        crate::MEMORY_PATH_MAX_FRAMES,
+    )
+    .await;
+    assert!(opened.is_ok(), "{:?}", opened.err());
+    store::test_wipe().await;
+}
+
+/// A capture whose open fails (a decode worker that fails, and a page
+/// decode that refuses the length) stays listed.
+#[wasm_bindgen_test]
+async fn a_failed_open_of_a_capture_keeps_its_session() {
+    store::test_wipe().await;
+    let (left, right) = tone(RATE as usize / 2, 0.25);
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let session = kept(&done);
+    let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
+    let opened = crate::open_capture(&session, &done.name, &decoder, 10).await;
+    assert!(opened.is_err(), "the page decode refuses 10 frames");
+    assert!(
+        listed().await.contains(&session),
+        "the session stays listed"
+    );
+    store::test_wipe().await;
+}
+
+/// MEM-5: each write of the capture gets a whole array: `meta`, the
+/// streaming header, the blocks and the final header.
+#[wasm_bindgen_test]
+async fn capture_writes_pass_whole_arrays() {
+    store::test_wipe().await;
+    let (left, right) = tone(RATE as usize / 2, 0.25);
+    spy();
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let record = stop_spy();
+    assert!(done.session.is_some());
+    let writes: Vec<&str> = record.split(' ').collect();
+    assert!(writes.len() >= 4, "{record}");
+    assert!(writes.iter().all(|w| *w == "whole"), "{record}");
+    store::test_wipe().await;
+}
+
+/// No audio track: the key says so for this browser; an audio track
+/// removes it.
+#[wasm_bindgen_test]
+async fn a_pick_with_no_audio_is_kept_for_the_browser() {
+    lc_keep(TAB_AUDIO_KEY, None);
+    let checked = check(&lt_video_stream());
+    assert_eq!(checked.tab, TabCheck::NoAudio);
+    assert!(no_tab_audio_before());
+    let (left, right) = tone(128, 0.25);
+    let source = lt_source(&left, &right, RATE).await;
+    let checked = check(&lt_stream(&source));
+    lt_close(&source);
+    assert_ne!(checked.tab, TabCheck::NoAudio);
+    assert!(!no_tab_audio_before());
+}
+
+/// A request that the scripted port saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seen {
+    Block { at: u64, len: u32 },
+    End { size: Option<u64> },
+    File,
+}
+
+/// What the scripted port does with a data block, by its number from 0.
+#[derive(Clone, Copy)]
+enum Script {
+    /// Fails block `n` with a full disk.
+    FailAt(usize),
+    /// Gives `Gone` at block `n`.
+    GoneAt(usize),
+    /// Holds the reply of block 0 until `release`.
+    Hold,
+}
+
+/// A write client whose port records each request, then serves it with
+/// the fake writer, except as `script` says.
+fn scripted(
+    script: Script,
+    release: Rc<Cell<bool>>,
+) -> (crate::writer::ClientGuard, Rc<RefCell<Vec<Seen>>>) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let data_blocks = Rc::new(Cell::new(0usize));
+    let record = seen.clone();
+    let serve = Closure::<dyn FnMut(JsValue) -> js_sys::Promise>::new(move |data: JsValue| {
+        let (record, data_blocks, release) = (record.clone(), data_blocks.clone(), release.clone());
+        wasm_bindgen_futures::future_to_promise(async move {
+            let request = WriteRequest::from_js(&data).expect("a write request");
+            let mut answer = None;
+            match &request {
+                WriteRequest::Block { at, bytes, .. } => {
+                    record.borrow_mut().push(Seen::Block {
+                        at: *at,
+                        len: bytes.length(),
+                    });
+                    if *at > 4 {
+                        let n = data_blocks.get();
+                        data_blocks.set(n + 1);
+                        answer = match script {
+                            Script::FailAt(at) if n == at => {
+                                Some(Outcome::Failed("QuotaExceededError".into()))
+                            }
+                            Script::GoneAt(at) if n == at => Some(Outcome::Gone),
+                            Script::Hold if n == 0 => {
+                                while !release.get() {
+                                    lt_sleep(20).await;
+                                }
+                                None
+                            }
+                            _ => None,
+                        };
+                    }
+                }
+                WriteRequest::End { size, .. } => {
+                    record.borrow_mut().push(Seen::End { size: *size })
+                }
+                WriteRequest::File { .. } => record.borrow_mut().push(Seen::File),
+            }
+            Ok(match answer {
+                None => crate::writer::fake::serve(data).await,
+                Some(outcome) => {
+                    let bytes = match request {
+                        WriteRequest::Block { bytes, .. } => Some(bytes),
+                        _ => None,
+                    };
+                    let (msg, transfer) = WriteReply::Done { outcome, bytes }.to_js();
+                    js_sys::Array::of2(&msg, &transfer).into()
+                }
+            })
+        })
+    });
+    // The client makes the port at its first write, and listens at once, so
+    // the port's `write-ready` is not lost.
+    let serve: js_sys::Function = serve.into_js_value().unchecked_into();
+    let start = move || Ok(crate::writer::fake::port_with(&serve));
+    let guard = crate::writer::use_client(crate::writer::WriteClient::new(start));
+    (guard, seen)
+}
+
+/// A failed block: the page sends no request after it but the end, with
+/// the size so far, removes nothing, and keeps `meta`.  The session is the
+/// capture's, to open.
+#[wasm_bindgen_test]
+async fn a_failed_block_ends_the_capture_and_keeps_its_session() {
+    store::test_wipe().await;
+    let (_guard, seen) = scripted(Script::FailAt(2), Rc::new(Cell::new(true)));
+    let (left, right) = tone(RATE as usize, 0.25);
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    assert_eq!(done.stop, Stop::WriteFailed);
+    assert_eq!(done.text, Some(WRITE_FAILED_TEXT));
+    let session = kept(&done);
+    let seen = seen.borrow().clone();
+    // The streaming header, two blocks, the failed one, then the end.
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert_eq!(seen[0], Seen::Block { at: 0, len: 44 });
+    let [
+        Seen::Block { at: a1, len: l1 },
+        Seen::Block { at: a2, len: l2 },
+    ] = [&seen[1], &seen[2]].map(Clone::clone)
+    else {
+        panic!("{seen:?}");
+    };
+    assert_eq!((a1, a2), (44, 44 + u64::from(l1)));
+    assert!(matches!(seen[3], Seen::Block { at, .. } if at == a2 + u64::from(l2)));
+    assert_eq!(
+        seen[4],
+        Seen::End {
+            size: Some(a2 + u64::from(l2))
+        }
+    );
+    let meta = format!("{}/meta", store::session_folder(&session));
+    assert!(store::test_read(&meta).await.is_some(), "meta stays");
+    assert!(
+        listed().await.contains(&session),
+        "the session stays listed"
+    );
+    assert_eq!(store::test_writes(), 0);
+    store::test_wipe().await;
+}
+
+/// `Gone` at a block: the page sends no request after it, and the capture
+/// stops.
+#[wasm_bindgen_test]
+async fn a_gone_session_ends_the_writes() {
+    store::test_wipe().await;
+    let (_guard, seen) = scripted(Script::GoneAt(1), Rc::new(Cell::new(true)));
+    let (left, right) = tone(RATE as usize, 0.25);
+    let (running, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    assert_eq!(done.stop, Stop::Gone);
+    assert_eq!(done.session, None);
+    assert_eq!(done.text, Some(WRITE_FAILED_TEXT));
+    let seen = seen.borrow().clone();
+    assert_eq!(
+        seen.len(),
+        3,
+        "the header, a block, then the lost one: {seen:?}"
+    );
+    assert!(seen.iter().all(|s| matches!(s, Seen::Block { .. })));
+    assert_eq!(store::test_writes(), 0);
+    // The fake writer keeps the stream of the lost file open: end it, so a
+    // wipe can remove the folder.
+    drop(_guard);
+    if let Some(id) = running.session() {
+        let end = WriteRequest::End {
+            within: store::session_folder(&id),
+            rel: store::CAPTURE_FILE.into(),
+            size: None,
+        };
+        let _ = crate::writer::client().write(&end).await;
+    }
+    store::test_wipe().await;
+}
+
+/// The backlog: with the first block's reply held, one block more than
+/// the most that wait stops the capture.  Each request has its own offset,
+/// with no hole, and the file ends with the final header.
+#[wasm_bindgen_test]
+async fn a_full_backlog_stops_the_capture_with_no_hole() {
+    store::test_wipe().await;
+    let release = Rc::new(Cell::new(false));
+    let (_guard, seen) = scripted(Script::Hold, release.clone());
+    let (left, right) = tone(RATE as usize, 0.25);
+    let source = lt_source(&left, &right, RATE).await;
+    let mut small = options(usize::MAX, usize::MAX);
+    small.max_waiting = 3;
+    let running = capture(&source, small).await;
+    lt_play(&source);
+    for _ in 0..250 {
+        if running.state.borrow().stop.is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    assert_eq!(running.state.borrow().stop, Some(Stop::Backlog));
+    release.set(true);
+    let done = finished(&running).await;
+    lt_close(&source);
+    assert_eq!(done.text, Some(BACKLOG_TEXT));
+    let seen = seen.borrow().clone();
+    let mut at = 0;
+    let mut blocks = 0;
+    for s in &seen[..seen.len() - 2] {
+        let Seen::Block { at: got, len } = s else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(*got, at, "{seen:?}");
+        at += u64::from(*len);
+        blocks += 1;
+    }
+    // The header, the held block and the 3 that waited.
+    assert_eq!(blocks, 5, "{seen:?}");
+    assert_eq!(seen[seen.len() - 2], Seen::Block { at: 4, len: 40 });
+    assert_eq!(seen[seen.len() - 1], Seen::End { size: Some(at) });
+    let (got_left, _) = decoded(&kept(&done)).await;
+    assert_eq!(got_left.len() as u64, (at - 44) / 8);
+    store::test_wipe().await;
+}

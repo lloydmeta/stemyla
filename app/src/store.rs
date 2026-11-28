@@ -28,7 +28,11 @@
 //! * `<file>.decode.part`: a file of the list above that the decode worker
 //!   wrote.  [`keep_decoded`] moves it onto its name (D7 of M5).  An
 //!   overview of the stems is `<file>.<generation>.decode.part`.
-//! * `sessions/<id>/src/<n>.<ext>`: the files as dropped.
+//! * `sessions/<id>/src/<n>.<ext>`: the files as dropped.  A tab capture is
+//!   `src/0.wav` ([`CAPTURE_FILE`]), a 32-bit float stereo WAV that the
+//!   write worker writes block by block while the page listens
+//!   ([`capture_open`], M1 of listen-along).  A capture that stopped with no
+//!   final header keeps its streaming header, and opens as it is.
 //! * `sessions/<id>/mix.f32`: the mix that the worker separates on the
 //!   storage path (M4): raw 32-bit little-endian floats, interleaved
 //!   stereo, no header, at 44.1 kHz.  [`write_mix`] writes it in blocks
@@ -53,8 +57,8 @@
 //!   removes it after [`OFFERED_MS`].  [`clean_saves`] removes old ones at
 //!   the page's start.
 //!
-//! The song-sized files (the files as dropped, the mix, the stems of the
-//! memory path and the save files) go through the write worker
+//! The song-sized files (the files as dropped, a tab capture, the mix, the
+//! stems of the memory path and the save files) go through the write worker
 //! (`crate::writer`), which writes with sync access handles: Safari keeps
 //! a swap file of each write stream that closes (TD-103).  The small files
 //! (`meta`, `current`) stay on write streams, which replace a file in one
@@ -2068,6 +2072,193 @@ pub async fn save_abort(w: &SaveStream, path: &str) {
     st_remove(path).await;
     WRITES.set(WRITES.get() - 1);
 }
+
+/// The capture file of a session, from its folder (M1 of listen-along).
+pub const CAPTURE_FILE: &str = "src/0.wav";
+
+/// A tab capture that the write worker writes, block by block, into the
+/// capture file of its own session (M1 of listen-along).  The capture
+/// counts in the writes that [`close`] waits for, from [`capture_open`] to
+/// its end.
+pub struct CaptureFile {
+    id: String,
+    /// The bytes written so far, the header included.
+    at: Cell<u64>,
+    /// The capture no longer counts in the writes of [`close`].
+    ended: Cell<bool>,
+}
+
+/// Why a capture write failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    /// The session folder is gone: a forget or a reset removed it.
+    Gone,
+    /// Browser storage refused the write, or the write worker stopped.
+    Failed(String),
+}
+
+impl CaptureFile {
+    /// The session id.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The bytes written so far, the header included.
+    pub fn bytes(&self) -> u64 {
+        self.at.get()
+    }
+
+    /// The frames written so far.
+    pub fn frames(&self) -> usize {
+        ((self.at.get() - engine::wav::HEADER_BYTES as u64) / engine::wav::F32_FRAME_BYTES as u64)
+            as usize
+    }
+
+    /// The capture no longer counts in the writes of [`close`].  Once
+    /// only.
+    fn end_count(&self) {
+        if !self.ended.replace(true) {
+            WRITES.set(WRITES.get() - 1);
+        }
+    }
+}
+
+/// Starts the capture `name` at `rate` Hz, at its first sound: a new
+/// session, its `meta` with one `file` line, and the streaming header at
+/// byte 0 of [`CAPTURE_FILE`].  So a capture that a closed tab stops is a
+/// kept song that opens.  A failure removes the session.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_open(name: &str, rate: u32) -> Result<CaptureFile, String> {
+    if CLOSED.get() {
+        return Err(RESETTING.into());
+    }
+    WRITES.set(WRITES.get() + 1);
+    let id = new_id().await;
+    let file = CaptureFile {
+        id,
+        at: Cell::new(0),
+        ended: Cell::new(false),
+    };
+    let base = session_folder(&file.id);
+    let meta = Meta {
+        name: name.into(),
+        rate,
+        files: vec![(format!("{name}.wav"), "0.wav".into())],
+        ..Default::default()
+    };
+    let opened = match write(&format!("{base}/meta"), meta.to_text().as_bytes()).await {
+        Ok(()) => {
+            let header = Uint8Array::from(&engine::wav::header_f32(None, rate)[..]);
+            capture_put(&file, &header).await.map_err(|e| match e {
+                CaptureError::Gone => "the new session is gone".to_string(),
+                CaptureError::Failed(text) => text,
+            })
+        }
+        Err(e) => Err(format!("{e:#}")),
+    };
+    match opened {
+        Ok(()) => Ok(file),
+        Err(e) => {
+            let _ = write_end(&base, CAPTURE_FILE, None).await;
+            st_remove(&base).await;
+            file.end_count();
+            Err(e)
+        }
+    }
+}
+
+/// Writes `bytes`, a whole array (MEM-5), after the bytes that the capture
+/// wrote, through the write worker.  The write is within the session
+/// folder, so a forget or a reset in another tab gives
+/// [`CaptureError::Gone`], and the folder is not made again.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_put(file: &CaptureFile, bytes: &Uint8Array) -> Result<(), CaptureError> {
+    if CLOSED.get() {
+        return Err(CaptureError::Failed(RESETTING.into()));
+    }
+    let len = u64::from(bytes.length());
+    let base = session_folder(&file.id);
+    let (put, _) = write_block(&base, CAPTURE_FILE, file.at.get(), bytes).await;
+    match put {
+        Ok(Outcome::Written) => {
+            file.at.set(file.at.get() + len);
+            Ok(())
+        }
+        Ok(Outcome::Gone) => Err(CaptureError::Gone),
+        Ok(Outcome::Failed(error)) | Err(error) => Err(CaptureError::Failed(format!(
+            "browser storage refused a write ({error})"
+        ))),
+    }
+}
+
+/// Ends the capture.  With `final_header`, it first writes the 40 bytes of
+/// the final header from byte 4, for the frames written: a write at byte 4
+/// does not cut the file.  Without it, as after a failed write, the
+/// streaming header stays, and the file opens as it is.  Then the write
+/// worker checks the size.  A failure keeps the file and the session: the
+/// capture is the user's only copy.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_close(file: &CaptureFile, final_header: bool) -> Result<(), String> {
+    let closed = capture_close_now(file, final_header).await;
+    file.end_count();
+    closed
+}
+
+async fn capture_close_now(file: &CaptureFile, final_header: bool) -> Result<(), String> {
+    if CLOSED.get() {
+        return Err(RESETTING.into());
+    }
+    let base = session_folder(&file.id);
+    let size = file.at.get();
+    if final_header {
+        let header = engine::wav::header_f32(Some(file.frames()), CAPTURE_RATE);
+        let tail = Uint8Array::from(&header[4..]);
+        let (put, _) = write_block(&base, CAPTURE_FILE, 4, &tail).await;
+        match put {
+            Ok(Outcome::Written) => {}
+            Ok(Outcome::Gone) => return Err("the session is gone".into()),
+            Ok(Outcome::Failed(error)) | Err(error) => {
+                let _ = write_end(&base, CAPTURE_FILE, Some(size)).await;
+                return Err(format!("browser storage refused the header ({error})"));
+            }
+        }
+    }
+    match write_end(&base, CAPTURE_FILE, Some(size)).await {
+        Ok(Outcome::Written) => Ok(()),
+        Ok(Outcome::Gone) => Err("the session is gone".into()),
+        Ok(Outcome::Failed(error)) | Err(error) => Err(format!(
+            "browser storage could not finish the capture ({error})"
+        )),
+    }
+}
+
+/// Ends a capture whose session is gone: it sends nothing more.
+pub fn capture_gone(file: &CaptureFile) {
+    file.end_count();
+}
+
+/// Ends the capture with nothing kept, and forgets its session, for a
+/// reset.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_abort(file: &CaptureFile) {
+    let base = session_folder(&file.id);
+    let _ = write_end(&base, CAPTURE_FILE, None).await;
+    st_remove(&base).await;
+    file.end_count();
+}
+
+/// The capture file of session `id` as a `File`, which holds no bytes
+/// until it is read, or `None` if there is none.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_source(id: &str) -> Option<web_sys::File> {
+    st_file(&format!("{}/{CAPTURE_FILE}", session_folder(id)))
+        .await
+        .dyn_into()
+        .ok()
+}
+
+/// The rate of a capture file.
+const CAPTURE_RATE: u32 = crate::listen::CAPTURE_RATE;
 
 /// Removes the file at `path` from the root: whether it is gone.
 pub async fn remove_file(path: &str) -> bool {
