@@ -100,7 +100,10 @@ The separation starts when the capture has enough input for the first chunk, and
 * A native test: for songs of several lengths, the growing source's stems equal `Demixer::new`'s stems exactly, as the existing streaming tests do.
 * The worker reads the growing capture.  Simplest first: the worker reads the capture file in spans, as `StoredMix` does, with a new `getFile()` for each span.  Chrome refuses a read of a `File` after a write (`browser-quirks.md`, "Safari reads a stored file as it is when read").  A sync access handle can also lock the file.  So a browser test measures this first.  If the reads fail, the page also posts each block to the worker, transferred.  The worker then keeps at most two chunks of input (MEM-1).
 * The capture file (M1) is `src/0.wav` of a session that is not the open song: 44 header bytes, then the samples.  `StoredMix` reads a file of exactly `8 * frames` bytes with no header, so the growing source reads from byte 44.  The write worker opens and closes the file for each block, so the file is free between writes.  Its reply gives each block back; the fallback posts that block to the worker with no copy (MEM-1, MEM-2).  Today `capture_put` drops that block (`app/src/store.rs`), so M2 makes it return the block.  The file's `lastModified` changes at each write, so the growing source does not use `StoredMix::unchanged`.
-* While M2 separates, the capture is not the open song.  The worker writes the stems into the capture's own session, and the stop writes its `meta` with the stems.  So the stems open with the capture later.
+* Goal: in M2 the capture is not the open song, and its separation keeps its stems with the capture.  M2's plan designs how.  Test cases:
+  * The capture's separation takes the one job slot, so "Separate 6 stems" is off while listening (`start_separation` in `app/src/lib.rs` allows one job).
+  * The worker writes the stems into the capture's own session.  At Done, the capture's `meta` lists them (`keep_stored_stems` in `app/src/store.rs`).
+  * After the stop, the capture opens with its stems.
 * New messages for the input that grows and for its end, with one encoder and one decoder (PROTO-1), and the same change in `xtask/e2e/worker.js`.  `StemWriter` gets a length only at the end.
 * GPU speed: the worker reports each chunk's time.  If a chunk takes longer than 6.68 s, the page says that separation falls behind, and the capture continues.
 * Acceptance: the native equality test; a browser test of the growing source; `xtask e2e` with the model (`stored-stems` or a new `capture-separate`) shows the stems of a growing capture equal those of the stopped capture file, separated whole.  The browser's track changes some samples (`app/src/listen/holding.rs`), so the compare is never against the source song.
@@ -111,8 +114,14 @@ The stems play about 17 s behind the music, with no gaps, while the capture and 
 
 * The player gets the length of the capture's limit and a "ready" frame count that grows.  A block past the ready count is not ready, so the player waits there, as it waits for a block from storage today.  `ReadAhead` and `Playback` read the stem files up to the ready count.  The page reads a file that grows with a new `getFile()` for each block (M2's measurement).
 * Playback starts by itself when the ready count is a margin ahead of the playhead.  The margin comes from the measured chunk time.  "Go live" jumps to the newest ready frame less the margin.  Pause leaves the capture running.  A tempo below 100 % works; the lag grows.  The loop works on the ready part.
-* The monitor of M1 (the page plays the capture to its output) stops when the stems play, so the user does not hear the song twice.  The worklet does the capture and the monitor, and the browser runs it only while its output is connected.  So M3 puts a gain node between the worklet and the output, and sets it to 0.  The worklet stays connected.  M3's plan decides what the user hears before the stems are ready, and a test checks it.
-* The capture becomes the open song at its first sound, so its lanes grow.  Today the earlier song stays open, `listen::listed` hides the capture's session, and the stop opens the capture again with a full decode (`open_finished_capture` in `app/src/lib.rs`).  M3 changes both.  The stop writes the final header and the `meta`, and does not open the song again while playback runs.
+* Goal: the user does not hear the song twice.  The monitor of M1 (the page plays the capture to its output) is silent while the stems play.  The worklet does the capture and the monitor, and `Options::monitor` (`app/src/listen/web.rs`) already takes the node that it plays to.  M3's plan designs the rest.  Test cases:
+  * While the stems play, the capture context's output is silent.
+  * Capture blocks still come while it is silent.
+  * M3's plan says what the user hears before the stems are ready, and a test checks it.
+* Goal: the capture is the open song while it grows.  Today the earlier song stays open, `listen::listed` hides the capture's session, and the stop opens the capture again with a full decode (`open_finished_capture` in `app/src/lib.rs`).  M3's plan designs the change.  Test cases:
+  * At its first sound, the capture is the open song, and its lanes grow.
+  * The Storage menu does not list the capture until the stop, so the user cannot forget a file being written.
+  * The stop does not decode the song again while playback runs.
 * RT-1: the callback never waits and never allocates.  The ready count is an atomic in `SharedParams`.  The allocation test covers a growing song.
 * The UI: the original lane grows to a "live" edge; the stems grow to the "ready" edge; a hatched band shows "separating" between them.  The status line says: "Captured 2:41.  Stems ready to 2:27.  Playing 2:24, 17 s behind the music."
 * At the stop, the song becomes a normal kept song, as at the end of M1 and M2.
@@ -125,7 +134,10 @@ The user can capture any app through a loopback input device: BlackHole on macOS
 * `getUserMedia` with `echoCancellation`, `autoGainControl` and `noiseSuppression` false and `channelCount` 2.  The page checks `getSettings()`, and warns about a mono device (L and R stay equal).  The device list needs the permission first.  The page selects a device whose label names a known loopback driver.
 * The stems' output: `engine::live` gets an accessor to cpal's `AudioContext`, and the page calls `setSinkId` when the browser has it.  The page refuses to start when the output is the loopback input's device.  Without `setSinkId`, the setup steps say that the stems play on the system output.
 * The setup steps for macOS and for Windows, from the mocks of 2026-11-28 (the canvas "Stemyla listen-along mocks").  The page shows the steps for the platform first, from `navigator.userAgentData` or `navigator.platform`.  This picks text only; it gates no feature.
-* Trim exact zeros at the end at the stop.  `Capture` writes each zero at once, so M2 and M3 never wait in a quiet part.  It also counts the frames up to the last sound.  At the stop, the final header names only those frames.  Then `write-end` cuts the file to the size that it already sends.  Today the write worker only checks that size (`writer/src/web.rs`).  The message keeps its form, and its decoder and the e2e scripts change with it (PROTO-1).
+* Goal: the kept song has no exact zeros at its end.  M4's plan designs how.  Facts: `Capture` writes each zero at once today, so M2 and M3 never wait in a quiet part.  The decode reads the smaller of the header's data size and the file's bytes (`engine/src/decode.rs`), so a final header with fewer frames may be enough.  Test cases:
+  * A capture with 5 s of zeros at its end opens 5 s shorter.
+  * A lost last block still fails `write-end` (`writer/src/web.rs`).
+  * The stems of the kept song have the length of the trimmed song.  M2's equality test still holds for a capture with no zeros at its end.
 * With a loopback input, the monitor stays off, or plays only to an output that is not the loopback device.  The monitor plays in the capture's own audio context, so that context also calls `setSinkId`.
 * The text for a tab with no sound also covers a browser whose picker cannot share a tab's sound.  It names no browser.
 * Acceptance: `xtask e2e` with Chrome's fake input device and a `synth` WAV; a browser test of the sink choice and the refusal; UI snapshots of the setup steps.
@@ -215,6 +227,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-11-29, agent (intent review of M1, round 1): M2 and M4 name the form of the capture file and the zero trim, so that no later team must find them again.
 * 2026-11-29, agent (intent review of M1, round 1): `holding` stays, with TD-111 and decision 9 for the maintainer.  Reason: it passed CI in each browser, and its replacement is weaker.
 * 2026-11-29, agent (intent review of M1, round 2): M3 mutes the monitor with a gain node, and makes the capture the open song with no second open at the stop.  M2 writes the stems into the capture's session, and compares against the stopped capture file.  The zero trim happens at the stop, so a quiet part never stalls M2 or M3.  Reason: each line of round 1 left M2 to M4 a step that the code does not allow, or a test that cannot pass.
+* 2026-11-29, agent (intent review of M1, round 3): the hand-over lines of M2, M3 and M4 are now goals with test cases, and each milestone's plan designs the rest.  Reason: each round found a new case in the same lines (the orchestrate skill, "The intent review").
 
 ## Outcomes and retrospective
 
