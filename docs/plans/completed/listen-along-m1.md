@@ -227,7 +227,8 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-11-28: review round 10: no findings, so no fix.
 * [x] 2026-11-29: review round 13: two nits, reported, not fixed.  CI run 46165210082 on 9ced4b6 passed each job, Safari included.  The stop rule of decision 0024 holds.
 * [x] 2026-11-29: review round 14 fixes.  Two `KNOWN_MISSED` entries (TD-39): `file_of` and `delete ! in recovery`.  `each_known_missed_entry_is_open_and_in_the_code` passes.  TD-111 and the retrospective now give the rounds that changed the rule of `holding`.  The retrospective no longer lists separation as achieved.
-* [x] 2026-11-29: review rounds: 13 rounds, logged in `reviews/listen-along-capture-2026-11-28-m1.md`.  The known missed mutants of `xtask/src/e2e/capture.rs` (TD-39) are in `KNOWN_MISSED`.
+* [x] 2026-11-29: review round 15 fixes.  The gap of the separation of a capture names TD-39.  The retrospective counts the rounds that changed `holding`.  The total of the rounds says which rounds it counts.
+* [x] 2026-11-29: review rounds: 13 rounds before the close of M1.  Later rounds reviewed the close-out.  `reviews/listen-along-capture-2026-11-28-m1.md` logs each round.  The known missed mutants of `xtask/src/e2e/capture.rs` (TD-39) are in `KNOWN_MISSED`.
 
 ## Surprises and discoveries
 
@@ -301,14 +302,14 @@ Achieved:
 
 Not achieved:
 
-* No automated check separates a capture.  The hand check in the PR does.
+* No automated check separates a capture.  A capture opens through `open_saved`, the open path of a file (`open_capture` in `app/src/lib.rs`).  `e2e separate` separates an opened file, and a person runs it (TD-39).  A person checks the whole flow once in the PR.
 * The tab route of `getDisplayMedia` on macOS has no automated check (TD-109).  A person checks it once in the PR.
 * Safari in `web-test` holds audio back, so 18 of the 23 capture tests skip there on this Mac (TD-96).
 * The browser-only bodies of `xtask/src/e2e/capture.rs` have no native test (TD-39).
 
 To do differently:
 
-* Measure each browser's audio track before a bound is set.  Rounds 3 to 8 changed the end-window rule of the demo test six times.  From round 7, the end is checked by length only.
+* Measure each browser's audio track before a bound is set.  Rounds 3 to 8 changed the rule of `holding` six times.  From round 7, the end is checked by length only.
 * Bound each wait on a browser promise from the start.  An unbounded `suspend()` hung Safari's whole run in round 11.
 * Read the CI result of each push in full.  A newer push cancelled the Safari job of three runs, so the hang of round 11 showed late.
 
