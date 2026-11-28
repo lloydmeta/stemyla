@@ -37,6 +37,14 @@ export async function lt_source(left, right, rate) {
   return { ctx, src, stream: dest.stream, ended, runs };
 }
 export function lt_runs(source) { return source.runs; }
+// Whether the clock of the source's context stays still for `ms`.
+export async function lt_clock_stopped(source, ms) {
+  const before = source.ctx.currentTime;
+  await new Promise((r) => setTimeout(r, ms));
+  return source.ctx.currentTime === before;
+}
+// Suspends the source's context, and waits until it is suspended.
+export async function lt_suspend(source) { await source.ctx.suspend(); }
 // The state and the clock of the source's context, for a failure message.
 export function lt_clock(source) { return `${source.ctx.state}, clock at ${source.ctx.currentTime} s`; }
 export function lt_stream(source) { return source.stream; }
@@ -137,6 +145,8 @@ extern "C" {
     async fn lt_close(source: &JsValue);
     fn lt_runs(source: &JsValue) -> bool;
     fn lt_clock(source: &JsValue) -> String;
+    async fn lt_clock_stopped(source: &JsValue, ms: u32) -> bool;
+    async fn lt_suspend(source: &JsValue);
     fn lt_spy_connects();
     fn lt_unspy_connects();
     fn lt_connects_spied() -> bool;
@@ -211,22 +221,47 @@ async fn end_leftovers() {
     }
 }
 
-/// The session of `running` within `ms`.  It fails a test where none
-/// comes, with the state of the capture and the clock of its source.
-async fn session_within(running: &Running, source: &JsValue, ms: u32) -> String {
+/// What a test does when no session came: it skips only where the source's
+/// clock stopped outside Chrome, as Safari holds the audio back (TD-96).
+#[derive(Debug, PartialEq, Eq)]
+enum NoSession {
+    Skip,
+    Fail,
+}
+
+fn no_session(clock_stopped: bool, in_chrome: bool) -> NoSession {
+    if clock_stopped && !in_chrome {
+        NoSession::Skip
+    } else {
+        NoSession::Fail
+    }
+}
+
+/// The session of `running` within `ms`, or `None` after a skip.  It fails
+/// a test where none comes, with the state of the capture and the clock of
+/// its source.
+async fn session_within(running: &Running, source: &JsValue, ms: u32) -> Option<String> {
     for _ in 0..ms / 20 {
         if let Some(id) = running.session() {
-            return id;
+            return Some(id);
         }
         lt_sleep(20).await;
     }
     let listening = running.listening();
     let stop = running.state.borrow().stop;
-    panic!(
+    let why = format!(
         "no session within {ms} ms: {listening:?}, stop {stop:?}, capture context {:?}, source {}",
         running.context_state(),
         lt_clock(source)
     );
+    let stopped = lt_clock_stopped(source, 500).await;
+    assert_eq!(
+        no_session(stopped, lt_in_chrome()),
+        NoSession::Skip,
+        "{why}"
+    );
+    skip_as_the_browser_holds_audio_back(&why);
+    None
 }
 
 /// A source of `left` and `right` whose audio context runs.  It fails a test
@@ -284,12 +319,19 @@ async fn held_back_by_the_browser() -> bool {
     if state.as_deref() == Some("running") {
         return false;
     }
+    skip_as_the_browser_holds_audio_back(&format!("a new audio context is {state:?}"));
+    true
+}
+
+/// Skips a test where the browser holds the page's audio back: Safari in
+/// `web-test` (TD-96).  It fails the test in Chrome, which `web-test` runs
+/// with audio allowed.
+fn skip_as_the_browser_holds_audio_back(why: &str) {
     assert!(
         !lt_in_chrome(),
-        "web-test runs Chrome with audio allowed: {state:?}"
+        "web-test runs Chrome with audio allowed: {why}"
     );
-    console_log!("skipped: the audio context is suspended");
-    true
+    console_log!("skipped: the browser holds the audio back: {why}");
 }
 
 /// The session of a capture that kept one.
@@ -379,8 +421,9 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     assert_eq!(got_left.len(), done.frames);
     // The audio track between two audio contexts repeats or drops part of a
     // chunk of 10 ms while it starts, can drop or repeat a chunk once more
-    // under load, and can spoil frames near the end of the source (Surprises
-    // of `plans/active/listen-along-m1.md`, and `references/browser-quirks.md`).
+    // under load, and changes the end of the source in each browser's own
+    // way (Surprises of `plans/active/listen-along-m1.md`, and
+    // `references/browser-quirks.md`).
     // `holding` (`listen/holding.rs`) gives the bounds that the capture
     // keeps.
     let start = first_sound(left, right) as i64;
@@ -938,8 +981,9 @@ async fn a_block_after_a_full_backlog_is_never_written() {
     small.max_waiting = 2;
     small.block_frames = 10 * RATE as usize;
     let running = capture(&source, small).await;
-    // The source plays, as in each other test: in Safari, each test after
-    // one whose source never played failed (Surprises of the M1 plan).
+    // The source plays, as in each other capture test: in Safari, each test
+    // after a capture of a source that never played failed (Surprises of
+    // the M1 plan).
     lt_play(&source);
     let sound = vec![0.25f32; 2 * 4_096];
     // A new array for each block: a write transfers its buffer.
@@ -1051,7 +1095,11 @@ async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
     let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
-    let session = session_within(&running, &source, 10_000).await;
+    let Some(session) = session_within(&running, &source, 10_000).await else {
+        running.abort().await;
+        lt_close(&source).await;
+        return;
+    };
     // No block arrives after this, and no write is in flight, so the held
     // borrow meets no handler of the capture.
     lt_mute_port(&running.graph());
@@ -1099,8 +1147,9 @@ async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
     let source = running_source(&zeros, &zeros).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_mute_port(&running.graph());
-    // The source plays, as in each other test: in Safari, each test after
-    // one whose source never played failed (Surprises of the M1 plan).
+    // The source plays, as in each other capture test: in Safari, each test
+    // after a capture of a source that never played failed (Surprises of
+    // the M1 plan).
     lt_play(&source);
     lt_spy_close(&running.handles.ctx);
     let held = running.state.borrow_mut();
@@ -1111,6 +1160,35 @@ async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
     lt_close(&source).await;
     assert!(closed, "the cleanup waits for the close");
     store::test_wipe().await;
+}
+
+/// The wait for a session skips only where the source's clock stopped
+/// outside Chrome (finding 7-8).
+#[wasm_bindgen_test]
+fn a_missing_session_skips_only_for_a_stopped_clock_outside_chrome() {
+    assert_eq!(no_session(true, false), NoSession::Skip);
+    assert_eq!(no_session(true, true), NoSession::Fail);
+    assert_eq!(no_session(false, false), NoSession::Fail);
+    assert_eq!(no_session(false, true), NoSession::Fail);
+}
+
+/// The clock of a suspended source stays still, and the clock of a running
+/// one moves.
+#[wasm_bindgen_test]
+async fn a_suspended_source_has_a_stopped_clock() {
+    let zeros = vec![0.0f32; 128];
+    let source = lt_source(&zeros, &zeros, RATE).await;
+    lt_suspend(&source).await;
+    let stopped = lt_clock_stopped(&source, 200).await;
+    lt_close(&source).await;
+    assert!(stopped, "a suspended clock stays still");
+    if held_back_by_the_browser().await {
+        return;
+    }
+    let source = running_source(&zeros, &zeros).await;
+    let moved = !lt_clock_stopped(&source, 200).await;
+    lt_close(&source).await;
+    assert!(moved, "a running clock moves");
 }
 
 /// The cleanup ends a spy of `connect` that a failed test left, so the next
