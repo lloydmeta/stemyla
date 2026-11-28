@@ -20,6 +20,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{Blob, DedicatedWorkerGlobalScope, MessageEvent};
 
 mod aac;
+mod capture;
 mod encode;
 mod mix;
 mod stems;
@@ -565,10 +566,24 @@ async fn serve(request: Request, s: &Settings) -> Result<(), String> {
         Request::Download => with_storage(download(s)).await,
         Request::ForgetModel => with_storage(forget_model()).await,
         Request::Separate { mix, session } => {
+            // A capture's entry goes with its task, also when no model
+            // is loaded.
+            let _entry = match &mix {
+                Mix::Capture { capture } => Some(capture::CaptureEntry(*capture)),
+                _ => None,
+            };
             let (gpu, net) = loaded()?;
             run(&gpu, &net, mix, session.as_deref(), s).await
         }
-        Request::CaptureGrow { .. } => Err("this worker does not yet separate a capture".into()),
+        Request::CaptureGrow {
+            capture,
+            session,
+            frames,
+            end,
+        } => {
+            capture::capture_grow(capture, session, frames, end);
+            Ok(())
+        }
         Request::Selftest { base } => selftest(base, s).await,
         Request::Bench => bench(s).await,
         Request::Mp3 { name, source } => encode(Codec::Mp3, name, source).await,
@@ -1289,7 +1304,9 @@ async fn separate_mix<N: Network>(
             let mut net = network(d.num_chunks());
             separate_song(&mut net, d, session, t0).await
         }
-        Mix::Capture { .. } => Err("this worker does not yet separate a capture".into()),
+        Mix::Capture { capture } => {
+            capture::separate_capture(capture, chunk, overlap, network, t0).await
+        }
     }
 }
 
@@ -1509,7 +1526,7 @@ async fn separate_song<S: MixSource<Error: Display> + MixCheck>(
         failed => failed,
     };
     let finished = match (separated, writer.as_mut()) {
-        (Ok(()), Some(w)) => w.finish().await.map_err(Stop::from),
+        (Ok(()), Some(w)) => w.finish(song_len).await.map_err(Stop::from),
         (other, _) => other,
     };
     match finished {

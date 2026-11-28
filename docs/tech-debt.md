@@ -593,6 +593,13 @@ It breaks no rule.  It concerns `no_tracked_file_holds_a_machine_path` in `xtask
 
 ## Known breaches
 
+### TD-112: a forget in another tab fails while a capture separates
+
+It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  While a separation writes its stems, the stem worker holds a sync access handle on each `.part` file in the session.  A recursive removal of the session folder then fails with NoModificationAllowedError, and removes nothing, in Chrome 158 and Safari 27.2 (`a_removal_of_the_session_while_the_stems_are_written_is_measured`, `docs/references/browser-quirks.md`).  This was already so for a separation of a song.  A capture separates from "A browser tab" to its stop, so a forget or a reset of browser storage in another tab of the app fails for the whole capture.  The capture file stays, so the capture goes on, and the rule of M1 holds: a capture stops with `Gone` only when its file goes.
+
+* What guards it: the measure above.  No test runs a forget in a second tab during a capture.
+* Fix: the stem worker closes its handles between segments, as the write worker does for each block.  Or the other tab says that the song is in use.
+
 ### TD-110: `roformer-gpu --lib` stops with SIGSEGV at times on CI
 
 It breaks VERIFY-1: a failed `test` job hides the result of each later step.  It concerns the step `cargo test --locked -p roformer-gpu --lib` of CI's `test` job, on Linux.  The job installs Mesa's software Vulkan (lavapipe) and sets `WGPU_BACKEND=vulkan`, and `Gpu::open` accepts that adapter.  So the tests of the queue (`queue_gpu`, 6 tests in `src/lib.rs`) and `time_rec_counts_the_steps_of_a_round` (`bench_gpu`, `src/bench.rs`) open devices on it, in parallel.  The test process stopped with signal 11 (SIGSEGV: invalid memory reference) after some tests passed.

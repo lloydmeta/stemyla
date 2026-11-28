@@ -117,8 +117,9 @@ pub(super) enum StemError {
 pub(super) struct StemWriter {
     js: JsValue,
     stems: usize,
-    /// Frames of the song.
-    len: usize,
+    /// The most frames of the song: its frames, or the limit of a capture
+    /// whose frames come at its end.
+    limit: usize,
     /// Frames of each stem in its file so far.
     frames: usize,
 }
@@ -149,14 +150,20 @@ fn storage(e: JsValue) -> StemError {
 
 impl StemWriter {
     /// Opens the `.part` file of each stem in `names`, in the folder
-    /// `session` (`"sessions/<id>"`), for a song of `len` frames.  It
+    /// `session` (`"sessions/<id>"`), for a song of at most `limit` frames.
+    /// A song gives its frames; a capture that grows gives
+    /// [`MAX_WAV_FRAMES`].  It
     /// empties each file, and writes a header with sizes of 0.  When it
     /// fails, it removes the files that it made or held, but never a file
     /// that another writer holds.
-    pub(super) async fn open(session: &str, names: &[&str], len: usize) -> Result<Self, StemError> {
-        if len > MAX_WAV_FRAMES {
+    pub(super) async fn open(
+        session: &str,
+        names: &[&str],
+        limit: usize,
+    ) -> Result<Self, StemError> {
+        if limit > MAX_WAV_FRAMES {
             return Err(StemError::Refused(format!(
-                "the song is too long to store: {len} frames, and a WAV file holds {MAX_WAV_FRAMES}"
+                "the song is too long to store: {limit} frames, and a WAV file holds {MAX_WAV_FRAMES}"
             )));
         }
         let files: Array = names
@@ -169,7 +176,7 @@ impl StemWriter {
         Ok(Self {
             js,
             stems: names.len(),
-            len,
+            limit,
             frames: 0,
         })
     }
@@ -195,11 +202,11 @@ impl StemWriter {
         if seg.stems.iter().any(|[l, r]| l.len() != n || r.len() != n) {
             return refused("the stems of a segment differ in length".into());
         }
-        if self.frames + n > self.len {
+        if self.frames + n > self.limit {
             return refused(format!(
                 "a segment ends at frame {}, after the song's {}",
                 self.frames + n,
-                self.len
+                self.limit
             ));
         }
         let at = (HEADER_BYTES + FRAME_BYTES * seg.start) as f64;
@@ -224,18 +231,17 @@ impl StemWriter {
         self.frames
     }
 
-    /// Writes the header with the song's sizes, then flushes and closes
-    /// each file.  It fails if a stem holds fewer frames than the song.
-    pub(super) async fn finish(&mut self) -> Result<(), StemError> {
-        if self.frames != self.len {
+    /// Writes the header with the sizes of a song of `len` frames, then
+    /// flushes and closes each file.  It fails if a stem holds another
+    /// number of frames, or `len` passes the limit.
+    pub(super) async fn finish(&mut self, len: usize) -> Result<(), StemError> {
+        if self.frames != len || len > self.limit {
             return Err(StemError::Refused(format!(
-                "the stems hold {} of the song's {} frames",
-                self.frames, self.len
+                "the stems hold {} of the song's {len} frames",
+                self.frames
             )));
         }
-        stems_finish(&self.js, &header(self.len))
-            .await
-            .map_err(storage)
+        stems_finish(&self.js, &header(len)).await.map_err(storage)
     }
 
     /// Closes each file and removes it.  It removes nothing else.

@@ -2533,7 +2533,7 @@ async fn write_two_stems() -> Result<(), StemError> {
         w.put(&seg).await?;
     }
     assert_eq!(w.frames(), 7, "frames in each file");
-    w.finish().await
+    w.finish(7).await
 }
 
 #[wasm_bindgen_test]
@@ -2699,7 +2699,7 @@ async fn a_writer_with_frames_missing_refuses_to_finish() {
     })
     .await
     .expect("written");
-    let finished = w.finish().await;
+    let finished = w.finish(7).await;
     w.abandon().await;
     match finished {
         Err(StemError::Refused(text)) => {
@@ -2725,7 +2725,7 @@ async fn a_part_file_from_an_earlier_separation_is_replaced() {
     })
     .await
     .expect("written");
-    w.finish().await.expect("finished");
+    w.finish(2).await.expect("finished");
     assert_eq!(
         read_at(&part_path("bass")).await,
         Some(wav_file(&[(16_384, 8192), (-16_384, -8192)]))
@@ -3892,4 +3892,5 @@ async fn an_f16_variant_the_browser_rejects_keeps_f32_weights() {
 }
 
 mod aac;
+mod capture;
 mod growing;

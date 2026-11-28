@@ -172,5 +172,12 @@ Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, 
 * A second case kept one sync access handle open for all 100 blocks, and closed it at the end.  The counts were the same in each browser: `getFile()` and the reads do not wait for the handle, and give the bytes flushed so far.
 * A dedicated worker can start a second worker in both browsers.
 * The reads in these runs seldom met a write in flight, since the second worker waits 20 ms after each block.  Chrome refuses a read of a `File` after a later write (NotReadableError, above).  So a reader of a growing file still tries a span again with a new `File`.
-* The code: `worker/src/web/tests/growing.rs` holds the measure.  So M2 reads the capture file as it grows, with at most 2 tries for each span (Step 4 of the plan).
+* The code: `CaptureMix` (`worker/src/web/mix.rs`) reads the capture file as it grows, with at most `CAPTURE_TRIES` (2) tries for each span, each with a new `File` (`worker/src/web/capture.rs`).  `worker/src/web/tests/growing.rs` holds the measure.
+* Rule: none.
+
+## A folder whose file has an open sync access handle is not removed
+
+Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 4 of `plans/active/listen-along-m2.md`).  A worker held a sync access handle on each of six files in `sessions/<id>/stems/`.  A recursive `removeEntry` of `sessions/<id>` then failed with NoModificationAllowedError in both browsers.  It removed nothing: the folder, the capture file in `src/` and the six files stayed, and a later write through each handle succeeded.
+
+* The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_is_measured` in `worker/src/web/tests/capture.rs` holds the measure.
 * Rule: none.

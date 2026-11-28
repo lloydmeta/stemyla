@@ -224,6 +224,13 @@ impl<S: MixSource> Demixer<S> {
         &self.source
     }
 
+    /// The source of the song, to change: the worker grows the known
+    /// frames of a growing song, and gets its file again before a read.
+    /// The frames of a demixer of [`Self::new`] must not change.
+    pub fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
+
     /// Length of the (padded) signal the chunks are cut from.  Before the
     /// end of a growing song, it has no end: no chunk is the last, and
     /// `take_ready` has no right edge.

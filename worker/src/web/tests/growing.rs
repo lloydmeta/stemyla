@@ -4,6 +4,7 @@
 //! new span as `CaptureMix` does: a new `getFile()`, then `FileReaderSync`.
 
 use super::*;
+use crate::web::capture::CAPTURE_TRIES;
 use crate::web::mix::mix_file;
 use std::collections::BTreeMap;
 
@@ -91,9 +92,6 @@ const BLOCK_BYTES: u32 = 352_800;
 const BLOCKS: u32 = 100;
 /// The most tries of one span in the measure.
 const MOST_TRIES: u32 = 10;
-/// The tries of one span on M2's route: the most that a run needed (1, in
-/// Chrome 158 and Safari 27.2 on 2026-11-29), plus 1.
-const ROUTE_TRIES: u32 = 2;
 
 /// What one run of the measure counted.
 #[derive(Debug, Default)]
@@ -210,7 +208,7 @@ async fn a_file_that_another_worker_writes_block_by_block_reads_as_it_grows() {
     assert_eq!(m.read, BLOCKS + 1, "{m:?}");
     assert_eq!(m.wrong_bytes, 0, "the bytes written: {m:?}");
     assert!(
-        m.most_tries <= ROUTE_TRIES,
+        m.most_tries <= CAPTURE_TRIES,
         "each span reads within the tries of the route: {m:?}"
     );
     wipe().await;
