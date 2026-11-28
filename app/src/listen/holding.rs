@@ -9,23 +9,24 @@
 //! So from [`SETTLE_FRAMES`] on, a capture holds its source bit for bit, at
 //! most at two shifts, each within [`MOST_SHIFT_FRAMES`] of the first sound,
 //! with at most [`MOST_GLITCH_FRAMES`] between them.  In the last
-//! [`END_FRAMES`] of the source, at most [`MOST_LOST_TAIL`] frames can differ
-//! from it.  The capture reaches the end of the source, and is silent after
-//! it.
+//! [`END_FRAMES`] of the source, a new alignment must be at another shift
+//! and hold to the end.  Else at most [`MOST_LOST_TAIL`] frames there can
+//! differ from the source, glitch frames included.  The capture reaches the
+//! end of the source, and is silent after it.
 
 /// The frames of one chunk of the browser's audio track: 10 ms.
 pub const CHUNK_FRAMES: usize = 441;
 
 /// The most frames in the last [`END_FRAMES`] of the source that can differ
-/// from it: four chunks of 10 ms.  In Chrome, the last 256 frames were
+/// from it: the most that a run gave.  In Chrome, the last 256 frames were
 /// silence in each of 5 runs.  In Safari, 1,584 frames differed in CI runs
-/// 46109890366 and 46130399204 (Surprises of the M1 plan).
-pub const MOST_LOST_TAIL: usize = 4 * CHUNK_FRAMES;
+/// 46109890366 and 46130399204, and the last 2,025 in CI run 46141913726
+/// (Surprises of the M1 plan).
+pub const MOST_LOST_TAIL: usize = 2_025;
 
 /// The frames at the end of the source in which at most [`MOST_LOST_TAIL`]
-/// frames can differ from it: five chunks of 10 ms.  In Safari, on CI runs
-/// 46109890366 and 46130399204, 1,584 frames differed from 2,025 frames
-/// before the end of the source; the last 441 frames matched again.
+/// frames can differ from it: five chunks of 10 ms.  In Safari, each span
+/// started 2,025 frames before the end of the source.
 pub const END_FRAMES: usize = 5 * CHUNK_FRAMES;
 
 /// The most frames that a glitch after the settle frames can spoil before a
@@ -79,16 +80,24 @@ pub fn holding(
     };
     // A new alignment needs a window of the source itself: past the end of
     // the source, silence would match any shift.
-    let shift_at = |at: usize, around: i64| {
+    let shift_at = |at: usize, around: i64, accept: &dyn Fn(i64) -> bool| {
         (-MOST_SHIFT_FRAMES..=MOST_SHIFT_FRAMES)
             .map(|d| around + d)
             .filter(|&shift| (shift - start).abs() <= MOST_SHIFT_FRAMES)
             .filter(|&shift| at as i64 + shift >= 0 && at as i64 + shift + WINDOW as i64 <= frames)
-            .find(|&shift| {
+            .filter(|&shift| {
                 at + WINDOW <= got_left.len() && (at..at + WINDOW).all(|i| same(shift, i))
             })
+            .find(|&shift| accept(shift))
     };
-    let first = shift_at(SETTLE_FRAMES, start).ok_or("no alignment at the settle frame")?;
+    // In the last `END_FRAMES` of the source, a new alignment is a dropped
+    // or a repeated chunk: another shift that holds the rest of the capture.
+    let holds_to_the_end = |at: usize, shift: i64| {
+        (frames - shift).max(0) as usize <= got_left.len()
+            && (at..got_left.len()).all(|k| same(shift, k))
+    };
+    let first =
+        shift_at(SETTLE_FRAMES, start, &|_| true).ok_or("no alignment at the settle frame")?;
     let mut held = Holding {
         shifts: vec![first],
         glitch_frames: 0,
@@ -102,13 +111,17 @@ pub fn holding(
             continue;
         }
         let source_end = (frames - shift).max(0) as usize;
-        // In the last `END_FRAMES` of the source, a dropped or a repeated
-        // chunk still gets a new alignment first; only frames with none are
-        // the spoiled end of the source.
+        // In the last `END_FRAMES` of the source, only another shift that
+        // holds to the end is a new alignment.  Else each frame that differs
+        // there counts against `MOST_LOST_TAIL`.
         let near_the_end = i + END_FRAMES >= source_end;
+        let accept =
+            |at: usize, new: i64| !near_the_end || (new != shift && holds_to_the_end(at, new));
         let last = (i + MOST_GLITCH_FRAMES).min(got_left.len().saturating_sub(WINDOW));
         let new = (held.shifts.len() < 2)
-            .then(|| (i..=last).find_map(|at| shift_at(at, shift).map(|s| (at, s))))
+            .then(|| {
+                (i..=last).find_map(|at| shift_at(at, shift, &|s| accept(at, s)).map(|s| (at, s)))
+            })
             .flatten();
         let Some((at, new)) = new else {
             if near_the_end {
@@ -315,6 +328,22 @@ mod tests {
         assert!(held.is_err(), "one frame more than the most: {held:?}");
     }
 
+    /// Finding 6-6: Safari, on CI run 46141913726, at shift 0: the last 2,025
+    /// frames of the source differ.  One frame more fails.
+    #[test]
+    fn the_last_2025_frames_can_differ_and_one_more_cannot() {
+        let (l, r) = source();
+        let end = FRAMES;
+        let mut got = shifted(&l, &r, 0, FRAMES + 2_000);
+        spoil(&mut got, end - 2_025, end);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert_eq!(held.map(|h| (h.shifts, h.lost_tail)), Ok((vec![0], 2_025)));
+        let mut got = shifted(&l, &r, 0, FRAMES + 2_000);
+        spoil(&mut got, end - 2_026, end);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "2,026 frames: {held:?}");
+    }
+
     /// A span before the last `END_FRAMES` of the source is a glitch, which
     /// needs a new alignment within `MOST_GLITCH_FRAMES`.
     #[test]
@@ -405,6 +434,83 @@ mod tests {
         let repeated = moved_at(&l, &r, 185, end - 1_000, 185 - 441);
         let held = holding(&repeated.0, &repeated.1, &l, &r, 0);
         assert_eq!(held.map(|h| h.shifts), Ok(vec![185, -256]));
+    }
+
+    /// Finding 6-1: in the last `END_FRAMES` of the source, a return to the
+    /// same shift is no new alignment, so each differing frame counts.
+    #[test]
+    fn more_than_the_most_differing_frames_near_the_end_fail() {
+        let (l, r) = source();
+        let end = FRAMES - 185;
+        for last in [end - 1, end] {
+            let mut got = shifted(&l, &r, 185, FRAMES + 2_000);
+            spoil(&mut got, end - 2_200, end - 1_800);
+            spoil(&mut got, end - 1_700, last);
+            let held = holding(&got.0, &got.1, &l, &r, 0);
+            assert!(held.is_err(), "spoiled to {last}: {held:?}");
+        }
+        let mut got = shifted(&l, &r, 185, FRAMES + 2_000);
+        spoil(&mut got, end - 2_200, end - 1_800);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert_eq!(
+            held,
+            Ok(Holding {
+                shifts: vec![185],
+                glitch_frames: 0,
+                lost_tail: 400
+            })
+        );
+    }
+
+    /// The frames `from` to `to` of the capture hold the source at `shift`.
+    fn held_at(
+        got: &mut (Vec<f32>, Vec<f32>),
+        left: &[f32],
+        right: &[f32],
+        shift: i64,
+        from: usize,
+        to: usize,
+    ) {
+        let other = shifted(left, right, shift, to);
+        got.0[from..to].copy_from_slice(&other.0[from..to]);
+        got.1[from..to].copy_from_slice(&other.1[from..to]);
+    }
+
+    /// Finding 6-2: as in Safari, frames that hold the source at a later
+    /// shift, then the last chunk at the first shift, are a spoiled span.
+    #[test]
+    fn a_later_shift_before_the_last_chunk_holds_as_a_spoiled_span() {
+        let (l, r) = source();
+        let end = FRAMES - 185;
+        for later in [441, 185, 1] {
+            let mut got = shifted(&l, &r, 185, FRAMES + 2_000);
+            held_at(&mut got, &l, &r, 185 + later, end - 2_025, end - 441);
+            let held = holding(&got.0, &got.1, &l, &r, 0);
+            assert_eq!(
+                held.map(|h| (h.shifts, h.lost_tail)),
+                Ok((vec![185], 1_584)),
+                "a later shift of {later}"
+            );
+        }
+    }
+
+    /// Finding 6-3: with two shifts, a lost tail is still the end of the
+    /// source.
+    #[test]
+    fn a_lost_tail_after_a_new_alignment_holds() {
+        let (l, r) = source();
+        let mut got = moved_at(&l, &r, 185, 9_000, 185 + 441);
+        let end = FRAMES - 626;
+        silence(&mut got, end - 256, end);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert_eq!(
+            held,
+            Ok(Holding {
+                shifts: vec![185, 626],
+                glitch_frames: 0,
+                lost_tail: 256
+            })
+        );
     }
 
     /// Finding 4-4: a capture that ends before the source, with silence at

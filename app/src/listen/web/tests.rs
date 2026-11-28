@@ -37,6 +37,8 @@ export async function lt_source(left, right, rate) {
   return { ctx, src, stream: dest.stream, ended, runs };
 }
 export function lt_runs(source) { return source.runs; }
+// The state and the clock of the source's context, for a failure message.
+export function lt_clock(source) { return `${source.ctx.state}, clock at ${source.ctx.currentTime} s`; }
 export function lt_stream(source) { return source.stream; }
 export function lt_play(source) { source.src.start(); }
 // Whether the source ended within `ms`.
@@ -134,6 +136,7 @@ extern "C" {
     async fn lt_ended(source: &JsValue, ms: u32) -> bool;
     async fn lt_close(source: &JsValue);
     fn lt_runs(source: &JsValue) -> bool;
+    fn lt_clock(source: &JsValue) -> String;
     fn lt_spy_connects();
     fn lt_unspy_connects();
     fn lt_connects_spied() -> bool;
@@ -206,6 +209,24 @@ async fn end_leftovers() {
             running.abort().await;
         }
     }
+}
+
+/// The session of `running` within `ms`.  It fails a test where none
+/// comes, with the state of the capture and the clock of its source.
+async fn session_within(running: &Running, source: &JsValue, ms: u32) -> String {
+    for _ in 0..ms / 20 {
+        if let Some(id) = running.session() {
+            return id;
+        }
+        lt_sleep(20).await;
+    }
+    let listening = running.listening();
+    let stop = running.state.borrow().stop;
+    panic!(
+        "no session within {ms} ms: {listening:?}, stop {stop:?}, capture context {:?}, source {}",
+        running.context_state(),
+        lt_clock(source)
+    );
 }
 
 /// A source of `left` and `right` whose audio context runs.  It fails a test
@@ -917,6 +938,9 @@ async fn a_block_after_a_full_backlog_is_never_written() {
     small.max_waiting = 2;
     small.block_frames = 10 * RATE as usize;
     let running = capture(&source, small).await;
+    // The source plays, as in each other test: in Safari, each test after
+    // one whose source never played failed (Surprises of the M1 plan).
+    lt_play(&source);
     let sound = vec![0.25f32; 2 * 4_096];
     // A new array for each block: a write transfers its buffer.
     let feed = || {
@@ -1027,13 +1051,7 @@ async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
     let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
-    for _ in 0..250 {
-        if running.session().is_some() {
-            break;
-        }
-        lt_sleep(20).await;
-    }
-    let session = running.session();
+    let session = session_within(&running, &source, 10_000).await;
     // No block arrives after this, and no write is in flight, so the held
     // borrow meets no handler of the capture.
     lt_mute_port(&running.graph());
@@ -1050,10 +1068,10 @@ async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
     let state = running.context_state();
     let closed = lt_closed(&running.handles.ctx);
     let writes = store::test_writes();
+    let file_gone = store::capture_source(&session).await.is_none();
     drop(held);
     running.abort().await;
     lt_close(&source).await;
-    assert!(session.is_some(), "the capture has a session");
     assert_eq!(
         state.as_deref(),
         Some("closed"),
@@ -1061,6 +1079,7 @@ async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
     );
     assert!(closed, "the cleanup waits for the close (finding 5-2)");
     assert_eq!(writes, 0, "the cleanup ends the capture file (finding 5-4)");
+    assert!(file_gone, "the cleanup removes the capture file");
     store::test_wipe().await;
 }
 
@@ -1080,6 +1099,9 @@ async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
     let source = running_source(&zeros, &zeros).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_mute_port(&running.graph());
+    // The source plays, as in each other test: in Safari, each test after
+    // one whose source never played failed (Surprises of the M1 plan).
+    lt_play(&source);
     lt_spy_close(&running.handles.ctx);
     let held = running.state.borrow_mut();
     end_leftovers().await;

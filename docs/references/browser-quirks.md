@@ -152,7 +152,8 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 * The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
 * Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).
 * Safari on CI's macOS runner, in runs 46109890366 and 46130399204, at shift 0: 1,584 frames differed, from 2,025 frames before the end of the source.  The last 441 frames of the source matched again.
-* The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410, through `holding` (`app/src/listen/holding.rs`).  It allows one new alignment after a glitch of at most 882 frames.  In the last 2,205 frames of the source, at most 1,764 frames can differ.
+* Safari on CI's macOS runner, in run 46141913726, at shift 0: the last 2,025 frames of the source differed.  So each span in Safari started 2,025 frames before the end, and 2,025 is the most frames that differed.
+* The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410, through `holding` (`app/src/listen/holding.rs`).  It allows one new alignment after a glitch of at most 882 frames.  In the last 2,205 frames of the source, a new alignment must be at another shift and hold to the end.  Else at most 2,025 frames there can differ, glitch frames included: the most that a run gave.  So a span at a later shift before the last chunk counts as differing frames.
 * Rule: VERIFY-1.
 
 ## Chrome's fake input device cannot read its file in the sandboxed audio service

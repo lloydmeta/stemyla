@@ -593,6 +593,14 @@ It breaks no rule.  It concerns `no_tracked_file_holds_a_machine_path` in `xtask
 
 ## Known breaches
 
+### TD-110: `roformer-gpu --lib` stops with SIGSEGV at times on CI
+
+It breaks VERIFY-1: a failed `test` job hides the result of each later step.  It concerns the step `cargo test --locked -p roformer-gpu --lib` of CI's `test` job, on Linux, with no GPU.  The test process stopped with signal 11 (SIGSEGV: invalid memory reference) after some tests passed.
+
+* Evidence: CI runs 46130399204 and 46141913726, on a branch that does not change `roformer-gpu`.  In both, the last test that passed was `tests::a_rejection_names_the_newer_step_only_when_one_is_in_flight`.  The tests run in parallel, so that test is not shown to cause it.  CI run 46134788670 passed that step.
+* What guards it: a rerun of the job.  The step stops with a failure, so it never passes silently.
+* Fix: run the step with `--test-threads=1` and `RUST_BACKTRACE=1` until it fails again, to find the test and the frame.  Not planned.
+
 ### TD-52: the FLAC encoder writes a wrong minimum block size, and no 24 bits
 
 This entry concerns DEPS-1.  It is a workaround of a defect in a dependency.  CLAUDE.md asks to record each workaround.  It breaks no rule.
