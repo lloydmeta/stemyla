@@ -112,13 +112,13 @@ The separation starts when the capture has enough input for the first chunk, and
 
 The stems play about 17 s behind the music, with no gaps, while the capture and the separation continue.
 
-* The player gets the length of the capture's limit and a "ready" frame count that grows.  A block past the ready count is not ready, so the player waits there, as it waits for a block from storage today.  `ReadAhead` and `Playback` read the stem files up to the ready count.  The page reads a file that grows with a new `getFile()` for each block (M2's measurement).
-* Playback starts by itself when the ready count is a margin ahead of the playhead.  The margin comes from the measured chunk time.  "Go live" jumps to the newest ready frame less the margin.  Pause leaves the capture running.  A tempo below 100 % works; the lag grows.  The loop works on the ready part.
+* The player gets the length of the capture's limit and a "ready" frame count that grows.  A block past the ready count is not ready, so the player waits there, as it waits for a block from storage today.  `ReadAhead` and `Playback` read the stem files up to the ready count.  The page reads a file that grows with a new `getFile()` for each block.  M2 measured it in Chrome 158 and Safari 27.2: 0 failed reads, also while one sync access handle stays open on the file, as `StemWriter` holds the `.part` files (the Surprises of M2's milestone plan, Step 1).
+* Playback starts by itself when the ready count is a margin ahead of the playhead.  The margin comes from the measured chunk time.  M2's worker starts the growing separation only after `2 * border` frames (13.35 s), so chunks 0 and 1 both run after 13.35 s.  The first stems come at about 13.35 s plus two chunk times: about 20 s, not 17 s, at 3.43 s for each chunk.  "Go live" jumps to the newest ready frame less the margin.  Pause leaves the capture running.  A tempo below 100 % works; the lag grows.  The loop works on the ready part.
 * Goal: the user does not hear the song twice.  The monitor of M1 (the page plays the capture to its output) is silent while the stems play.  The worklet does the capture and the monitor, and `Options::monitor` (`app/src/listen/web.rs`) already takes the node that it plays to.  M3's plan designs the rest.  Test cases:
   * While the stems play, the capture context's output is silent.
   * Capture blocks still come while it is silent.
   * M3's plan says what the user hears before the stems are ready, and a test checks it.
-* Goal: the capture is the open song while it grows.  Today the earlier song stays open, `listen::listed` hides the capture's session, and the stop opens the capture again with a full decode (`open_finished_capture` in `app/src/lib.rs`).  M3's plan designs the change.  Test cases:
+* Goal: the capture is the open song while it grows.  Today the earlier song stays open, `listen::listed` hides the capture's session, and the stop opens the capture again with a full decode (`open_finished_capture` and `open_capture` in `app/src/lib.rs`, through `restore_stored` since M2).  M3's plan designs the change.  Test cases:
   * At its first sound, the capture is the open song, and its lanes grow.
   * The Storage menu does not list the capture until the stop, so the user cannot forget a file being written.
   * The stop does not decode the song again while playback runs.
