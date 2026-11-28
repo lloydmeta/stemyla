@@ -758,13 +758,21 @@ fn replies_arrive_intact() {
         } => assert!(ok && loaded && !stored && text == "model loaded"),
         other => panic!("{other:?}"),
     }
-    match reply_trip(&Reply::Progress {
-        done: 3,
-        total: 6,
-        secs: 1.5,
-    }) {
-        Reply::Progress { done, total, secs } => assert_eq!((done, total, secs), (3, 6, 1.5)),
-        other => panic!("{other:?}"),
+    for behind in [false, true] {
+        match reply_trip(&Reply::Progress {
+            done: 3,
+            total: 6,
+            secs: 1.5,
+            behind,
+        }) {
+            Reply::Progress {
+                done,
+                total,
+                secs,
+                behind: b,
+            } => assert_eq!((done, total, secs, b), (3, 6, 1.5, behind)),
+            other => panic!("{other:?}"),
+        }
     }
     match reply_trip(&Reply::Error {
         of: "separate".into(),
@@ -1761,4 +1769,143 @@ fn each_write_message_names_its_kind() {
             "write-done"
         ]
     );
+}
+
+/// M2 of `plans/active/listen-along.md`: the separation of a capture names
+/// it by its number, and transfers nothing.  Each `capture_grow` keeps its
+/// number, its session, its frames and its end.
+#[wasm_bindgen_test]
+fn a_capture_separation_and_its_growth_arrive_intact() {
+    let r = Request::Separate {
+        mix: Mix::Capture { capture: 7 },
+        session: None,
+    };
+    let (msg, transfer) = r.to_js(&settings());
+    assert_eq!(transfer.length(), 0, "no samples cross");
+    let got = ToWorker::from_js(&post(&msg, &transfer)).expect("decodes");
+    assert!(
+        matches!(
+            got.request,
+            Request::Separate {
+                mix: Mix::Capture { capture: 7 },
+                session: None,
+            }
+        ),
+        "{:?}",
+        got.request
+    );
+    assert_eq!(got.settings, settings());
+    for (session, frames, end) in [
+        (Some("sessions/1792640000000".to_string()), 44_100, false),
+        (Some("sessions/1792640000000".to_string()), 26_460_000, true),
+        (None, 88_200, false),
+        (None, 0, true),
+    ] {
+        let r = Request::CaptureGrow {
+            capture: u32::MAX,
+            session: session.clone(),
+            frames,
+            end,
+        };
+        let (msg, transfer) = r.to_js(&Settings::default());
+        assert_eq!(transfer.length(), 0, "no samples cross");
+        match ToWorker::from_js(&post(&msg, &transfer))
+            .expect("decodes")
+            .request
+        {
+            Request::CaptureGrow {
+                capture,
+                session: s,
+                frames: f,
+                end: e,
+            } => assert_eq!((capture, s, f, e), (u32::MAX, session, frames, end)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// TD-16: a capture's separation with a second mix, or a `capture_grow`
+/// with a missing or wrong field, is refused, not read as a default.
+#[wasm_bindgen_test]
+fn a_capture_message_with_a_missing_or_wrong_field_is_refused() {
+    let err = |json: &str| {
+        ToWorker::from_js(&from_json(json))
+            .err()
+            .map(|e| (e.kind, e.text))
+            .unwrap_or_default()
+    };
+    let one_only = "a separation names a capture, a stored mix or two arrays, one only";
+    assert_eq!(
+        err(r#"{"type": "separate", "capture": 1, "mix": "sessions/1/mix.f32", "frames": 4}"#),
+        ("separate".to_string(), one_only.to_string())
+    );
+    for channel in ["left", "right"] {
+        let msg = from_json(r#"{"type": "separate", "capture": 1}"#);
+        let _ = Reflect::set(&msg, &channel.into(), &samples(&[0.5]));
+        let e = ToWorker::from_js(&msg).err().map(|e| e.text);
+        assert_eq!(e.as_deref(), Some(one_only), "a capture with {channel}");
+    }
+    let number = format!("capture must be a whole number from 0 to {}", u32::MAX);
+    for capture in ["-1", "1.5", "\"7\"", "4294967296", "null"] {
+        assert_eq!(
+            err(&format!(r#"{{"type": "separate", "capture": {capture}}}"#)).1,
+            number,
+            "separate with capture {capture}"
+        );
+        assert_eq!(
+            err(&format!(
+                r#"{{"type": "capture_grow", "capture": {capture}, "frames": 4, "end": false}}"#
+            ))
+            .1,
+            number,
+            "capture_grow with capture {capture}"
+        );
+    }
+    let grow = |rest: &str| err(&format!(r#"{{"type": "capture_grow", {rest}}}"#));
+    assert_eq!(
+        grow(r#""frames": 4, "end": false"#),
+        ("capture_grow".to_string(), number.clone())
+    );
+    let frames = format!(
+        "frames must be a whole number of frames, at most {}",
+        usize::MAX
+    );
+    for f in [
+        r#""end": true"#,
+        r#""frames": -1, "end": true"#,
+        r#""frames": 1.5, "end": true"#,
+    ] {
+        assert_eq!(grow(&format!(r#""capture": 1, {f}"#)).1, frames, "{f}");
+    }
+    for e in [
+        r#""frames": 4"#,
+        r#""frames": 4, "end": "yes""#,
+        r#""frames": 4, "end": 1"#,
+    ] {
+        assert_eq!(
+            grow(&format!(r#""capture": 1, {e}"#)).1,
+            "end must be true or false",
+            "{e}"
+        );
+    }
+    assert_eq!(
+        grow(r#""capture": 1, "session": 5, "frames": 4, "end": false"#).1,
+        "session must be a path"
+    );
+}
+
+/// TD-16: a `progress` of an older worker, with no `behind`, decodes as not
+/// behind.
+#[wasm_bindgen_test]
+fn a_progress_with_no_behind_is_not_behind() {
+    let old = from_json(r#"{"type": "progress", "done": 1, "total": 2, "secs": 0.5}"#);
+    match Reply::from_js(&old).expect("decodes") {
+        Reply::Progress {
+            done,
+            total,
+            behind,
+            ..
+        } => assert_eq!((done, total, behind), (1, 2, false)),
+        other => panic!("{other:?}"),
+    }
 }

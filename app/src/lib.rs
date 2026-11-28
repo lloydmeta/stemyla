@@ -4629,7 +4629,9 @@ impl StemApp {
                     }
                     self.status = text;
                 }
-                Event::Progress { done, total, secs } => {
+                Event::Progress {
+                    done, total, secs, ..
+                } => {
                     sep.progress = (done, total, secs);
                     log::info!("separator: chunk {done}/{total} after {secs:.1} s");
                 }

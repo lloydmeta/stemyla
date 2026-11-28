@@ -568,6 +568,7 @@ async fn serve(request: Request, s: &Settings) -> Result<(), String> {
             let (gpu, net) = loaded()?;
             run(&gpu, &net, mix, session.as_deref(), s).await
         }
+        Request::CaptureGrow { .. } => Err("this worker does not yet separate a capture".into()),
         Request::Selftest { base } => selftest(base, s).await,
         Request::Bench => bench(s).await,
         Request::Mp3 { name, source } => encode(Codec::Mp3, name, source).await,
@@ -1288,6 +1289,7 @@ async fn separate_mix<N: Network>(
             let mut net = network(d.num_chunks());
             separate_song(&mut net, d, session, t0).await
         }
+        Mix::Capture { .. } => Err("this worker does not yet separate a capture".into()),
     }
 }
 
@@ -1548,6 +1550,7 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
         done: 0,
         total: total as u32,
         secs: 0.0,
+        behind: false,
     });
     while let Some(x) = d.next_input().map_err(|e| Stop::Storage(e.to_string()))? {
         let tc = now_s();
@@ -1569,6 +1572,7 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
             done,
             total: total as u32,
             secs: now_s() - t0,
+            behind: false,
         });
     }
     if let Some(seg) = d.take_ready() {

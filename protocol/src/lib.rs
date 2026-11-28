@@ -26,6 +26,23 @@
 //!   writes each stem to `<session>/stems/<file>.part`, where `<file>` is
 //!   [`stem_file`] of its name (the storage path).  Without it, the worker
 //!   sends the stems in `segment` replies (the memory path).
+//! * `{type: "separate", capture: n}`: separate the capture with the
+//!   page's number `n` (a whole number from 0 to `u32::MAX`), which grows
+//!   while it runs ([`Mix::Capture`]).  It has no `session`: the first
+//!   `capture_grow` gives it.  A request with `capture` and `mix`, `left`
+//!   or `right` is refused.
+//! * `{type: "capture_grow", capture: n, session?: string, frames, end}`:
+//!   the capture `n` holds `frames` known frames
+//!   ([`Request::CaptureGrow`]).  `session` is the capture's session
+//!   folder, such as `"sessions/<id>"`.  The worker reads
+//!   `<session>/src/0.wav` from byte 44, and writes the stems to
+//!   `<session>/stems/`.  `end: true` says that the capture stopped, with
+//!   `frames` its final frames.  An end with no `session` cancels the
+//!   separation.  A grow (not an end) with no `session` keeps the session
+//!   of an earlier one.  It has no reply, and it does not wait for the
+//!   turn of an earlier request.  A request with a missing or wrong
+//!   `capture`, `frames` or `end`, or a `session` that is not text, is
+//!   refused.
 //! * `{type: "selftest", base?: string}`: compare GPU results with the CPU
 //!   port's reference files (`xtask roformer-selftest`).
 //! * `{type: "bench"}`: time the GPU kernels.
@@ -61,13 +78,17 @@
 //! * `{type: "alive"}` once the worker listens.
 //! * `{type: "model", ok, loaded, stored, text}`.
 //! * `{type: "download", done, total}` while the model downloads.
-//! * `{type: "progress", done, total, secs}` per chunk.
+//! * `{type: "progress", done, total, secs, behind}` per chunk.  `behind`
+//!   is true when the chunk took longer than its step of audio, so a
+//!   growing separation falls behind the capture.  A missing `behind` is
+//!   false.
 //! * `{type: "segment", start, len, stems: [[name, left, right], ...]}`
 //!   after each segment on the memory path: every stem's finished samples
 //!   from `start` on, of a song of `len` samples (buffers transferred).
 //! * `{type: "stored", frames, len, stems: [name, ...]}` after each
 //!   segment on the storage path: each stem's file holds `frames` of the song's
-//!   `len` frames.  `stems` gives the stem names in the worker's order.  No
+//!   `len` frames.  While a capture grows, `len` is its known frames;
+//!   after its end, its final frames.  `stems` gives the stem names in the worker's order.  No
 //!   samples cross.
 //! * `{type: "unstored", text}`: browser storage failed, for the reason
 //!   `text`.  It could not hold the stems, or could not give the stored
@@ -146,6 +167,7 @@ pub mod kind {
     pub const DOWNLOAD: &str = "download";
     pub const FORGET_MODEL: &str = "forget_model";
     pub const SEPARATE: &str = "separate";
+    pub const CAPTURE_GROW: &str = "capture_grow";
     pub const SELFTEST: &str = "selftest";
     pub const BENCH: &str = "bench";
     pub const MP3: &str = "mp3";
@@ -207,6 +229,9 @@ mod field {
     pub const PROFILE: &str = "profile";
     pub const DEBUG: &str = "debug";
     pub const WEIGHTS: &str = "weights";
+    pub const CAPTURE: &str = "capture";
+    pub const END: &str = "end";
+    pub const BEHIND: &str = "behind";
 }
 
 /// Overrides from the page's address (`?chunk=16384&mm=s64`, see the
@@ -394,6 +419,10 @@ pub enum Mix {
     /// A mix file in the browser's private file system: `path` from its
     /// root, `frames` frames of interleaved 32-bit little-endian floats.
     Stored { path: String, frames: usize },
+    /// A capture that grows, by the page's number for it.  Its
+    /// `capture_grow` messages ([`Request::CaptureGrow`]) give its session,
+    /// its known frames and its end.
+    Capture { capture: u32 },
 }
 
 /// The audio that an MP3, FLAC, ALAC or AAC encode reads.
@@ -453,6 +482,15 @@ pub enum Request {
         /// `None` to send them to the page (the memory path).
         session: Option<String>,
     },
+    /// The known frames of the capture `capture`, which the page wrote to
+    /// its file.  `session` is its session folder; an end (`end`) with no
+    /// session cancels the capture's separation.
+    CaptureGrow {
+        capture: u32,
+        session: Option<String>,
+        frames: usize,
+        end: bool,
+    },
     Selftest {
         base: Option<String>,
     },
@@ -502,6 +540,7 @@ impl Request {
             Self::Download => kind::DOWNLOAD,
             Self::ForgetModel => kind::FORGET_MODEL,
             Self::Separate { .. } => kind::SEPARATE,
+            Self::CaptureGrow { .. } => kind::CAPTURE_GROW,
             Self::Selftest { .. } => kind::SELFTEST,
             Self::Bench => kind::BENCH,
             Self::Mp3 { .. } => kind::MP3,
@@ -531,10 +570,24 @@ impl Request {
                         set(&o, field::MIX, path.as_str());
                         set(&o, field::FRAMES, *frames as f64);
                     }
+                    Mix::Capture { capture } => set(&o, field::CAPTURE, *capture),
                 }
                 if let Some(s) = session {
                     set(&o, field::SESSION, s.as_str());
                 }
+            }
+            Self::CaptureGrow {
+                capture,
+                session,
+                frames,
+                end,
+            } => {
+                set(&o, field::CAPTURE, *capture);
+                if let Some(s) = session {
+                    set(&o, field::SESSION, s.as_str());
+                }
+                set(&o, field::FRAMES, *frames as f64);
+                set(&o, field::END, *end);
             }
             Self::Selftest { base } => {
                 if let Some(b) = base {
@@ -599,6 +652,7 @@ impl ToWorker {
                 mix: mix(msg).map_err(bad)?,
                 session: string(msg, field::SESSION),
             },
+            kind::CAPTURE_GROW => capture_grow(msg).map_err(bad)?,
             kind::SELFTEST => Request::Selftest {
                 base: string(msg, field::BASE),
             },
@@ -650,10 +704,14 @@ pub enum Reply {
         done: f64,
         total: f64,
     },
+    /// Chunk `done` of `total` took `secs`.  `behind`: the chunk took longer
+    /// than its step of audio, so a growing separation falls behind the
+    /// capture.
     Progress {
         done: u32,
         total: u32,
         secs: f64,
+        behind: bool,
     },
     /// Every stem's samples `start..start + n` of a song of `len`.
     Segment {
@@ -750,10 +808,16 @@ impl Reply {
                 set(&o, field::DONE, *done);
                 set(&o, field::TOTAL, *total);
             }
-            Self::Progress { done, total, secs } => {
+            Self::Progress {
+                done,
+                total,
+                secs,
+                behind,
+            } => {
                 set(&o, field::DONE, *done);
                 set(&o, field::TOTAL, *total);
                 set(&o, field::SECS, *secs);
+                set(&o, field::BEHIND, *behind);
             }
             Self::Segment { start, len, stems } => {
                 set(&o, field::START, *start as f64);
@@ -837,6 +901,8 @@ impl Reply {
                 done: num(field::DONE) as u32,
                 total: num(field::TOTAL) as u32,
                 secs: num(field::SECS),
+                // A reply of an older worker has no `behind` (TD-16).
+                behind: flag(field::BEHIND),
             },
             kind::SEGMENT => {
                 let start = number(msg, field::START).ok_or_else(|| bad("no start"))?;
@@ -946,9 +1012,50 @@ fn put_stereo(o: &Object, transfer: &Array, left: &Float32Array, right: &Float32
     transfer.push(&right.buffer());
 }
 
-/// The mix of a `separate` request: a stored mix if it has `mix`, else
-/// the two arrays.
+/// The number of a capture: a whole number from 0 to `u32::MAX`.
+fn capture_number(msg: &JsValue) -> Result<u32, String> {
+    number(msg, field::CAPTURE)
+        .filter(|c| c.is_finite() && *c >= 0.0 && c.fract() == 0.0 && *c <= f64::from(u32::MAX))
+        .map(|c| c as u32)
+        .ok_or_else(|| format!("capture must be a whole number from 0 to {}", u32::MAX))
+}
+
+/// A `capture_grow` request.  A missing or wrong field is refused, not
+/// read as a default (TD-16).
+fn capture_grow(msg: &JsValue) -> Result<Request, String> {
+    let capture = capture_number(msg)?;
+    let session = get(msg, field::SESSION);
+    let session = if session.is_undefined() {
+        None
+    } else {
+        Some(session.as_string().ok_or("session must be a path")?)
+    };
+    let frames = whole_frames(msg)?;
+    let end = get(msg, field::END)
+        .as_bool()
+        .ok_or("end must be true or false")?;
+    Ok(Request::CaptureGrow {
+        capture,
+        session,
+        frames,
+        end,
+    })
+}
+
+/// The mix of a `separate` request: a capture if it has `capture`, a
+/// stored mix if it has `mix`, else the two arrays.
 fn mix(msg: &JsValue) -> Result<Mix, String> {
+    let has = |k| !get(msg, k).is_undefined();
+    if has(field::CAPTURE) {
+        if has(field::MIX) || has(field::LEFT) || has(field::RIGHT) {
+            return Err(
+                "a separation names a capture, a stored mix or two arrays, one only".into(),
+            );
+        }
+        return Ok(Mix::Capture {
+            capture: capture_number(msg)?,
+        });
+    }
     let path = get(msg, field::MIX);
     if path.is_undefined() {
         let (left, right) = stereo(msg)?;
@@ -1106,6 +1213,7 @@ mod tests {
                 done: 1,
                 total: 2,
                 secs: 0.5,
+                behind: false,
             },
             Reply::Segment {
                 start: 0,
@@ -1168,6 +1276,16 @@ mod tests {
                 },
                 session: None,
             },
+            Request::Separate {
+                mix: Mix::Capture { capture: 7 },
+                session: None,
+            },
+            Request::CaptureGrow {
+                capture: 7,
+                session: Some("sessions/1".into()),
+                frames: 4,
+                end: false,
+            },
             Request::Selftest { base: None },
             Request::Bench,
             Request::Mp3 {
@@ -1194,6 +1312,8 @@ mod tests {
                 "download",
                 "forget_model",
                 "separate",
+                "separate",
+                "capture_grow",
                 "selftest",
                 "bench",
                 "mp3",

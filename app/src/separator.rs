@@ -57,10 +57,12 @@ pub enum Event {
         stored: bool,
         text: String,
     },
+    /// `behind`: the chunk took longer than its step of audio.
     Progress {
         done: u32,
         total: u32,
         secs: f64,
+        behind: bool,
     },
     Stem {
         name: String,
@@ -338,9 +340,17 @@ impl Separator {
                     stored,
                     text,
                 }),
-                Reply::Progress { done, total, secs } => {
-                    Some(Event::Progress { done, total, secs })
-                }
+                Reply::Progress {
+                    done,
+                    total,
+                    secs,
+                    behind,
+                } => Some(Event::Progress {
+                    done,
+                    total,
+                    secs,
+                    behind,
+                }),
                 Reply::Segment { start, len, stems } => {
                     let placed = asm
                         .borrow_mut()
@@ -1051,6 +1061,7 @@ export function spy_on_post(worker) {
             done,
             total: 4,
             secs: 0.0,
+            behind: false,
         }
         .to_js()
         .0
