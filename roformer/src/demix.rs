@@ -17,6 +17,12 @@
 //! demixer reads the reflect padding from it by index.  A whole [`Stereo`]
 //! in memory is a source that cannot fail.  The worker reads a mix file
 //! in browser storage through a source of its own.
+//!
+//! [`Demixer::growing`] separates a song whose frames are known only at
+//! its end, such as a capture that grows (M2 of
+//! `plans/active/listen-along.md`).  It runs a chunk only when the known
+//! frames reach [`Demixer::needs`], and gives the stems of
+//! [`Demixer::new`] bit for bit.
 
 use std::convert::Infallible;
 use std::ops::Range;
@@ -70,8 +76,15 @@ pub struct Demixer<S: MixSource> {
     padded: bool,
     /// The song, read one span for each chunk.
     source: S,
-    /// The frames of the song: `source.frames()` at the start.
+    /// The frames of the song: `source.frames()` at the start, or the
+    /// frames that [`Self::end`] gave to a growing demixer.  Until then, a
+    /// growing demixer reads the known frames from `source.frames()`.
     frames: usize,
+    /// Whether the frames of the song are known: from the start, or after
+    /// [`Self::end`] of a growing demixer.
+    ended: bool,
+    /// The end of the frames that the chunks so far read.
+    read_to: usize,
     pos: usize,
     window: Vec<f32>,
     /// Running sums from `base` (in padded samples) on: at most one chunk
@@ -140,6 +153,8 @@ impl<S: MixSource> Demixer<S> {
             padded,
             source,
             frames,
+            ended: true,
+            read_to: 0,
             pos: 0,
             window,
             base: 0,
@@ -149,14 +164,73 @@ impl<S: MixSource> Demixer<S> {
         }
     }
 
+    /// A demixer over a song whose frames are known only at its end: a
+    /// capture that grows.  `source.frames()` gives the known frames.  It
+    /// always reflect-pads, so [`Self::end`] needs more than `2 * border`
+    /// frames, as [`Self::can_grow`] says.  Before the end, the caller runs
+    /// a chunk only when the known frames reach [`Self::needs`].  Such a
+    /// chunk reads no frame of the right reflection.  So its input, its
+    /// length and its weights are those of [`Self::new`] over the whole
+    /// song, and the stems are equal bit for bit.
+    pub fn growing(source: S, chunk: usize, overlap: usize, stems: usize) -> Self {
+        let mut d = Self::new(source, chunk, overlap, stems);
+        assert!(
+            d.border > 0,
+            "a growing demixer needs an overlap of 2 or more"
+        );
+        d.padded = true;
+        d.ended = false;
+        d.frames = 0;
+        d
+    }
+
+    /// Whether a song of `frames` frames can separate on the growing path:
+    /// it reflect-pads, as [`Self::new`] does.
+    pub fn can_grow(frames: usize, chunk: usize, overlap: usize) -> bool {
+        let border = chunk - chunk / overlap;
+        border > 0 && frames > 2 * border
+    }
+
+    /// The known frames that the next chunk needs, or `None` after
+    /// [`Self::end`], and for a demixer of [`Self::new`].
+    pub fn needs(&self) -> Option<usize> {
+        if self.ended {
+            return None;
+        }
+        Some(self.whole(self.span(self.pos..self.pos + self.chunk)).end)
+    }
+
+    /// Gives the frames of a growing song, at its end.  Then the last
+    /// chunks run as in [`Self::new`].  It panics if `frames` is less than
+    /// the frames that the chunks so far read, or not more than
+    /// `2 * border`.
+    pub fn end(&mut self, frames: usize) {
+        assert!(!self.ended, "the end of the song came twice");
+        assert!(
+            frames >= self.read_to,
+            "the song ends at frame {frames}, before the {} frames that the chunks read",
+            self.read_to
+        );
+        assert!(
+            frames > 2 * self.border,
+            "a growing song of {frames} frames is not longer than its padding"
+        );
+        self.frames = frames;
+        self.ended = true;
+    }
+
     /// The source of the song.
     pub fn source(&self) -> &S {
         &self.source
     }
 
-    /// Length of the (padded) signal the chunks are cut from.
+    /// Length of the (padded) signal the chunks are cut from.  Before the
+    /// end of a growing song, it has no end: no chunk is the last, and
+    /// `take_ready` has no right edge.
     fn total(&self) -> usize {
-        if self.padded {
+        if !self.ended {
+            usize::MAX
+        } else if self.padded {
             self.frames + 2 * self.border
         } else {
             self.frames
@@ -173,7 +247,7 @@ impl<S: MixSource> Demixer<S> {
         let i = i as isize - self.border as isize;
         let j = if i < 0 {
             -i
-        } else if i >= n {
+        } else if self.ended && i >= n {
             2 * (n - 1) - i
         } else {
             i
@@ -193,7 +267,7 @@ impl<S: MixSource> Demixer<S> {
                 lo = 0;
             }
             let end = self.border + self.frames;
-            if padded.start < end && padded.end > end {
+            if self.ended && padded.start < end && padded.end > end {
                 hi = self.frames - 1;
             }
         }
@@ -203,21 +277,33 @@ impl<S: MixSource> Demixer<S> {
     /// `span`, widened inside the song to a chunk of frames, or to the
     /// whole song if it is shorter.  So each read, the last chunks' too,
     /// takes buffers of the same size, and leaves no new holes in the
-    /// heap (M1 of `plans/completed/gpu-speed.md`).
+    /// heap (M1 of `plans/completed/gpu-speed.md`).  Before the end of a
+    /// growing song, it widens to a chunk from the span's start.
     fn whole(&self, span: Range<usize>) -> Range<usize> {
-        let want = self.chunk.min(self.frames);
+        let want = if self.ended {
+            self.chunk.min(self.frames)
+        } else {
+            self.chunk
+        };
         if span.end - span.start >= want {
             return span;
         }
-        let start = span.start.min(self.frames - want);
+        let start = if self.ended {
+            span.start.min(self.frames - want)
+        } else {
+            span.start
+        };
         start..start + want
     }
 
-    /// Samples in each output stem: the song's length.
+    /// Samples in each output stem: the song's length.  A growing demixer
+    /// knows it only after [`Self::end`].
     pub fn output_len(&self) -> usize {
         self.frames
     }
 
+    /// The chunks of the song.  A growing demixer knows them only after
+    /// [`Self::end`].
     pub fn num_chunks(&self) -> usize {
         self.total().div_ceil(self.step)
     }
@@ -232,7 +318,17 @@ impl<S: MixSource> Demixer<S> {
     /// error if that read fails.  The span is a chunk of frames, or the
     /// whole song if it is shorter: it holds the frames that the chunk
     /// reads.
+    ///
+    /// Before the end of a growing song, it reads at most the frames of
+    /// [`Self::needs`].  It panics if the source does not hold them yet.
     pub fn next_input(&mut self) -> Result<Option<Stereo>, S::Error> {
+        if let Some(need) = self.needs() {
+            let known = self.source.frames();
+            assert!(
+                need <= known,
+                "the next chunk needs {need} frames, and the song has {known} so far"
+            );
+        }
         let total = self.total();
         if self.pos >= total {
             return Ok(None);
@@ -240,6 +336,7 @@ impl<S: MixSource> Demixer<S> {
         let end = (self.pos + self.chunk).min(total);
         let span = self.whole(self.span(self.pos..end));
         let frames = self.source.read(span.start, span.end)?;
+        self.read_to = self.read_to.max(span.end);
         // Each channel is made at the chunk's size and padded in place.
         // So the last chunks, which are shorter, take buffers of the
         // same size as the others, and leave no new holes in the heap.
@@ -386,6 +483,7 @@ impl<S: MixSource> Demixer<S> {
     /// Divides by the summed window and strips the padding: every stem
     /// from where [`Self::take_ready`] left off to the end of the song.
     pub fn finish(mut self) -> Vec<Stereo> {
+        assert!(self.ended, "a growing song finishes only after its end");
         let mut out: Vec<Stereo> = (0..self.result.len())
             .map(|_| [Vec::new(), Vec::new()])
             .collect();
@@ -1050,5 +1148,317 @@ mod tests {
             d.accept(&fake(&x));
         }
         assert_eq!(d.finish(), want);
+    }
+
+    /// A song that grows: `frames()` gives the known frames.  A read past
+    /// them is counted, and gives zeros, so a chunk that reads too far
+    /// fails an assert, not a panic.
+    struct Growing {
+        song: Stereo,
+        known: usize,
+        past: usize,
+    }
+
+    impl MixSource for Growing {
+        type Error = Infallible;
+
+        fn frames(&self) -> usize {
+            self.known
+        }
+
+        fn read(&mut self, start: usize, end: usize) -> Result<Stereo, Infallible> {
+            self.past += end - end.min(self.known).max(start);
+            Ok([0, 1].map(|c| {
+                (start..end)
+                    .map(|i| if i < self.known { self.song[c][i] } else { 0.0 })
+                    .collect()
+            }))
+        }
+    }
+
+    /// The cases of the growing path: each case of `STREAM_CASES` that can
+    /// grow, and a chunk with a remainder after the division by 3.
+    fn growing_cases() -> Vec<(usize, usize, usize)> {
+        let mut cases: Vec<_> = STREAM_CASES
+            .iter()
+            .copied()
+            .filter(|&(n, chunk, overlap)| Demixer::<Stereo>::can_grow(n, chunk, overlap))
+            .collect();
+        cases.push((5000, 1000, 3));
+        cases
+    }
+
+    /// The sizes of the blocks that the song grows by, in turn.
+    fn growth_patterns(step: usize) -> Vec<Vec<usize>> {
+        vec![vec![1], vec![4_410], vec![step], vec![7, 300, step + 3]]
+    }
+
+    /// What a growing separation gave.
+    struct Grown {
+        stems: Vec<Stereo>,
+        /// The segments taken before the end.
+        early: usize,
+        /// The frames read past the known frames.
+        past: usize,
+        /// The most running sums kept.
+        held: usize,
+        /// The bits of each chunk's input, in order.
+        inputs: Vec<Vec<u32>>,
+    }
+
+    /// The bits of both channels of a chunk's input.
+    fn input_bits(x: &Stereo) -> Vec<u32> {
+        x.iter().flatten().map(|v| v.to_bits()).collect()
+    }
+
+    /// The bits of each chunk's input of a padded song, worked out again
+    /// as in `each_chunk_input_is_the_padded_song_at_its_position`.
+    fn padded_inputs(mix: &Stereo, chunk: usize, overlap: usize) -> Vec<Vec<u32>> {
+        let step = chunk / overlap;
+        let border = chunk - step;
+        let padded = [0, 1].map(|c| reflect_both(&mix[c], border));
+        let total = padded[0].len();
+        (0..total.div_ceil(step))
+            .map(|k| {
+                let pos = k * step;
+                let x = [0, 1].map(|c| {
+                    let part = &padded[c][pos..(pos + chunk).min(total)];
+                    let len = part.len();
+                    (0..chunk)
+                        .map(|j| {
+                            if j < len {
+                                part[j]
+                            } else if 2 * len > chunk + 2 {
+                                part[2 * (len - 1) - j]
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect()
+                });
+                input_bits(&x)
+            })
+            .collect()
+    }
+
+    /// Grows a song of `n` frames in blocks of `blocks`, in turn.  After
+    /// each block, it runs each chunk that `needs` allows, and takes each
+    /// ready segment.  Then `end`, the last chunks and `finish`.
+    fn grow(n: usize, chunk: usize, overlap: usize, blocks: &[usize]) -> Grown {
+        let source = Growing {
+            song: song(n),
+            known: 0,
+            past: 0,
+        };
+        let mut d = Demixer::growing(source, chunk, overlap, 3);
+        let mut stems: Vec<Stereo> = (0..3).map(|_| [Vec::new(), Vec::new()]).collect();
+        let (mut early, mut held) = (0, 0);
+        let mut inputs = Vec::new();
+        let take = |d: &mut Demixer<Growing>, stems: &mut Vec<Stereo>| {
+            let seg = d.take_ready();
+            if let Some(seg) = seg {
+                assert_eq!(
+                    seg.start,
+                    stems[0][0].len(),
+                    "n={n}: segments are contiguous"
+                );
+                for (g, s) in stems.iter_mut().zip(seg.stems) {
+                    for c in 0..2 {
+                        g[c].extend_from_slice(&s[c]);
+                    }
+                }
+                return true;
+            }
+            false
+        };
+        let mut b = 0;
+        while d.source().known < n {
+            let known = (d.source().known + blocks[b % blocks.len()]).min(n);
+            b += 1;
+            d.source.known = known;
+            while d.needs().is_some_and(|need| need <= known) {
+                let x = d.next_input().unwrap().expect("a chunk before the end");
+                inputs.push(input_bits(&x));
+                d.accept(&fake(&x));
+                held = held.max(d.counter.len());
+                early += usize::from(take(&mut d, &mut stems));
+            }
+        }
+        // A read past the known frames can pass the end, which `end`
+        // refuses: so the test of the reads fails on its assert.
+        if d.source().past > 0 {
+            let past = d.source().past;
+            return Grown {
+                stems,
+                early,
+                past,
+                held,
+                inputs,
+            };
+        }
+        d.end(n);
+        assert_eq!(d.needs(), None);
+        while let Some(x) = d.next_input().unwrap() {
+            inputs.push(input_bits(&x));
+            d.accept(&fake(&x));
+            held = held.max(d.counter.len());
+            take(&mut d, &mut stems);
+        }
+        let past = d.source().past;
+        for (g, s) in stems.iter_mut().zip(d.finish()) {
+            for c in 0..2 {
+                g[c].extend_from_slice(&s[c]);
+            }
+        }
+        Grown {
+            stems,
+            early,
+            past,
+            held,
+            inputs,
+        }
+    }
+
+    /// M2 of `plans/active/listen-along.md`: for each case that can grow,
+    /// and each pattern of growth, the growing demixer gives each stem bit
+    /// for bit as `reference` and as `Demixer::new`.  `fake` gives each
+    /// output sample from its input sample alone, so the trim hides an
+    /// input frame of the right padding.  So the test also compares each
+    /// chunk's input with that of `Demixer::new`, bit for bit.
+    #[test]
+    fn a_growing_song_gives_the_whole_song_result_exactly() {
+        for (n, chunk, overlap) in growing_cases() {
+            let want = reference(&song(n), chunk, overlap, fake);
+            let whole = {
+                let mut d = Demixer::new(song(n), chunk, overlap, 3);
+                while let Some(x) = d.next_input().unwrap() {
+                    d.accept(&fake(&x));
+                }
+                d.finish()
+            };
+            let want_inputs = padded_inputs(&song(n), chunk, overlap);
+            for blocks in growth_patterns(chunk / overlap) {
+                let grown = grow(n, chunk, overlap, &blocks);
+                let first_other = (0..want_inputs.len().max(grown.inputs.len()))
+                    .find(|&k| want_inputs.get(k) != grown.inputs.get(k));
+                assert_eq!(
+                    first_other,
+                    None,
+                    "n={n} chunk={chunk} overlap={overlap} blocks={blocks:?}: the first chunk whose input is not the padded song, of {} and {}",
+                    want_inputs.len(),
+                    grown.inputs.len()
+                );
+                let got = grown.stems;
+                let bits = |stems: &[Stereo]| {
+                    bits_of(&Some(Segment {
+                        start: 0,
+                        stems: stems.to_vec(),
+                    }))
+                };
+                assert_eq!(
+                    bits(&got),
+                    bits(&whole),
+                    "n={n} chunk={chunk} overlap={overlap} blocks={blocks:?}: as Demixer::new"
+                );
+                for (s, (g, w)) in got.iter().zip(&want).enumerate() {
+                    for c in 0..2 {
+                        assert_eq!(g[c].len(), n, "n={n} stem {s} channel {c}");
+                        let wrong = (0..n).find(|&k| g[c][k].to_bits() != w[c][k].to_bits());
+                        assert_eq!(
+                            wrong, None,
+                            "n={n} chunk={chunk} overlap={overlap} blocks={blocks:?} stem {s} channel {c}: the first sample that differs from the reference"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A song of more than 3 chunks gives a segment before its end.
+    #[test]
+    fn a_growing_song_gives_segments_before_its_end() {
+        let mut long = 0;
+        for (n, chunk, overlap) in growing_cases() {
+            if Demixer::new(song(n), chunk, overlap, 3).num_chunks() <= 3 {
+                continue;
+            }
+            long += 1;
+            for blocks in growth_patterns(chunk / overlap) {
+                let early = grow(n, chunk, overlap, &blocks).early;
+                assert!(
+                    early > 0,
+                    "n={n} chunk={chunk} overlap={overlap} blocks={blocks:?}: no segment before the end"
+                );
+            }
+        }
+        assert!(long > 3, "the cases have long songs: {long}");
+    }
+
+    /// No chunk reads a frame past the known frames.
+    #[test]
+    fn a_growing_song_is_never_read_past_its_known_frames() {
+        for (n, chunk, overlap) in growing_cases() {
+            for blocks in growth_patterns(chunk / overlap) {
+                let past = grow(n, chunk, overlap, &blocks).past;
+                assert_eq!(
+                    past, 0,
+                    "n={n} chunk={chunk} overlap={overlap} blocks={blocks:?}: frames read past the known frames"
+                );
+            }
+        }
+    }
+
+    /// The growing demixer keeps at most a chunk of running sums.
+    #[test]
+    fn a_growing_song_keeps_at_most_a_chunk_of_sums() {
+        for (n, chunk, overlap) in growing_cases() {
+            for blocks in growth_patterns(chunk / overlap) {
+                let held = grow(n, chunk, overlap, &blocks).held;
+                assert!(
+                    held <= chunk,
+                    "n={n} chunk={chunk} overlap={overlap} blocks={blocks:?}: kept {held} running sums, over a chunk"
+                );
+            }
+        }
+    }
+
+    /// `can_grow` is false for overlap 1, and for a song not longer than
+    /// its padding.
+    #[test]
+    fn only_a_song_longer_than_its_padding_can_grow() {
+        assert!(!Demixer::<Stereo>::can_grow(100_000, 1000, 1));
+        assert!(!Demixer::<Stereo>::can_grow(1000, 1000, 2));
+        assert!(Demixer::<Stereo>::can_grow(1001, 1000, 2));
+        assert!(!Demixer::<Stereo>::can_grow(1334, 1000, 3));
+        assert!(Demixer::<Stereo>::can_grow(1335, 1000, 3));
+        let (chunk, overlap) = (crate::CHUNK, crate::OVERLAP);
+        let border = chunk - chunk / overlap;
+        assert!(!Demixer::<Stereo>::can_grow(2 * border, chunk, overlap));
+        assert!(Demixer::<Stereo>::can_grow(2 * border + 1, chunk, overlap));
+    }
+
+    #[test]
+    #[should_panic(expected = "before the 1000 frames that the chunks read")]
+    fn an_end_before_the_frames_read_is_refused() {
+        let source = Growing {
+            song: song(5000),
+            known: 1000,
+            past: 0,
+        };
+        let mut d = Demixer::growing(source, 1000, 2, 3);
+        let x = d.next_input().unwrap().expect("a chunk");
+        d.accept(&fake(&x));
+        d.end(999);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not longer than its padding")]
+    fn an_end_not_longer_than_the_padding_is_refused() {
+        let source = Growing {
+            song: song(5000),
+            known: 0,
+            past: 0,
+        };
+        Demixer::growing(source, 1000, 2, 3).end(1000);
     }
 }
