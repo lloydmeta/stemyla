@@ -45,16 +45,40 @@ export async function lt_ended(source, ms) {
 }
 // Closes the source's context, and waits until it is gone.
 export async function lt_close(source) { await source.ctx.close().catch(() => {}); }
-// Whether the monitor of a capture's graph plays to its context's output.
-// Records each connection of an audio node of the page, once.
+// Stops the messages of a capture's worklet to the page: no block arrives
+// after it.
+export function lt_mute_port(graph) { graph.node.port.onmessage = null; }
+// Records when the close of `ctx` has ended.  The state is "closed" at
+// once, before the context has stopped.
+export function lt_spy_close(ctx) {
+  const real = ctx.close.bind(ctx);
+  ctx.close = () => real().finally(() => { ctx.__lt_closed = true; });
+}
+// Whether the close of `ctx`, spied by `lt_spy_close`, has ended.
+export function lt_closed(ctx) { return ctx.__lt_closed === true; }
+// Records each connection of an audio node of the page, until
+// `lt_unspy_connects`.
 export function lt_spy_connects() {
   if (window.__lt_connects) return;
   window.__lt_connects = [];
   const real = AudioNode.prototype.connect;
+  window.__lt_real_connect = real;
   AudioNode.prototype.connect = function (target, ...rest) {
     window.__lt_connects.push([this, target]);
     return real.call(this, target, ...rest);
   };
+}
+// Puts back the real `connect`, and forgets the recorded nodes, so the
+// next tests of the shared page meet no spy and keep no node.
+export function lt_unspy_connects() {
+  if (window.__lt_real_connect) AudioNode.prototype.connect = window.__lt_real_connect;
+  delete window.__lt_real_connect;
+  delete window.__lt_connects;
+}
+// Whether a spy of `lt_spy_connects` is in place, or keeps nodes.
+export function lt_connects_spied() {
+  const native = Function.prototype.toString.call(AudioNode.prototype.connect).includes("[native code]");
+  return !native || window.__lt_connects !== undefined || window.__lt_real_connect !== undefined;
 }
 // Whether the worklet node of a capture's graph was connected to its
 // context's output: the monitor of a capture with no monitor node.
@@ -111,6 +135,11 @@ extern "C" {
     async fn lt_close(source: &JsValue);
     fn lt_runs(source: &JsValue) -> bool;
     fn lt_spy_connects();
+    fn lt_unspy_connects();
+    fn lt_connects_spied() -> bool;
+    fn lt_mute_port(graph: &JsValue);
+    fn lt_spy_close(ctx: &JsValue);
+    fn lt_closed(ctx: &JsValue) -> bool;
     fn lt_plays_to_the_output(graph: &JsValue) -> bool;
     fn lt_analyser_in(ctx: &JsValue) -> JsValue;
     fn lt_peak(analyser: &JsValue) -> f64;
@@ -150,20 +179,27 @@ fn started(running: &Running) {
     STARTED.with_borrow_mut(|all| all.push(running.clone()));
 }
 
-/// Ends what a failed test left: its write client, and each capture that
-/// did not finish, which `store::close` would wait for.
+/// Ends what a failed test left: its write client, its spy of `connect`,
+/// and each capture that did not finish, which `store::close` would wait for.
 async fn end_leftovers() {
     crate::writer::end_test_client();
+    lt_unspy_connects();
     let left = STARTED.with_borrow_mut(std::mem::take);
     for running in left {
         // A failed assert can leave the state borrowed, since a panic runs
-        // no destructor: then only its context can stop.
+        // no destructor: then its context stops, and its file ends when a
+        // read of the state still works.
         if running.state.try_borrow_mut().is_err() {
-            let _ = lc_stop(
+            let closing = lc_stop(
                 &running.handles.ctx,
                 &running.handles.stream,
                 &running.handles.graph,
             );
+            let _ = wasm_bindgen_futures::JsFuture::from(closing).await;
+            let file = running.state.try_borrow().ok().and_then(|s| s.file.clone());
+            if let Some(file) = file {
+                store::capture_abort(&file).await;
+            }
             continue;
         }
         if running.finished().is_none() {
@@ -469,6 +505,8 @@ async fn the_end_of_the_track_stops_the_capture() {
     let stream = lt_stream(&source);
     lt_spy_connects();
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    let plays_to_the_output = lt_plays_to_the_output(&running.graph());
+    lt_unspy_connects();
     lt_play(&source);
     lt_sleep(500).await;
     lt_end_track(&stream);
@@ -484,9 +522,10 @@ async fn the_end_of_the_track_stops_the_capture() {
     // The page's capture has no monitor node: it plays to the context's
     // output, so the user hears the tab (finding 3-3 of review round 3).
     assert!(
-        lt_plays_to_the_output(&running.graph()),
+        plays_to_the_output,
         "the monitor plays to the page's output by default"
     );
+    assert!(!lt_connects_spied(), "the spy ends with the test");
     assert_eq!(done.text, None);
     assert!(done.frames > 0);
     let session = kept(&done);
@@ -972,8 +1011,8 @@ async fn a_refresh_during_a_capture_keeps_its_session() {
 }
 
 /// A capture whose state a failed assert left borrowed does not make the
-/// next test's cleanup panic: the cleanup skips it and stops its context
-/// (finding 4-7 of review round 4).
+/// next test's cleanup panic: the cleanup closes its context and ends its
+/// file (findings 4-7, 5-2 and 5-4).
 #[wasm_bindgen_test]
 #[expect(
     clippy::await_holding_refcell_ref,
@@ -984,15 +1023,80 @@ async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
         return;
     }
     store::test_wipe().await;
-    let zeros = vec![0.0f32; 128];
-    let source = lt_source(&zeros, &zeros, RATE).await;
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    lt_play(&source);
+    for _ in 0..250 {
+        if running.session().is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    let session = running.session();
+    // No block arrives after this, and no write is in flight, so the held
+    // borrow meets no handler of the capture.
+    lt_mute_port(&running.graph());
+    for _ in 0..250 {
+        if running.state.borrow().backlog.idle() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    lt_spy_close(&running.handles.ctx);
     let held = running.state.borrow();
     end_leftovers().await;
+    // Read before the abort below, which ends the capture anyway.
+    let state = running.context_state();
+    let closed = lt_closed(&running.handles.ctx);
+    let writes = store::test_writes();
     drop(held);
     running.abort().await;
     lt_close(&source).await;
-    assert_eq!(running.context_state().as_deref(), Some("closed"));
-    assert_eq!(store::test_writes(), 0);
+    assert!(session.is_some(), "the capture has a session");
+    assert_eq!(
+        state.as_deref(),
+        Some("closed"),
+        "the cleanup closes the context"
+    );
+    assert!(closed, "the cleanup waits for the close (finding 5-2)");
+    assert_eq!(writes, 0, "the cleanup ends the capture file (finding 5-4)");
     store::test_wipe().await;
+}
+
+/// When a failed assert left the state borrowed for a change, the cleanup
+/// still waits for the close of the capture's context (finding 5-2).
+#[wasm_bindgen_test]
+#[expect(
+    clippy::await_holding_refcell_ref,
+    reason = "the test holds a borrow across the cleanup, as a failed assert leaves one"
+)]
+async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let zeros = vec![0.0f32; 128];
+    let source = running_source(&zeros, &zeros).await;
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    lt_mute_port(&running.graph());
+    lt_spy_close(&running.handles.ctx);
+    let held = running.state.borrow_mut();
+    end_leftovers().await;
+    let closed = lt_closed(&running.handles.ctx);
+    drop(held);
+    running.abort().await;
+    lt_close(&source).await;
+    assert!(closed, "the cleanup waits for the close");
+    store::test_wipe().await;
+}
+
+/// The cleanup ends a spy of `connect` that a failed test left, so the next
+/// tests of the shared page meet the real `connect` (finding 5-11).
+#[wasm_bindgen_test]
+async fn the_cleanup_ends_a_connect_spy_that_a_failed_test_left() {
+    lt_spy_connects();
+    assert!(lt_connects_spied(), "the spy is in place");
+    end_leftovers().await;
+    assert!(!lt_connects_spied(), "the cleanup ends the spy");
 }

@@ -4,7 +4,7 @@
 //!
 //! The audio track between two audio contexts repeats or drops part of a
 //! chunk of 10 ms while it starts, can drop or repeat a chunk once more
-//! under load, and can lose the end of the source (Surprises of
+//! under load, and can spoil frames near the end of the source (Surprises of
 //! `plans/active/listen-along-m1.md`, and `references/browser-quirks.md`).
 //! So from [`SETTLE_FRAMES`] on, a capture holds its source bit for bit, at
 //! most at two shifts, each within [`MOST_SHIFT_FRAMES`] of the first sound,
@@ -16,9 +16,10 @@
 /// The frames of one chunk of the browser's audio track: 10 ms.
 pub const CHUNK_FRAMES: usize = 441;
 
-/// The most frames at the end of the source that a capture can lose: four
-/// chunks of 10 ms.  Chrome lost 256 in each of 5 runs, and Safari 1,584 in
-/// CI run 46109890366 (Surprises of the M1 plan).
+/// The most frames in the last [`END_FRAMES`] of the source that can differ
+/// from it: four chunks of 10 ms.  In Chrome, the last 256 frames were
+/// silence in each of 5 runs.  In Safari, 1,584 frames differed in CI runs
+/// 46109890366 and 46130399204 (Surprises of the M1 plan).
 pub const MOST_LOST_TAIL: usize = 4 * CHUNK_FRAMES;
 
 /// The frames at the end of the source in which at most [`MOST_LOST_TAIL`]
@@ -101,16 +102,23 @@ pub fn holding(
             continue;
         }
         let source_end = (frames - shift).max(0) as usize;
-        if i + END_FRAMES >= source_end {
-            return end_of_the_source(held, i, source_end, got_left.len(), |k| same(shift, k));
-        }
-        if held.shifts.len() == 2 {
-            return Err(format!(
-                "frames differ from frame {i}, after one new alignment already: {held:?}"
-            ));
-        }
+        // In the last `END_FRAMES` of the source, a dropped or a repeated
+        // chunk still gets a new alignment first; only frames with none are
+        // the spoiled end of the source.
+        let near_the_end = i + END_FRAMES >= source_end;
         let last = (i + MOST_GLITCH_FRAMES).min(got_left.len().saturating_sub(WINDOW));
-        let Some((at, new)) = (i..=last).find_map(|at| shift_at(at, shift).map(|s| (at, s))) else {
+        let new = (held.shifts.len() < 2)
+            .then(|| (i..=last).find_map(|at| shift_at(at, shift).map(|s| (at, s))))
+            .flatten();
+        let Some((at, new)) = new else {
+            if near_the_end {
+                return end_of_the_source(held, i, source_end, got_left.len(), |k| same(shift, k));
+            }
+            if held.shifts.len() == 2 {
+                return Err(format!(
+                    "frames differ from frame {i}, after one new alignment already: {held:?}"
+                ));
+            }
             return Err(format!(
                 "frames differ from frame {i}, at shift {shift}, with no new alignment within {MOST_GLITCH_FRAMES} frames"
             ));
@@ -348,6 +356,55 @@ mod tests {
         spoil(&mut got, 9_000, 9_000 + MOST_GLITCH_FRAMES + 1);
         let held = holding(&got.0, &got.1, &l, &r, 0);
         assert!(held.is_err(), "{held:?}");
+    }
+
+    /// Finding 5-1: sound after the end of the source fails, on the clean
+    /// path and after a spoiled span near the end.
+    #[test]
+    fn sound_after_the_end_of_the_source_fails() {
+        let (l, r) = source();
+        let shift = 185;
+        let end = FRAMES - shift as usize;
+        let mut got = shifted(&l, &r, shift, FRAMES + 2_000);
+        spoil(&mut got, end + 500, end + 501);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "clean path: {held:?}");
+        let mut got = shifted(&l, &r, shift, FRAMES + 2_000);
+        spoil(&mut got, end - 1_000, end - 500);
+        spoil(&mut got, end + 500, end + 501);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "after a spoiled span: {held:?}");
+    }
+
+    /// The capture of `left` and `right` at `shift` up to frame `at`, then
+    /// at `then`: a chunk dropped (`then` > `shift`) or repeated.
+    fn moved_at(
+        left: &[f32],
+        right: &[f32],
+        shift: i64,
+        at: usize,
+        then: i64,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let early = shifted(left, right, shift, at);
+        let late = shifted(left, right, then, FRAMES + 2_000);
+        (
+            early.0.iter().chain(&late.0[at..]).copied().collect(),
+            early.1.iter().chain(&late.1[at..]).copied().collect(),
+        )
+    }
+
+    /// Finding 5-3: a chunk dropped or repeated in the last `END_FRAMES` of
+    /// the source is a new alignment, as before the end.
+    #[test]
+    fn a_dropped_or_repeated_chunk_near_the_end_moves_the_alignment() {
+        let (l, r) = source();
+        let end = FRAMES - 185;
+        let dropped = moved_at(&l, &r, 185, end - 2_000, 185 + 441);
+        let held = holding(&dropped.0, &dropped.1, &l, &r, 0);
+        assert_eq!(held.map(|h| h.shifts), Ok(vec![185, 626]));
+        let repeated = moved_at(&l, &r, 185, end - 1_000, 185 - 441);
+        let held = holding(&repeated.0, &repeated.1, &l, &r, 0);
+        assert_eq!(held.map(|h| h.shifts), Ok(vec![185, -256]));
     }
 
     /// Finding 4-4: a capture that ends before the source, with silence at
