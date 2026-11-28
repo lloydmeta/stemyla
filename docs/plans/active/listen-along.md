@@ -132,7 +132,7 @@ The user can capture any app through a loopback input device: BlackHole on macOS
 
 ## Idempotence and recovery
 
-Each milestone is commits on one branch.  A milestone can stop after any commit, and the next session reads Progress.  A capture in progress when the tab closes keeps its written blocks.  M1 makes the open path handle a capture file with no final header: it either writes the header from the file's size, or removes the session.
+Each milestone is commits on one branch.  A milestone can stop after any commit, and the next session reads Progress.  A capture in progress when the tab closes keeps its written blocks.  M1 starts each capture file with a streaming header, whose sizes mean "unknown".  The open path decodes such a file as it is, so a capture that stops with no final header opens (Decision log of `plans/active/listen-along-m1.md`).
 
 ### How the work runs
 
