@@ -201,7 +201,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 ## Progress
 
 * [x] 2026-11-28: the milestone plan, with 2 rounds of plan review.
-* [ ] Step 1: the float WAV header, and a decode bit for bit.
+* [x] 2026-11-28: Step 1: the float WAV header, and a decode bit for bit.  `engine/tests/float_wav.rs` has 6 tests.  First failure, with a stub `header_f32` that gives zeros: each of the 6 failed on an assert.  The two decode tests gave "no known format at the start of the file", `head_length` gave `Unstated` for `Frames(10008)`, the field test read `[0, 0, 0, 0]` for `RIFF`, the limit test read a data size of 0, and the panic test did not panic.  Symphonia 0.6.1 decodes the float WAV bit for bit, with both headers and in both decodes, so M1 adds no reader.
 * [ ] Step 2: the capture core and its UI, native.
 * [ ] Step 3: the browser glue and the capture file.
 * [ ] Step 4: the app.
