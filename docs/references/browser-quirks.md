@@ -162,3 +162,15 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 
 * The code: `e2e capture` passes that flag, and writes the device's 16-bit WAV in the temporary folder, which macOS does not guard (`xtask/src/e2e/capture.rs`).
 * Rule: none.
+
+## A worker reads a file that another worker writes through sync access handles
+
+Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 1 of `plans/active/listen-along-m2.md`).  No source settles whether `getFile()` fails while another worker holds a sync access handle.  MDN and a web-platform test show only that a second handle and a writable stream are refused ([createSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle/createSyncAccessHandle), [WPT lock test](https://chromium.googlesource.com/external/w3c/web-platform-tests/+/refs/tags/merge_pr_40590/fs/FileSystemFileHandle-sync-access-handle-writable-lock.https.tentative.worker.js), read on 2026-11-29).  So a test measured it.
+
+* A second worker, from a Blob URL, wrote a 44-byte header and 100 blocks of 352,800 bytes, one every 20 ms.  For each block, it opened a sync access handle, wrote after the bytes so far, flushed and closed it.  After each block, the first worker got a new `File` with `getFile()`, and read the new span with `FileReaderSync`.
+* In 3 runs in each browser: 0 failed writes, 0 failed `getFile()` calls and 0 failed reads.  Each span read on its first try, with the bytes written.
+* A second case kept one sync access handle open for all 100 blocks, and closed it at the end.  The counts were the same in each browser: `getFile()` and the reads do not wait for the handle, and give the bytes flushed so far.
+* A dedicated worker can start a second worker in both browsers.
+* The reads in these runs seldom met a write in flight, since the second worker waits 20 ms after each block.  Chrome refuses a read of a `File` after a later write (NotReadableError, above).  So a reader of a growing file still tries a span again with a new `File`.
+* The code: `worker/src/web/tests/growing.rs` holds the measure.  So M2 reads the capture file as it grows, with at most 2 tries for each span (Step 4 of the plan).
+* Rule: none.

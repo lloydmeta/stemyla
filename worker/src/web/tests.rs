@@ -3892,3 +3892,4 @@ async fn an_f16_variant_the_browser_rejects_keeps_f32_weights() {
 }
 
 mod aac;
+mod growing;

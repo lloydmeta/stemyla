@@ -239,7 +239,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 ## Progress
 
 * [x] 2026-11-29: Step 0: a bounded wait in the test of the first sound.  `wait_until` and `a_bounded_wait_ends_when_its_condition_holds_or_at_its_bound` in `app/src/listen/web/tests.rs`.  First failure, with a stub that gives true at once: the helper's test failed on its assert "it ended when the condition held" (0 ms).  `web-test --browser chrome listen::web::tests` passed 24 of 24 in Chrome 158.  `web-test --browser safari listen::web::tests` passed 24 of 24 in Safari 27.2 on this Mac.  The run prints no skip lines, and Safari on this Mac can hold the audio back (TD-96), so CI's Safari job stays the check of the capture tests.
-* [ ] Step 1: measure reads of a file that another worker writes.
+* [x] 2026-11-29: Step 1: measure reads of a file that another worker writes.  `worker/src/web/tests/growing.rs` has 2 tests in the `stem-worker` browser tests: a dedicated worker can start the second worker.  First failure, with a stub reader that gives no bytes: `a_file_that_another_worker_writes_block_by_block_reads_as_it_grows` failed on its assert "each span reads" (`unread: 101`, 1,010 short reads).  Then `web-test --browser chrome web::tests::growing` and `--browser safari web::tests::growing` passed 3 times each.  The counts are in Surprises.  The route: M2 reads the capture file, with at most 2 tries for each span (Decision log).
 * [ ] Step 2: the growing demixer.
 * [ ] Step 3: the messages.
 * [ ] Step 4: the worker.
@@ -249,10 +249,12 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Surprises and discoveries
 
+* 2026-11-29 (Step 1): in Chrome 158.0.8127.88 and Safari 27.2, in 3 runs each, both cases gave 0 failed writes, 0 failed `getFile()` calls and 0 failed reads.  Each of the 101 spans read on its first try, with the bytes written.  In the second case, one sync access handle stayed open for all the blocks, and `getFile()` and the reads still gave the bytes flushed so far.  So Step 6 can read the sizes of the `.part` files while `StemWriter` holds them.  The runner prints a passing test's console only on a failure, and `web-test` refuses `--nocapture` (TD-96).  So the measure runs had a temporary failing assert at the end of each test, which prints the counts.  It is not in the commit.  The reads in these runs seldom met a write in flight, since the second worker waits 20 ms after each block.
 * 2026-11-29 (plan): in Safari on CI run 46180452504, attempt 1, `the_capture_starts_at_the_first_sound` failed at line 509 with `Listening { frames: 0, waiting: true, silent: false, .. }`.  The rerun passed.  So 800 ms was not always enough for 0.5 s of zeros to reach the capture (Step 0).
 
 ## Decision log
 
+* 2026-11-29, agent (Step 1): M2 reads the growing capture file, not the fallback.  `CaptureMix` tries each span at most 2 times, each time with a new `File`.  Reason: each run of Step 1 gave 0 failed writes, and each read succeeded on its first try; the plan's bound is the most tries plus 1.  So `capture_put` does not give the block back.
 * 2026-11-29, agent: the page posts the capture's separation at the click of "A browser tab", if the model is ready.  "Listen…" is off while a separation runs, and "Separate 6 stems" is off while the page listens.  Reason: the click runs in an egui frame while the app's tab is in front.  Later, the tab is hidden, and egui frames do not run.
 * 2026-11-29, agent: the worker chooses the growing path only when the known frames pass `2 * border` and `border > 0`.  Else it separates on the whole path after the end.  Reason: then the growing demixer pads as `Demixer::new` does, and the equality holds with no second path in the page.
 * 2026-11-29, agent: one new message, `capture_grow`, with an end flag and no reply.  Reason: one message for the growth and the end, and no turn, so it reaches a running separation.
