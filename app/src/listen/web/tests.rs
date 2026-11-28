@@ -278,6 +278,43 @@ async fn session_within(running: &Running, source: &JsValue, ms: u32) -> Option<
     None
 }
 
+/// Polls `condition` every 20 ms until it holds: true.  It gives false
+/// after `bound_ms`, so a slow browser cannot hang a test.
+async fn wait_until(mut condition: impl FnMut() -> bool, bound_ms: u32) -> bool {
+    let end = js_sys::Date::now() + f64::from(bound_ms);
+    loop {
+        if condition() {
+            return true;
+        }
+        if js_sys::Date::now() >= end {
+            return false;
+        }
+        lt_sleep(20).await;
+    }
+}
+
+/// A condition that holds after 100 ms gives true before the bound.  A
+/// condition that never holds gives false within the bound plus 200 ms.
+#[wasm_bindgen_test]
+async fn a_bounded_wait_ends_when_its_condition_holds_or_at_its_bound() {
+    let start = js_sys::Date::now();
+    let held = wait_until(|| js_sys::Date::now() - start >= 100.0, 2_000).await;
+    let took = js_sys::Date::now() - start;
+    assert!(held, "the condition held after 100 ms");
+    assert!(
+        (100.0..2_000.0).contains(&took),
+        "it ended when the condition held: {took} ms"
+    );
+    let start = js_sys::Date::now();
+    let held = wait_until(|| false, 300).await;
+    let took = js_sys::Date::now() - start;
+    assert!(!held, "a condition that never holds gives false");
+    assert!(
+        (300.0..500.0).contains(&took),
+        "it ended at the bound: {took} ms"
+    );
+}
+
 /// A source of `left` and `right` whose audio context runs.  It fails a test
 /// where it does not: the guard has seen the page's audio run.
 async fn running_source(left: &[f32], right: &[f32]) -> JsValue {
@@ -499,7 +536,16 @@ async fn the_capture_starts_at_the_first_sound() {
     let source = running_source(&left, &right).await;
     let running = capture(&source, options(usize::MAX, RATE as usize / 2)).await;
     lt_play(&source);
-    lt_sleep(800).await;
+    // At most 5 s for 0.5 s of zeros to reach the capture, or for sound: a
+    // fixed 800 ms was not always enough in Safari (CI run 46180452504).
+    wait_until(
+        || {
+            let now = running.listening();
+            now.silent || !now.waiting
+        },
+        5_000,
+    )
+    .await;
     let before = running.listening();
     assert!(lt_ended(&source, 10_000).await, "the source ended");
     let after = running.listening();

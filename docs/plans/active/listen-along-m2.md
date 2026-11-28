@@ -238,7 +238,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Progress
 
-* [ ] Step 0: a bounded wait in the test of the first sound.
+* [x] 2026-11-29: Step 0: a bounded wait in the test of the first sound.  `wait_until` and `a_bounded_wait_ends_when_its_condition_holds_or_at_its_bound` in `app/src/listen/web/tests.rs`.  First failure, with a stub that gives true at once: the helper's test failed on its assert "it ended when the condition held" (0 ms).  `web-test --browser chrome listen::web::tests` passed 24 of 24 in Chrome 158.  `web-test --browser safari listen::web::tests` passed 24 of 24 in Safari 27.2 on this Mac.  The run prints no skip lines, and Safari on this Mac can hold the audio back (TD-96), so CI's Safari job stays the check of the capture tests.
 * [ ] Step 1: measure reads of a file that another worker writes.
 * [ ] Step 2: the growing demixer.
 * [ ] Step 3: the messages.
