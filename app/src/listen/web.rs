@@ -537,6 +537,15 @@ impl Running {
         });
     }
 
+    /// The state of the capture context, for a test: "closed" once the
+    /// capture has ended.
+    #[cfg(test)]
+    pub(crate) fn context_state(&self) -> Option<String> {
+        js_sys::Reflect::get(&self.handles.ctx, &"state".into())
+            .ok()
+            .and_then(|state| state.as_string())
+    }
+
     /// The worklet's graph: its node, its source and the target of the
     /// monitor, for a test.
     #[cfg(test)]

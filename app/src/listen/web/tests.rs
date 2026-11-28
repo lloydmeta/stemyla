@@ -46,7 +46,22 @@ export async function lt_ended(source, ms) {
 // Closes the source's context, and waits until it is gone.
 export async function lt_close(source) { await source.ctx.close().catch(() => {}); }
 // Whether the monitor of a capture's graph plays to its context's output.
-export function lt_plays_to_the_output(graph) { return graph.target === graph.node.context.destination; }
+// Records each connection of an audio node of the page, once.
+export function lt_spy_connects() {
+  if (window.__lt_connects) return;
+  window.__lt_connects = [];
+  const real = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (target, ...rest) {
+    window.__lt_connects.push([this, target]);
+    return real.call(this, target, ...rest);
+  };
+}
+// Whether the worklet node of a capture's graph was connected to its
+// context's output: the monitor of a capture with no monitor node.
+export function lt_plays_to_the_output(graph) {
+  const node = graph.node;
+  return (window.__lt_connects || []).some(([from, to]) => from === node && to === node.context.destination);
+}
 // An analyser in `ctx` that plays to its output, for the monitor to play
 // to; `lt_peak` gives its peak.
 export function lt_analyser_in(ctx) {
@@ -82,7 +97,7 @@ export async function lt_context_state(ms) {
   ctx.resume().catch(() => {});
   const end = performance.now() + ms;
   while (ctx.currentTime < 0.05 && performance.now() < end) await new Promise((r) => setTimeout(r, 20));
-  const state = ctx.currentTime >= 0.05 ? ctx.state : `, clock at `;
+  const state = ctx.currentTime >= 0.05 ? ctx.state : `${ctx.state}, clock at ${ctx.currentTime}`;
   await ctx.close().catch(() => {});
   return state;
 }
@@ -95,6 +110,7 @@ extern "C" {
     async fn lt_ended(source: &JsValue, ms: u32) -> bool;
     async fn lt_close(source: &JsValue);
     fn lt_runs(source: &JsValue) -> bool;
+    fn lt_spy_connects();
     fn lt_plays_to_the_output(graph: &JsValue) -> bool;
     fn lt_analyser_in(ctx: &JsValue) -> JsValue;
     fn lt_peak(analyser: &JsValue) -> f64;
@@ -140,6 +156,16 @@ async fn end_leftovers() {
     crate::writer::end_test_client();
     let left = STARTED.with_borrow_mut(std::mem::take);
     for running in left {
+        // A failed assert can leave the state borrowed, since a panic runs
+        // no destructor: then only its context can stop.
+        if running.state.try_borrow_mut().is_err() {
+            let _ = lc_stop(
+                &running.handles.ctx,
+                &running.handles.stream,
+                &running.handles.graph,
+            );
+            continue;
+        }
         if running.finished().is_none() {
             running.abort().await;
         }
@@ -296,13 +322,10 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     assert_eq!(got_left.len(), done.frames);
     // The audio track between two audio contexts repeats or drops part of a
     // chunk of 10 ms while it starts, can drop or repeat a chunk once more
-    // under load, and can lose the end of the source (Surprises of
-    // `plans/active/listen-along-m1.md`, and `references/browser-quirks.md`).
-    // So from `SETTLE_FRAMES` on, the capture holds the source bit for bit,
-    // at most at two shifts, each within `MOST_SHIFT_FRAMES` of the first
-    // sound, with at most `MOST_GLITCH_FRAMES` between them.  At most
-    // `MOST_LOST_TAIL` frames at the end of the source can be silence, and
-    // the capture is silent after the source.
+    // under load, and can spoil frames near the end of the source (Surprises
+    // of `plans/active/listen-along-m1.md`, and `references/browser-quirks.md`).
+    // `holding` (`listen/holding.rs`) gives the bounds that the capture
+    // keeps.
     let start = first_sound(left, right) as i64;
     assert!(
         got_left.len() > SETTLE_FRAMES + 64,
@@ -444,12 +467,19 @@ async fn the_end_of_the_track_stops_the_capture() {
     let (left, right) = tone(2 * RATE as usize, 0.25);
     let source = running_source(&left, &right).await;
     let stream = lt_stream(&source);
+    lt_spy_connects();
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
     lt_sleep(500).await;
     lt_end_track(&stream);
     let done = finished(&running).await;
     lt_close(&source).await;
+    // The capture ends only once its context is closed (finding 4-6).
+    assert_eq!(
+        running.context_state().as_deref(),
+        Some("closed"),
+        "the capture context, once the capture ended"
+    );
     assert_eq!(done.stop, Stop::Ended);
     // The page's capture has no monitor node: it plays to the context's
     // output, so the user hears the tab (finding 3-3 of review round 3).
@@ -722,7 +752,9 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
         }
         lt_sleep(20).await;
     }
-    assert_eq!(running.state.borrow().stop, Some(Stop::Backlog));
+    // A local, so a failed assert leaves no borrow (finding 4-7).
+    let stop = running.state.borrow().stop;
+    assert_eq!(stop, Some(Stop::Backlog));
     release.set(true);
     let done = finished(&running).await;
     lt_close(&source).await;
@@ -769,6 +801,11 @@ async fn a_reset_during_a_capture_leaves_no_session() {
     let session = running.session();
     crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::DeleteStored).await;
     lt_close(&source).await;
+    assert_eq!(
+        running.context_state().as_deref(),
+        Some("closed"),
+        "the capture context, after the abort"
+    );
     assert!(session.is_some(), "the capture keeps a session");
     assert_eq!(listed().await, before, "no session is left");
     assert_eq!(store::test_writes(), 0, "no write is left open");
@@ -852,7 +889,9 @@ async fn a_block_after_a_full_backlog_is_never_written() {
         feed();
         lt_sleep(20).await;
     }
-    assert_eq!(running.state.borrow().stop, Some(Stop::Backlog));
+    // A local, so a failed assert leaves no borrow (finding 4-7).
+    let stop = running.state.borrow().stop;
+    assert_eq!(stop, Some(Stop::Backlog));
     release.set(true);
     for _ in 0..250 {
         if running.state.borrow().backlog.idle() {
@@ -929,5 +968,31 @@ async fn a_refresh_during_a_capture_keeps_its_session() {
         engine::decode::HeadLength::Frames(got_left.len() as u64),
         "the final header"
     );
+    store::test_wipe().await;
+}
+
+/// A capture whose state a failed assert left borrowed does not make the
+/// next test's cleanup panic: the cleanup skips it and stops its context
+/// (finding 4-7 of review round 4).
+#[wasm_bindgen_test]
+#[expect(
+    clippy::await_holding_refcell_ref,
+    reason = "the test holds a borrow across the cleanup, as a failed assert leaves one"
+)]
+async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let zeros = vec![0.0f32; 128];
+    let source = lt_source(&zeros, &zeros, RATE).await;
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    let held = running.state.borrow();
+    end_leftovers().await;
+    drop(held);
+    running.abort().await;
+    lt_close(&source).await;
+    assert_eq!(running.context_state().as_deref(), Some("closed"));
+    assert_eq!(store::test_writes(), 0);
     store::test_wipe().await;
 }

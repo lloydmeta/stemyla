@@ -8,9 +8,10 @@
 //! `plans/active/listen-along-m1.md`, and `references/browser-quirks.md`).
 //! So from [`SETTLE_FRAMES`] on, a capture holds its source bit for bit, at
 //! most at two shifts, each within [`MOST_SHIFT_FRAMES`] of the first sound,
-//! with at most [`MOST_GLITCH_FRAMES`] between them.  At most
-//! [`MOST_LOST_TAIL`] frames at the end of the source can be silence, and
-//! the capture is silent after the source.
+//! with at most [`MOST_GLITCH_FRAMES`] between them.  In the last
+//! [`END_FRAMES`] of the source, at most [`MOST_LOST_TAIL`] frames can differ
+//! from it.  The capture reaches the end of the source, and is silent after
+//! it.
 
 /// The frames of one chunk of the browser's audio track: 10 ms.
 pub const CHUNK_FRAMES: usize = 441;
@@ -19,6 +20,12 @@ pub const CHUNK_FRAMES: usize = 441;
 /// chunks of 10 ms.  Chrome lost 256 in each of 5 runs, and Safari 1,584 in
 /// CI run 46109890366 (Surprises of the M1 plan).
 pub const MOST_LOST_TAIL: usize = 4 * CHUNK_FRAMES;
+
+/// The frames at the end of the source in which at most [`MOST_LOST_TAIL`]
+/// frames can differ from it: five chunks of 10 ms.  In Safari, on CI runs
+/// 46109890366 and 46130399204, 1,584 frames differed from 2,025 frames
+/// before the end of the source; the last 441 frames matched again.
+pub const END_FRAMES: usize = 5 * CHUNK_FRAMES;
 
 /// The most frames that a glitch after the settle frames can spoil before a
 /// new alignment: two chunks of 10 ms.
@@ -44,7 +51,8 @@ pub struct Holding {
     pub shifts: Vec<i64>,
     /// The frames that a glitch spoiled, between two alignments.
     pub glitch_frames: usize,
-    /// The frames at the end of the source that are silence.
+    /// The frames in the last [`END_FRAMES`] of the source that differ from
+    /// it, as silence or as other values.
     pub lost_tail: usize,
 }
 
@@ -68,7 +76,6 @@ pub fn holding(
         };
         got_left[i].to_bits() == l.to_bits() && got_right[i].to_bits() == r.to_bits()
     };
-    let silent = |i: usize| got_left[i] == 0.0 && got_right[i] == 0.0;
     // A new alignment needs a window of the source itself: past the end of
     // the source, silence would match any shift.
     let shift_at = |at: usize, around: i64| {
@@ -94,11 +101,8 @@ pub fn holding(
             continue;
         }
         let source_end = (frames - shift).max(0) as usize;
-        if i + MOST_LOST_TAIL >= source_end
-            && (i..got_left.len()).all(|k| silent(k) || same(shift, k))
-        {
-            held.lost_tail = source_end.saturating_sub(i);
-            return Ok(held);
+        if i + END_FRAMES >= source_end {
+            return end_of_the_source(held, i, source_end, got_left.len(), |k| same(shift, k));
         }
         if held.shifts.len() == 2 {
             return Err(format!(
@@ -117,13 +121,47 @@ pub fn holding(
         i = at;
     }
     let source_end = (frames - shift).max(0) as usize;
-    if got_left.len() < source_end {
+    reaches_the_end(got_left.len(), source_end)?;
+    Ok(held)
+}
+
+/// The capture from frame `i`, in the last [`END_FRAMES`] of the source,
+/// which ends at frame `source_end` of the capture: at most
+/// [`MOST_LOST_TAIL`] frames differ from the source there, each frame after
+/// the source is silence (`same` holds past the end only for silence), and
+/// the capture reaches the end of the source.
+fn end_of_the_source(
+    mut held: Holding,
+    i: usize,
+    source_end: usize,
+    len: usize,
+    same: impl Fn(usize) -> bool,
+) -> Result<Holding, String> {
+    reaches_the_end(len, source_end)?;
+    let differ = (i..source_end).filter(|&k| !same(k)).count();
+    if differ > MOST_LOST_TAIL {
         return Err(format!(
-            "the capture ends at frame {}, before the source, at {source_end}",
-            got_left.len()
+            "{differ} frames differ from frame {i}, in the last {END_FRAMES} frames of the source, more than {MOST_LOST_TAIL}"
         ));
     }
+    if let Some(k) = (source_end..len).find(|&k| !same(k)) {
+        return Err(format!(
+            "frame {k} is not silence, after the source ends at {source_end}"
+        ));
+    }
+    held.lost_tail = differ;
     Ok(held)
+}
+
+/// An error when a capture of `len` frames ends before the source, which
+/// ends at frame `source_end` of the capture.
+fn reaches_the_end(len: usize, source_end: usize) -> Result<(), String> {
+    if len < source_end {
+        return Err(format!(
+            "the capture ends at frame {len}, before the source, at {source_end}"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -236,6 +274,94 @@ mod tests {
         assert!(holding(&got.0, &got.1, &l, &r, 0).is_err());
         let got = shifted(&l, &r, MOST_SHIFT_FRAMES, FRAMES + 2_000);
         assert!(holding(&got.0, &got.1, &l, &r, 0).is_ok());
+    }
+
+    /// Spoils the capture from `from` to `to` with a value that is neither
+    /// the source nor silence.
+    fn spoil(got: &mut (Vec<f32>, Vec<f32>), from: usize, to: usize) {
+        for i in from..to {
+            got.0[i] = 0.75;
+            got.1[i] = -0.75;
+        }
+    }
+
+    /// Safari, on CI runs 46109890366 and 46130399204: 1,584 frames differ
+    /// from 2,025 frames before the end of the source, then the last 441
+    /// match (finding 4-13 of review round 4).
+    #[test]
+    fn a_spoiled_span_near_the_end_of_the_source_holds_up_to_the_most_frames() {
+        let (l, r) = source();
+        let shift = 185;
+        let end = FRAMES - shift as usize;
+        let mut got = shifted(&l, &r, shift, FRAMES + 2_000);
+        spoil(&mut got, end - 2_025, end - 441);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert_eq!(held.map(|h| h.lost_tail), Ok(1_584));
+        let mut got = shifted(&l, &r, shift, FRAMES + 2_000);
+        spoil(
+            &mut got,
+            end - END_FRAMES,
+            end - END_FRAMES + MOST_LOST_TAIL + 1,
+        );
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "one frame more than the most: {held:?}");
+    }
+
+    /// A span before the last `END_FRAMES` of the source is a glitch, which
+    /// needs a new alignment within `MOST_GLITCH_FRAMES`.
+    #[test]
+    fn a_long_spoiled_span_before_the_end_fails() {
+        let (l, r) = source();
+        let shift = 185;
+        let end = FRAMES - shift as usize;
+        let mut got = shifted(&l, &r, shift, FRAMES + 2_000);
+        spoil(&mut got, end - END_FRAMES - 1_000, end - END_FRAMES);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "{held:?}");
+    }
+
+    /// Finding 4-2: a glitch cannot move the alignment further than
+    /// `MOST_SHIFT_FRAMES` from the first sound.
+    #[test]
+    fn a_second_alignment_too_far_from_the_first_sound_fails() {
+        let (l, r) = source();
+        let early = shifted(&l, &r, 1_000, 8_000);
+        let late = shifted(&l, &r, 2_000, FRAMES + 2_000);
+        let got: (Vec<f32>, Vec<f32>) = (
+            early.0.iter().chain(&late.0[8_000..]).copied().collect(),
+            early.1.iter().chain(&late.1[8_000..]).copied().collect(),
+        );
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "{held:?}");
+    }
+
+    /// Finding 4-3: a glitch of exactly `MOST_GLITCH_FRAMES` holds, and one
+    /// frame more fails.
+    #[test]
+    fn a_glitch_of_the_most_frames_holds_and_one_more_does_not() {
+        let (l, r) = source();
+        let mut got = shifted(&l, &r, 185, FRAMES + 2_000);
+        spoil(&mut got, 9_000, 9_000 + MOST_GLITCH_FRAMES);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert_eq!(held.map(|h| h.glitch_frames), Ok(MOST_GLITCH_FRAMES));
+        let mut got = shifted(&l, &r, 185, FRAMES + 2_000);
+        spoil(&mut got, 9_000, 9_000 + MOST_GLITCH_FRAMES + 1);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "{held:?}");
+    }
+
+    /// Finding 4-4: a capture that ends before the source, with silence at
+    /// its end, fails.
+    #[test]
+    fn a_short_capture_with_a_silent_end_fails() {
+        let (l, r) = source();
+        let shift = 185;
+        let end = FRAMES - shift as usize;
+        let mut got = shifted(&l, &r, shift, end - 100);
+        let len = got.0.len();
+        silence(&mut got, len - 500, len);
+        let held = holding(&got.0, &got.1, &l, &r, 0);
+        assert!(held.is_err(), "{held:?}");
     }
 
     #[test]

@@ -151,8 +151,8 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 * In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
 * The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
 * Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).
-* Safari, on CI run 46109890366, gave silence for the last 1,584 frames of the source.
-* The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410.  It allows one new alignment after a glitch of at most 882 frames, and a lost tail of at most 1,764 frames.
+* Safari on CI's macOS runner, in runs 46109890366 and 46130399204, at shift 0: 1,584 frames differed, from 2,025 frames before the end of the source.  The last 441 frames of the source matched again.
+* The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410, through `holding` (`app/src/listen/holding.rs`).  It allows one new alignment after a glitch of at most 882 frames.  In the last 2,205 frames of the source, at most 1,764 frames can differ.
 * Rule: VERIFY-1.
 
 ## Chrome's fake input device cannot read its file in the sandboxed audio service
