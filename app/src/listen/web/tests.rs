@@ -379,9 +379,10 @@ async fn play_through(left: &[f32], right: &[f32], options: Options) -> (Running
     (running, finished)
 }
 
-/// The capture file holds the source bit for bit, once Chrome's track has
-/// settled, and is silent after the source.  The monitor plays it, and
-/// each block that the worklet posts moves its buffer (MEM-2).
+/// The capture file holds the source bit for bit from `SETTLE_FRAMES` to
+/// the last `END_FRAMES` of the source, and lacks at most `MOST_LOST_TAIL`
+/// frames of it (`holding`).  The monitor plays it, and each block that the
+/// worklet posts moves its buffer (MEM-2).
 #[wasm_bindgen_test]
 async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     if held_back_by_the_browser().await {
