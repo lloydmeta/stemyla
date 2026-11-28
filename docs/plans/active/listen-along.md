@@ -192,7 +192,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 6. Which browsers.  Options: Chrome and Edge only; the input route in other browsers too.  Answer (2026-11-28): find what each browser can do by probes, never by the browser's name.
 7. The loopback input in this plan?  Recommendation: yes, as the last milestone.  Answer (2026-11-28): yes, last.
 8. May the run push the branch and keep a draft PR into `main`?  Recommendation: yes, as in earlier plans.  Answer (2026-11-28): yes, the branch and a draft PR into `main`.
-9. Keep `app/src/listen/holding.rs`, the compare of the demo test?  It is a module that M1 added to make a test pass, and CLAUDE.md ("Proportion") asks for the maintainer's choice first.  Options: keep it (its rule held from round 9 to round 13, and CI passed in Chrome and Safari); replace it with a smaller check (the longest run of equal frames at one shift covers most of the source, and the length holds), which lets more of a broken capture pass; or replace it when a browser next breaks it.  Recommendation and default: keep it, with an entry in `tech-debt.md`.  Open.
+9. Keep `app/src/listen/holding.rs`, the compare of the demo test?  It is a module that M1 added to make a test pass, and CLAUDE.md ("Proportion") asks for the maintainer's choice first.  Options: keep it (its rule held from round 9 to round 13, and CI passed in Chrome and Safari); replace it with a smaller check (the longest run of equal frames at one shift covers most of the source, and the length holds), which lets more of a broken capture pass; or replace it when a browser next breaks it.  Recommendation and default: keep it, with TD-111.  Open.
 
 ## Progress
 
@@ -211,7 +211,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-11-28, agent: M1 keeps the capture as a float WAV source and reuses the open path, the simplest form that keeps samples above 1.0.
 * 2026-11-29, agent (intent review of M1, round 1): M3 stops the monitor of M1 when the stems play, and M4 keeps it off the loopback device.  Reason: the Purpose says that the user does not hear the original, and the monitor was only in the M1 plan.
 * 2026-11-29, agent (intent review of M1, round 1): M2 and M4 name the form of the capture file and the zero trim, so that no later team must find them again.
-* 2026-11-29, agent (intent review of M1, round 1): `holding` stays, with an entry in `tech-debt.md` and decision 9 for the maintainer.  Reason: it passed CI in each browser, and its replacement is weaker.
+* 2026-11-29, agent (intent review of M1, round 1): `holding` stays, with TD-111 and decision 9 for the maintainer.  Reason: it passed CI in each browser, and its replacement is weaker.
 
 ## Outcomes and retrospective
 

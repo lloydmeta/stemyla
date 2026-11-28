@@ -601,6 +601,14 @@ It breaks VERIFY-1: a failed `test` job hides the result of each later step.  It
 * What guards it: a rerun of the job.  The step stops with a failure, so it never passes silently.
 * Fix: run the step with `--test-threads=1` and `RUST_BACKTRACE=1` until it fails again, to find the test and the frame.  Not planned.
 
+### TD-111: `holding`, a module added to make the demo test pass
+
+It breaks the "Proportion" rule of CLAUDE.md: a new module to fix a test needs the maintainer's choice first.  It concerns `app/src/listen/holding.rs`.  Review round 3 of M1 added it to fix the compare of the demo test (`a_capture_keeps_the_demo_song_bit_for_bit`), and nobody asked the maintainer first.  Its rule changed in rounds 3 to 9, each time from a CI run.  It describes the browser's audio track, not the page's code (`plans/completed/listen-along-m1.md`, Surprises and Decision log).
+
+* What guards it: its 14 native tests, and CI's demo test in Chrome and Safari (CI run 46165210082 passed).
+* The choice: decision 9 of `plans/active/listen-along.md`.  The default is to keep it.
+* The other option: replace it with a check that the longest run of equal frames at one shift covers most of the source, and that the length holds.  That check is smaller, but a corrupt span near the end then passes.
+
 ### TD-52: the FLAC encoder writes a wrong minimum block size, and no 24 bits
 
 This entry concerns DEPS-1.  It is a workaround of a defect in a dependency.  CLAUDE.md asks to record each workaround.  It breaks no rule.
