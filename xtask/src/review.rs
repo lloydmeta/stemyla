@@ -1594,6 +1594,23 @@ pub const KNOWN_MISSED: &[Known] = &[
         code: "let session = start_capture(o, p, tabs)?;",
         offset: 1,
     },
+    // M1, round 1 (finding 1-66) and round 14 (finding 14-1): `file_of`
+    // reads the page of a live WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace file_of -> Result<Value> with Ok(Default::default())",
+        code: "in_page(p, FILE_OF, json!([session]), 60)",
+        offset: 1,
+    },
+    // M1, round 14 (finding 14-1).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "delete ! in recovery",
+        code: "p.check(!restored, \"after the reload, no song shows\");",
+        offset: 9,
+    },
 ];
 
 /// The missed lines of a run, split in two.  Each list keeps the order of

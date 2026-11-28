@@ -603,7 +603,7 @@ It breaks VERIFY-1: a failed `test` job hides the result of each later step.  It
 
 ### TD-111: `holding`, a module added to make the demo test pass
 
-It breaks the "Proportion" rule of CLAUDE.md: a new module to fix a test needs the maintainer's choice first.  It concerns `app/src/listen/holding.rs`.  Review round 3 of M1 added it to fix the compare of the demo test (`a_capture_keeps_the_demo_song_bit_for_bit`), and nobody asked the maintainer first.  Its rule changed in rounds 3 to 9, each time from a CI run.  It describes the browser's audio track, not the page's code (`plans/completed/listen-along-m1.md`, Surprises and Decision log).
+It breaks the "Proportion" rule of CLAUDE.md: a new module to fix a test needs the maintainer's choice first.  It concerns `app/src/listen/holding.rs`.  Review round 3 of M1 added it to fix the compare of the demo test (`a_capture_keeps_the_demo_song_bit_for_bit`), and nobody asked the maintainer first.  Its rule changed in rounds 3 to 8, after CI runs and review findings.  It describes the browser's audio track, not the page's code (`plans/completed/listen-along-m1.md`, Surprises and Decision log).
 
 * What guards it: its 14 native tests, and CI's demo test in Chrome and Safari (CI run 46165210082 passed).
 * The choice: decision 9 of `plans/active/listen-along.md`.  The default is to keep it.

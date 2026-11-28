@@ -226,6 +226,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-11-29: review round 12 fixes.  First failures: `an_unsettled_suspend_skips_only_where_the_audio_is_held_back` failed on its assert with a skip for each unsettled suspend (Skip for Fail).  With the spy's refusal held back for 1,500 ms, `a_refused_open_or_write_removes_the_file_and_says_why` failed on "a failed write stops the job", with and without `failed` set before `save_abort`.  After the change of the test, it passed with that delay, and 3 of 3 runs without it.  The delay is not in the commit.  In Safari on this Mac, `a_suspended_source_has_a_stopped_clock` passed with the skip line `a new audio context is Some("suspended, clock at 0")`.
 * [x] 2026-11-28: review round 10: no findings, so no fix.
 * [x] 2026-11-29: review round 13: two nits, reported, not fixed.  CI run 46165210082 on 9ced4b6 passed each job, Safari included.  The stop rule of decision 0024 holds.
+* [x] 2026-11-29: review round 14 fixes.  Two `KNOWN_MISSED` entries (TD-39): `file_of` and `delete ! in recovery`.  `each_known_missed_entry_is_open_and_in_the_code` passes.  TD-111 and the retrospective now give the rounds that changed the rule of `holding`.  The retrospective no longer lists separation as achieved.
 * [x] 2026-11-29: review rounds: 13 rounds, logged in `reviews/listen-along-capture-2026-11-28-m1.md`.  The known missed mutants of `xtask/src/e2e/capture.rs` (TD-39) are in `KNOWN_MISSED`.
 
 ## Surprises and discoveries
@@ -294,19 +295,20 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 Achieved:
 
 * The user presses "Listen…", picks a tab, and the page keeps its sound as a song.  The capture file is a 32-bit float WAV with a streaming header, so a capture that stops early opens too.
-* The kept song separates as a song from a file does.  The capture never copies a song-sized buffer (MEM-1), and its blocks cross from the worklet by transfer (MEM-2).
+* A capture opens through the open path of a file.  The capture never copies a song-sized buffer (MEM-1), and its blocks cross from the worklet by transfer (MEM-2).
 * Native tests cover the capture core, the backlog, the float WAV and `holding`.  23 browser tests cover the glue in Chrome.  `xtask e2e capture` checks the flow in Chrome, on the tab route in CI and on the fake device on macOS.
 * CI passed each job on 9ced4b6, Safari included.
 
 Not achieved:
 
+* No automated check separates a capture.  The hand check in the PR does.
 * The tab route of `getDisplayMedia` on macOS has no automated check (TD-109).  A person checks it once in the PR.
 * Safari in `web-test` holds audio back, so 18 of the 23 capture tests skip there on this Mac (TD-96).
 * The browser-only bodies of `xtask/src/e2e/capture.rs` have no native test (TD-39).
 
 To do differently:
 
-* Measure each browser's audio track before a bound is set.  Rounds 3 to 8 changed the end-window rule of the demo test six times, until the decision of round 7 checked the end by length only.
+* Measure each browser's audio track before a bound is set.  Rounds 3 to 8 changed the end-window rule of the demo test six times.  From round 7, the end is checked by length only.
 * Bound each wait on a browser promise from the start.  An unbounded `suspend()` hung Safari's whole run in round 11.
 * Read the CI result of each push in full.  A newer push cancelled the Safari job of three runs, so the hang of round 11 showed late.
 
