@@ -99,6 +99,7 @@ The separation starts when the capture has enough input for the first chunk, and
 * `Demixer` gets a source whose length is known only at its end.  It always reflect-pads.  It runs a chunk only when the input for that chunk is there.  At the end, it makes the right-hand pad and the last window as today.  A capture of 13.35 s or less separates after the stop with the whole-song path, as `Demixer::new` decides today.
 * A native test: for songs of several lengths, the growing source's stems equal `Demixer::new`'s stems exactly, as the existing streaming tests do.
 * The worker reads the growing capture.  Simplest first: the worker reads the capture file in spans, as `StoredMix` does, with a new `getFile()` for each span.  Chrome refuses a read of a `File` after a write (`browser-quirks.md`, "Safari reads a stored file as it is when read").  A sync access handle can also lock the file.  So a browser test measures this first.  If the reads fail, the page also posts each block to the worker, transferred.  The worker then keeps at most two chunks of input (MEM-1).
+* The capture file (M1) is `src/0.wav` of a session that is not the open song: 44 header bytes, then the samples.  `StoredMix` reads a file of exactly `8 * frames` bytes with no header, so the growing source reads from byte 44.  The write worker opens and closes the file for each block, so the file is free between writes.  Its reply gives each block back; the fallback posts that block to the worker with no copy (MEM-1, MEM-2).
 * New messages for the input that grows and for its end, with one encoder and one decoder (PROTO-1), and the same change in `xtask/e2e/worker.js`.  `StemWriter` gets a length only at the end.
 * GPU speed: the worker reports each chunk's time.  If a chunk takes longer than 6.68 s, the page says that separation falls behind, and the capture continues.
 * Acceptance: the native equality test; a browser test of the growing source; `xtask e2e` with the model (`stored-stems` or a new `capture-separate`) shows the stems of a growing capture equal those of the same song separated whole.
@@ -109,6 +110,7 @@ The stems play about 17 s behind the music, with no gaps, while the capture and 
 
 * The player gets the length of the capture's limit and a "ready" frame count that grows.  A block past the ready count is not ready, so the player waits there, as it waits for a block from storage today.  `ReadAhead` and `Playback` read the stem files up to the ready count.  The page reads a file that grows with a new `getFile()` for each block (M2's measurement).
 * Playback starts by itself when the ready count is a margin ahead of the playhead.  The margin comes from the measured chunk time.  "Go live" jumps to the newest ready frame less the margin.  Pause leaves the capture running.  A tempo below 100 % works; the lag grows.  The loop works on the ready part.
+* The monitor of M1 (the page plays the capture to its output) stops when the stems play, so the user does not hear the song twice.  M3's plan decides what the user hears before the stems are ready, and a test checks it.
 * RT-1: the callback never waits and never allocates.  The ready count is an atomic in `SharedParams`.  The allocation test covers a growing song.
 * The UI: the original lane grows to a "live" edge; the stems grow to the "ready" edge; a hatched band shows "separating" between them.  The status line says: "Captured 2:41.  Stems ready to 2:27.  Playing 2:24, 17 s behind the music."
 * At the stop, the song becomes a normal kept song, as at the end of M1 and M2.
@@ -121,7 +123,9 @@ The user can capture any app through a loopback input device: BlackHole on macOS
 * `getUserMedia` with `echoCancellation`, `autoGainControl` and `noiseSuppression` false and `channelCount` 2.  The page checks `getSettings()`, and warns about a mono device (L and R stay equal).  The device list needs the permission first.  The page selects a device whose label names a known loopback driver.
 * The stems' output: `engine::live` gets an accessor to cpal's `AudioContext`, and the page calls `setSinkId` when the browser has it.  The page refuses to start when the output is the loopback input's device.  Without `setSinkId`, the setup steps say that the stems play on the system output.
 * The setup steps for macOS and for Windows, from the mocks of 2026-11-28 (the canvas "Stemyla listen-along mocks").  The page shows the steps for the platform first, from `navigator.userAgentData` or `navigator.platform`.  This picks text only; it gates no feature.
-* Trim exact zeros at the end at the stop.
+* Trim exact zeros at the end at the stop.  `Capture` keeps a run of zeros as a count, and writes it only when sound comes back.  So no message changes (PROTO-1).
+* With a loopback input, the monitor stays off, or plays only to an output that is not the loopback device.
+* The text for a tab with no sound also covers a browser whose picker cannot share a tab's sound.  It names no browser.
 * Acceptance: `xtask e2e` with Chrome's fake input device and a `synth` WAV; a browser test of the sink choice and the refusal; UI snapshots of the setup steps.
 
 ## Validation and acceptance
@@ -188,6 +192,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 6. Which browsers.  Options: Chrome and Edge only; the input route in other browsers too.  Answer (2026-11-28): find what each browser can do by probes, never by the browser's name.
 7. The loopback input in this plan?  Recommendation: yes, as the last milestone.  Answer (2026-11-28): yes, last.
 8. May the run push the branch and keep a draft PR into `main`?  Recommendation: yes, as in earlier plans.  Answer (2026-11-28): yes, the branch and a draft PR into `main`.
+9. Keep `app/src/listen/holding.rs`, the compare of the demo test?  It is a module that M1 added to make a test pass, and CLAUDE.md ("Proportion") asks for the maintainer's choice first.  Options: keep it (its rule held from round 9 to round 13, and CI passed in Chrome and Safari); replace it with a smaller check (the longest run of equal frames at one shift covers most of the source, and the length holds), which lets more of a broken capture pass; or replace it when a browser next breaks it.  Recommendation and default: keep it, with an entry in `tech-debt.md`.  Open.
 
 ## Progress
 
@@ -204,6 +209,9 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-11-28, maintainer: the answers in "Decisions for the maintainer".
 * 2026-11-28, agent: M0 has no review rounds, since it only records a measurement.  The maintainer said on 2026-10-25 that a step that only measures can skip them.
 * 2026-11-28, agent: M1 keeps the capture as a float WAV source and reuses the open path, the simplest form that keeps samples above 1.0.
+* 2026-11-29, agent (intent review of M1, round 1): M3 stops the monitor of M1 when the stems play, and M4 keeps it off the loopback device.  Reason: the Purpose says that the user does not hear the original, and the monitor was only in the M1 plan.
+* 2026-11-29, agent (intent review of M1, round 1): M2 and M4 name the form of the capture file and the zero trim, so that no later team must find them again.
+* 2026-11-29, agent (intent review of M1, round 1): `holding` stays, with an entry in `tech-debt.md` and decision 9 for the maintainer.  Reason: it passed CI in each browser, and its replacement is weaker.
 
 ## Outcomes and retrospective
 
