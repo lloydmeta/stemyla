@@ -192,6 +192,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 ## Progress
 
 * [x] 2026-11-28: M0: the probe's findings; the maintainer's decisions 1 to 8; the plan written.
+* [x] 2026-11-29: M1: capture a tab, keep the capture as a song (decision 0035), then separate it.  13 review rounds, 106 agents, 6,180,030 tokens, 184.3 wall minutes in the rounds, 0 interventions in the rounds.  The late rounds (4 to 12) fixed 31 confirmed findings, most of them in the check of the end of the source in the demo test.  From round 7, that check compares bit for bit up to the last 2,205 frames and checks only the length after them.  Debt: TD-109 (no automated run of the real tab route on macOS), TD-110 (a SIGSEGV at times in `roformer-gpu --lib` on CI), TD-96 updated, TD-39 entries for the browser-only bodies of `xtask/src/e2e/capture.rs`.  CI run 46165210082 passed every job, Safari included.  Review log: `reviews/listen-along-capture-2026-11-28-m1.md`.
 
 ## Surprises and discoveries
 
