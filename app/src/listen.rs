@@ -219,6 +219,8 @@ pub struct Backlog<T> {
     waiting: VecDeque<T>,
     max: usize,
     in_flight: bool,
+    /// A block was refused: each later block is refused too.
+    refused: bool,
 }
 
 impl<T> Backlog<T> {
@@ -228,18 +230,24 @@ impl<T> Backlog<T> {
             waiting: VecDeque::new(),
             max,
             in_flight: false,
+            refused: false,
         }
     }
 
     /// Adds `block`.  With no write in flight, it gives the block back to
     /// post now, and it is then in flight.  Else the block waits.  `Full`
-    /// when one more would pass the most; the block is then dropped.
+    /// when one more would pass the most; the block is then dropped, and so
+    /// is each later block, so the blocks written have no gap.
     pub fn push(&mut self, block: T) -> Result<Option<T>, Full> {
+        if self.refused {
+            return Err(Full);
+        }
         if !self.in_flight {
             self.in_flight = true;
             return Ok(Some(block));
         }
         if self.waiting.len() >= self.max {
+            self.refused = true;
             return Err(Full);
         }
         self.waiting.push_back(block);
@@ -257,6 +265,11 @@ impl<T> Backlog<T> {
     /// Drops the waiting blocks, as after a failed write.
     pub fn clear(&mut self) {
         self.waiting.clear();
+    }
+
+    /// A block was refused, so each later block is.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
 
     /// The blocks that wait.
@@ -535,17 +548,37 @@ mod tests {
         assert_eq!(b.push(1), Ok(Some(1)));
         assert!(!b.idle());
         assert_eq!(b.push(2), Ok(None));
-        assert_eq!(b.push(3), Ok(None));
-        assert_eq!(b.waiting(), 2);
-        assert_eq!(b.push(4), Err(Full), "one more than the most");
         assert_eq!(b.done(), Some(2));
-        assert_eq!(b.push(5), Ok(None));
+        assert_eq!(b.push(3), Ok(None));
+        assert_eq!(b.push(4), Ok(None));
+        assert_eq!(b.waiting(), 2);
         assert_eq!(b.done(), Some(3));
-        assert_eq!(b.done(), Some(5));
-        assert!(!b.idle(), "5 is in flight");
+        assert_eq!(b.done(), Some(4));
+        assert!(!b.idle(), "4 is in flight");
         assert_eq!(b.done(), None);
         assert!(b.idle());
-        assert_eq!(b.push(6), Ok(Some(6)), "nothing in flight: post now");
+        assert_eq!(b.push(5), Ok(Some(5)), "nothing in flight: post now");
+        assert_eq!(b.push(6), Ok(None));
+        assert_eq!(b.push(7), Ok(None));
+        assert_eq!(b.push(8), Err(Full), "one more than the most");
+    }
+
+    /// Once a block is refused, each later block is refused too, also after
+    /// the writes drain: so the file never holds a block after a gap
+    /// (finding 1-1 of review round 1).
+    #[test]
+    fn a_backlog_refuses_every_block_after_its_first_refusal() {
+        let mut b = Backlog::new(1);
+        assert_eq!(b.push(1), Ok(Some(1)));
+        assert_eq!(b.push(2), Ok(None));
+        assert!(!b.refused());
+        assert_eq!(b.push(3), Err(Full));
+        assert!(b.refused());
+        assert_eq!(b.done(), Some(2));
+        assert_eq!(b.done(), None);
+        assert!(b.idle());
+        assert_eq!(b.push(4), Err(Full), "refused after the writes drained");
+        assert_eq!(b.waiting(), 0);
     }
 
     #[test]

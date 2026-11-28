@@ -49,8 +49,9 @@ pub fn header_f32(frames: Option<usize>, sample_rate: u32) -> [u8; HEADER_BYTES]
             let riff_len = frames
                 .checked_mul(F32_FRAME_BYTES)
                 .and_then(|data| data.checked_add(36))
-                .and_then(|riff| u32::try_from(riff).ok())
-                .filter(|riff| *riff < u32::MAX);
+                .and_then(|riff| u32::try_from(riff).ok());
+            // A RIFF size of whole frames is 4 more than a multiple of 8, so it
+            // is never `u32::MAX`, the streaming size.
             let riff_len = riff_len.unwrap_or_else(|| {
                 panic!("the RIFF size of {frames} float frames must be below u32::MAX")
             });

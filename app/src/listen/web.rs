@@ -75,7 +75,8 @@ registerProcessor("stemyla-capture", StemylaCapture);
 let worklet_url = null;
 export function lc_context(rate) { return new AudioContext({ sampleRate: rate }); }
 export async function lc_start(ctx, stream, block_frames, on_block, on_flushed) {
-  if (ctx.state !== "running") await ctx.resume();
+  // A bounded wait: a browser can hold the context back for ever.
+  if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 2000))]);
   if (ctx.state !== "running") throw new Error(`the page's audio is ${ctx.state}`);
   if (!worklet_url) worklet_url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
   await ctx.audioWorklet.addModule(worklet_url);
@@ -329,6 +330,8 @@ pub struct Finished {
 struct State {
     capture: Capture,
     backlog: Backlog<Uint8Array>,
+    /// The frames accepted for writing: the live count of the status row.
+    kept: usize,
     name: String,
     /// The capture file, from the first sound.
     file: Option<Rc<CaptureFile>>,
@@ -372,6 +375,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
     let state = Rc::new(RefCell::new(State {
         capture: Capture::new(options.limit_frames, options.silence_frames),
         backlog: Backlog::new(options.max_waiting),
+        kept: 0,
         name: options.name,
         file: None,
         stop: None,
@@ -455,7 +459,7 @@ impl Running {
     pub fn listening(&self) -> Listening {
         let s = self.state.borrow();
         Listening {
-            frames: s.capture.frames(),
+            frames: s.kept,
             waiting: s.capture.waiting(),
             silent: s.capture.silent(),
             not_muted: s.not_muted,
@@ -540,7 +544,9 @@ fn request_stop(state: &Rc<RefCell<State>>, handles: &Handles, stop: Stop) {
 fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Array) {
     let (bytes, at_limit) = {
         let mut s = state.borrow_mut();
-        if matches!(s.stop, Some(Stop::WriteFailed | Stop::Gone)) {
+        // After a failure, or a block that the backlog refused, no block is
+        // written: the file holds no block after a gap.
+        if matches!(s.stop, Some(Stop::WriteFailed | Stop::Gone)) || s.backlog.refused() {
             return;
         }
         let len = block.length() as usize;
@@ -549,10 +555,21 @@ fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Ar
         block.copy_to(&mut scan);
         let pushed = s.capture.push(&scan);
         s.scan = scan;
-        (bytes_of(block, &pushed.write), pushed.at_limit)
+        let frames = pushed.write.len() / 2;
+        (
+            bytes_of(block, &pushed.write).map(|b| (b, frames)),
+            pushed.at_limit,
+        )
     };
-    if let Some(bytes) = bytes {
-        let queued = state.borrow_mut().backlog.push(bytes);
+    if let Some((bytes, frames)) = bytes {
+        let queued = {
+            let mut s = state.borrow_mut();
+            let queued = s.backlog.push(bytes);
+            if queued.is_ok() {
+                s.kept += frames;
+            }
+            queued
+        };
         match queued {
             Ok(Some(now)) => {
                 let (state, handles) = (state.clone(), handles.clone());

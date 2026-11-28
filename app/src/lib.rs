@@ -561,6 +561,7 @@ enum ListenStage {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 impl ListenStage {
     /// The session that a running capture writes now.
     fn session(&self) -> Option<String> {

@@ -773,6 +773,11 @@ impl Session {
             .map(drop)
     }
 
+    /// Closes the window in focus.  Switch to another one after.
+    pub fn close_window(&self) -> Result<()> {
+        self.call("DELETE", "/window", None).map(drop)
+    }
+
     pub fn screenshot(&self, path: &Path) -> Result<()> {
         let b64 = self.call("GET", "/screenshot", None)?;
         let png = base64_decode(b64.as_str().context("screenshot is not text")?)?;

@@ -1,14 +1,22 @@
 //! `e2e capture` (M1 of `docs/plans/active/listen-along.md`): "Listen…",
 //! "A browser tab", a capture, "Stop listening", and the kept song.
 //!
-//! A tab capture under WebDriver on macOS raises the system's screen and
-//! audio recording prompt, which no automated check may need (TD-109).  So
-//! the scenario uses Chrome's fake input device, which plays the `synth`
-//! mix that the scenario writes under `<out>` at run time (ASSET-1).  The
-//! injected `xtask/e2e/capture_fake.js` makes `getDisplayMedia` give that
-//! device's audio track, so the page's capture code runs from the dialog to
-//! the open.  A blank second tab is in front while the page listens, as
-//! after a real pick, so the app's tab is hidden.
+//! The scenario writes the `synth` mix as a WAV in the temporary folder at
+//! run time (ASSET-1).  It has two routes ([`Route`]):
+//! * The tab route, off macOS only: a second tab plays the mix from
+//!   `xtask/e2e/capture_source.html`, and Chrome's flag
+//!   `--auto-select-tab-capture-source-by-title` picks it, with its sound.
+//!   So the page's whole tab route runs, `getDisplayMedia` too.
+//! * The fake route: Chrome's fake input device plays the mix, and the
+//!   injected `xtask/e2e/capture_fake.js` makes `getDisplayMedia` give that
+//!   device's audio track.  So the page's capture code runs from the dialog
+//!   to the open.  A blank second tab hides the app's tab while it listens.
+//!
+//! On macOS, a tab capture under WebDriver raises the system's screen and
+//! audio recording prompt, which no automated check may need, so the
+//! scenario takes the fake route there (TD-109).  Elsewhere it tries the tab
+//! route first, and takes the fake route, with the reason in its log, when
+//! the pick gives no sound.  The log names the route that ran.
 //!
 //! The parts, in order, on the same page:
 //! 1. The recovery: a capture of about 3 s of sound, then a reload.  No song
@@ -16,9 +24,13 @@
 //!    file holds.
 //! 2. A capture of about 8 s, then "Stop listening": the song opens with the
 //!    frames of the time from its first sound to the stop, and is not
-//!    silent.  The Storage menu lists it.
-//! 3. The end of sharing: the track ends, as when a shared tab closes; the
-//!    capture stops by itself, and the song opens.
+//!    silent.  The page's WebAssembly memory does not grow with the capture
+//!    (MEM-4).
+//! 3. The end of sharing: the source tab closes (tab route), or the track
+//!    ends (fake route); the capture stops by itself, and the song opens.
+//!
+//! While the page listens, the other tab is in front, and the page's tab
+//! must log `visibility hidden` (`xtask/e2e/visibility.js`).
 
 use super::{Opts, Page, in_page, number_after, start_server};
 use anyhow::{Context, Result};
@@ -34,15 +46,62 @@ pub(super) const FRAMES_BEFORE_SEEN: f64 = 44_100.0;
 /// The most frames by which a capture may differ from the frames of the
 /// time that the scenario measures, from the log of the first sound to the
 /// stop, and [`FRAMES_BEFORE_SEEN`]: 0.5 s.  The scenario reads the log
-/// every 250 ms through WebDriver.  In 5 runs on the M2 Pro, the capture
-/// held 1.01 to 1.02 s more than the measured time (Surprises of
+/// every 250 ms through WebDriver.  In 3 runs on the M2 Pro, the capture
+/// held 0.24 to 0.25 s more than that (Surprises of
 /// `plans/active/listen-along-m1.md`).
 pub(super) const MOST_FRAMES_OFF: f64 = 0.5 * 44_100.0;
+
+/// The most growth of the page's WebAssembly memory from the first sound
+/// of an 8 s capture to its stop: 1 MiB (MEM-4).  A page that kept the
+/// capture's samples would grow by 8 bytes for each frame, 2.8 MB in 8 s.
+/// In the runs of the M1 plan's Surprises, it grew by 0 bytes.
+pub(super) const MOST_WASM_GROWTH: f64 = 1_048_576.0;
+
+/// The title of the source tab of the tab route, which Chrome's flag picks.
+const SOURCE_TITLE: &str = "stemyla-capture-source";
 
 /// Whether `frames` captured are those of `secs` from the log of the first
 /// sound, within [`MOST_FRAMES_OFF`].
 pub(super) fn frames_match(frames: f64, secs: f64) -> bool {
     (frames - FRAMES_BEFORE_SEEN - secs * 44_100.0).abs() <= MOST_FRAMES_OFF
+}
+
+/// The frames of a 32-bit float stereo WAV of `bytes` bytes.
+pub(super) fn file_frames(bytes: f64) -> f64 {
+    (bytes - 44.0) / 8.0
+}
+
+/// Whether a reload after about 3 s of sound kept at least 2 s.
+pub(super) fn reload_kept_enough(frames: f64) -> bool {
+    frames > 2.0 * 44_100.0
+}
+
+/// Whether the song that opened has the frames of its file, within one
+/// block of the worklet.
+pub(super) fn opened_within_a_block(got: f64, frames: f64) -> bool {
+    (got - frames).abs() <= 44_100.0
+}
+
+/// Whether a song with this peak is not silent.
+pub(super) fn not_silent(peak: f64) -> bool {
+    peak > 0.01
+}
+
+/// Whether the page's WebAssembly memory stayed within
+/// [`MOST_WASM_GROWTH`] from `before` to `after`.
+pub(super) fn memory_flat(before: f64, after: f64) -> bool {
+    after - before <= MOST_WASM_GROWTH
+}
+
+/// Whether the pick's line says that the stream has an audio track.
+pub(super) fn pick_has_sound(line: Option<&str>) -> bool {
+    line.is_some_and(|l| l.contains("tab: Ready") || l.contains("tab: NotMuted"))
+}
+
+/// Whether the scenario tries the tab route first: never on macOS, where
+/// it raises a prompt of the system (TD-109).
+pub(super) fn tries_the_tab_route(on_macos: bool) -> bool {
+    !on_macos
 }
 
 /// The frames of a `listen: capture stopped (...): N frames` line.
@@ -57,9 +116,14 @@ pub(super) fn session_of(line: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
+/// The line that says that the song of `session` opened as a kept song.
+pub(super) fn kept_line(session: &str) -> String {
+    format!("song kept in browser storage as session {session}")
+}
+
 /// The capture file of `args[0]`: its bytes, the peak of its samples after
-/// the header, whether its session has `meta`, which the Storage menu lists,
-/// and the frames of the `decoded` line of `meta`, once the song opened.
+/// the header, whether its session has `meta`, and the frames of the
+/// `decoded` line of `meta`, once the song opened.
 const FILE_OF: &str = "const [id] = args;
     const root = await navigator.storage.getDirectory();
     const d = await (await root.getDirectoryHandle('sessions')).getDirectoryHandle(id);
@@ -76,31 +140,47 @@ const FILE_OF: &str = "const [id] = args;
     } catch (_) { meta = false; }
     return { bytes: f.size, peak, meta, decoded };";
 
-/// The `synth` mix as a 16-bit PCM WAV for Chrome's fake input device,
-/// written at run time (ASSET-1) in the temporary folder, so the browser
-/// reads no file in a folder that macOS guards.  It goes when dropped.
-struct SourceWav(PathBuf);
+/// The page's WebAssembly memory in bytes.
+const WASM_MEMORY: &str = "return (await window.wasmBindings.default()).memory.buffer.byteLength;";
+
+/// A folder in the temporary folder that holds the `synth` mix as a 16-bit
+/// PCM WAV, `mix.wav`, written at run time (ASSET-1).  So the browser reads
+/// no file in a folder that macOS guards.  It goes when dropped.
+pub(super) struct SourceWav(PathBuf);
 
 impl SourceWav {
-    fn write() -> Result<Self> {
-        let wav = std::env::temp_dir().join(format!("stemyla-capture-{}.wav", std::process::id()));
+    pub(super) fn write() -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("stemyla-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        let source = Self(dir);
         let mix = crate::synth::generate().mix;
         let bytes = engine::wav::encode_pcm16(&mix.left, &mix.right, crate::synth::SAMPLE_RATE);
+        let wav = source.wav();
         std::fs::write(&wav, bytes).with_context(|| format!("writing {}", wav.display()))?;
-        Ok(Self(wav))
+        Ok(source)
+    }
+
+    /// The folder.
+    pub(super) fn dir(&self) -> &Path {
+        &self.0
+    }
+
+    /// The WAV file.
+    pub(super) fn wav(&self) -> PathBuf {
+        self.0.join("mix.wav")
     }
 }
 
 impl Drop for SourceWav {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
 /// Chrome's flags for its fake input device, which plays `wav`.  Audio runs
 /// in the browser process: the sandboxed audio service gives silence, since
 /// it cannot read the file (Surprises of `plans/active/listen-along-m1.md`).
-fn fake_device_args(wav: &Path) -> Vec<String> {
+pub(super) fn fake_device_args(wav: &Path) -> Vec<String> {
     vec![
         "--autoplay-policy=no-user-gesture-required".into(),
         "--use-fake-device-for-media-stream".into(),
@@ -110,23 +190,49 @@ fn fake_device_args(wav: &Path) -> Vec<String> {
     ]
 }
 
-/// The app's tab and a blank tab that hides it.
+/// Chrome's flags for the tab route: it picks the source tab by its title.
+pub(super) fn tab_route_args() -> Vec<String> {
+    vec![
+        "--autoplay-policy=no-user-gesture-required".into(),
+        format!("--auto-select-tab-capture-source-by-title={SOURCE_TITLE}"),
+    ]
+}
+
+/// The route of a run: what gives the page its stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// A real tab, which Chrome picks by its title.
+    Tab,
+    /// Chrome's fake input device, through the replaced `getDisplayMedia`.
+    Fake,
+}
+
+/// The app's tab and the tab in front while the page listens: the source
+/// tab of the tab route, or a blank tab.
 struct Tabs {
     app: String,
     other: String,
 }
 
 pub(super) fn run(o: &Opts) -> Result<()> {
-    let wav = SourceWav::write()?;
-    let base = start_server(&o.dist, vec![], &["console.js", "capture_fake.js"])?;
-    let args = fake_device_args(&wav.0);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut p = Page::open(o, base.clone(), &args, "index.html")?;
-    p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
-    let tabs = open_other_tab(&mut p, &base)?;
-    recovery(o, &mut p, &tabs)?;
+    let source = SourceWav::write()?;
+    let tab = if tries_the_tab_route(cfg!(target_os = "macos")) {
+        try_the_tab_route(o, &source)?
+    } else {
+        None
+    };
+    let (mut p, tabs, route, session) = match tab {
+        Some((p, tabs, session)) => (p, tabs, Route::Tab, session),
+        None => {
+            let (mut p, tabs) = open(o, &source, Route::Fake)?;
+            let session = start_capture(o, &mut p)?;
+            (p, tabs, Route::Fake, session)
+        }
+    };
+    p.note(&format!("capture: the {route:?} route runs"));
+    recovery(o, &mut p, &tabs, session)?;
     stop_listening(o, &mut p, &tabs)?;
-    end_of_sharing(o, &mut p, &tabs)?;
+    end_of_sharing(o, &mut p, &tabs, route)?;
     let errors = p.errors();
     p.check(
         errors.is_empty(),
@@ -135,14 +241,61 @@ pub(super) fn run(o: &Opts) -> Result<()> {
     p.finish()
 }
 
-/// Opens a blank second tab, then goes back to the app.
-fn open_other_tab(p: &mut Page, base: &str) -> Result<Tabs> {
+/// Opens the app for `route`, and the other tab, then goes back to the
+/// app.
+fn open(o: &Opts, source: &SourceWav, route: Route) -> Result<(Page, Tabs)> {
+    let (mounts, inject, args, other) = match route {
+        Route::Tab => (
+            vec![("/source/".into(), source.dir().to_path_buf())],
+            vec!["console.js", "visibility.js"],
+            tab_route_args(),
+            "capture_source.html",
+        ),
+        Route::Fake => (
+            vec![],
+            vec!["console.js", "visibility.js", "capture_fake.js"],
+            fake_device_args(&source.wav()),
+            "blank.html",
+        ),
+    };
+    let base = start_server(&o.dist, mounts, &inject)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut p = Page::open(o, base.clone(), &args, "index.html")?;
+    p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     let app = p.session.window()?;
-    let other = p.session.new_tab()?;
-    p.session.switch_to(&other)?;
-    p.session.goto(&format!("{base}/__e2e/blank.html"))?;
+    let tab = p.session.new_tab()?;
+    p.session.switch_to(&tab)?;
+    p.session.goto(&format!("{base}/__e2e/{other}"))?;
     p.session.switch_to(&app)?;
-    Ok(Tabs { app, other })
+    Ok((p, Tabs { app, other: tab }))
+}
+
+/// The tab route's first capture: the page, its tabs and the session, when
+/// the pick gives sound.  Else the reason goes in the log, the page ends,
+/// and the fake route runs.
+fn try_the_tab_route(o: &Opts, source: &SourceWav) -> Result<Option<(Page, Tabs, Option<String>)>> {
+    let (mut p, tabs) = open(o, source, Route::Tab)?;
+    p.click(o.listen_x, "Listen…")?;
+    p.idle(0.5)?;
+    let from = p.mark();
+    p.click_at(o.tab_x, o.tab_y, "A browser tab")?;
+    let picked = p.wait_for(from, 30, "the pick", |l| {
+        l.contains("listen: the stream of the pick")
+    })?;
+    if !pick_has_sound(picked.as_deref()) {
+        p.note(&format!(
+            "capture: the tab route gave no sound ({picked:?}), so the fake route runs"
+        ));
+        return Ok(None);
+    }
+    let opened = p.wait_for(from, 30, "the first sound", |l| {
+        l.contains("listen: capture file of session")
+    })?;
+    let Some(opened) = opened else {
+        p.note("capture: the tab route gave no first sound, so the fake route runs");
+        return Ok(None);
+    };
+    Ok(Some((p, tabs, session_of(&opened))))
 }
 
 /// Clicks "Listen…", then "A browser tab", and waits for the first sound.
@@ -156,9 +309,7 @@ fn start_capture(o: &Opts, p: &mut Page) -> Result<Option<String>> {
         l.contains("listen: the stream of the pick")
     })?;
     p.check(
-        picked
-            .as_deref()
-            .is_some_and(|l| l.contains("tab: Ready") || l.contains("tab: NotMuted")),
+        pick_has_sound(picked.as_deref()),
         &format!("the pick gives a stream with sound: {picked:?}"),
     );
     let opened = p.wait_for(from, 30, "the first sound", |l| {
@@ -172,12 +323,18 @@ fn start_capture(o: &Opts, p: &mut Page) -> Result<Option<String>> {
 }
 
 /// Puts the other tab in front for `secs`, as after a real pick, then the
-/// app's tab again.
+/// app's tab again.  The app's tab must log that it was hidden.
 fn listen_behind_another_tab(p: &mut Page, tabs: &Tabs, secs: f64) -> Result<()> {
+    let from = p.mark();
     p.session.switch_to(&tabs.other)?;
     std::thread::sleep(Duration::from_secs_f64(secs));
     p.session.switch_to(&tabs.app)?;
-    p.poll()
+    p.poll()?;
+    let hidden = p.log[from..]
+        .iter()
+        .any(|l| l.contains("e2e: visibility hidden"));
+    p.check(hidden, "the app's tab is hidden while the page listens");
+    Ok(())
 }
 
 /// The capture file of `session`, read in the page.
@@ -185,10 +342,16 @@ fn file_of(p: &mut Page, session: &str) -> Result<Value> {
     in_page(p, FILE_OF, json!([session]), 60)
 }
 
-/// Part 1: a reload during a capture keeps what it wrote, and the Storage
-/// menu opens it.
-fn recovery(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
-    let session = start_capture(o, p)?;
+/// The page's WebAssembly memory in bytes.
+fn wasm_memory(p: &mut Page) -> Result<f64> {
+    Ok(in_page(p, WASM_MEMORY, json!([]), 60)?
+        .as_f64()
+        .unwrap_or(f64::NAN))
+}
+
+/// Part 1: a reload during the capture that started keeps what it wrote,
+/// and the Storage menu opens it.
+fn recovery(o: &Opts, p: &mut Page, tabs: &Tabs, session: Option<String>) -> Result<()> {
     listen_behind_another_tab(p, tabs, 3.0)?;
     p.reload()?;
     let from = p.mark();
@@ -203,9 +366,9 @@ fn recovery(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
     };
     let file = file_of(p, &session)?;
     p.note(&format!("the capture file after the reload: {file}"));
-    let frames = (file["bytes"].as_f64().unwrap_or(0.0) - 44.0) / 8.0;
+    let frames = file_frames(file["bytes"].as_f64().unwrap_or(0.0));
     p.check(
-        frames > 2.0 * 44_100.0,
+        reload_kept_enough(frames),
         &format!("the reload keeps the frames written before it: {frames}"),
     );
     let from = p.mark();
@@ -220,17 +383,27 @@ fn recovery(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
     p.check(opened.is_some(), "the Storage menu opens the capture");
     let got = file_of(p, &session)?["decoded"].as_f64().unwrap_or(0.0);
     p.check(
-        (got - frames).abs() <= 44_100.0,
+        opened_within_a_block(got, frames),
         &format!("the stored capture opens with its {frames} frames, within a block: {got}"),
     );
     Ok(())
 }
 
-/// Part 2: "Stop listening" after about 8 s opens the kept song.
+/// Part 2: "Stop listening" after about 8 s opens the kept song, and the
+/// page's WebAssembly memory stays flat (MEM-4).
 fn stop_listening(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
     let session = start_capture(o, p)?;
     let sound = Instant::now();
+    let before = wasm_memory(p)?;
     listen_behind_another_tab(p, tabs, 8.0)?;
+    let after = wasm_memory(p)?;
+    p.note(&format!(
+        "capture: page wasm {before} bytes at the first sound, {after} bytes at the stop"
+    ));
+    p.check(
+        memory_flat(before, after),
+        &format!("the page's memory does not grow with the capture: {before} to {after}"),
+    );
     p.screenshot("capture_listening")?;
     let from = p.mark();
     p.click_at(o.stop_x, o.stop_y, "Stop listening")?;
@@ -247,40 +420,55 @@ fn stop_listening(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
         frames_match(frames, secs),
         &format!("the frames are those of {secs:.2} s, within {MOST_FRAMES_OFF}: {frames}"),
     );
-    let kept = p.wait_for(from, 60, "the song to open", |l| {
-        l.contains("song kept in browser storage as session")
-    })?;
-    p.check(kept.is_some(), "the capture opens as a kept song");
-    if let Some(session) = session {
-        let file = file_of(p, &session)?;
-        let peak = file["peak"].as_f64().unwrap_or(0.0);
-        p.check(peak > 0.01, &format!("the song is not silent: peak {peak}"));
-        p.check(
-            file["meta"] == json!(true),
-            "the Storage menu lists it: its session has meta",
-        );
-    }
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let kept = kept_line(&session);
+    let opened = p.wait_for(from, 60, "the song to open", |l| l.contains(&kept))?;
+    p.check(opened.is_some(), "the capture opens as a kept song");
+    let file = file_of(p, &session)?;
+    let peak = file["peak"].as_f64().unwrap_or(0.0);
+    p.check(
+        not_silent(peak),
+        &format!("the song is not silent: peak {peak}"),
+    );
+    p.check(file["meta"] == json!(true), "its session has meta");
     Ok(())
 }
 
-/// Part 3: the track ends during a capture, as when a shared tab closes;
-/// the capture stops by itself, and the song opens.
-fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
-    start_capture(o, p)?;
+/// Part 3: the source tab closes, or the track ends, during a capture; the
+/// capture stops by itself, and the song opens.
+fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs, route: Route) -> Result<()> {
+    let session = start_capture(o, p)?;
     listen_behind_another_tab(p, tabs, 2.0)?;
     let from = p.mark();
-    let ended = p
-        .session
-        .execute("return window.__e2e_end_capture();", json!([]))?;
-    p.check(ended == json!(true), "the track ends");
+    match route {
+        Route::Tab => {
+            p.session.switch_to(&tabs.other)?;
+            p.session.close_window()?;
+            p.session.switch_to(&tabs.app)?;
+            p.note("the source tab is closed");
+        }
+        Route::Fake => {
+            let ended = p
+                .session
+                .execute("return window.__e2e_end_capture();", json!([]))?;
+            p.check(ended == json!(true), "the track ends");
+        }
+    }
     let stopped = p.wait_for(from, 30, "the capture to stop", |l| {
         l.contains("listen: capture stopped (Ended)")
     })?;
     p.check(stopped.is_some(), "the end of sharing stops the capture");
-    let kept = p.wait_for(from, 60, "the song to open", |l| {
-        l.contains("song kept in browser storage as session")
-    })?;
-    p.check(kept.is_some(), "the capture opens after the end of sharing");
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let kept = kept_line(&session);
+    let opened = p.wait_for(from, 60, "the song to open", |l| l.contains(&kept))?;
+    p.check(
+        opened.is_some(),
+        "the capture opens after the end of sharing",
+    );
     Ok(())
 }
 
@@ -290,13 +478,72 @@ mod tests {
 
     #[test]
     fn the_frames_of_a_capture_match_its_time_within_the_tolerance() {
+        assert_eq!(FRAMES_BEFORE_SEEN, 44_100.0);
+        assert_eq!(MOST_FRAMES_OFF, 22_050.0);
         let seen = 8.0 * 44_100.0 + FRAMES_BEFORE_SEEN;
         assert!(frames_match(seen, 8.0));
         assert!(frames_match(seen + MOST_FRAMES_OFF, 8.0));
         assert!(frames_match(seen - MOST_FRAMES_OFF, 8.0));
         assert!(!frames_match(seen + MOST_FRAMES_OFF + 1.0, 8.0));
+        assert!(!frames_match(seen - MOST_FRAMES_OFF - 1.0, 8.0));
         assert!(!frames_match(8.0 * 44_100.0 - MOST_FRAMES_OFF, 8.0));
         assert!(!frames_match(0.0, 8.0));
+    }
+
+    #[test]
+    fn the_checks_of_the_parts() {
+        assert_eq!(file_frames(44.0 + 8.0 * 1_000.0), 1_000.0);
+        assert_eq!(file_frames(44.0), 0.0);
+        assert!(reload_kept_enough(88_201.0));
+        assert!(!reload_kept_enough(88_200.0));
+        assert!(opened_within_a_block(176_000.0, 175_959.0));
+        assert!(opened_within_a_block(175_959.0 + 44_100.0, 175_959.0));
+        assert!(!opened_within_a_block(175_959.0 + 44_101.0, 175_959.0));
+        assert!(!opened_within_a_block(0.0, 175_959.0));
+        assert!(not_silent(0.5));
+        assert!(!not_silent(0.01));
+        assert!(!not_silent(0.0));
+        assert_eq!(MOST_WASM_GROWTH, 1_048_576.0);
+        assert!(memory_flat(8.0e6, 8.0e6));
+        assert!(memory_flat(8.0e6, 8.0e6 + MOST_WASM_GROWTH));
+        assert!(!memory_flat(8.0e6, 8.0e6 + MOST_WASM_GROWTH + 1.0));
+        assert!(pick_has_sound(Some(
+            "listen: the stream of the pick: Checked { tab: Ready, .. }"
+        )));
+        assert!(pick_has_sound(Some(
+            "Checked { tab: NotMuted, voice_processing: false }"
+        )));
+        assert!(!pick_has_sound(Some(
+            "Checked { tab: NoAudio, voice_processing: false }"
+        )));
+        assert!(!pick_has_sound(None));
+        assert!(tries_the_tab_route(false));
+        assert!(!tries_the_tab_route(true));
+    }
+
+    #[test]
+    fn the_flags_of_each_route() {
+        let fake = fake_device_args(Path::new("/x/mix.wav"));
+        assert_eq!(
+            fake,
+            [
+                "--autoplay-policy=no-user-gesture-required",
+                "--use-fake-device-for-media-stream",
+                "--use-fake-ui-for-media-stream",
+                "--disable-features=AudioServiceOutOfProcess",
+                "--use-file-for-fake-audio-capture=/x/mix.wav",
+            ]
+        );
+        assert_eq!(
+            tab_route_args(),
+            [
+                "--autoplay-policy=no-user-gesture-required",
+                "--auto-select-tab-capture-source-by-title=stemyla-capture-source",
+            ]
+        );
+        let page = include_str!("../../e2e/capture_source.html");
+        assert!(page.contains(&format!("<title>{SOURCE_TITLE}</title>")));
+        assert!(page.contains("/source/mix.wav"));
     }
 
     #[test]
@@ -308,5 +555,28 @@ mod tests {
         let opened = "[5.1s] console.info: listen: capture file of session 17958 opened";
         assert_eq!(session_of(opened).as_deref(), Some("17958"));
         assert_eq!(session_of("listen: capture started"), None);
+        assert_eq!(
+            kept_line("17958"),
+            "song kept in browser storage as session 17958"
+        );
+    }
+
+    /// The source WAV is the 16-bit mix, and goes with its folder when
+    /// dropped.
+    #[test]
+    fn the_source_wav_is_written_and_goes_when_dropped() {
+        let source = SourceWav::write().expect("written");
+        let dir = source.dir().to_path_buf();
+        let bytes = std::fs::read(source.wav()).expect("the WAV");
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 1, "PCM");
+        assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16, "16 bits");
+        assert!(
+            bytes.len() > 44 + 4 * 44_100,
+            "the mix: {} bytes",
+            bytes.len()
+        );
+        drop(source);
+        assert!(!dir.exists(), "the folder goes");
     }
 }

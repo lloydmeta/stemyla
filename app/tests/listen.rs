@@ -77,7 +77,8 @@ fn status_harness(listening: Listening) -> Harness<'static, bool> {
         .with_pixels_per_point(1.0)
         .build_ui_state(
             move |ui, stopped: &mut bool| {
-                // The app draws the row in its central panel.
+                // The app draws the row in its top panel; a panel frame gives
+                // the snapshot the app's background.
                 eframe::egui::Frame::central_panel(ui.style()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     if status(ui, &listening) {

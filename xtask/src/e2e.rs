@@ -235,9 +235,10 @@ const SCENARIOS: [&str; 17] = [
 ];
 
 /// The time limit of `smoke`, `decode`, `playback`, `old-session`,
-/// `audio-resume`, `capture` and `flac`, in seconds.  CI run 40894815433 ran these and
-/// `storage` in 4.0 minutes together.  `old-session` took 46 s on CI, and
-/// `flac` 26 s on the maintainer's Mac.
+/// `audio-resume`, `capture` and `flac`, in seconds.  CI run 40894815433 ran
+/// these but `capture`, and `storage`, in 4.0 minutes together.
+/// `old-session` took 46 s on CI, and `flac` 26 s on the maintainer's Mac.
+/// `capture` took about 25 s on the M2 Pro (M1 of listen-along).
 const NO_MODEL_LIMIT_S: u64 = 15 * 60;
 /// The time limit of `storage`, in seconds.  With `--weights`, it also loads
 /// a real model, and no run of that was measured.
@@ -4447,6 +4448,10 @@ mod tests {
                 } else if request.ends_with("/execute/async") {
                     std::thread::sleep(script.delay);
                     (script.status, script.value.clone())
+                } else if request.ends_with("/window/new") {
+                    (200, json!({ "handle": "lloyd-tab" }))
+                } else if request.starts_with("GET ") && request.ends_with("/window") {
+                    (200, json!("lloyd-app"))
                 } else {
                     (200, Value::Null)
                 };
@@ -4485,6 +4490,35 @@ mod tests {
     /// The requests that a fake driver received until now.
     fn received(rx: &std::sync::mpsc::Receiver<Request>) -> Vec<Request> {
         rx.try_iter().collect()
+    }
+
+    /// The tabs of `e2e capture`: the window in focus, a new tab, a switch
+    /// and a close, as WebDriver asks for them.
+    #[test]
+    fn a_session_opens_switches_and_closes_tabs() {
+        let (port, rx) = fake_driver(&[], ScriptReply::ok(Value::Null));
+        let session = Session::at(port, "lloyd");
+        assert_eq!(session.window().unwrap(), "lloyd-app");
+        assert_eq!(session.new_tab().unwrap(), "lloyd-tab");
+        session.switch_to("lloyd-tab").unwrap();
+        session.close_window().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let requests = received(&rx);
+        assert_eq!(
+            requests,
+            [
+                ("GET /session/lloyd/window".to_string(), Value::Null),
+                (
+                    "POST /session/lloyd/window/new".to_string(),
+                    json!({ "type": "tab" })
+                ),
+                (
+                    "POST /session/lloyd/window".to_string(),
+                    json!({ "handle": "lloyd-tab" })
+                ),
+                ("DELETE /session/lloyd/window".to_string(), Value::Null),
+            ]
+        );
     }
 
     /// The script timeout in milliseconds of each `timeouts` request.

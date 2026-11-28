@@ -22,7 +22,8 @@ export async function lt_source(left, right, rate) {
   const buffer = ctx.createBuffer(2, left.length, rate);
   buffer.copyToChannel(left, 0);
   buffer.copyToChannel(right, 1);
-  if (ctx.state !== "running") await ctx.resume();
+  // A bounded wait: Safari can hold the context back for ever (TD-96).
+  if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
   const src = ctx.createBufferSource();
   src.buffer = buffer;
   const dest = ctx.createMediaStreamDestination();
@@ -64,6 +65,18 @@ export function lt_end_track(stream) {
   stream.getAudioTracks()[0].dispatchEvent(new Event("ended"));
 }
 export function lt_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+// The state of a new audio context of the page after at most `ms` of
+// waiting for it to run.
+export async function lt_context_state(ms) {
+  const ctx = new AudioContext({ sampleRate: 44100 });
+  ctx.resume().catch(() => {});
+  const end = performance.now() + ms;
+  while (ctx.state !== "running" && performance.now() < end) await new Promise((r) => setTimeout(r, 20));
+  const state = ctx.state;
+  await ctx.close().catch(() => {});
+  return state;
+}
+export function lt_in_chrome() { return navigator.userAgent.includes("Chrome/"); }
 "#)]
 extern "C" {
     async fn lt_source(left: &[f32], right: &[f32], rate: u32) -> JsValue;
@@ -76,6 +89,8 @@ extern "C" {
     fn lt_video_stream() -> JsValue;
     fn lt_end_track(stream: &JsValue);
     async fn lt_sleep(ms: u32);
+    async fn lt_context_state(ms: u32) -> JsValue;
+    fn lt_in_chrome() -> bool;
 }
 
 const RATE: u32 = CAPTURE_RATE;
@@ -139,6 +154,23 @@ async fn decoded(session: &str) -> (Vec<f32>, Vec<f32>) {
     (left, right)
 }
 
+/// Whether the browser holds back each audio context of the page, so no
+/// capture can run.  Safari does this in `web-test`: the runner gives
+/// `safaridriver` no capabilities, so the page gets Safari's autoplay rule
+/// (TD-96).  A context held back in Chrome is a fault, and fails the test.
+async fn held_back_by_the_browser() -> bool {
+    let state = lt_context_state(1_000).await.as_string();
+    if state.as_deref() == Some("running") {
+        return false;
+    }
+    assert!(
+        !lt_in_chrome(),
+        "web-test runs Chrome with audio allowed: {state:?}"
+    );
+    console_log!("skipped: the audio context is suspended");
+    true
+}
+
 /// The session of a capture that kept one.
 fn kept(done: &Finished) -> String {
     assert!(done.session.is_some(), "no session: {done:?}");
@@ -187,6 +219,9 @@ async fn play_through(left: &[f32], right: &[f32], options: Options) -> (Running
 /// each block that the worklet posts moves its buffer (MEM-2).
 #[wasm_bindgen_test]
 async fn a_capture_keeps_the_demo_song_bit_for_bit() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let mix = synth::generate().mix;
     let frames = 3 * RATE as usize;
@@ -275,6 +310,9 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
 /// Samples above full scale stay in the capture file.
 #[wasm_bindgen_test]
 async fn peaks_above_full_scale_stay() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let frames = 4 * SETTLE_FRAMES;
     let (left, right) = (vec![1.5f32; frames], vec![-1.5f32; frames]);
@@ -296,6 +334,9 @@ async fn peaks_above_full_scale_stay() {
 /// silence flag is up before the tone and down after.
 #[wasm_bindgen_test]
 async fn the_capture_starts_at_the_first_sound() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let silence = RATE as usize;
     let (tone_left, tone_right) = tone(RATE as usize, 0.5);
@@ -323,6 +364,9 @@ async fn the_capture_starts_at_the_first_sound() {
 /// Zeros only, then the stop: no session.
 #[wasm_bindgen_test]
 async fn a_capture_of_silence_stores_nothing() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let before = listed().await;
     let zeros = vec![0.0f32; RATE as usize / 2];
@@ -338,6 +382,9 @@ async fn a_capture_of_silence_stores_nothing() {
 /// opens, and says why.
 #[wasm_bindgen_test]
 async fn the_limit_stops_the_capture() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
     let source = lt_source(&left, &right, RATE).await;
@@ -374,6 +421,9 @@ async fn the_limit_stops_the_capture() {
 /// The end of the track stops the capture, and the song opens.
 #[wasm_bindgen_test]
 async fn the_end_of_the_track_stops_the_capture() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
     let source = lt_source(&left, &right, RATE).await;
@@ -404,6 +454,9 @@ async fn the_end_of_the_track_stops_the_capture() {
 /// decode that refuses the length) stays listed.
 #[wasm_bindgen_test]
 async fn a_failed_open_of_a_capture_keeps_its_session() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (left, right) = tone(RATE as usize / 2, 0.25);
     let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
@@ -422,6 +475,9 @@ async fn a_failed_open_of_a_capture_keeps_its_session() {
 /// streaming header, the blocks and the final header.
 #[wasm_bindgen_test]
 async fn capture_writes_pass_whole_arrays() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (left, right) = tone(RATE as usize / 2, 0.25);
     spy();
@@ -538,6 +594,9 @@ fn scripted(
 /// capture's, to open.
 #[wasm_bindgen_test]
 async fn a_failed_block_ends_the_capture_and_keeps_its_session() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (_guard, seen) = scripted(Script::FailAt(2), Rc::new(Cell::new(true)));
     let (left, right) = tone(RATE as usize, 0.25);
@@ -578,6 +637,9 @@ async fn a_failed_block_ends_the_capture_and_keeps_its_session() {
 /// stops.
 #[wasm_bindgen_test]
 async fn a_gone_session_ends_the_writes() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (_guard, seen) = scripted(Script::GoneAt(1), Rc::new(Cell::new(true)));
     let (left, right) = tone(RATE as usize, 0.25);
@@ -612,6 +674,9 @@ async fn a_gone_session_ends_the_writes() {
 /// with no hole, and the file ends with the final header.
 #[wasm_bindgen_test]
 async fn a_full_backlog_stops_the_capture_with_no_hole() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let release = Rc::new(Cell::new(false));
     let (_guard, seen) = scripted(Script::Hold, release.clone());
@@ -656,6 +721,9 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
 /// that `store::close` would wait for.
 #[wasm_bindgen_test]
 async fn a_reset_during_a_capture_leaves_no_session() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let before = listed().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
@@ -680,6 +748,9 @@ async fn a_reset_during_a_capture_leaves_no_session() {
 /// open: the capture's token is taken at its stop.
 #[wasm_bindgen_test]
 async fn a_newer_open_wins_over_the_open_of_a_capture() {
+    if held_back_by_the_browser().await {
+        return;
+    }
     store::test_wipe().await;
     let (left, right) = tone(RATE as usize / 2, 0.25);
     let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
@@ -717,5 +788,69 @@ async fn a_newer_open_wins_over_the_open_of_a_capture() {
         .as_ref()
         .map(|(token, song)| (*token, song.is_err()));
     assert_eq!(shown, Some((newer, true)), "the newer open stays");
+    store::test_wipe().await;
+}
+
+/// A full backlog drops its block and each later one: when the held write
+/// ends and the waiting blocks drain, a new block is not written after the
+/// gap.  The live count of frames is the count written (finding 1-1 of
+/// review round 1).  The blocks go straight to the handler of the
+/// worklet's port, whose own blocks are 10 s long, so none comes between.
+#[wasm_bindgen_test]
+async fn a_block_after_a_full_backlog_is_never_written() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let release = Rc::new(Cell::new(false));
+    let (_guard, seen) = scripted(Script::Hold, release.clone());
+    let zeros = vec![0.0f32; 128];
+    let source = lt_source(&zeros, &zeros, RATE).await;
+    let mut small = options(usize::MAX, usize::MAX);
+    small.max_waiting = 2;
+    small.block_frames = 10 * RATE as usize;
+    let running = capture(&source, small).await;
+    let sound = vec![0.25f32; 2 * 4_096];
+    // A new array for each block: a write transfers its buffer.
+    let feed = || {
+        let block = js_sys::Float32Array::from(&sound[..]);
+        on_block(&running.state, &running.handles, &block);
+    };
+    // One in flight (held), two that wait, then one refused.
+    for _ in 0..4 {
+        feed();
+        lt_sleep(20).await;
+    }
+    assert_eq!(running.state.borrow().stop, Some(Stop::Backlog));
+    release.set(true);
+    for _ in 0..250 {
+        if running.state.borrow().backlog.idle() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    feed();
+    let listening = running.listening();
+    let done = finished(&running).await;
+    lt_close(&source);
+    let data: Vec<u64> = seen
+        .borrow()
+        .iter()
+        .filter_map(|s| match s {
+            Seen::Block { at, len } if *at > 4 => Some(u64::from(*len)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        data.len(),
+        3,
+        "the held block and the two that waited: {:?}",
+        seen.borrow()
+    );
+    assert_eq!(done.frames, 3 * 4_096);
+    assert_eq!(
+        listening.frames, done.frames,
+        "the live count is the count written"
+    );
     store::test_wipe().await;
 }

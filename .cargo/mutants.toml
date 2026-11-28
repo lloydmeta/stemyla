@@ -13,6 +13,8 @@ all_features = true
 exclude_globs = [
     "app/src/decode_tests.rs",
     "app/src/decoder/client.rs",
+    "app/src/listen/web.rs",
+    "app/src/listen/web/tests.rs",
     "app/src/picker.rs",
     "app/src/playback.rs",
     "app/src/playback_tests.rs",

@@ -182,7 +182,7 @@ A new module `app/src/listen.rs`, which compiles natively.  The browser glue of 
 * `docs/ARCHITECTURE.md`: the capture's data flow: stream, worklet, page, write worker, capture file, open path.
 * `docs/references/browser-quirks.md`: each new fact of Steps 3 and 5, with the browser version.
 * `docs/tech-debt.md`: each gap that M1 leaves, in the same commit as its cause.
-* The parent's "Idempotence and recovery" says that M1 writes the header from the file's size, or removes the session.  M1 leaves the streaming header instead ("The design").  The team leader gave the orchestrator the new text as `parent-recovery.diff` in its `m1/` folder, at the checkpoint before round 1.
+* The parent's "Idempotence and recovery" says that M1 writes the header from the file's size, or removes the session.  M1 leaves the streaming header instead ("The design").  Commit 41d1558 replaced that text in the parent with the recovery of "The design".
 * The doc changes go in the commit of the step that makes the old text wrong (DOC-1).  Step 6 holds only what no earlier step held.
 * Acceptance: `cargo run -p xtask -- docs-check` passes.
 
@@ -192,7 +192,7 @@ A new module `app/src/listen.rs`, which compiles natively.  The browser glue of 
 * `cargo test -p engine`, `cargo test -p app --lib listen` and `cargo test -p app --test listen` pass.
 * `cargo run -p xtask -- web-test --browser chrome <filter>` runs each new browser test, and each passes.
 * `cargo run -p xtask -- e2e capture --browser chrome` passes on this Mac.
-* By hand, once, in the PR: a tab of a web music player in Chrome, from "Listen…" to "Stop listening", then "Separate 6 stems".  If no person did it, the PR lists it under "Not verified".
+* By hand, once, in the PR: a tab of a web player in Chrome, from "Listen…" to "Stop listening", then "Separate 6 stems".  The check also sees that the capture goes on after the page stops the video track of the pick (TD-109).  If no person did it, the PR lists it under "Not verified".
 
 ## Idempotence and recovery
 
@@ -207,6 +207,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-11-28: Step 4: the app.  "Listen…" goes after `streamtest_controls` and before Play; it measured 54 pixels wide, so `play_x` moves from 600 to 662 and `tempo_x` from 737 to 799.  The mix lane's Save stays at y 111, so the lanes do not move; "Spectrograms" now goes to the second row of the bar, where "Classic drums" already was.  `e2e playback`, `old-session`, `audio-resume` and `save` pass in Chrome on this Mac with the new positions.  2 new browser tests pass with the 12 of Step 3 (14 in 18.0 s).  First failure, with a stub run: `end_capture_for_reset` that ends nothing failed `a_reset_during_a_capture_leaves_no_session` on `assert_eq!` ("no session is left": one session).  A token taken at the end of the capture's open failed `a_newer_open_wins_over_the_open_of_a_capture` on `assert_eq!` (`Some((2, false))` for `Some((1, true))`).
 * [x] 2026-11-28: Step 5: the e2e scenario `capture`.  It uses the plan's fallback, Chrome's fake input device with `getDisplayMedia` replaced in `xtask/e2e/capture_fake.js`, since a tab capture under WebDriver on macOS raised the system's recording prompt (TD-109).  `cargo run -p xtask -- e2e capture --browser chrome` passed 3 times in a row on this Mac, in about 25 s.  CI's `browser-tests` job runs it after `audio-resume`.  First failure, with stubs: `capture_has_the_no_model_limit_and_its_clicks` failed on `assert_eq!` (`None` for `Some(900)`), the two tests of `e2e/capture.rs` failed on asserts (the frames bound, the stop line), and `capture_with_no_driver_fails_before_a_browser_starts` failed on its assert ("unknown scenario capture").
 * [x] 2026-11-28: Step 6: the docs.  Decision 0035 (accepted) and its line in `docs/README.md`; "Listen…" in `README.md`; the capture's data flow in `docs/ARCHITECTURE.md` (browser storage); the facts of Steps 3 and 5 in `docs/references/browser-quirks.md`.  TD-109 came with Step 5.  `cargo run -p xtask -- docs-check` passes.
+* [x] 2026-11-28: review round 1 fixes.  First failures: `a_backlog_refuses_every_block_after_its_first_refusal` failed on `assert!(b.refused())` with a stub that never refuses.  `a_block_after_a_full_backlog_is_never_written` failed on the live count (20,480 for 12,288) with the latch alone, and on the count of blocks (a block after the gap) with the latch off.  The new tests of `xtask/src/e2e/capture.rs` failed on asserts with stubs (the frames of a file, the memory bound, the pick line, the route flags, the drop of `SourceWav`).  `a_session_opens_switches_and_closes_tabs` failed on `assert_eq!` with `close_window` sending a GET.  `e2e capture` passed 3 times on this Mac, on the fake route, with the visibility and memory checks.  The Safari run of `listen::web::tests` could not start (Surprises).
 * [ ] Review rounds.
 
 ## Surprises and discoveries
@@ -224,6 +225,9 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * 2026-11-28 (Step 5): an open from the Storage menu showed its song only at the next input event: `open_from_storage` asked for no repaint.  A user saw the song only after a move of the pointer.  It now asks for one.
 * 2026-11-28 (Step 5): a save of a dropped WAV of 100 MB held the write queue for less than 0.5 s on this Mac, in 2 runs (from "as the open starts" to "at the start of the decode request", read every 250 ms).  So a backlog of 30 blocks (30 s) is ample.
 * 2026-11-28 (Step 5): with the fake input device, the check of the stream gives `NotMuted`: a microphone track states no `suppressLocalAudioPlayback`.  So the scenario accepts `Ready` or `NotMuted`.
+* 2026-11-28 (review round 1): headless Chrome 158 hides the app's tab while another tab of the session is in front: the page logs `visibilitychange` to `hidden`, and back to `visible`.  So `e2e capture` checks it.
+* 2026-11-28 (review round 1): in 3 runs of `e2e capture`, the page's WebAssembly memory grew by 0 bytes from the first sound of an 8 s capture to its stop (15.6 MB).  With the two reads of the memory, the capture held 0.24 to 0.25 s more than the measured time, within the bound of 0.5 s.
+* 2026-11-28 (review round 1): `web-test --browser safari listen::web::tests` could not start: `safaridriver` refused the session twice with HTTP 500, with the screen unlocked.  The tests have the guard of TD-96 for a suspended audio context; CI's `macos` job runs them in Safari.
 
 ## Decision log
 
