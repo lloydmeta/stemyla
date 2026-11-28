@@ -386,10 +386,12 @@ impl Opts {
             base_dist: None,
             head_query: None,
             // Positions in the 1100-pixel top bar with no model loaded.
-            play_x: 600.0,
+            // "Listen…" (M1 of listen-along) comes before Play, and moves
+            // Play and the tempo slider 62 pixels right.
+            play_x: 662.0,
             // 75% on the 50..150% tempo slider while playing ("Pause" is
             // wider than "Play" and pushes the slider right).
-            tempo_x: 737.0,
+            tempo_x: 799.0,
             download_x: 263.0,
             // "Separate 6 stems" takes the place of the model buttons.
             separate_x: 245.0,

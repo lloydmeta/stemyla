@@ -114,6 +114,7 @@ export function lc_stop(ctx, stream, graph) {
 export function lc_on_ended(stream, on_ended) {
   for (const t of stream.getAudioTracks()) t.addEventListener("ended", () => on_ended());
 }
+export function lc_close(ctx) { ctx.close().catch(() => {}); }
 export function lc_has_display_media() {
   return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 }
@@ -168,6 +169,7 @@ extern "C" {
     fn lc_flush(graph: &JsValue);
     fn lc_stop(ctx: &JsValue, stream: &JsValue, graph: &JsValue);
     fn lc_on_ended(stream: &JsValue, on_ended: &js_sys::Function);
+    fn lc_close(ctx: &JsValue);
     fn lc_has_display_media() -> bool;
     #[wasm_bindgen(catch)]
     async fn lc_pick_tab() -> Result<JsValue, JsValue>;
@@ -194,6 +196,12 @@ pub fn no_tab_audio_before() -> bool {
 /// a user gesture, and the context could stay suspended.
 pub fn context() -> JsValue {
     lc_context(f64::from(CAPTURE_RATE))
+}
+
+/// Closes a capture context that no capture uses, as after a cancelled
+/// pick.
+pub fn close_context(ctx: &JsValue) {
+    lc_close(ctx);
 }
 
 /// The song's name from the local date and time now.
@@ -239,6 +247,7 @@ pub fn check(stream: &JsValue) -> Checked {
 pub async fn pick_tab() -> Result<(JsValue, Checked), String> {
     let stream = lc_pick_tab().await.map_err(|e| js_text(&e))?;
     let checked = check(&stream);
+    log::info!("listen: the stream of the pick: {checked:?}");
     if checked.tab != TabCheck::NoAudio {
         lc_stop_video(&stream);
     }

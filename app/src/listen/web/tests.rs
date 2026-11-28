@@ -651,3 +651,71 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
     assert_eq!(got_left.len() as u64, (at - 44) / 8);
     store::test_wipe().await;
 }
+
+/// A reset during a capture ends it, and leaves no session and no write
+/// that `store::close` would wait for.
+#[wasm_bindgen_test]
+async fn a_reset_during_a_capture_leaves_no_session() {
+    store::test_wipe().await;
+    let before = listed().await;
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = lt_source(&left, &right, RATE).await;
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    lt_play(&source);
+    for _ in 0..250 {
+        if running.session().is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    assert!(running.session().is_some(), "the capture keeps a session");
+    crate::end_capture_for_reset(Some(running.clone())).await;
+    lt_close(&source);
+    assert_eq!(listed().await, before, "no session is left");
+    assert_eq!(store::test_writes(), 0, "no write is left open");
+    store::test_wipe().await;
+}
+
+/// An open that starts after a capture's stop wins over the capture's
+/// open: the capture's token is taken at its stop.
+#[wasm_bindgen_test]
+async fn a_newer_open_wins_over_the_open_of_a_capture() {
+    store::test_wipe().await;
+    let (left, right) = tone(RATE as usize / 2, 0.25);
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    kept(&done);
+    let pending = Rc::new(RefCell::new(crate::Inbox::default()));
+    let opens = Rc::new(Cell::new(0));
+    let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
+    let ctx = eframe::egui::Context::default();
+    crate::open_finished_capture(
+        done,
+        &decoder,
+        &pending,
+        &ctx,
+        &opens,
+        crate::MEMORY_PATH_MAX_FRAMES,
+    );
+    let newer = crate::next_token(&opens);
+    pending
+        .borrow_mut()
+        .put_song(newer, Err(anyhow::anyhow!("a newer open")));
+    // The capture's open ends with the list of the sessions.
+    for _ in 0..500 {
+        if pending.borrow().sessions.is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    assert!(
+        pending.borrow().sessions.is_some(),
+        "the capture's open ended"
+    );
+    let shown = pending
+        .borrow()
+        .song
+        .as_ref()
+        .map(|(token, song)| (*token, song.is_err()));
+    assert_eq!(shown, Some((newer, true)), "the newer open stays");
+    store::test_wipe().await;
+}

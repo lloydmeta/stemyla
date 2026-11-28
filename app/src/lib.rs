@@ -402,6 +402,8 @@ pub struct Inbox {
     sessions: Option<Vec<(String, store_meta::Meta)>>,
     /// A reset that stopped short of reloading the page: its mode and why.
     reset_failed: Option<(reset::Reset, String)>,
+    /// A capture that started, or why it did not (M1 of listen-along).
+    listen_started: Option<Result<listen::web::Running, String>>,
     /// What a separation that is starting needs to choose its path: the
     /// serial of the song it was started on, the free bytes, and the frames
     /// of the session's usable mix file (D1 of M4).
@@ -542,6 +544,85 @@ enum ResetStage {
     Running,
     /// The mode chosen, kept so Try again repeats it, and why it stopped.
     Failed(reset::Reset, String),
+}
+
+/// Where "Listen…" is (M1 of listen-along).  Web only.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+enum ListenStage {
+    #[default]
+    Closed,
+    /// The source dialog is open.
+    Asking,
+    /// The browser's picker is open, or the capture starts.
+    Starting,
+    /// A capture runs, until it has stopped and its writes have ended.
+    Running(listen::web::Running),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ListenStage {
+    /// The session that a running capture writes now.
+    fn session(&self) -> Option<String> {
+        match self {
+            ListenStage::Running(running) => running.session(),
+            _ => None,
+        }
+    }
+}
+
+/// Opens the kept capture of `finished`, with a token taken now, at its
+/// stop, as `open_picked` takes one (D12 of the M7 plan): so an open that
+/// starts later wins.  A capture that kept nothing says why.  The result
+/// arrives through the inbox.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+fn open_finished_capture(
+    finished: listen::web::Finished,
+    decoder: &decoder::DecodeClient,
+    pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
+    ctx: &egui::Context,
+    opens: &std::rc::Rc<std::cell::Cell<u64>>,
+    memory_limit: usize,
+) {
+    let Some(id) = finished.session else {
+        pending.borrow_mut().status = finished.text.map(str::to_string);
+        ctx.request_repaint();
+        return;
+    };
+    let token = next_token(opens);
+    let name = finished.name;
+    pending.borrow_mut().status = Some(format!("Opening \"{name}\"…"));
+    ctx.request_repaint();
+    let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
+    let opens = std::rc::Rc::clone(opens);
+    let text = finished.text;
+    wasm_bindgen_futures::spawn_local(async move {
+        let opened = open_capture(&id, &name, &decoder, memory_limit)
+            .await
+            .map(|opened| Opened {
+                note: text.map(str::to_string),
+                ..opened
+            });
+        {
+            let mut inbox = pending.borrow_mut();
+            inbox.status_of_open(token, opens.get(), None);
+            inbox.put_song(token, opened);
+        }
+        ctx.request_repaint();
+        refresh_storage(&pending).await;
+    });
+}
+
+/// Ends a capture for a reset: it stops at once and forgets its session,
+/// so `store::close` does not wait for it and the reset finds no file
+/// open for writing.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+async fn end_capture_for_reset(capture: Option<listen::web::Running>) {
+    if let Some(capture) = capture {
+        capture.abort().await;
+    }
 }
 
 /// The type of a saved file of `format`, as its download has it (D6 of M8).
@@ -801,13 +882,6 @@ async fn open_chosen_now(
 /// open it again.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Step 4 of M1 of listen-along calls it from the app"
-    )
-)]
 async fn open_capture(
     id: &str,
     name: &str,
@@ -1469,6 +1543,9 @@ pub struct StemApp {
     stems_for_opening: Option<HeldStems>,
     #[cfg(target_arch = "wasm32")]
     reset: ResetStage,
+    /// Where "Listen…" is (M1 of listen-along).
+    #[cfg(target_arch = "wasm32")]
+    listen: ListenStage,
     /// The save in progress, one at a time.
     #[cfg(target_arch = "wasm32")]
     saving: Option<Saving>,
@@ -2135,6 +2212,8 @@ impl Default for StemApp {
             stems_for_opening: None,
             #[cfg(target_arch = "wasm32")]
             reset: ResetStage::Closed,
+            #[cfg(target_arch = "wasm32")]
+            listen: ListenStage::Closed,
             #[cfg(target_arch = "wasm32")]
             saving: None,
             #[cfg(target_arch = "wasm32")]
@@ -3306,6 +3385,8 @@ impl StemApp {
             about_menu(ui);
             #[cfg(target_arch = "wasm32")]
             self.streamtest_controls(ui);
+            #[cfg(target_arch = "wasm32")]
+            self.listen_button(ui);
             let Some(params) = self.params.clone() else {
                 return;
             };
@@ -4005,7 +4086,10 @@ impl StemApp {
             if self.sessions.is_empty() {
                 ui.label("No songs kept yet: open or drop one.");
             }
-            for (id, meta) in &self.sessions {
+            // The session that a capture writes now cannot be opened or
+            // forgotten while it grows.
+            let capturing = self.listen.session();
+            for (id, meta) in listen::listed(&self.sessions, capturing.as_deref()) {
                 ui.horizontal(|ui| {
                     let current = self.session.as_deref() == Some(id.as_str());
                     let stems = if meta.stems.is_empty() { "" } else { ", separated" };
@@ -4085,6 +4169,110 @@ impl StemApp {
                 refresh_storage(&pending).await;
             });
         }
+    }
+
+    /// "Listen…" (M1 of listen-along), before Play, so the buttons before
+    /// it stay where they are.  Only when the browser has a route to
+    /// capture; disabled while a capture or a reset runs.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_button(&mut self, ui: &mut egui::Ui) {
+        if !listen::listen_offered(listen::web::has_display_media()) {
+            return;
+        }
+        let capturing = !matches!(self.listen, ListenStage::Closed);
+        let resetting = self.reset != ResetStage::Closed;
+        let enabled = listen::listen_enabled(capturing, resetting);
+        if ui
+            .add_enabled(enabled, egui::Button::new(listen::LISTEN_BUTTON))
+            .on_hover_text(listen::LISTEN_HOVER)
+            .clicked()
+        {
+            self.listen = ListenStage::Asking;
+        }
+    }
+
+    /// The status row of a running capture, under the top bar, also with
+    /// no song open.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_status(&mut self, ui: &mut egui::Ui) {
+        if let ListenStage::Running(running) = &self.listen
+            && listen::status(ui, &running.listening())
+        {
+            running.stop();
+        }
+    }
+
+    /// The source dialog, and the end of a capture: its open.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_dialog(&mut self, ctx: &egui::Context) {
+        match &self.listen {
+            ListenStage::Asking => {
+                let offer = listen::Offer {
+                    no_tab_audio_before: listen::web::no_tab_audio_before(),
+                };
+                match listen::dialog(ctx, offer) {
+                    listen::DialogOutcome::Open => {}
+                    listen::DialogOutcome::Cancelled => self.listen = ListenStage::Closed,
+                    listen::DialogOutcome::Tab => self.start_listening(ctx),
+                }
+            }
+            ListenStage::Running(running) => {
+                if let Some(finished) = running.finished() {
+                    self.listen = ListenStage::Closed;
+                    open_finished_capture(
+                        finished,
+                        &self.decoder,
+                        &self.pending,
+                        ctx,
+                        &self.opens,
+                        self.memory_limit,
+                    );
+                }
+            }
+            ListenStage::Closed | ListenStage::Starting => {}
+        }
+    }
+
+    /// "A browser tab": the capture context is made here, in the click's
+    /// frame, before the await of the pick, so it may start.  Then the
+    /// browser's picker, the check of the stream, and the capture.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn start_listening(&mut self, ctx: &egui::Context) {
+        self.listen = ListenStage::Starting;
+        let audio = listen::web::context();
+        let (pending, ctx) = (self.pending.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let started = match listen::web::pick_tab().await {
+                Err(e) => {
+                    listen::web::close_context(&audio);
+                    Err(format!("Listening did not start: {e}"))
+                }
+                Ok((_, checked)) if checked.tab == listen::TabCheck::NoAudio => {
+                    listen::web::close_context(&audio);
+                    Err(listen::NO_AUDIO_TEXT.to_string())
+                }
+                Ok((stream, checked)) => {
+                    let repaint = {
+                        let ctx = ctx.clone();
+                        std::rc::Rc::new(move || ctx.request_repaint()) as std::rc::Rc<dyn Fn()>
+                    };
+                    let options = listen::web::Options::page(listen::web::name_now(), repaint);
+                    match listen::web::start(audio, stream, options).await {
+                        Ok(running) => {
+                            running.set_checked(checked);
+                            Ok(running)
+                        }
+                        Err(e) => Err(format!("Listening could not start: {e}")),
+                    }
+                }
+            };
+            pending.borrow_mut().listen_started = Some(started);
+            ctx.request_repaint();
+        });
     }
 
     /// The Reset dialog, then its progress until the page reloads, or what
@@ -4179,8 +4367,14 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn start_reset(&mut self, ctx: &egui::Context, choice: reset::Reset) {
         self.prepare_reset();
+        // A capture stops first, so `store::close` does not wait for it.
+        let capture = match std::mem::take(&mut self.listen) {
+            ListenStage::Running(running) => Some(running),
+            _ => None,
+        };
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
+            end_capture_for_reset(capture).await;
             if let Err(failure) = reset::run(choice).await {
                 log::warn!("reset: {failure}");
                 pending.borrow_mut().reset_failed = Some((choice, failure));
@@ -4296,6 +4490,19 @@ impl StemApp {
         }
         if let Some((choice, failure)) = inbox.reset_failed {
             self.reset = ResetStage::Failed(choice, failure);
+        }
+        match inbox.listen_started {
+            // A capture that started during a reset ends at once.
+            Some(Ok(running)) if self.reset != ResetStage::Closed => {
+                self.listen = ListenStage::Closed;
+                wasm_bindgen_futures::spawn_local(end_capture_for_reset(Some(running)));
+            }
+            Some(Ok(running)) => self.listen = ListenStage::Running(running),
+            Some(Err(text)) => {
+                self.listen = ListenStage::Closed;
+                self.status = text;
+            }
+            None => {}
         }
         if let Some((serial, free, mix)) = inbox.separation_start {
             self.separation_ready(serial, free, mix, ctx);
@@ -5358,11 +5565,15 @@ impl eframe::App for StemApp {
         egui::Panel::top("transport").show(ui, |ui| {
             ui.add_space(4.0);
             self.transport(ui);
+            #[cfg(target_arch = "wasm32")]
+            self.listen_status(ui);
             ui.add_space(4.0);
         });
         egui::CentralPanel::default().show(ui, |ui| self.lanes_view(ui));
         #[cfg(target_arch = "wasm32")]
         self.reset_dialog(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.listen_dialog(&ctx);
         if self.is_playing() {
             ctx.request_repaint();
         }
