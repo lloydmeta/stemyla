@@ -43,8 +43,19 @@ export async function lt_clock_stopped(source, ms) {
   await new Promise((r) => setTimeout(r, ms));
   return source.ctx.currentTime === before;
 }
-// Suspends the source's context, and waits until it is suspended.
-export async function lt_suspend(source) { await source.ctx.suspend(); }
+// Whether `promise` settles within `ms`, as a fulfilment or a rejection.
+async function lt_settles(promise, ms) {
+  return Promise.race([promise.then(() => true, () => true), new Promise((r) => setTimeout(() => r(false), ms))]);
+}
+export async function lt_settles_within(promise, ms) { return lt_settles(promise, ms); }
+// A promise that never settles, for a test of the bound.
+export function lt_never() { return new Promise(() => {}); }
+// Suspends the source's context, and gives whether the suspend settled
+// within `ms`.  Safari can leave it open for ever (TD-96).
+export async function lt_suspend_within(source, ms) { return lt_settles(source.ctx.suspend(), ms); }
+// Closes the source's context, and gives whether the close settled within
+// `ms`.
+export async function lt_close_within(source, ms) { return lt_settles(source.ctx.close(), ms); }
 // The state and the clock of the source's context, for a failure message.
 export function lt_clock(source) { return `${source.ctx.state}, clock at ${source.ctx.currentTime} s`; }
 export function lt_stream(source) { return source.stream; }
@@ -146,7 +157,10 @@ extern "C" {
     fn lt_runs(source: &JsValue) -> bool;
     fn lt_clock(source: &JsValue) -> String;
     async fn lt_clock_stopped(source: &JsValue, ms: u32) -> bool;
-    async fn lt_suspend(source: &JsValue);
+    async fn lt_settles_within(promise: &JsValue, ms: u32) -> bool;
+    fn lt_never() -> JsValue;
+    async fn lt_suspend_within(source: &JsValue, ms: u32) -> bool;
+    async fn lt_close_within(source: &JsValue, ms: u32) -> bool;
     fn lt_spy_connects();
     fn lt_unspy_connects();
     fn lt_connects_spied() -> bool;
@@ -1179,9 +1193,18 @@ fn a_missing_session_skips_only_for_a_stopped_clock_outside_chrome() {
 async fn a_suspended_source_has_a_stopped_clock() {
     let zeros = vec![0.0f32; 128];
     let source = lt_source(&zeros, &zeros, RATE).await;
-    lt_suspend(&source).await;
-    let stopped = lt_clock_stopped(&source, 200).await;
-    lt_close(&source).await;
+    // Safari with the audio held back leaves the suspend of a context that
+    // never ran open for ever (finding 11-1).
+    let suspended = lt_suspend_within(&source, 1_000).await;
+    let stopped = suspended && lt_clock_stopped(&source, 200).await;
+    let clock = lt_clock(&source);
+    let _ = lt_close_within(&source, 1_000).await;
+    if !suspended {
+        skip_as_the_browser_holds_audio_back(&format!(
+            "the suspend of a new source context did not settle in 1 s: {clock}"
+        ));
+        return;
+    }
     assert!(stopped, "a suspended clock stays still");
     if held_back_by_the_browser().await {
         return;
@@ -1190,6 +1213,15 @@ async fn a_suspended_source_has_a_stopped_clock() {
     let moved = !lt_clock_stopped(&source, 200).await;
     lt_close(&source).await;
     assert!(moved, "a running clock moves");
+}
+
+/// A bounded wait ends on a promise that never settles, and sees one that
+/// settles (finding 11-1).
+#[wasm_bindgen_test]
+async fn a_bounded_wait_ends_on_a_promise_that_never_settles() {
+    assert!(!lt_settles_within(&lt_never(), 200).await, "not settled");
+    let settled: JsValue = js_sys::Promise::resolve(&JsValue::NULL).into();
+    assert!(lt_settles_within(&settled, 200).await, "settled");
 }
 
 /// The cleanup ends a spy of `connect` that a failed test left, so the next
