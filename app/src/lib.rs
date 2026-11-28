@@ -2598,6 +2598,8 @@ impl StemApp {
     /// with a file plays from browser storage through the read-ahead
     /// buffer (D8 of M6).
     pub fn load_song(&mut self, song: Shown) {
+        // `e2e capture-separate` reads the lanes of the shown song here.
+        log::info!("song: {} lanes shown", song.lanes.len());
         // The old lanes' jobs go before the new lanes are made.  The old
         // player and the old reader go first too, so two read-ahead
         // buffers never live at once (D9 of M6).

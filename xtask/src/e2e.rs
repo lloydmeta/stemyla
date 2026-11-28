@@ -26,6 +26,10 @@
 //!   keeps what the capture wrote, and the Storage menu opens it; "Stop
 //!   listening" opens the kept song with the frames of its time; the end of
 //!   the track stops a capture too (M1 of listen-along, `e2e/capture.rs`).
+//! * `capture-separate`: with the model loaded (`--weights`), a capture on
+//!   the fake route separates while it grows, and opens with its stems.
+//!   "Separate 6 stems" of the opened capture gives the same stem files
+//!   (M2 of listen-along, `e2e/capture.rs`).
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).
@@ -215,13 +219,14 @@ const OPEN_Y: f64 = 82.0;
 const MODEL_RUN_SECS: u64 = 4 * 3600;
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 17] = [
+const SCENARIOS: [&str; 18] = [
     "smoke",
     "decode",
     "playback",
     "old-session",
     "audio-resume",
     "capture",
+    "capture-separate",
     "storage",
     "flac",
     "save",
@@ -249,7 +254,7 @@ const STORAGE_LIMIT_S: u64 = 30 * 60;
 /// on the M2 Pro.
 const PERF_RUN_LIMIT_S: u64 = 10 * 60;
 /// The time limit of `bench`, `selftest`, `separate`, `worker-check`,
-/// `stored-stems` and `memory-budget`, in seconds.  No whole run of these was
+/// `stored-stems`, `memory-budget` and `capture-separate`, in seconds.  No whole run of these was
 /// measured, so the limit is generous.
 const GPU_LIMIT_S: u64 = 60 * 60;
 /// The time limit of `weights`, in seconds.  No whole run was measured, so
@@ -276,9 +281,8 @@ fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
         }
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
-        "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget" => {
-            model_run(GPU_LIMIT_S)
-        }
+        "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
+        | "capture-separate" => model_run(GPU_LIMIT_S),
         "weights" => model_run(WEIGHTS_LIMIT_S),
         "perf" => model_run(PERF_RUN_LIMIT_S),
         _ => return None,
@@ -554,6 +558,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "old-session" => old_session::run(&o),
         "audio-resume" => audio_resume(&o),
         "capture" => capture::run(&o),
+        "capture-separate" => capture::run_separate(&o),
         "storage" => storage(&o),
         "flac" => flac(&o),
         "save" => save::run(&o),
@@ -4312,6 +4317,45 @@ mod tests {
         }
         assert_eq!(scenario_limit_secs("weights", false), Some(7_200));
         assert_eq!(scenario_limit_secs("weights", true), Some(MODEL_RUN_SECS));
+    }
+
+    /// `capture-separate` needs the model: it has the limit of the GPU
+    /// scenarios, its query, and its clicks with the model loaded (M2 of
+    /// listen-along).
+    #[test]
+    fn capture_separate_has_the_model_limit_its_query_and_its_clicks() {
+        assert!(SCENARIOS.contains(&"capture-separate"));
+        assert_eq!(
+            scenario_limit_secs("capture-separate", false),
+            Some(GPU_LIMIT_S)
+        );
+        assert_eq!(
+            scenario_limit_secs("capture-separate", true),
+            Some(MODEL_RUN_SECS)
+        );
+        assert_eq!(
+            capture::SEPARATE_QUERY,
+            "chunk=16384&overlap=2&mm=s64&attn=split"
+        );
+        let plain = Opts::parse(&args("capture-separate"));
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        let plain = plain.unwrap_or_else(|_| unreachable!());
+        assert_eq!(
+            query(&plain, capture::SEPARATE_QUERY),
+            capture::SEPARATE_QUERY
+        );
+        let asked = Opts::parse(&args("capture-separate --query chunk=8192"));
+        assert!(asked.is_ok(), "{:?}", asked.err());
+        let asked = asked.unwrap_or_else(|_| unreachable!());
+        assert_eq!(query(&asked, capture::SEPARATE_QUERY), "chunk=8192");
+        assert_eq!(
+            (
+                capture::MODEL_LISTEN_X,
+                capture::MODEL_STOP_X,
+                capture::MODEL_STOP_Y
+            ),
+            (322.0, 249.0, 36.0)
+        );
     }
 
     /// `capture` needs no model, has the no-model limit, and takes its

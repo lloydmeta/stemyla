@@ -579,6 +579,301 @@ fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs, route: Route) -> Result<(
     Ok(())
 }
 
+/// The query of `capture-separate`: a short chunk, and the same kernels in
+/// each run, so two separations of one input give the same bytes (`e2e
+/// stored-stems`).  `--query` replaces it.
+pub(super) const SEPARATE_QUERY: &str = "chunk=16384&overlap=2&mm=s64&attn=split";
+
+/// The clicks of `capture-separate`, with the model loaded and no song
+/// shown: "Listen…" in the top bar, and "Stop listening" in the status row,
+/// which is higher than M1's, since no song shows.  The model buttons go,
+/// so "Listen…" moves left, and the top bar does not wrap.  "A browser
+/// tab" is where [`Opts::tab_x`] has it.  Measured from the screenshots of
+/// the scenario on 2026-11-29.
+pub(super) const MODEL_LISTEN_X: f64 = 322.0;
+pub(super) const MODEL_STOP_X: f64 = 249.0;
+pub(super) const MODEL_STOP_Y: f64 = 36.0;
+
+/// The seconds that the capture runs, while the source still plays: the
+/// fake device plays the 30 s `synth` mix, so the capture has no zeros at
+/// its end (M2 of `plans/active/listen-along.md`).
+pub(super) const SEPARATE_LISTEN_SECS: f64 = 8.0;
+
+/// The sizes of the `.part` files of `args[0]`'s stems, by name; an empty
+/// object if there are none yet.
+const PART_SIZES: &str = "const [id] = args;
+    const root = await navigator.storage.getDirectory();
+    const out = {};
+    try {
+      const d = await (await (await root.getDirectoryHandle('sessions')).getDirectoryHandle(id)).getDirectoryHandle('stems');
+      for await (const [name, h] of d.entries()) {
+        if (name.endsWith('.part')) out[name] = (await h.getFile()).size;
+      }
+    } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+    return out;";
+
+/// The stems of `args[0]`: the `stem` names and the `stems-generation` of
+/// its `meta`, the frames of its `decoded` line, and the SHA-256 of each
+/// stem file in `stems/`, by name.
+const STEMS_OF: &str = "const [id] = args;
+    const root = await navigator.storage.getDirectory();
+    const d = await (await root.getDirectoryHandle('sessions')).getDirectoryHandle(id);
+    const text = await (await (await d.getFileHandle('meta')).getFile()).text();
+    const lines = text.split('\\n');
+    const stems = lines.filter((l) => l.startsWith('stem\\t')).map((l) => l.split('\\t')[1]);
+    const generation = Number((lines.find((l) => l.startsWith('stems-generation\\t')) || 'x\\t0').split('\\t')[1]);
+    const decoded = lines.find((l) => l.startsWith('decoded\\t'));
+    const hashes = {};
+    try {
+      const s = await d.getDirectoryHandle('stems');
+      for await (const [name, h] of s.entries()) {
+        if (!name.endsWith('.wav')) continue;
+        const bytes = await (await h.getFile()).arrayBuffer();
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        hashes[name] = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+    return { stems, generation, decoded: decoded ? Number(decoded.split('\\t')[1]) : null, hashes };";
+
+/// Whether a `.part` file grew from `before` to `after` (both from
+/// [`PART_SIZES`]).
+pub(super) fn a_part_grew(before: &Value, after: &Value) -> bool {
+    after.as_object().is_some_and(|after| {
+        after.iter().any(|(name, size)| {
+            let was = before.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+            size.as_f64().is_some_and(|now| now > was)
+        })
+    })
+}
+
+/// The six stem files of a [`STEMS_OF`] reply, with their SHA-256s, in
+/// name order; `None` unless `meta` lists six stems and each has its file.
+pub(super) fn six_stem_hashes(stems: &Value) -> Option<Vec<(String, String)>> {
+    let names: Vec<&str> = stems["stems"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if names.len() != 6 {
+        return None;
+    }
+    let mut out: Vec<(String, String)> = names
+        .iter()
+        .map(|name| {
+            let file = format!("{name}.wav");
+            let hash = stems["hashes"][&file].as_str()?.to_string();
+            Some((file, hash))
+        })
+        .collect::<Option<_>>()?;
+    out.sort();
+    Some(out)
+}
+
+/// Whether a `song: N lanes shown` line shows the original and six stems.
+pub(super) fn shows_six_stems(line: &str) -> bool {
+    number_after(line, "song: ").is_some_and(|lanes| lanes >= 7.0)
+}
+
+/// Waits up to `secs` for the stems of `session` to be in `meta` and in
+/// their files, with a generation after `after`.
+fn stems_kept(p: &mut Page, session: &str, after: f64, secs: u64) -> Result<Value> {
+    let end = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let got = in_page(p, STEMS_OF, json!([session]), 60)?;
+        let generation = got["generation"].as_f64().unwrap_or(0.0);
+        if (six_stem_hashes(&got).is_some() && generation > after) || Instant::now() > end {
+            return Ok(got);
+        }
+        p.idle(1.0)?;
+    }
+}
+
+/// `e2e capture-separate` (M2 of `plans/active/listen-along.md`): with the
+/// model loaded, a capture on the fake route separates while it grows.
+/// While the app's tab is hidden, a `.part` file grows.  After the stop,
+/// the capture opens with its stems.  Then "Separate 6 stems" separates
+/// the opened capture again, from the `mix.f32` that the open decoded from
+/// the stopped capture file.  Each new stem file has the SHA-256 of the
+/// growing separation's file.  So the compare is against the stopped
+/// capture file, never the source song.
+pub(super) fn run_separate(o: &Opts) -> Result<()> {
+    let source = SourceWav::write()?;
+    let mut mounts = Vec::new();
+    let model = super::weights_mount(o, &mut mounts)?;
+    let base = start_server(
+        &o.dist,
+        mounts,
+        &["console.js", "visibility.js", "capture_fake.js"],
+    )?;
+    let q = super::query(o, SEPARATE_QUERY);
+    let mut args = fake_device_args(&source.wav());
+    args.push("--enable-unsafe-webgpu".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut p = Page::open(o, base.clone(), &args, &format!("index.html?{q}"))?;
+    p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
+    let from = p.mark();
+    super::drop_model(&mut p, &model)?;
+    let loaded = p.wait_for(from, 1200, "the model to load", |l| {
+        l.contains("separator: model loaded")
+            || l.contains("could not be loaded")
+            || super::is_page_error(l)
+    })?;
+    p.check(
+        loaded
+            .as_deref()
+            .is_some_and(|l| l.contains("model loaded")),
+        &format!("the model loads: {loaded:?}"),
+    );
+    p.idle(1.0)?;
+    p.screenshot("capture_separate_model")?;
+    let app = p.session.window()?;
+    let other = p.session.new_tab()?;
+    p.session.switch_to(&other)?;
+    p.session.goto(&format!("{base}/__e2e/blank.html"))?;
+    p.session.switch_to(&app)?;
+
+    p.click(MODEL_LISTEN_X, "Listen…, with the model loaded")?;
+    p.idle(0.5)?;
+    p.screenshot("capture_separate_dialog")?;
+    let from = p.mark();
+    p.click_at(o.tab_x, o.tab_y, "A browser tab")?;
+    let started = from;
+    let opened = p.wait_for(from, 30, "the first sound", |l| {
+        l.contains("listen: capture file of session")
+    })?;
+    let session = opened.as_deref().and_then(session_of);
+    p.check(
+        session.is_some(),
+        "the capture keeps a session at its first sound",
+    );
+    p.check(
+        p.log[from..]
+            .iter()
+            .any(|l| l.contains("listen: the capture separates while it grows")),
+        "the click posts the capture's separation",
+    );
+    let growing_path = p.wait_for(started, 60, "the growing path", |l| {
+        l.contains("it separates while the capture grows")
+    })?;
+    p.check(
+        growing_path.is_some(),
+        "the worker separates while the capture grows, not after its end",
+    );
+    let Some(session) = session else {
+        return p.finish();
+    };
+
+    // The app's tab is hidden: egui frames do not run.
+    let state = p
+        .session
+        .execute("return document.visibilityState;", json!([]))?;
+    let window = p.mark();
+    p.session.switch_to(&other)?;
+    std::thread::sleep(Duration::from_secs_f64(SEPARATE_LISTEN_SECS / 2.0));
+    let before = in_page(&mut p, PART_SIZES, json!([session]), 60)?;
+    std::thread::sleep(Duration::from_secs_f64(SEPARATE_LISTEN_SECS / 4.0));
+    let after = in_page(&mut p, PART_SIZES, json!([session]), 60)?;
+    std::thread::sleep(Duration::from_secs_f64(SEPARATE_LISTEN_SECS / 4.0));
+    p.session.switch_to(&app)?;
+    p.poll()?;
+    p.check(
+        hidden_in_window(state.as_str(), &p.log[window..]),
+        "the app's tab is hidden while the page listens",
+    );
+    p.note(&format!(
+        "capture-separate: .part sizes {before} then {after}"
+    ));
+    p.check(
+        a_part_grew(&before, &after),
+        "a .part file grows while the app's tab is hidden",
+    );
+    p.screenshot("capture_separate_listening")?;
+
+    let from = p.mark();
+    p.click_at(MODEL_STOP_X, MODEL_STOP_Y, "Stop listening")?;
+    let stopped = p.wait_for(from, 30, "the capture to stop", |l| {
+        l.contains("listen: capture stopped (User)")
+    })?;
+    p.check(stopped.is_some(), "the capture stops");
+    let ended = p.wait_for(
+        from,
+        MODEL_RUN_SECS_OF_A_CAPTURE,
+        "the capture's separation to end",
+        |l| l.contains("at the separation's end") || super::is_page_error(l),
+    )?;
+    p.check(
+        ended.is_some_and(|l| l.contains("at the separation's end")),
+        "the capture's separation ends",
+    );
+    let kept = kept_line(&session);
+    let shown = p.wait_for(from, 120, "the capture to open", |l| l.contains(&kept))?;
+    p.check(shown.is_some(), "the capture opens as a kept song");
+    let growing = stems_kept(&mut p, &session, 0.0, 60)?;
+    let first = six_stem_hashes(&growing);
+    p.note(&format!(
+        "capture-separate: the growing separation's stems {growing}"
+    ));
+    p.check(
+        first.is_some(),
+        "the capture's meta lists its six stems, each with its file",
+    );
+    p.check(
+        growing["decoded"].is_number(),
+        "the capture's meta has its decoded line",
+    );
+    let lanes = p.wait_for(from, 120, "the stems to show", |l| {
+        l.contains("lanes shown") && shows_six_stems(l)
+    })?;
+    p.check(lanes.is_some(), "the capture opens with its six stem lanes");
+    let memory: Vec<String> = p.log[started..]
+        .iter()
+        .filter(|l| l.contains("memory: worker wasm") && l.contains("at the separation's"))
+        .cloned()
+        .collect();
+    for l in memory {
+        p.note(&format!("capture-separate: {l}"));
+    }
+    p.idle(2.0)?;
+    p.screenshot("capture_separate_opened")?;
+
+    let from = p.mark();
+    p.click(o.separate_x, "Separate 6 stems, of the opened capture")?;
+    let again = p.wait_for(
+        from,
+        MODEL_RUN_SECS_OF_A_CAPTURE,
+        "the second separation to end",
+        |l| l.contains("at the separation's end") || super::is_page_error(l),
+    )?;
+    p.check(
+        again.is_some_and(|l| l.contains("at the separation's end")),
+        "the second separation ends",
+    );
+    let generation = growing["generation"].as_f64().unwrap_or(0.0);
+    let whole = stems_kept(&mut p, &session, generation, 120)?;
+    let second = six_stem_hashes(&whole);
+    p.note(&format!(
+        "capture-separate: the separation of the stopped capture's stems {whole}"
+    ));
+    p.check(
+        whole["generation"].as_f64().unwrap_or(0.0) > generation,
+        "the second separation keeps new stems",
+    );
+    p.check(
+        first.is_some() && first == second,
+        &format!("each stem file of the growing separation equals the separation of the stopped capture: {first:?} and {second:?}"),
+    );
+    let errors = p.errors();
+    p.check(
+        errors.is_empty(),
+        &format!("no page errors ({})", errors.len()),
+    );
+    p.finish()
+}
+
+/// The longest wait for the end of a separation of a capture of about
+/// 8 s, in seconds.
+const MODEL_RUN_SECS_OF_A_CAPTURE: u64 = 600;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,6 +1038,44 @@ mod tests {
             kept_line("17958"),
             "song kept in browser storage as session 17958"
         );
+    }
+
+    /// The checks of `capture-separate` on what its page scripts return.
+    #[test]
+    fn the_checks_of_capture_separate() {
+        let sizes = |b: f64, d: f64| json!({"bass.wav.part": b, "drums.wav.part": d});
+        assert!(a_part_grew(&sizes(44.0, 44.0), &sizes(44.0, 400.0)));
+        assert!(
+            a_part_grew(&json!({}), &sizes(44.0, 44.0)),
+            "a new file grew from nothing"
+        );
+        assert!(!a_part_grew(&sizes(400.0, 400.0), &sizes(400.0, 400.0)));
+        assert!(!a_part_grew(&sizes(400.0, 400.0), &json!({})));
+        let names = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+        let hashes: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|n| (format!("{n}.wav"), json!(format!("h-{n}"))))
+            .collect();
+        let all = json!({"stems": names, "hashes": hashes});
+        let got = six_stem_hashes(&all);
+        assert_eq!(got.as_ref().map(Vec::len), Some(6));
+        assert_eq!(
+            got.as_ref().and_then(|g| g.first().cloned()),
+            Some(("bass.wav".to_string(), "h-bass".to_string())),
+            "in name order"
+        );
+        let five = json!({"stems": &names[..5], "hashes": hashes});
+        assert_eq!(six_stem_hashes(&five), None, "meta lists five stems");
+        let mut missing = hashes.clone();
+        missing.remove("piano.wav");
+        let one_file_less = json!({"stems": names, "hashes": missing});
+        assert_eq!(six_stem_hashes(&one_file_less), None, "a stem has no file");
+        assert!(shows_six_stems("[14.6s] console.info: song: 7 lanes shown"));
+        assert!(!shows_six_stems(
+            "[13.5s] console.info: song: 1 lanes shown"
+        ));
+        assert!(!shows_six_stems("song: opened at 44100 Hz"));
+        assert_eq!(SEPARATE_LISTEN_SECS, 8.0);
     }
 
     /// The source WAV is the 16-bit mix, and goes with its folder when

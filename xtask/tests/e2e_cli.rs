@@ -162,6 +162,12 @@ fn capture_with_no_driver_fails_before_a_browser_starts() {
     fails_before_a_browser_starts("capture", "capture", false);
 }
 
+/// M2 of listen-along: a `capture-separate` that does nothing fails this test.
+#[test]
+fn capture_separate_with_no_driver_fails_before_a_browser_starts() {
+    fails_before_a_browser_starts("capture-separate", "capture-separate", true);
+}
+
 /// Review round 1 of the catch-up plan: a `bench` that does nothing fails
 /// this test.
 #[test]
