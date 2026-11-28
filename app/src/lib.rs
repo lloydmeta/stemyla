@@ -615,14 +615,19 @@ fn open_finished_capture(
     });
 }
 
-/// Ends a capture for a reset: it stops at once and forgets its session,
-/// so `store::close` does not wait for it and the reset finds no file
-/// open for writing.
+/// Ends a capture for a reset of mode `choice`, so `store::close` does not
+/// wait for it.  "Delete stored data" stops it at once and forgets its
+/// session.  "Refresh app files" keeps the kept songs, so it stops the
+/// capture as "Stop listening" does, and keeps it with its final header.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
-async fn end_capture_for_reset(capture: Option<listen::web::Running>) {
-    if let Some(capture) = capture {
-        capture.abort().await;
+async fn end_capture_for_reset(capture: Option<listen::web::Running>, choice: reset::Reset) {
+    let Some(capture) = capture else {
+        return;
+    };
+    match choice {
+        reset::Reset::RefreshFiles => capture.stop_and_wait().await,
+        reset::Reset::DeleteStored => capture.abort().await,
     }
 }
 
@@ -4272,7 +4277,10 @@ impl StemApp {
                             running.set_checked(checked);
                             Ok(running)
                         }
-                        Err(e) => Err(format!("Listening could not start: {e}")),
+                        Err(e) => {
+                            log::warn!("listen: the capture could not start: {e}");
+                            Err(format!("Listening could not start: {e}"))
+                        }
                     }
                 }
             };
@@ -4380,7 +4388,7 @@ impl StemApp {
         };
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            end_capture_for_reset(capture).await;
+            end_capture_for_reset(capture, choice).await;
             if let Err(failure) = reset::run(choice).await {
                 log::warn!("reset: {failure}");
                 pending.borrow_mut().reset_failed = Some((choice, failure));
@@ -4498,10 +4506,14 @@ impl StemApp {
             self.reset = ResetStage::Failed(choice, failure);
         }
         match inbox.listen_started {
-            // A capture that started during a reset ends at once.
+            // A capture that started during a reset ends at once.  It is
+            // kept: a refresh keeps it, and a deletion removes it all the same.
             Some(Ok(running)) if self.reset != ResetStage::Closed => {
                 self.listen = ListenStage::Closed;
-                wasm_bindgen_futures::spawn_local(end_capture_for_reset(Some(running)));
+                wasm_bindgen_futures::spawn_local(end_capture_for_reset(
+                    Some(running),
+                    reset::Reset::RefreshFiles,
+                ));
             }
             Some(Ok(running)) => self.listen = ListenStage::Running(running),
             Some(Err(text)) => {

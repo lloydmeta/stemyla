@@ -166,7 +166,7 @@ A tab capture of "Listen…" holds no song-length buffer (M1 of `plans/active/li
 * the block in flight, which goes to the write worker by transfer;
 * the worklet's block, about 352,800 bytes, which it posts by transfer, and a new one in its place.
 
-`e2e capture` checks that the page's WebAssembly memory does not grow from the first sound of an 8 s capture to its stop (MEM-4).
+`e2e capture` checks the page's WebAssembly memory from the first sound of an 8 s capture to its stop (MEM-4).  It grows by at most 1 MiB.
 
 ## Running it on the GPU
 

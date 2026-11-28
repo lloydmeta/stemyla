@@ -16,7 +16,10 @@
 //! audio recording prompt, which no automated check may need, so the
 //! scenario takes the fake route there (TD-109).  Elsewhere it tries the tab
 //! route first, and takes the fake route, with the reason in its log, when
-//! the pick gives no sound.  The log names the route that ran.
+//! the pick gives no sound.  The log names the route that ran, and the
+//! tab route's page then keeps its own log, `capture-tab-route.log`.  With
+//! `STEMYLA_REQUIRE=tab-capture`, as on CI's Chrome step, a run that does not
+//! take the tab route fails.  The source tab loads again before each pick.
 //!
 //! The parts, in order, on the same page:
 //! 1. The recovery: a capture of about 3 s of sound, then a reload.  No song
@@ -30,10 +33,12 @@
 //!    ends (fake route); the capture stops by itself, and the song opens.
 //!
 //! While the page listens, the other tab is in front, and the page's tab
-//! must log `visibility hidden` (`xtask/e2e/visibility.js`).
+//! must be hidden: at the start of the window, as after the pick of the tab
+//! route, or by a change that `xtask/e2e/visibility.js` logs.
 
+use super::save::WASM_MEMORY;
 use super::{Opts, Page, in_page, number_after, start_server};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -52,9 +57,9 @@ pub(super) const FRAMES_BEFORE_SEEN: f64 = 44_100.0;
 pub(super) const MOST_FRAMES_OFF: f64 = 0.5 * 44_100.0;
 
 /// The most growth of the page's WebAssembly memory from the first sound
-/// of an 8 s capture to its stop: 1 MiB (MEM-4).  A page that kept the
-/// capture's samples would grow by 8 bytes for each frame, 2.8 MB in 8 s.
-/// In the runs of the M1 plan's Surprises, it grew by 0 bytes.
+/// of an 8 s capture to its stop: 1 MiB (MEM-4).  In the runs of the M1
+/// plan's Surprises, it grew by 0 bytes.  A page that kept each block grew
+/// from 15,466,496 to 24,051,712 bytes, and failed the check, twice.
 pub(super) const MOST_WASM_GROWTH: f64 = 1_048_576.0;
 
 /// The title of the source tab of the tab route, which Chrome's flag picks.
@@ -104,6 +109,35 @@ pub(super) fn tries_the_tab_route(on_macos: bool) -> bool {
     !on_macos
 }
 
+/// Whether the value of `STEMYLA_REQUIRE` has `tab-capture`, which makes a
+/// run that does not take the tab route fail (TD-109).  `test_support`
+/// knows the word too; `xtask` reads it itself, since its scenarios take no
+/// dev-dependency.
+pub(super) fn requires_tab_capture(list: Option<&str>) -> bool {
+    list.is_some_and(|list| list.split(',').any(|word| word.trim() == "tab-capture"))
+}
+
+/// Whether the page's tab was hidden in a window that started with the
+/// page in `state_at_start`, and logged `lines`: the pick of the tab route
+/// can hide it before the window starts.
+pub(super) fn hidden_in_window(state_at_start: Option<&str>, lines: &[String]) -> bool {
+    state_at_start == Some("hidden")
+        || lines
+            .iter()
+            .any(|line| line.contains("e2e: visibility hidden"))
+}
+
+/// Whether a reply of the page is `true`.
+pub(super) fn is_true(reply: &Value) -> bool {
+    *reply == json!(true)
+}
+
+/// The bytes of a reply of `WASM_MEMORY`; NaN for any other reply, so no
+/// bound holds.
+pub(super) fn memory_of(reply: &Value) -> f64 {
+    reply.as_f64().unwrap_or(f64::NAN)
+}
+
 /// The frames of a `listen: capture stopped (...): N frames` line.
 pub(super) fn stopped_frames(line: &str) -> Option<f64> {
     number_after(line, "): ")
@@ -139,9 +173,6 @@ const FILE_OF: &str = "const [id] = args;
       if (line) decoded = Number(line.split('\\t')[1]);
     } catch (_) { meta = false; }
     return { bytes: f.size, peak, meta, decoded };";
-
-/// The page's WebAssembly memory in bytes.
-const WASM_MEMORY: &str = "return (await window.wasmBindings.default()).memory.buffer.byteLength;";
 
 /// A folder in the temporary folder that holds the `synth` mix as a 16-bit
 /// PCM WAV, `mix.wav`, written at run time (ASSET-1).  So the browser reads
@@ -208,24 +239,36 @@ pub(super) enum Route {
 }
 
 /// The app's tab and the tab in front while the page listens: the source
-/// tab of the tab route, or a blank tab.
+/// tab of the tab route, with its page, or a blank tab.
 struct Tabs {
     app: String,
     other: String,
+    /// The page of the source tab, which loads again before each pick.
+    source_url: Option<String>,
 }
+
+/// The page, its tabs and the session of the first capture of the tab
+/// route; or why the tab route did not run.
+type TabRoute = std::result::Result<(Page, Tabs, Option<String>), String>;
 
 pub(super) fn run(o: &Opts) -> Result<()> {
     let source = SourceWav::write()?;
-    let tab = if tries_the_tab_route(cfg!(target_os = "macos")) {
+    let required = requires_tab_capture(std::env::var(REQUIRE).ok().as_deref());
+    let on_macos = cfg!(target_os = "macos");
+    let tab: TabRoute = if tries_the_tab_route(on_macos) {
         try_the_tab_route(o, &source)?
     } else {
-        None
+        Err("macOS takes the fake route, since the tab route raises a prompt of the system".into())
     };
     let (mut p, tabs, route, session) = match tab {
-        Some((p, tabs, session)) => (p, tabs, Route::Tab, session),
-        None => {
+        Ok((p, tabs, session)) => (p, tabs, Route::Tab, session),
+        Err(why) if required => bail!(
+            "VERIFY-1: {REQUIRE} has tab-capture, but the tab route did not run: {why}.  Fix: run it off macOS, in a Chrome that picks a tab with its sound, or remove tab-capture from {REQUIRE} (TD-109)."
+        ),
+        Err(why) => {
             let (mut p, tabs) = open(o, &source, Route::Fake)?;
-            let session = start_capture(o, &mut p)?;
+            p.note(&format!("capture: {why}"));
+            let session = start_capture(o, &mut p, &tabs)?;
             (p, tabs, Route::Fake, session)
         }
     };
@@ -240,6 +283,9 @@ pub(super) fn run(o: &Opts) -> Result<()> {
     );
     p.finish()
 }
+
+/// The environment variable of `test_support`'s needs.
+const REQUIRE: &str = "STEMYLA_REQUIRE";
 
 /// Opens the app for `route`, and the other tab, then goes back to the
 /// app.
@@ -264,50 +310,66 @@ fn open(o: &Opts, source: &SourceWav, route: Route) -> Result<(Page, Tabs)> {
     p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     let app = p.session.window()?;
     let tab = p.session.new_tab()?;
+    let url = format!("{base}/__e2e/{other}");
     p.session.switch_to(&tab)?;
-    p.session.goto(&format!("{base}/__e2e/{other}"))?;
+    p.session.goto(&url)?;
     p.session.switch_to(&app)?;
-    Ok((p, Tabs { app, other: tab }))
+    let source_url = (route == Route::Tab).then_some(url);
+    Ok((
+        p,
+        Tabs {
+            app,
+            other: tab,
+            source_url,
+        },
+    ))
 }
 
-/// The tab route's first capture: the page, its tabs and the session, when
-/// the pick gives sound.  Else the reason goes in the log, the page ends,
-/// and the fake route runs.
-fn try_the_tab_route(o: &Opts, source: &SourceWav) -> Result<Option<(Page, Tabs, Option<String>)>> {
+/// The tab route's first capture, when the pick gives sound.  Else the
+/// reason; the page then ends, and its log is `capture-tab-route.log`.
+fn try_the_tab_route(o: &Opts, source: &SourceWav) -> Result<TabRoute> {
     let (mut p, tabs) = open(o, source, Route::Tab)?;
-    p.click(o.listen_x, "Listen…")?;
-    p.idle(0.5)?;
-    let from = p.mark();
-    p.click_at(o.tab_x, o.tab_y, "A browser tab")?;
-    let picked = p.wait_for(from, 30, "the pick", |l| {
-        l.contains("listen: the stream of the pick")
-    })?;
-    if !pick_has_sound(picked.as_deref()) {
-        p.note(&format!(
-            "capture: the tab route gave no sound ({picked:?}), so the fake route runs"
-        ));
-        return Ok(None);
-    }
-    let opened = p.wait_for(from, 30, "the first sound", |l| {
-        l.contains("listen: capture file of session")
-    })?;
-    let Some(opened) = opened else {
-        p.note("capture: the tab route gave no first sound, so the fake route runs");
-        return Ok(None);
+    let (from, picked) = pick(o, &mut p, &tabs)?;
+    let why = if pick_has_sound(picked.as_deref()) {
+        let opened = p.wait_for(from, 30, "the first sound", |l| {
+            l.contains("listen: capture file of session")
+        })?;
+        match opened {
+            Some(opened) => return Ok(Ok((p, tabs, session_of(&opened)))),
+            None => "the tab route gave no first sound".to_string(),
+        }
+    } else {
+        format!("the tab route gave no sound ({picked:?})")
     };
-    Ok(Some((p, tabs, session_of(&opened))))
+    p.note(&format!("capture: {why}, so the fake route runs"));
+    p.scenario = "capture-tab-route".into();
+    Ok(Err(why))
 }
 
-/// Clicks "Listen…", then "A browser tab", and waits for the first sound.
-/// The session that the capture writes.
-fn start_capture(o: &Opts, p: &mut Page) -> Result<Option<String>> {
+/// Loads the source tab again, if any, then clicks "Listen…" and "A browser
+/// tab".  The log position of the click, and the line of the pick: its
+/// stream, or why it failed.
+fn pick(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<(usize, Option<String>)> {
+    if let Some(url) = &tabs.source_url {
+        p.session.switch_to(&tabs.other)?;
+        p.session.goto(url)?;
+        p.session.switch_to(&tabs.app)?;
+    }
     p.click(o.listen_x, "Listen…")?;
     p.idle(0.5)?;
     let from = p.mark();
     p.click_at(o.tab_x, o.tab_y, "A browser tab")?;
     let picked = p.wait_for(from, 30, "the pick", |l| {
         l.contains("listen: the stream of the pick")
+            || l.contains("listen: the pick failed")
+            || l.contains("listen: the capture could not start")
     })?;
+    Ok((from, picked))
+}
+
+/// The pick, then the first sound.  The session that the capture writes.
+fn start_capture(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<Option<String>> {
+    let (from, picked) = pick(o, p, tabs)?;
     p.check(
         pick_has_sound(picked.as_deref()),
         &format!("the pick gives a stream with sound: {picked:?}"),
@@ -323,17 +385,22 @@ fn start_capture(o: &Opts, p: &mut Page) -> Result<Option<String>> {
 }
 
 /// Puts the other tab in front for `secs`, as after a real pick, then the
-/// app's tab again.  The app's tab must log that it was hidden.
+/// app's tab again.  The app's tab must be hidden in that window: at its
+/// start, as after the pick of the tab route, or by a change in it.
 fn listen_behind_another_tab(p: &mut Page, tabs: &Tabs, secs: f64) -> Result<()> {
+    let state = p
+        .session
+        .execute("return document.visibilityState;", json!([]))?;
     let from = p.mark();
     p.session.switch_to(&tabs.other)?;
     std::thread::sleep(Duration::from_secs_f64(secs));
     p.session.switch_to(&tabs.app)?;
     p.poll()?;
-    let hidden = p.log[from..]
-        .iter()
-        .any(|l| l.contains("e2e: visibility hidden"));
-    p.check(hidden, "the app's tab is hidden while the page listens");
+    let hidden = hidden_in_window(state.as_str(), &p.log[from..]);
+    p.check(
+        hidden,
+        &format!("the app's tab is hidden while the page listens (it was {state} at the start)"),
+    );
     Ok(())
 }
 
@@ -344,9 +411,7 @@ fn file_of(p: &mut Page, session: &str) -> Result<Value> {
 
 /// The page's WebAssembly memory in bytes.
 fn wasm_memory(p: &mut Page) -> Result<f64> {
-    Ok(in_page(p, WASM_MEMORY, json!([]), 60)?
-        .as_f64()
-        .unwrap_or(f64::NAN))
+    Ok(memory_of(&in_page(p, WASM_MEMORY, json!([]), 60)?))
 }
 
 /// Part 1: a reload during the capture that started keeps what it wrote,
@@ -392,7 +457,7 @@ fn recovery(o: &Opts, p: &mut Page, tabs: &Tabs, session: Option<String>) -> Res
 /// Part 2: "Stop listening" after about 8 s opens the kept song, and the
 /// page's WebAssembly memory stays flat (MEM-4).
 fn stop_listening(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
-    let session = start_capture(o, p)?;
+    let session = start_capture(o, p, tabs)?;
     let sound = Instant::now();
     let before = wasm_memory(p)?;
     listen_behind_another_tab(p, tabs, 8.0)?;
@@ -432,14 +497,14 @@ fn stop_listening(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
         not_silent(peak),
         &format!("the song is not silent: peak {peak}"),
     );
-    p.check(file["meta"] == json!(true), "its session has meta");
+    p.check(is_true(&file["meta"]), "its session has meta");
     Ok(())
 }
 
 /// Part 3: the source tab closes, or the track ends, during a capture; the
 /// capture stops by itself, and the song opens.
 fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs, route: Route) -> Result<()> {
-    let session = start_capture(o, p)?;
+    let session = start_capture(o, p, tabs)?;
     listen_behind_another_tab(p, tabs, 2.0)?;
     let from = p.mark();
     match route {
@@ -453,7 +518,7 @@ fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs, route: Route) -> Result<(
             let ended = p
                 .session
                 .execute("return window.__e2e_end_capture();", json!([]))?;
-            p.check(ended == json!(true), "the track ends");
+            p.check(is_true(&ended), "the track ends");
         }
     }
     let stopped = p.wait_for(from, 30, "the capture to stop", |l| {
@@ -519,6 +584,38 @@ mod tests {
         assert!(!pick_has_sound(None));
         assert!(tries_the_tab_route(false));
         assert!(!tries_the_tab_route(true));
+    }
+
+    /// Finding 2-3, 2-18 and the mutants of review round 2.
+    #[test]
+    fn the_need_the_visibility_and_the_replies() {
+        assert!(requires_tab_capture(Some("tab-capture")));
+        assert!(requires_tab_capture(Some("gpu, tab-capture ,aac")));
+        assert!(!requires_tab_capture(Some("gpu,aac")));
+        assert!(!requires_tab_capture(Some("tab-captures")));
+        assert!(!requires_tab_capture(None));
+        let lines = |l: &[&str]| -> Vec<String> { l.iter().map(|s| s.to_string()).collect() };
+        assert!(hidden_in_window(
+            Some("hidden"),
+            &lines(&["e2e: visibility visible"])
+        ));
+        assert!(hidden_in_window(
+            Some("visible"),
+            &lines(&["x e2e: visibility hidden"])
+        ));
+        assert!(!hidden_in_window(
+            Some("visible"),
+            &lines(&["e2e: visibility visible"])
+        ));
+        assert!(!hidden_in_window(None, &[]));
+        assert!(is_true(&json!(true)));
+        assert!(!is_true(&json!(false)));
+        assert!(!is_true(&json!("true")));
+        assert!(!is_true(&Value::Null));
+        assert_eq!(memory_of(&json!(15_597_568)), 15_597_568.0);
+        assert!(memory_of(&Value::Null).is_nan());
+        assert!(!memory_flat(memory_of(&Value::Null), 8.0e6));
+        assert!(!memory_flat(8.0e6, memory_of(&Value::Null)));
     }
 
     #[test]

@@ -74,7 +74,8 @@ registerProcessor("stemyla-capture", StemylaCapture);
 `;
 let worklet_url = null;
 export function lc_context(rate) { return new AudioContext({ sampleRate: rate }); }
-export async function lc_start(ctx, stream, block_frames, on_block, on_flushed) {
+// The worklet plays to `monitor`, or to the context's output when it is null.
+export async function lc_start(ctx, stream, block_frames, on_block, on_flushed, monitor) {
   // A bounded wait: a browser can hold the context back for ever.
   if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 2000))]);
   if (ctx.state !== "running") throw new Error(`the page's audio is ${ctx.state}`);
@@ -96,7 +97,7 @@ export async function lc_start(ctx, stream, block_frames, on_block, on_flushed) 
   };
   const source = ctx.createMediaStreamSource(stream);
   source.connect(node);
-  node.connect(ctx.destination);
+  node.connect(monitor || ctx.destination);
   return { node, source };
 }
 export function lc_flush(graph) { graph.node.port.postMessage("flush"); }
@@ -166,6 +167,7 @@ extern "C" {
         block_frames: u32,
         on_block: &js_sys::Function,
         on_flushed: &js_sys::Function,
+        monitor: &JsValue,
     ) -> Result<JsValue, JsValue>;
     fn lc_flush(graph: &JsValue);
     fn lc_stop(ctx: &JsValue, stream: &JsValue, graph: &JsValue);
@@ -246,7 +248,11 @@ pub fn check(stream: &JsValue) -> Checked {
 /// page stops each video track: only the sound is captured.  An error when
 /// the user cancels the pick, or the browser refuses it.
 pub async fn pick_tab() -> Result<(JsValue, Checked), String> {
-    let stream = lc_pick_tab().await.map_err(|e| js_text(&e))?;
+    let stream = lc_pick_tab().await.map_err(|e| {
+        let text = js_text(&e);
+        log::warn!("listen: the pick failed: {text}");
+        text
+    })?;
     let checked = check(&stream);
     log::info!("listen: the stream of the pick: {checked:?}");
     if checked.tab != TabCheck::NoAudio {
@@ -277,6 +283,9 @@ pub struct Options {
     pub name: String,
     /// Called at each change that the page shows.
     pub repaint: Rc<dyn Fn()>,
+    /// The node that the monitor plays to: the capture context's output
+    /// when `None`.  A test gives a node that it reads.
+    pub monitor: Option<JsValue>,
 }
 
 impl Options {
@@ -290,6 +299,7 @@ impl Options {
             max_waiting: MAX_WAITING_BLOCKS,
             name,
             repaint,
+            monitor: None,
         }
     }
 }
@@ -413,6 +423,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         options.block_frames as u32,
         on_block.as_ref().unchecked_ref(),
         on_flushed.as_ref().unchecked_ref(),
+        options.monitor.as_ref().unwrap_or(&JsValue::NULL),
     )
     .await
     {
@@ -481,6 +492,20 @@ impl Running {
         self.state.borrow().finished.clone()
     }
 
+    /// Stops the capture as "Stop listening" does, and waits up to 10 s
+    /// for its writes to end with the final header, for a reset that keeps
+    /// the kept songs.
+    pub async fn stop_and_wait(&self) {
+        self.stop();
+        for _ in 0..500 {
+            if self.finished().is_some() {
+                return;
+            }
+            sleep(20).await;
+        }
+        log::warn!("listen: the capture did not end before the reset");
+    }
+
     /// Stops the capture at once, and forgets its session, for a reset.
     /// The writes in flight end first.
     pub async fn abort(&self) {
@@ -513,12 +538,6 @@ impl Running {
     pub(crate) fn posts(&self) -> (u32, bool) {
         let s = self.state.borrow();
         (s.posts, s.detached)
-    }
-
-    /// The worklet node, for a test of the monitor.
-    #[cfg(test)]
-    pub(crate) fn node(&self) -> JsValue {
-        js_sys::Reflect::get(&self.handles.graph, &"node".into()).unwrap_or(JsValue::UNDEFINED)
     }
 }
 

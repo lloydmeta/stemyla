@@ -224,8 +224,12 @@ jobs:
       - run: cargo run --locked -p xtask -- e2e old-session --browser chrome
       - run: cargo run --locked -p xtask -- e2e audio-resume --browser chrome
       - run: cargo run --locked -p xtask -- e2e capture --browser chrome
-        # "Listen…" with Chrome's fake input device (TD-109).  It took about
-        # 25 s on the M2 Pro (M1 of docs/plans/active/listen-along.md).
+        # "Listen…" on the tab route here, off macOS; on macOS the scenario
+        # takes Chrome's fake input device (TD-109).  tab-capture fails a run
+        # that does not take the tab route.  The fake route took about 25 s
+        # on the M2 Pro (M1 of docs/plans/active/listen-along.md).
+        env:
+          STEMYLA_REQUIRE: tab-capture
       - run: cargo run --locked -p xtask -- e2e storage --browser chrome
       - run: cargo run --locked -p xtask -- e2e flac --browser chrome
       - run: cargo run --locked -p xtask -- e2e save --browser chrome

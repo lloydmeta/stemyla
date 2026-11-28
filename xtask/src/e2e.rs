@@ -20,8 +20,9 @@
 //! * `audio-resume`: a song restored at page load plays after one click,
 //!   with Web Audio behaving as in Safari; stems stored with it come back
 //!   with it.
-//! * `capture`: "Listen…" and "A browser tab" capture the sound of Chrome's
-//!   fake input device, which plays the `synth` mix (TD-109).  A reload
+//! * `capture`: "Listen…" and "A browser tab" capture the `synth` mix: from a
+//!   second tab on the tab route off macOS, else from Chrome's fake input
+//!   device (TD-109).  A reload
 //!   keeps what the capture wrote, and the Storage menu opens it; "Stop
 //!   listening" opens the kept song with the frames of its time; the end of
 //!   the track stops a capture too (M1 of listen-along, `e2e/capture.rs`).

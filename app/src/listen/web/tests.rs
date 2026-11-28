@@ -39,11 +39,12 @@ export async function lt_ended(source, ms) {
   return Promise.race([source.ended.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]);
 }
 export function lt_close(source) { source.ctx.close().catch(() => {}); }
-// An analyser on the output of `node`, whose peak `lt_peak` gives.
-export function lt_analyser(node) {
-  const a = node.context.createAnalyser();
+// An analyser in `ctx` that plays to its output, for the monitor to play
+// to; `lt_peak` gives its peak.
+export function lt_analyser_in(ctx) {
+  const a = ctx.createAnalyser();
   a.fftSize = 2048;
-  node.connect(a);
+  a.connect(ctx.destination);
   return a;
 }
 export function lt_peak(a) {
@@ -84,7 +85,7 @@ extern "C" {
     fn lt_play(source: &JsValue);
     async fn lt_ended(source: &JsValue, ms: u32) -> bool;
     fn lt_close(source: &JsValue);
-    fn lt_analyser(node: &JsValue) -> JsValue;
+    fn lt_analyser_in(ctx: &JsValue) -> JsValue;
     fn lt_peak(analyser: &JsValue) -> f64;
     fn lt_video_stream() -> JsValue;
     fn lt_end_track(stream: &JsValue);
@@ -97,6 +98,15 @@ const RATE: u32 = CAPTURE_RATE;
 
 /// The frames of one chunk of Chrome's audio track: 10 ms.
 const CHUNK_FRAMES: usize = 441;
+
+/// The most frames at the end of the source that a capture can lose: four
+/// chunks of 10 ms.  Chrome lost 256 in each of 5 runs, and Safari 1,584 in
+/// CI run 46109890366 (Surprises of the M1 plan).
+const MOST_LOST_TAIL: usize = 4 * CHUNK_FRAMES;
+
+/// The most frames that a glitch after the settle frames can spoil before a
+/// new alignment: two chunks of 10 ms.
+const MOST_GLITCH_FRAMES: usize = 2 * CHUNK_FRAMES;
 
 /// The frames at the start of a capture in which Chrome's track between two
 /// audio contexts can repeat or drop a chunk of 10 ms: 100 ms.  In the runs
@@ -118,6 +128,7 @@ fn options(limit_frames: usize, silence_frames: usize) -> Options {
         max_waiting: MAX_WAITING_BLOCKS,
         name: "Tab capture 2026-11-28 14-05".into(),
         repaint: Rc::new(|| {}),
+        monitor: None,
     }
 }
 
@@ -227,8 +238,14 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let frames = 3 * RATE as usize;
     let (left, right) = (&mix.left[..frames], &mix.right[..frames]);
     let source = lt_source(left, right, RATE).await;
-    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
-    let analyser = lt_analyser(&running.node());
+    // The monitor plays to an analyser that the test reads (finding 2-2).
+    let ctx = context();
+    let analyser = lt_analyser_in(&ctx);
+    let mut monitored = options(usize::MAX, usize::MAX);
+    monitored.monitor = Some(analyser.clone());
+    let started = start(ctx, lt_stream(&source), monitored).await;
+    assert!(started.is_ok(), "{:?}", started.err());
+    let running = started.unwrap();
     lt_play(&source);
     lt_sleep(1_000).await;
     let monitor_peak = lt_peak(&analyser);
@@ -246,65 +263,118 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let session = kept(&done);
     let (got_left, got_right) = decoded(&session).await;
     assert_eq!(got_left.len(), done.frames);
-    // Chrome's track between two audio contexts repeats or drops a chunk
-    // of 10 ms while it starts, then keeps one alignment, and can lose the
-    // last 256 frames of the source (Surprises of
-    // `plans/active/listen-along-m1.md`).  So from `SETTLE_FRAMES` on, the
-    // capture holds the source bit for bit, at one shift within
-    // `MOST_SHIFT_FRAMES` of the first sound, and is silent after it.  Each
-    // frame of the last chunk of the source is the source or silence.
+    // The audio track between two audio contexts repeats or drops part of a
+    // chunk of 10 ms while it starts, can drop or repeat a chunk once more
+    // under load, and can lose the end of the source (Surprises of
+    // `plans/active/listen-along-m1.md`, and `references/browser-quirks.md`).
+    // So from `SETTLE_FRAMES` on, the capture holds the source bit for bit,
+    // at most at two shifts, each within `MOST_SHIFT_FRAMES` of the first
+    // sound, with at most `MOST_GLITCH_FRAMES` between them.  At most
+    // `MOST_LOST_TAIL` frames at the end of the source can be silence, and
+    // the capture is silent after the source.
     let start = first_sound(left, right) as i64;
+    assert!(
+        got_left.len() > SETTLE_FRAMES + 64,
+        "{} frames",
+        got_left.len()
+    );
+    let held = holding(&got_left, &got_right, left, right, start);
+    web_sys::console::log_1(&format!("listen test: the capture holds the source: {held:?}").into());
+    assert!(held.is_ok(), "{held:?}");
+    let held = held.unwrap_or_else(|_| unreachable!());
+    assert!(
+        held.shifts.len() <= 2,
+        "at most one new alignment: {held:?}"
+    );
+    assert!(
+        held.shifts
+            .iter()
+            .all(|s| (s - start).abs() <= MOST_SHIFT_FRAMES),
+        "{held:?}"
+    );
+    assert!(held.lost_tail <= MOST_LOST_TAIL, "{held:?}");
+    let last = held.shifts.last().copied().unwrap_or_default();
+    let source_end = (frames as i64 - last).max(0) as usize;
+    assert!(
+        got_left.len() >= source_end,
+        "the capture ends at {} before the source, at {source_end}",
+        got_left.len()
+    );
+    store::test_wipe().await;
+}
+
+/// How a capture holds its source, from `SETTLE_FRAMES` on.
+#[derive(Debug)]
+struct Holding {
+    /// The shift of each alignment: the frame of the source at frame 0 of
+    /// the capture.
+    shifts: Vec<i64>,
+    /// The frames that a glitch spoiled, between two alignments.
+    glitch_frames: usize,
+    /// The frames at the end of the source that are silence.
+    lost_tail: usize,
+}
+
+/// How the capture `got_left` and `got_right` holds the source `left` and
+/// `right`, whose first sound is at `start`: each frame equals the source
+/// at the shift in force, or is in a glitch of at most `MOST_GLITCH_FRAMES`
+/// before a new alignment, or is silence at the end of the source.  An
+/// error says where the capture stops to hold it.
+fn holding(
+    got_left: &[f32],
+    got_right: &[f32],
+    left: &[f32],
+    right: &[f32],
+    start: i64,
+) -> Result<Holding, String> {
+    let frames = left.len() as i64;
     let same = |shift: i64, i: usize| {
         let j = i as i64 + shift;
-        let (l, r) = if (0..frames as i64).contains(&j) {
+        let (l, r) = if (0..frames).contains(&j) {
             (left[j as usize], right[j as usize])
         } else {
             (0.0, 0.0)
         };
         got_left[i].to_bits() == l.to_bits() && got_right[i].to_bits() == r.to_bits()
     };
-    assert!(
-        got_left.len() > SETTLE_FRAMES + 64,
-        "{} frames",
-        got_left.len()
-    );
-    let shift = (-MOST_SHIFT_FRAMES..=MOST_SHIFT_FRAMES)
-        .map(|d| start + d)
-        .find(|&shift| (SETTLE_FRAMES..SETTLE_FRAMES + 64).all(|i| same(shift, i)));
-    assert!(
-        shift.is_some(),
-        "no shift within {MOST_SHIFT_FRAMES} frames"
-    );
-    let shift = shift.unwrap_or_default();
-    let settled = (0..SETTLE_FRAMES)
-        .rev()
-        .take_while(|&i| same(shift, i))
-        .last()
-        .unwrap_or(SETTLE_FRAMES);
-    web_sys::console::log_1(
-        &format!("listen test: shift {shift}, one alignment from frame {settled}").into(),
-    );
-    let source_end = (frames as i64 - shift) as usize;
-    assert!(
-        got_left.len() >= source_end,
-        "the capture ends at {} before the source, at {source_end}",
-        got_left.len()
-    );
-    // The last chunk of the source can be lost: it is then silence.
-    let tail = source_end.saturating_sub(CHUNK_FRAMES);
     let silent = |i: usize| got_left[i] == 0.0 && got_right[i] == 0.0;
-    let differ: Vec<usize> = (SETTLE_FRAMES..got_left.len())
-        .filter(|&i| !same(shift, i) && !((tail..source_end).contains(&i) && silent(i)))
-        .collect();
-    assert!(
-        differ.is_empty(),
-        "{} frames differ, from {:?} to {:?} of {}",
-        differ.len(),
-        differ.first(),
-        differ.last(),
-        got_left.len()
-    );
-    store::test_wipe().await;
+    let shift_at = |at: usize, around: i64| {
+        (-MOST_SHIFT_FRAMES..=MOST_SHIFT_FRAMES)
+            .map(|d| around + d)
+            .find(|&shift| at + 64 <= got_left.len() && (at..at + 64).all(|i| same(shift, i)))
+    };
+    let first = shift_at(SETTLE_FRAMES, start).ok_or("no alignment at the settle frame")?;
+    let mut held = Holding {
+        shifts: vec![first],
+        glitch_frames: 0,
+        lost_tail: 0,
+    };
+    let mut shift = first;
+    let mut i = SETTLE_FRAMES;
+    while i < got_left.len() {
+        if same(shift, i) {
+            i += 1;
+            continue;
+        }
+        let source_end = (frames - shift).max(0) as usize;
+        if i + MOST_LOST_TAIL >= source_end
+            && (i..got_left.len()).all(|k| silent(k) || same(shift, k))
+        {
+            held.lost_tail = source_end.saturating_sub(i);
+            return Ok(held);
+        }
+        let last = (i + MOST_GLITCH_FRAMES).min(got_left.len().saturating_sub(64));
+        let Some((at, new)) = (i..=last).find_map(|at| shift_at(at, shift).map(|s| (at, s))) else {
+            return Err(format!(
+                "frames differ from frame {i}, at shift {shift}, with no new alignment within {MOST_GLITCH_FRAMES} frames"
+            ));
+        };
+        held.glitch_frames += at - i;
+        held.shifts.push(new);
+        shift = new;
+        i = at;
+    }
+    Ok(held)
 }
 
 /// Samples above full scale stay in the capture file.
@@ -501,6 +571,8 @@ async fn a_pick_with_no_audio_is_kept_for_the_browser() {
     let (left, right) = tone(128, 0.25);
     let source = lt_source(&left, &right, RATE).await;
     let checked = check(&lt_stream(&source));
+    // Nothing stays open for a later test of the same page.
+    lc_stop_tracks(&lt_stream(&source));
     lt_close(&source);
     assert_ne!(checked.tab, TabCheck::NoAudio);
     assert!(!no_tab_audio_before());
@@ -737,7 +809,7 @@ async fn a_reset_during_a_capture_leaves_no_session() {
         lt_sleep(20).await;
     }
     assert!(running.session().is_some(), "the capture keeps a session");
-    crate::end_capture_for_reset(Some(running.clone())).await;
+    crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::DeleteStored).await;
     lt_close(&source);
     assert_eq!(listed().await, before, "no session is left");
     assert_eq!(store::test_writes(), 0, "no write is left open");
@@ -851,6 +923,51 @@ async fn a_block_after_a_full_backlog_is_never_written() {
     assert_eq!(
         listening.frames, done.frames,
         "the live count is the count written"
+    );
+    store::test_wipe().await;
+}
+
+/// "Refresh app files and reload" keeps the kept songs, so it keeps a
+/// running capture: the session stays, and its file opens with its final
+/// header (finding 2-1 of review round 2).
+#[wasm_bindgen_test]
+async fn a_refresh_during_a_capture_keeps_its_session() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = lt_source(&left, &right, RATE).await;
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    lt_play(&source);
+    for _ in 0..250 {
+        if running.session().is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    let session = running.session();
+    assert!(session.is_some(), "the capture keeps a session");
+    let session = session.unwrap_or_default();
+    crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::RefreshFiles).await;
+    lt_close(&source);
+    assert!(listed().await.contains(&session), "the session stays");
+    assert_eq!(store::test_writes(), 0, "no write is left open");
+    let path = format!(
+        "{}/{}",
+        store::session_folder(&session),
+        store::CAPTURE_FILE
+    );
+    let file = store::test_read(&path).await;
+    assert!(file.is_some(), "the capture file stays");
+    let file = file.unwrap_or_default();
+    let (got_left, _) = decoded(&session).await;
+    assert!(!got_left.is_empty());
+    let length = engine::decode::head_length(&file[..44], file.len() as u64);
+    assert_eq!(
+        length,
+        engine::decode::HeadLength::Frames(got_left.len() as u64),
+        "the final header"
     );
     store::test_wipe().await;
 }

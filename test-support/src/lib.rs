@@ -5,7 +5,7 @@
 //! `ok`, and `cargo test` hides its stderr.  So a test that has no GPU
 //! adapter, no adapter feature, no fixture or no AAC encoder calls
 //! [`skip`] before it returns.  [`VAR`] lists what the run claims to have
-//! (`STEMYLA_REQUIRE=gpu,timestamps,f16,fixtures,aac`); a skip of a listed
+//! (`STEMYLA_REQUIRE=gpu,timestamps,f16,fixtures,aac,tab-capture`); a skip of a listed
 //! need panics instead.  An unknown word panics too, so a typo cannot turn the
 //! check off.
 //!
@@ -36,18 +36,24 @@ pub enum Need {
     Fixtures,
     /// A browser with an AAC encoder for WebCodecs (TD-92).
     Aac,
+    /// A Chrome that picks a tab with its sound under WebDriver with no
+    /// prompt of the system, so `xtask e2e capture` runs the tab route
+    /// (TD-109).  `xtask` reads this word itself, since it takes no
+    /// dev-dependency in its scenarios.
+    TabCapture,
 }
 
-const NEEDS: [Need; 5] = [
+const NEEDS: [Need; 6] = [
     Need::Gpu,
     Need::Timestamps,
     Need::F16,
     Need::Fixtures,
     Need::Aac,
+    Need::TabCapture,
 ];
 
 const ONLY_THE_WORDS: &str =
-    "Fix: use only gpu, timestamps, f16, fixtures and aac, separated by commas.";
+    "Fix: use only gpu, timestamps, f16, fixtures, aac and tab-capture, separated by commas.";
 
 impl Need {
     /// The word for this need in [`VAR`].
@@ -58,6 +64,7 @@ impl Need {
             Need::F16 => "f16",
             Need::Fixtures => "fixtures",
             Need::Aac => "aac",
+            Need::TabCapture => "tab-capture",
         }
     }
 
@@ -69,6 +76,9 @@ impl Need {
             Need::Fixtures => "write the fixtures with tools/roformer_export.py",
             Need::Aac => {
                 "run it in a browser with an AAC encoder, such as Chrome or Safari on macOS"
+            }
+            Need::TabCapture => {
+                "run it off macOS, in a Chrome that picks a tab with its sound, such as CI's Chrome on Linux"
             }
         }
     }
@@ -189,7 +199,7 @@ mod tests {
         ))
     }
 
-    const UNKNOWN_GPUS: &str = "VERIFY-1: STEMYLA_REQUIRE has the unknown word \"gpus\".  Fix: use only gpu, timestamps, f16, fixtures and aac, separated by commas.";
+    const UNKNOWN_GPUS: &str = "VERIFY-1: STEMYLA_REQUIRE has the unknown word \"gpus\".  Fix: use only gpu, timestamps, f16, fixtures, aac and tab-capture, separated by commas.";
 
     #[test]
     fn a_required_need_that_cannot_run_fails() {
@@ -280,7 +290,7 @@ mod tests {
         assert_eq!(parse("gpu"), Ok(vec![Need::Gpu]));
         assert_eq!(
             parse("GPU"),
-            Err("VERIFY-1: STEMYLA_REQUIRE has the unknown word \"GPU\".  Fix: use only gpu, timestamps, f16, fixtures and aac, separated by commas.".into())
+            Err("VERIFY-1: STEMYLA_REQUIRE has the unknown word \"GPU\".  Fix: use only gpu, timestamps, f16, fixtures, aac and tab-capture, separated by commas.".into())
         );
         assert!(parse("Fixtures").is_err());
     }
@@ -314,7 +324,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         assert_eq!(
             verdict(Some(OsStr::from_bytes(b"gpu\xff")), Need::Fixtures, "x not found"),
-            Err("VERIFY-1: STEMYLA_REQUIRE is not Unicode.  Fix: use only gpu, timestamps, f16, fixtures and aac, separated by commas.".into())
+            Err("VERIFY-1: STEMYLA_REQUIRE is not Unicode.  Fix: use only gpu, timestamps, f16, fixtures, aac and tab-capture, separated by commas.".into())
         );
     }
 
@@ -345,6 +355,20 @@ mod tests {
         assert_eq!(
             verdict(list("gpu"), Need::Aac, "this browser has no AAC encoder"),
             skip_line("aac", "this browser has no AAC encoder")
+        );
+    }
+
+    /// `tab-capture` is a word of the list (finding 2-3 of review round 2).
+    #[test]
+    fn tab_capture_is_the_need_of_the_tab_route() {
+        assert_eq!(
+            parse("tab-capture,aac"),
+            Ok(vec![Need::TabCapture, Need::Aac])
+        );
+        assert_eq!(Need::TabCapture.word(), "tab-capture");
+        assert_eq!(
+            verdict(list("tab-capture"), Need::TabCapture, "the pick gave no sound"),
+            Err("VERIFY-1: STEMYLA_REQUIRE has tab-capture, but this test cannot run: the pick gave no sound.  Fix: run it off macOS, in a Chrome that picks a tab with its sound, such as CI's Chrome on Linux, or remove tab-capture from STEMYLA_REQUIRE.".into())
         );
     }
 
