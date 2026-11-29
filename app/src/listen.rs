@@ -11,6 +11,8 @@ use eframe::egui;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+#[cfg(target_arch = "wasm32")]
+pub mod growing;
 #[cfg(test)]
 pub(crate) mod holding;
 #[cfg(target_arch = "wasm32")]
@@ -322,6 +324,44 @@ pub fn listen_offered(has_display_media: bool) -> bool {
 pub fn listen_enabled(capturing: bool, resetting: bool, separating: bool) -> bool {
     !capturing && !resetting && !separating
 }
+
+/// "Listen…" waits for an open or a save when the model is ready: the
+/// click then opens the growing song, and `load_song` ends them (M3).
+pub fn listen_waits(model_ready: bool, opening: bool, saving: bool) -> bool {
+    model_ready && (opening || saving)
+}
+
+/// The controls that a song turns on (M3 of listen-along).  A growing
+/// song turns each one off: an open would replace it while the capture
+/// goes on, and the others read the lane files up to the song's frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    /// A dropped file, the file picker, the Storage menu's "Open" and the
+    /// demo song.
+    pub open: bool,
+    pub classic_drums: bool,
+    /// The save and the export.
+    pub save: bool,
+    pub spectrograms: bool,
+    /// `MixFollower`, which draws the mix lane.
+    pub mix_follower: bool,
+}
+
+/// The controls that a song turns on: each is off while it grows.
+/// "Separate 6 stems" is off too, since the capture's job holds the slot.
+pub fn allowed(growing: bool) -> Allowed {
+    let on = !growing;
+    Allowed {
+        open: on,
+        classic_drums: on,
+        save: on,
+        spectrograms: on,
+        mix_follower: on,
+    }
+}
+
+/// The hover text of a control that a growing song turns off.
+pub const GROWING_HOVER: &str = "Wait for the end of listening.";
 
 /// The sessions that the Storage menu lists: all but the one that a
 /// capture writes now.
@@ -642,6 +682,35 @@ mod tests {
             !listen_enabled(false, false, true),
             "a separation holds the job slot"
         );
+    }
+
+    #[test]
+    fn a_growing_song_turns_off_each_open_and_each_reader_of_its_files() {
+        let off = Allowed {
+            open: false,
+            classic_drums: false,
+            save: false,
+            spectrograms: false,
+            mix_follower: false,
+        };
+        assert_eq!(allowed(true), off);
+        let on = Allowed {
+            open: true,
+            classic_drums: true,
+            save: true,
+            spectrograms: true,
+            mix_follower: true,
+        };
+        assert_eq!(allowed(false), on);
+        assert_eq!(GROWING_HOVER, "Wait for the end of listening.");
+    }
+
+    #[test]
+    fn listen_waits_for_an_open_or_a_save_only_with_the_model() {
+        assert!(listen_waits(true, true, false));
+        assert!(listen_waits(true, false, true));
+        assert!(!listen_waits(true, false, false));
+        assert!(!listen_waits(false, true, true));
     }
 
     #[test]

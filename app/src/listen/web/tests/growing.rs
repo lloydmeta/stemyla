@@ -1,0 +1,370 @@
+//! Browser tests of the open at the click of a growing song (Step 4 of
+//! `plans/active/listen-along-m3.md`): the link, the monitor, the ready
+//! count from the separator's `onmessage`, the failures and the controls.
+//! A real capture runs with the fake writer, and the test delivers the
+//! worker's replies.
+
+use super::separate::{NAME, STEMS, deliver, frame, ready_app};
+use super::*;
+use crate::listen::growing::{LANES, Link};
+use crate::{ListenStage, Output, StemApp, listen};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use stem_protocol::{Reply, kind};
+
+#[wasm_bindgen(inline_js = r#"
+export function gt_connect(from, to) { from.connect(to); }
+export function gt_error_event() { return new ErrorEvent("error", { message: "the worker trapped" }); }
+"#)]
+extern "C" {
+    fn gt_connect(from: &JsValue, to: &JsValue);
+    fn gt_error_event() -> JsValue;
+}
+
+fn link(app: &StemApp) -> Rc<Link> {
+    app.growing.clone().expect("a growing song")
+}
+
+fn names(app: &StemApp) -> Vec<String> {
+    app.song
+        .as_ref()
+        .map(|song| song.lanes.iter().map(|l| l.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn stored(frames: usize, len: usize) -> Reply {
+    Reply::Stored {
+        frames,
+        len,
+        stems: STEMS.iter().map(|n| n.to_string()).collect(),
+    }
+}
+
+/// A growing capture of a tone of `frames`, with the feed, the link and a
+/// monitor through the link's gain node into an analyser.
+struct Grown {
+    running: Running,
+    source: JsValue,
+    analyser: JsValue,
+}
+
+async fn grow(app: &mut StemApp, frames: usize) -> Grown {
+    let feed = app.begin_capture_separation(NAME);
+    assert!(feed.is_some(), "the click posts the capture's separation");
+    let link = link(app);
+    let ctx = context();
+    let gain = link.monitor(&ctx);
+    let analyser = lt_analyser_in(&ctx);
+    gt_connect(&gain, &analyser);
+    let mut opts = options(usize::MAX, usize::MAX);
+    opts.feed = feed;
+    opts.link = Some(link);
+    opts.monitor = Some(gain);
+    let (left, right) = tone(frames, 0.25);
+    let source = running_source(&left, &right).await;
+    let begun = start(ctx, lt_stream(&source), opts).await;
+    assert!(begun.is_ok(), "{:?}", begun.err());
+    let running = begun.unwrap();
+    started(&running);
+    lt_play(&source);
+    Grown {
+        running,
+        source,
+        analyser,
+    }
+}
+
+impl Grown {
+    async fn end(self) {
+        self.running.stop();
+        finished(&self.running).await;
+        lt_close(&self.source).await;
+    }
+}
+
+#[wasm_bindgen_test]
+fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
+    let (mut app, _posts) = ready_app();
+    app.session = Some("1792640000999".into());
+    let _feed = app.begin_capture_separation(NAME);
+    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(
+        LANES,
+        [
+            "bass", "drums", "other", "vocals", "guitar", "piano", "original"
+        ]
+    );
+    let params = app.params.clone().expect("params");
+    assert!(params.growing(), "growing");
+    assert_eq!(params.ready(), 0);
+    assert!(!params.playing.load(Relaxed), "paused");
+    assert!(
+        Arc::ptr_eq(&params, &link(&app).params),
+        "the link's params"
+    );
+    match &app.output {
+        Some(Output::Silent(player)) => {
+            assert!(Arc::ptr_eq(player.params(), &params), "the output plays it");
+            assert_eq!(player.frames(), crate::listen::LIMIT_FRAMES);
+        }
+        _ => panic!("an output"),
+    }
+    assert_eq!(app.session, None, "no session until the first sound");
+    let song = app.song.as_ref().expect("a song");
+    assert_eq!(song.frames, crate::listen::LIMIT_FRAMES);
+    assert!(app.playback.as_ref().is_some_and(|p| p.growth.is_some()));
+}
+
+#[wasm_bindgen_test]
+async fn the_first_sound_names_the_session_before_any_frame() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let grown = grow(&mut app, 3 * RATE as usize).await;
+    let Some(id) = session_within(&grown.running, &grown.source, 5_000).await else {
+        return;
+    };
+    let link = link(&app);
+    assert_eq!(
+        link.session().as_deref(),
+        Some(id.as_str()),
+        "before a frame"
+    );
+    assert_eq!(link.growth.paths(), crate::listen::growing::lane_paths(&id));
+    assert_eq!(app.session, None, "no frame ran");
+    frame(&mut app);
+    assert_eq!(app.session.as_deref(), Some(id.as_str()));
+    assert!(store::protected(&id), "Forget is off for the capture");
+    // A kept regression test: the Storage menu does not list the capture.
+    app.listen = ListenStage::Running(grown.running.clone());
+    let sessions = vec![(id.clone(), ()), ("1".to_string(), ())];
+    let capturing = app.listen.session();
+    let shown: Vec<&String> = listen::listed(&sessions, capturing.as_deref())
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(shown, vec!["1"]);
+    app.listen = ListenStage::Closed;
+    grown.end().await;
+}
+
+#[wasm_bindgen_test]
+fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let params = app.params.clone().expect("params");
+    deliver(&app, stored(294_400, usize::MAX));
+    assert_eq!(params.ready(), 294_400, "no frame ran");
+    assert!(params.growing());
+    deliver(&app, stored(500_000, 500_000));
+    deliver(&app, Reply::Done { secs: 2.0 });
+    assert_eq!(params.ready(), 500_000);
+    assert!(!params.growing(), "done ends the growth");
+    assert!(link(&app).ended());
+    assert!(!link(&app).failed());
+}
+
+#[wasm_bindgen_test]
+async fn a_pause_leaves_the_capture_and_the_ready_count_growing() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, posts) = ready_app();
+    let grown = grow(&mut app, 4 * RATE as usize).await;
+    if session_within(&grown.running, &grown.source, 5_000)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    let params = app.params.clone().expect("params");
+    params.playing.store(false, Relaxed);
+    let grows_before = super::separate::grows(&posts).len();
+    deliver(&app, stored(10_000, usize::MAX));
+    lt_sleep(500).await;
+    deliver(&app, stored(20_000, usize::MAX));
+    let grows_after = super::separate::grows(&posts).len();
+    assert!(
+        grows_after > grows_before,
+        "capture blocks come while paused"
+    );
+    assert_eq!(params.ready(), 20_000);
+    assert!(!params.playing.load(Relaxed));
+    grown.end().await;
+}
+
+/// The monitor of a growing song plays silence, and the capture's blocks
+/// still come.  After `unstored`, it plays the capture again.  A capture
+/// with no separation plays its sound: `a_capture_keeps_the_demo_song_bit_for_bit`.
+#[wasm_bindgen_test]
+async fn the_monitor_of_a_growing_song_is_silent_until_a_failure() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, posts) = ready_app();
+    let grown = grow(&mut app, 4 * RATE as usize).await;
+    if session_within(&grown.running, &grown.source, 5_000)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    let mut silent_peak: f64 = 0.0;
+    for _ in 0..20 {
+        silent_peak = silent_peak.max(lt_peak(&grown.analyser));
+        lt_sleep(25).await;
+    }
+    let blocks = super::separate::grows(&posts).len();
+    assert!(blocks > 1, "capture blocks come: {blocks}");
+    assert_eq!(silent_peak, 0.0, "the monitor of a growing song is silent");
+    let params = app.params.clone().expect("params");
+    params.playing.store(true, Relaxed);
+    deliver(
+        &app,
+        Reply::Unstored {
+            text: "QuotaExceededError: full".into(),
+        },
+    );
+    let heard = wait_until(|| lt_peak(&grown.analyser) > 0.0, 2_000).await;
+    assert!(heard, "the monitor plays after unstored");
+    assert!(!params.playing.load(Relaxed), "the stems pause");
+    grown.end().await;
+}
+
+/// A failure of the stems, by its name.
+type Cause = (&'static str, fn(&StemApp));
+
+/// Each failure of the stems before the stop: the player pauses, the ready
+/// count is 0, and the monitor's gain is 1.
+#[wasm_bindgen_test]
+fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
+    let causes: [Cause; 4] = [
+        ("unstored", |app| {
+            deliver(
+                app,
+                Reply::Unstored {
+                    text: "full".into(),
+                },
+            )
+        }),
+        ("an error", |app| {
+            deliver(
+                app,
+                Reply::Error {
+                    of: kind::SEPARATE.into(),
+                    text: "the GPU is lost".into(),
+                },
+            )
+        }),
+        ("a short done", |app| {
+            deliver(app, stored(100, 200));
+            deliver(app, Reply::Done { secs: 1.0 });
+        }),
+        ("onerror", |app| {
+            let sep = app.separator.as_ref().expect("a separator");
+            let _ = sep
+                .onerror_for_test()
+                .call1(&JsValue::NULL, &gt_error_event());
+        }),
+    ];
+    for (cause, fail) in causes {
+        let (mut app, _posts) = ready_app();
+        let _feed = app.begin_capture_separation(NAME);
+        let link = link(&app);
+        link.monitor(&context());
+        assert_eq!(link.gain_value(), Some(0.0), "{cause}: muted first");
+        let params = app.params.clone().expect("params");
+        deliver(&app, stored(300_000, usize::MAX));
+        params.playing.store(true, Relaxed);
+        fail(&app);
+        assert!(!params.playing.load(Relaxed), "{cause}: playing");
+        assert_eq!(params.ready(), 0, "{cause}: ready");
+        assert_eq!(link.gain_value(), Some(1.0), "{cause}: the monitor's gain");
+        assert!(link.failed(), "{cause}: failed");
+    }
+}
+
+#[wasm_bindgen_test]
+fn a_cancelled_pick_shows_the_earlier_song_again_or_none() {
+    let (mut app, _posts) = ready_app();
+    app.open_memory_song(engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: ["lloyd", "acme"]
+            .iter()
+            .map(|name| engine::Stem {
+                name: name.to_string(),
+                left: vec![0.1; 1_000].into(),
+                right: vec![0.1; 1_000].into(),
+            })
+            .collect(),
+    });
+    let _feed = app.begin_capture_separation(NAME);
+    assert_eq!(names(&app).len(), 7);
+    app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: x".into()));
+    frame(&mut app);
+    assert_eq!(names(&app), vec!["lloyd", "acme"], "the earlier song");
+    assert_eq!(app.lanes.len(), 3, "its lanes, with the mix lane");
+    assert!(app.growing.is_none());
+    let params = app.params.clone().expect("params");
+    assert!(!params.growing() && !params.playing.load(Relaxed));
+    assert_eq!(app.status, "Listening did not start: x");
+
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: y".into()));
+    frame(&mut app);
+    assert!(app.song.is_none(), "no earlier song, no song");
+    assert!(app.params.is_none() && app.lanes.is_empty());
+}
+
+/// A capture of silence keeps nothing: the earlier song shows again.
+#[wasm_bindgen_test]
+async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    app.open_memory_song(engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: vec![engine::Stem {
+            name: "lloyd".into(),
+            left: vec![0.1; 1_000].into(),
+            right: vec![0.1; 1_000].into(),
+        }],
+    });
+    let mut opts = options(usize::MAX, usize::MAX);
+    opts.feed = app.begin_capture_separation(NAME);
+    opts.link = app.growing.clone();
+    let zeros = vec![0.0f32; RATE as usize / 2];
+    let (running, done) = play_through(&zeros, &zeros, opts).await;
+    assert_eq!(done.session, None, "a capture of silence keeps nothing");
+    app.listen = ListenStage::Running(running);
+    frame(&mut app);
+    assert_eq!(names(&app), vec!["lloyd"], "the earlier song");
+    assert!(app.growing.is_none());
+}
+
+#[wasm_bindgen_test]
+fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
+    let (mut app, _posts) = ready_app();
+    assert_eq!(app.allowed(), listen::allowed(false));
+    let _feed = app.begin_capture_separation(NAME);
+    assert!(app.growing_now());
+    assert_eq!(app.allowed(), listen::allowed(true));
+    assert!(app.mix_follower.is_none(), "no MixFollower");
+    assert!(!crate::separate_enabled(
+        app.separating.is_some(),
+        app.reading_stems,
+        app.listening()
+    ));
+    app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: z".into()));
+    frame(&mut app);
+    assert!(!app.growing_now());
+    assert_eq!(app.allowed(), listen::allowed(false));
+}

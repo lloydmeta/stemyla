@@ -12,6 +12,7 @@
 //! no animation frames.  At most one capture write is in flight; the other
 //! blocks wait in a [`Backlog`].
 
+use super::growing::Link;
 use super::{
     BACKLOG_TEXT, BLOCK_FRAMES, Backlog, CAPTURE_RATE, Capture, Full, LIMIT_TEXT, Listening,
     MAX_WAITING_BLOCKS, NOTHING_CAPTURED_TEXT, TAB_AUDIO_KEY, TAB_AUDIO_NONE, TabCheck,
@@ -294,6 +295,9 @@ pub struct Options {
     /// The growth of the capture's separation, when the model was ready at
     /// the start (M2 of `plans/active/listen-along.md`).
     pub feed: Option<Feed>,
+    /// The link of a growing song (M3 of `plans/active/listen-along.md`):
+    /// the first sound gives it the session.
+    pub link: Option<Rc<Link>>,
 }
 
 impl Options {
@@ -309,6 +313,7 @@ impl Options {
             repaint,
             monitor: None,
             feed: None,
+            link: None,
         }
     }
 }
@@ -372,6 +377,7 @@ struct State {
     /// The growth of the capture's separation: a grow after each block
     /// written, and one end.
     feed: Option<Feed>,
+    link: Option<Rc<Link>>,
 }
 
 /// A running capture.  Dropping it does not stop it: call [`Running::stop`]
@@ -410,6 +416,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         scan: Vec::with_capacity(2 * options.block_frames),
         repaint: options.repaint,
         feed: options.feed,
+        link: options.link,
     }));
     // The handlers reach the handles through a weak link, so the handles and
     // their closures form no cycle.
@@ -682,6 +689,10 @@ async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uin
                         // Before the first grow, which names the session.
                         if let Some(feed) = &s.feed {
                             feed.set_session(file.id());
+                        }
+                        // Outside egui frames: the reader reads from now.
+                        if let Some(link) = &s.link {
+                            link.first_sound(file.id());
                         }
                         drop(s);
                         file

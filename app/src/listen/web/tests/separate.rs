@@ -24,13 +24,13 @@ extern "C" {
     fn sp_deliver(worker: &web_sys::Worker, data: &JsValue);
 }
 
-const NAME: &str = "Tab capture 2026-11-29 10-00";
+pub(super) const NAME: &str = "Tab capture 2026-11-29 10-00";
 /// The stems that the worker writes, in its order.
-const STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+pub(super) const STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
 
 /// An app with the model ready, room in browser storage, and a spy on its
 /// posts to the separation worker.
-fn ready_app() -> (StemApp, js_sys::Array) {
+pub(super) fn ready_app() -> (StemApp, js_sys::Array) {
     let mut sep = Separator::new(egui::Context::default()).expect("a worker");
     // The test page has no worker script, so its error would stop it.
     sep.worker().set_onerror(None);
@@ -47,7 +47,7 @@ fn ready_app() -> (StemApp, js_sys::Array) {
 }
 
 /// The requests that the page posted.
-fn requests(posts: &js_sys::Array) -> Vec<Request> {
+pub(super) fn requests(posts: &js_sys::Array) -> Vec<Request> {
     posts
         .iter()
         .map(|data| ToWorker::from_js(&data).expect("a request").request)
@@ -55,7 +55,7 @@ fn requests(posts: &js_sys::Array) -> Vec<Request> {
 }
 
 /// Each `capture_grow` posted: (session, frames, end).
-fn grows(posts: &js_sys::Array) -> Vec<(Option<String>, usize, bool)> {
+pub(super) fn grows(posts: &js_sys::Array) -> Vec<(Option<String>, usize, bool)> {
     requests(posts)
         .into_iter()
         .filter_map(|r| match r {
@@ -71,7 +71,7 @@ fn grows(posts: &js_sys::Array) -> Vec<(Option<String>, usize, bool)> {
 }
 
 /// The capture separations posted.
-fn capture_separations(posts: &js_sys::Array) -> usize {
+pub(super) fn capture_separations(posts: &js_sys::Array) -> usize {
     requests(posts)
         .iter()
         .filter(|r| {
@@ -87,7 +87,7 @@ fn capture_separations(posts: &js_sys::Array) -> usize {
 }
 
 /// Delivers a reply of the worker to the app's separator.
-fn deliver(app: &StemApp, reply: Reply) {
+pub(super) fn deliver(app: &StemApp, reply: Reply) {
     let sep = app.separator.as_ref().expect("a separator");
     sp_deliver(sep.worker(), &reply.to_js().0);
 }
@@ -106,7 +106,7 @@ fn deliver_stored_and_done(app: &StemApp, frames: usize) {
 }
 
 /// One egui frame of the app, in the order of `update`.
-fn frame(app: &mut StemApp) {
+pub(super) fn frame(app: &mut StemApp) {
     let ctx = egui::Context::default();
     app.poll_separator(&ctx);
     app.apply_inbox(&ctx);
@@ -114,7 +114,7 @@ fn frame(app: &mut StemApp) {
 }
 
 /// Runs frames every 20 ms until `done` holds, at most 10 s.
-async fn frames_until(app: &mut StemApp, done: impl Fn(&StemApp) -> bool) -> bool {
+pub(super) async fn frames_until(app: &mut StemApp, done: impl Fn(&StemApp) -> bool) -> bool {
     for _ in 0..500 {
         frame(app);
         if done(app) {
@@ -140,7 +140,7 @@ async fn plant_parts(id: &str, frames: usize) {
 }
 
 /// Session `id`'s `meta`.
-async fn meta_of(id: &str) -> crate::store_meta::Meta {
+pub(super) async fn meta_of(id: &str) -> crate::store_meta::Meta {
     store::list()
         .await
         .into_iter()
@@ -340,7 +340,9 @@ async fn a_stop_in_a_hidden_tab_keeps_the_stems_with_the_capture() {
     app.pending.borrow_mut().listen_started = Some(Ok(running));
     deliver_stored_and_done(&app, done.frames);
     frame(&mut app);
-    assert_eq!(app.song_serial, shown, "the demo song is still shown");
+    // M3: the growing song is shown from the click.
+    let shown = shown + 1;
+    assert_eq!(app.song_serial, shown, "the growing song is still shown");
     let kept_stems = async {
         for _ in 0..250 {
             if !meta_of(&session).await.stems.is_empty() {

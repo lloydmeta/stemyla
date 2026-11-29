@@ -42,6 +42,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::assemble::Assembly;
+use crate::listen::growing::Link;
 
 /// Written by Trunk's loader shim (`data-loader-shim`, file hashing off).
 /// The worker runs the network with the WGSL kernels of `roformer-gpu`.
@@ -201,8 +202,19 @@ type StoredSoFar = Option<(usize, usize, Vec<String>)>;
 enum Posted {
     /// The stems come back in `segment` replies, into `Assembly`.
     Memory,
-    /// The worker writes the stems, with the last `stored` reply so far.
-    Storage(StoredSoFar),
+    /// The worker writes the stems, with the last `stored` reply so far,
+    /// and the link of a growing song (M3 of listen-along).
+    Storage(StoredSoFar, Option<Rc<Link>>),
+}
+
+impl Posted {
+    /// The link of a growing song's job.
+    fn link(&self) -> Option<&Rc<Link>> {
+        match self {
+            Posted::Storage(_, link) => link.as_ref(),
+            Posted::Memory => None,
+        }
+    }
 }
 
 /// What `done` means on the storage path: the stems, if the last `stored`
@@ -363,14 +375,21 @@ impl Separator {
                     })
                 }
                 Reply::Stored { frames, len, stems } => {
-                    if let Some(Posted::Storage(last)) = posted.borrow_mut().front_mut() {
+                    if let Some(Posted::Storage(last, link)) = posted.borrow_mut().front_mut() {
+                        // At once: a hidden tab runs no egui frame (M3).
+                        if let Some(link) = link {
+                            link.stored(frames);
+                        }
                         *last = Some((frames, len, stems));
                     }
                     None
                 }
                 Reply::Done { secs } => {
                     let ended = posted.borrow_mut().pop_front();
-                    if let Some(Posted::Storage(last)) = ended {
+                    if let Some(Posted::Storage(last, link)) = ended {
+                        if let Some(link) = link {
+                            link.done(last.as_ref().map(|(frames, len, _)| (*frames, *len)));
+                        }
                         Some(stored_at_done(last, secs))
                     } else {
                         let done = asm.borrow_mut().done();
@@ -391,7 +410,10 @@ impl Separator {
                     }
                 }
                 Reply::Unstored { text } => {
-                    posted.borrow_mut().pop_front();
+                    let ended = posted.borrow_mut().pop_front();
+                    if let Some(link) = ended.as_ref().and_then(Posted::link) {
+                        link.fail();
+                    }
                     Some(Event::Unstored(text))
                 }
                 // An error of a request other than `separate` leaves a
@@ -401,8 +423,11 @@ impl Separator {
                 }
                 Reply::Error { of, text } => {
                     let ended = posted.borrow_mut().pop_front();
+                    if let Some(link) = ended.as_ref().and_then(Posted::link) {
+                        link.fail();
+                    }
                     let first =
-                        matches!(ended, Some(Posted::Storage(_))) || asm.borrow_mut().abandon();
+                        matches!(ended, Some(Posted::Storage(..))) || asm.borrow_mut().abandon();
                     first.then_some(Event::Error { of, text })
                 }
                 Reply::Status(text) => Some(Event::Status(text)),
@@ -448,6 +473,9 @@ impl Separator {
         let onerror = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             dead.terminate();
             asm.borrow_mut().clear();
+            for link in posted.borrow().iter().filter_map(Posted::link) {
+                link.fail();
+            }
             posted.borrow_mut().clear();
             let reason = e
                 .dyn_ref::<web_sys::ErrorEvent>()
@@ -620,7 +648,7 @@ impl Separator {
             // Behind any separation that the worker has not ended: its
             // replies come first.  `Assembly` stays as it is for that one.
             self.separations.borrow_mut().push_back(match session {
-                Some(_) => Posted::Storage(None),
+                Some(_) => Posted::Storage(None, None),
                 None => Posted::Memory,
             });
             self.running = true;
@@ -630,12 +658,29 @@ impl Separator {
         sent
     }
 
+    /// The worker's `onerror` handler, for a test: the test page's
+    /// separator has none set.
+    #[cfg(test)]
+    pub fn onerror_for_test(&self) -> js_sys::Function {
+        self._onerror
+            .as_ref()
+            .unchecked_ref::<js_sys::Function>()
+            .clone()
+    }
+
     /// Starts the separation of a capture that grows, by a new number, on
     /// the storage path (M2 of `plans/active/listen-along.md`).  `session`
     /// is the cell that the capture sets to its session id at its first
     /// sound.  The [`Feed`] posts the capture's growth and its end.  `None`
     /// if the request could not be sent.
-    pub fn separate_capture(&mut self, session: Rc<RefCell<Option<String>>>) -> Option<Feed> {
+    ///
+    /// With `link`, the capture is a growing song: `onmessage` gives it the
+    /// ready count, `done` and the failures (M3 of listen-along).
+    pub fn separate_capture(
+        &mut self,
+        session: Rc<RefCell<Option<String>>>,
+        link: Option<Rc<Link>>,
+    ) -> Option<Feed> {
         self.captures = self.captures.wrapping_add(1);
         let capture = self.captures;
         let request = Request::Separate {
@@ -647,7 +692,7 @@ impl Separator {
         }
         self.separations
             .borrow_mut()
-            .push_back(Posted::Storage(None));
+            .push_back(Posted::Storage(None, link));
         self.running = true;
         self.progress = (0, 0, 0.0);
         self.stems.clear();
