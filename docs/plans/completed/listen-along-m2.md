@@ -253,6 +253,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-11-29: review round 4 fixes.  4-1: `unstored_of_the_capture_leaves_it_listening_and_says_so` asserts that the note after the stop has no "Listening goes on."  First failure: with the note made by `unstored_text(why, true)`, it failed on that assert.  Then `web-test --browser chrome unstored_of_the_capture_leaves_it_listening_and_says_so` passed.
 * [x] 2026-11-29: review round 5: no findings; the stop rule of decision 0024 holds.
 * [x] 2026-11-29: review rounds: 5 rounds; the log is `reviews/listen-along-capture-2026-11-28-m2.md`.  Rounds 4 and 5 used the late rule.  Round 4 fixed 4-1, and reported 5 findings as not fixed (4-2, 4-3, 4-4, 4-5 and 4-6).  The mutant of `stems_kept` (findings 1-70 and 2-12) is in `KNOWN_MISSED` (TD-39).
+* [x] 2026-11-29: the fix of 6-2.  `no_session` skips outside Chrome also where the source's clock stood still for the last 500 ms, as before 583aa76.  First failure: `a_missing_session_skips_only_for_a_held_back_clock_outside_chrome` with the second input not used, on "it ran, then stopped" (Fail for Skip).  Then `web-test listen::web::tests` passed in Chrome (38) and in Safari on this Mac (38, with the audio held back, TD-96).
 
 ## Surprises and discoveries
 
@@ -266,6 +267,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Decision log
 
+* 2026-11-29, orchestrator: 6-2 fixed after round 6 by the orchestrator's choice, since it brings back a CI failure.
 * 2026-11-29, agent (review round 3): the text of `unstored` of a capture keeps the worker's reason, as the song's path does: "Browser storage failed (<reason>), so the stems of this capture are not kept."  While the page listens, "Listening goes on." follows.  `listen::unstored_text` makes it, and `Listening.unstored` holds the reason.  Reason: a read that fails is not a full storage (finding 3-2).  This replaces the texts of "The design" and Step 5.
 * 2026-11-29, agent (review round 3): the room of a capture counts the `mix.f32` of the stop's open too: about 1.1 GB, not 0.9 GB (`capture_room_needs`, finding 3-11).
 * 2026-11-29, agent (review round 2): the status row of a capture comes from `status_row`, a pure function with a unit test.  So the copy of `behind` and of the refusal of the stems has a test (finding 2-2).
