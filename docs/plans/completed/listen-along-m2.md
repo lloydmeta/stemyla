@@ -319,7 +319,7 @@ Not achieved:
 
 * By hand, in the PR: a tab of a web player in Chrome, with the model loaded, from "Listen…" to "Stop listening".  No person did it yet.
 * CI does not run `capture-separate`, since it needs a GPU and the weights (TD-39).  One of its mutants is in `KNOWN_MISSED`.
-* On this Mac, Safari holds back the audio of `web-test`, so the capture tests prove nothing there (TD-96).  CI's Safari job is the check.
+* On this Mac, Safari holds back the audio of `web-test`, so the capture tests prove nothing there (TD-96).  CI's Safari can also hold the audio back (CI run 46213280677).  Then the tests skip there, so it is not a dependable check.
 * A forget in another tab fails while a capture separates (TD-112).  A capture longer than 10 minutes can fill browser storage (TD-113).
 * Round 4 reported 5 findings as not fixed (4-2 to 4-6), under the late rule.
 * CI run 46213280677 on f2a6ef1 failed the Safari `web-test` in both attempts, on two older tests that M2 did not change.  They were `the_cleanup_skips_a_capture_whose_state_is_borrowed` (its source clock crept, but did not run) and `the_spike_logs_each_measure_and_leaves_no_files` (no late buffer).  The commit "Steady two Safari tests that a held-back clock fails" holds the fixes, after the intent review.
