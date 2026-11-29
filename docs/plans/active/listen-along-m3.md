@@ -345,7 +345,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 ## Progress
 
 * [x] 2026-11-29: Step 1: the playable edge in the engine.  `SharedParams::ready`, `growing` and `playable_edge`, `source::playable_edge`, `ReadAhead::edge`, and the hold at the edge (`Player::read_bound`, `reach` and `at_edge`).  9 new tests in `engine/src/readahead/tests/growing.rs`, and the phase "growing" in `engine/tests/realtime.rs`.  `cargo test -p engine` passes.  First failures, with the plan's stubs together (an edge with no rounding, a `wanted` with no edge, no hold, a stop at the edge): the edge test (300,000 for 294,912), the test of `wanted` (an edge of 98,404 for 98,304), the test of a fallen ready count ("past the edge"), the hold test ("no hold at the edge"), the test of the end ("no hold") and the tempo test ("no hold at 1.25").  Then one stub at a time, with the rest real: a `wanted` that ignores the edge (blocks 0 to 15 for 0 to 2), a `ReadAhead` that clips at `frames` after `done` (1 underrun), and a bound with no factor 2 (the chipmunk case at 3,072 frames from frame 344 "read to 98648, past the edge").  A hold on the run's readiness alone failed `a_growing_song_whose_ready_count_stays_ahead_never_holds` ("did not play").  A reach that ignores the loop failed the loop test (0 laps for 10).  With no hold, the phase "growing" failed on "held at no edge".  With no jump in a hold at the edge, the seek test failed on "read at 89344 after a seek to 32768".  The stub of a stop at the edge failed nothing alone (Decision log).
-* [ ] Step 2: the bytes of a `.part` file while it grows.
+* [x] 2026-11-29: Step 2: the bytes of a `.part` file while it grows.  `a_part_file_reads_with_its_bytes_after_each_segment_with_no_flush` in `worker/src/web/tests/growing.rs`: `StemWriter` writes 20 segments of 29,440 frames to six `.part` files, and after each segment a second worker reads each file as the page does.  With no change of `StemWriter`, `web-test --browser chrome a_part_file_reads` passed 3 times (Chrome 158), and `--browser safari a_part_file_reads` passed 3 times (Safari 27.2): 120 reads of 120 gave the bytes written in each run.  So `StemWriter` does not change (Decision log).  First failure, with a stub `put` that writes no bytes: the assert "no read fails" (`failed: {"short": 120}`).
 * [ ] Step 3: the reader of a growing song.
 * [ ] Step 4: the link, the monitor and the open at the click.
 * [ ] Step 5: the end, with the same player.
@@ -356,6 +356,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 ## Surprises and discoveries
 
 * 2026-11-29, Step 1: from frame 0, the chipmunk reads of a 3,072-frame callback are 6,144 frames.  Each block edge is 0, 2,048 or 4,096 frames past a multiple of 6,144.  So from frame 0, no read lands 5,376 to 6,144 frames before the edge, and a bound with no factor 2 passes.  The hold test also starts from frame 344, where the last read before the edge starts 5,800 frames before it.
+* 2026-11-29, Step 2: a write through a sync access handle shows in a new `File` before a flush, in Chrome 158 and Safari 27.2.  So the stem files need no flush for the page to read them as they grow.
 
 ## Decision log
 
@@ -374,6 +375,8 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * 2026-11-29, agent (Step 1): the hold checks the parts of the reach, each at most the bound long: from the position, and along a loop in force to its end and crossfade, then from its start.  Reason: one test then starts and ends the hold, and it reads the same parts that the `process` reads.
 * 2026-11-29, agent (Step 1): a seek while the player holds at the edge jumps at once, with no fade-out.  Reason: a hold reads nothing, so a fade-out would wait for the next `stored`.
 * 2026-11-29, agent (Step 1): the plan's stub "a player that stops at the edge" fails no test alone.  Reason: the hold comes before the stop check in `process`, so the head never reaches the edge while the song grows.  Each test asserts that `playing` stays true, and the stubs together failed on it first.
+* 2026-11-29, agent (Step 2): `StemWriter` keeps its one flush at the end.  Reason: 6 runs, 3 in Chrome 158 and 3 in Safari 27.2, read each segment with its bytes after each `put`, with no flush.
+* 2026-11-29, agent (Step 2): the test drives `StemWriter::put` directly, not the separation that sends `stored`.  Reason: `emit` sends `stored` after `put` ends, so a read after `put` is a read after `stored`, with no model.
 
 ## Outcomes and retrospective
 

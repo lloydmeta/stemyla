@@ -2,6 +2,8 @@
 //! `plans/completed/listen-along-m2.md`).  A second worker, from a Blob URL,
 //! writes a capture file as the write worker does.  This worker reads each
 //! new span as `CaptureMix` does: a new `getFile()`, then `FileReaderSync`.
+//! Step 2 of `plans/active/listen-along-m3.md` adds a second worker that
+//! reads each `.part` file of `StemWriter` as the page does.
 
 use super::*;
 use crate::web::capture::CAPTURE_TRIES;
@@ -227,5 +229,138 @@ async fn a_file_that_another_worker_holds_open_reads_as_it_grows() {
     assert_eq!(m.written, BLOCKS + 1, "{m:?}");
     assert_eq!(m.unread, 0, "each span reads: {m:?}");
     assert_eq!(m.wrong_bytes, 0, "the bytes written: {m:?}");
+    wipe().await;
+}
+
+#[wasm_bindgen(inline_js = r#"
+// A second worker that reads a range of a file as the page's reader does:
+// a new `File` from `getFile()`, then `Blob.slice().arrayBuffer()`.
+const READER = `
+self.onmessage = async (e) => {
+  const { path, start, end } = e.data;
+  try {
+    const parts = path.split("/").filter((s) => s);
+    const name = parts.pop();
+    let d = await navigator.storage.getDirectory();
+    for (const p of parts) d = await d.getDirectoryHandle(p);
+    const file = await (await d.getFileHandle(name)).getFile();
+    const bytes = await file.slice(start, end).arrayBuffer();
+    self.postMessage({ bytes, size: file.size }, [bytes]);
+  } catch (err) {
+    self.postMessage({ failed: (err.name || "Error") + ": " + err.message });
+  }
+};
+`;
+export function part_reader() {
+  const url = URL.createObjectURL(new Blob([READER], { type: "text/javascript" }));
+  const worker = new Worker(url);
+  return {
+    read: (path, start, end) =>
+      new Promise((resolve) => {
+        worker.onmessage = (e) => resolve(e.data);
+        worker.onerror = (e) => { e.preventDefault(); resolve({ failed: "WorkerError: " + e.message }); };
+        worker.postMessage({ path, start, end });
+      }),
+    end: () => { worker.terminate(); URL.revokeObjectURL(url); },
+  };
+}
+export async function part_read(reader, path, start, end) { return await reader.read(path, start, end); }
+export function part_reader_end(reader) { reader.end(); }
+"#)]
+extern "C" {
+    fn part_reader() -> JsValue;
+    async fn part_read(reader: &JsValue, path: &str, start: f64, end: f64) -> JsValue;
+    fn part_reader_end(reader: &JsValue);
+}
+
+/// The stems that `StemWriter` writes in the test of the `.part` files.
+const PART_STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+/// Segments of one step at the default chunk, a tenth of it, so the test
+/// writes 6 x 20 segments quickly.
+const PART_SEGMENT: usize = 29_440;
+const PART_SEGMENTS: usize = 20;
+
+/// The sample of stem `stem`, channel `side`, at frame `k`: a pattern that
+/// differs for each stem, channel and frame.
+fn part_sample(stem: usize, side: usize, k: usize) -> f32 {
+    let v = (k * 31 + stem * 7_919 + side * 104_729) % 60_000;
+    v as f32 / 30_000.0 - 1.0
+}
+
+/// The bytes that `StemWriter::put` writes for frames `from..to` of a
+/// stem: interleaved 16-bit samples, as `pcm16` converts them.
+fn part_bytes(stem: usize, from: usize, to: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 * (to - from));
+    for k in from..to {
+        for side in 0..2 {
+            out.extend((pcm16(part_sample(stem, side, k)) as i16).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// What one run of the measure of the `.part` files counted.
+#[derive(Debug, Default)]
+struct PartMeasure {
+    /// The reads that gave the whole range, with the bytes written.
+    read: u32,
+    /// The reads that failed, by error text; "short" for fewer bytes.
+    failed: BTreeMap<String, u32>,
+    /// The reads whose bytes were not the bytes written.
+    wrong: u32,
+}
+
+/// Step 2 of `plans/active/listen-along-m3.md`: after each segment that
+/// `StemWriter` writes, with no flush, a second worker reads each `.part`
+/// file as the page's reader does.  Each read gives the bytes written.
+#[wasm_bindgen_test]
+async fn a_part_file_reads_with_its_bytes_after_each_segment_with_no_flush() {
+    fresh().await;
+    plant_folder(SESSION).await;
+    let mut w = StemWriter::open(SESSION, &PART_STEMS, PART_SEGMENT * PART_SEGMENTS)
+        .await
+        .expect("opened");
+    let reader = part_reader();
+    let mut m = PartMeasure::default();
+    for s in 0..PART_SEGMENTS {
+        let start = s * PART_SEGMENT;
+        let end = start + PART_SEGMENT;
+        let stems = (0..PART_STEMS.len())
+            .map(|stem| {
+                let side = |side| (start..end).map(|k| part_sample(stem, side, k)).collect();
+                [side(0), side(1)]
+            })
+            .collect();
+        w.put(&Segment { start, stems }).await.expect("written");
+        for (stem, name) in PART_STEMS.iter().enumerate() {
+            let at = |frame: usize| (44 + 4 * frame) as f64;
+            let post = part_read(&reader, &part_path(name), at(start), at(end)).await;
+            if let Some(text) = field(&post, "failed").as_string() {
+                *m.failed.entry(text).or_default() += 1;
+                continue;
+            }
+            let bytes = Uint8Array::new(&field(&post, "bytes")).to_vec();
+            if bytes.len() != 4 * PART_SEGMENT {
+                *m.failed.entry("short".into()).or_default() += 1;
+            } else if bytes != part_bytes(stem, start, end) {
+                m.wrong += 1;
+            } else {
+                m.read += 1;
+            }
+        }
+    }
+    part_reader_end(&reader);
+    w.abandon().await;
+    web_sys::console::log_1(
+        &format!(
+            "part reads with no flush, {} segments of {PART_SEGMENT} frames, {}: {m:?}",
+            PART_SEGMENTS,
+            browser()
+        )
+        .into(),
+    );
+    assert_eq!(m.failed, BTreeMap::new(), "no read fails: {m:?}");
+    assert_eq!(m.wrong, 0, "each read gives the bytes written: {m:?}");
+    assert_eq!(m.read, (PART_SEGMENTS * PART_STEMS.len()) as u32, "{m:?}");
     wipe().await;
 }

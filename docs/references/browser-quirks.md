@@ -173,6 +173,7 @@ Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, 
 * A dedicated worker can start a second worker in both browsers.
 * The reads in these runs seldom met a write in flight, since the second worker waits 20 ms after each block.  Chrome refuses a read of a `File` after a later write (NotReadableError, above).  So a reader of a growing file still tries a span again with a new `File`.
 * The code: `CaptureMix` (`worker/src/web/mix.rs`) reads the capture file as it grows, with at most `CAPTURE_TRIES` (2) tries for each span, each with a new `File` (`worker/src/web/capture.rs`).  `worker/src/web/tests/growing.rs` holds the measure.
+* With no flush (Step 2 of `plans/active/listen-along-m3.md`, 2026-11-29, Chrome 158.0.8127.88 and Safari 27.2).  `StemWriter` wrote 20 segments of 29,440 frames to six `.part` files, with no flush.  After each segment, a second worker got a new `File` and read the segment's bytes with `Blob.slice().arrayBuffer()`, as the page's reader does.  In 3 runs in each browser, each of the 120 reads gave the bytes written.  So a write through a sync access handle is seen by `getFile()` before a flush.  `StemWriter` flushes only at the end.  The test is `a_part_file_reads_with_its_bytes_after_each_segment_with_no_flush`.
 * Rule: none.
 
 ## A folder whose file has an open sync access handle is not removed
