@@ -1302,4 +1302,14 @@ async fn the_cleanup_ends_a_connect_spy_that_a_failed_test_left() {
     assert!(!lt_connects_spied(), "the cleanup ends the spy");
 }
 
+/// Finding 1-5 of review round 1 of M2: one layout of the capture file for
+/// both sides.  The page writes the header of `engine::wav` to
+/// `stem_protocol::CAPTURE_FILE`, and the worker skips
+/// `stem_protocol::CAPTURE_HEAD_BYTES`.
+#[wasm_bindgen_test]
+fn the_page_writes_the_capture_layout_that_the_worker_reads() {
+    assert_eq!(engine::wav::HEADER_BYTES, stem_protocol::CAPTURE_HEAD_BYTES);
+    assert_eq!(store::CAPTURE_FILE, stem_protocol::CAPTURE_FILE);
+}
+
 mod separate;

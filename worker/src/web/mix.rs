@@ -17,8 +17,8 @@
 //! (TD-55).
 //!
 //! [`CaptureMix`] reads a capture file while the page writes it, from byte
-//! [`CAPTURE_HEAD`], with no check of its size: the page gives the known
-//! frames (M2 of `plans/active/listen-along.md`).
+//! [`stem_protocol::CAPTURE_HEAD_BYTES`], with no check of its size.  The
+//! page gives the known frames (M2 of `plans/active/listen-along.md`).
 
 use roformer::demix::{MixSource, Stereo};
 use wasm_bindgen::prelude::*;
@@ -163,10 +163,6 @@ fn read_frames(
     Ok([channel(0), channel(1)])
 }
 
-/// The bytes before the first frame of a capture file: the header of a
-/// 32-bit float WAV (M1 of `plans/completed/listen-along-m1.md`).
-pub(super) const CAPTURE_HEAD: usize = 44;
-
 /// A source whose known frames grow: a capture file that the page writes
 /// while the worker separates it.
 pub(super) trait Growing: MixSource<Error = String> {
@@ -177,9 +173,9 @@ pub(super) trait Growing: MixSource<Error = String> {
     fn grow(&mut self, known: usize);
 }
 
-/// The capture file of a session, `<session>/src/0.wav`, read from byte
-/// [`CAPTURE_HEAD`] while it grows.  It reads no frame past the known
-/// frames.  The page writes the file between reads, so it does not use
+/// The capture file of a session ([`stem_protocol::capture_path`]), read
+/// from byte [`stem_protocol::CAPTURE_HEAD_BYTES`] while it grows.  It reads
+/// no frame past the known frames.  The page writes the file between reads, so it does not use
 /// [`StoredMix::unchanged`].
 pub(super) struct CaptureMix {
     path: String,
@@ -190,7 +186,7 @@ pub(super) struct CaptureMix {
 impl CaptureMix {
     pub(super) fn new(session: &str) -> Self {
         Self {
-            path: format!("{session}/src/0.wav"),
+            path: stem_protocol::capture_path(session),
             file: None,
             known: 0,
         }
@@ -226,6 +222,12 @@ impl MixSource for CaptureMix {
             ));
         }
         let file = self.file.as_ref().ok_or("the capture file is not open")?;
-        read_frames(file, CAPTURE_HEAD, start, end, "the capture file")
+        read_frames(
+            file,
+            stem_protocol::CAPTURE_HEAD_BYTES,
+            start,
+            end,
+            "the capture file",
+        )
     }
 }

@@ -1892,6 +1892,14 @@ fn a_capture_message_with_a_missing_or_wrong_field_is_refused() {
         grow(r#""capture": 1, "session": 5, "frames": 4, "end": false"#).1,
         "session must be a path"
     );
+    assert_eq!(
+        err(r#"{"type": "separate", "capture": 1, "session": "sessions/1"}"#),
+        (
+            "separate".to_string(),
+            "a capture's separation names no session: its capture_grow does".to_string()
+        ),
+        "the first capture_grow names the session"
+    );
 }
 
 /// TD-16: a `progress` of an older worker, with no `behind`, decodes as not

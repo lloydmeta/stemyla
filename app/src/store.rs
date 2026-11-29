@@ -2074,7 +2074,7 @@ pub async fn save_abort(w: &SaveStream, path: &str) {
 }
 
 /// The capture file of a session, from its folder (M1 of listen-along).
-pub const CAPTURE_FILE: &str = "src/0.wav";
+pub const CAPTURE_FILE: &str = stem_protocol::CAPTURE_FILE;
 
 /// A tab capture that the write worker writes, block by block, into the
 /// capture file of its own session (M1 of listen-along).  The capture

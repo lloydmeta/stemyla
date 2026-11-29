@@ -1328,6 +1328,15 @@ trait Network {
     fn finish(&self);
 }
 
+/// The start of the log line of a separation of `total` chunks.  A capture
+/// that grows has no count of chunks yet: its network has a `total` of 0.
+fn separating_text(total: usize) -> String {
+    if total == 0 {
+        return "separating a capture that grows".into();
+    }
+    format!("separating {total} chunks")
+}
+
 /// The GPU half of a chunk's separation: the network, from a chunk's
 /// features to each stem's mask.  [`GpuNetwork`] runs it on the GPU.  A
 /// test runs a fake, so it measures the CPU half's memory with no GPU.
@@ -1393,8 +1402,8 @@ impl GpuHalf for GpuNetwork<'_> {
             drop(self.job.take());
             self.job = Some(Job::new(self.gpu, self.net, frames));
             log(&format!(
-                "separating {} chunks; {}",
-                self.total,
+                "{}; {}",
+                separating_text(self.total),
                 memory_text(self.net, self.job.as_ref())
             ));
         }

@@ -254,8 +254,9 @@ const STORAGE_LIMIT_S: u64 = 30 * 60;
 /// on the M2 Pro.
 const PERF_RUN_LIMIT_S: u64 = 10 * 60;
 /// The time limit of `bench`, `selftest`, `separate`, `worker-check`,
-/// `stored-stems`, `memory-budget` and `capture-separate`, in seconds.  No whole run of these was
-/// measured, so the limit is generous.
+/// `stored-stems`, `memory-budget` and `capture-separate`, in seconds.  No
+/// whole run of the first six was measured, so the limit is generous.
+/// `capture-separate` took about 25 s on the M2 Pro (M2 of listen-along).
 const GPU_LIMIT_S: u64 = 60 * 60;
 /// The time limit of `weights`, in seconds.  No whole run was measured, so
 /// the limit is generous.  Its part 3 alone separates about 60 s of audio 10

@@ -29,16 +29,17 @@
 //! * `{type: "separate", capture: n}`: separate the capture with the
 //!   page's number `n` (a whole number from 0 to `u32::MAX`), which grows
 //!   while it runs ([`Mix::Capture`]).  It has no `session`: the first
-//!   `capture_grow` gives it.  A request with `capture` and `mix`, `left`
-//!   or `right` is refused.
+//!   `capture_grow` gives it.  A request with `capture` and `mix`, `left`,
+//!   `right` or `session` is refused.
 //! * `{type: "capture_grow", capture: n, session?: string, frames, end}`:
 //!   the capture `n` holds `frames` known frames
 //!   ([`Request::CaptureGrow`]).  `session` is the capture's session
-//!   folder, such as `"sessions/<id>"`.  The worker reads
-//!   `<session>/src/0.wav` from byte 44, and writes the stems to
+//!   folder, such as `"sessions/<id>"`.  The worker reads the capture file
+//!   [`capture_path`] (`<session>/src/0.wav`, [`CAPTURE_FILE`]) from byte
+//!   [`CAPTURE_HEAD_BYTES`] (44), and writes the stems to
 //!   `<session>/stems/`.  `end: true` says that the capture stopped, with
-//!   `frames` its final frames.  An end with no `session` cancels the
-//!   separation.  A grow (not an end) with no `session` keeps the session
+//!   `frames` its final frames.  An end with no `session`, or of 0 frames,
+//!   cancels the separation.  A grow (not an end) with no `session` keeps the session
 //!   of an earlier one.  It has no reply, and it does not wait for the
 //!   turn of an earlier request.  A request with a missing or wrong
 //!   `capture`, `frames` or `end`, or a `session` that is not text, is
@@ -78,10 +79,10 @@
 //! * `{type: "alive"}` once the worker listens.
 //! * `{type: "model", ok, loaded, stored, text}`.
 //! * `{type: "download", done, total}` while the model downloads.
-//! * `{type: "progress", done, total, secs, behind}` per chunk.  `behind`
-//!   is true when the chunk took longer than its step of audio, so a
-//!   growing separation falls behind the capture.  A missing `behind` is
-//!   false.
+//! * `{type: "progress", done, total, secs, behind}` per chunk.  While a
+//!   capture grows, `behind` is true when the chunk took longer than its
+//!   step of audio: the separation falls behind the capture.  Else it is
+//!   false.  A missing `behind` is false.
 //! * `{type: "segment", start, len, stems: [[name, left, right], ...]}`
 //!   after each segment on the memory path: every stem's finished samples
 //!   from `start` on, of a song of `len` samples (buffers transferred).
@@ -385,6 +386,20 @@ impl Settings {
     }
 }
 
+/// The capture file in its session folder (M1 of listen-along): a 32-bit
+/// float stereo WAV.  The page writes it, and the worker reads it while it
+/// grows.
+pub const CAPTURE_FILE: &str = "src/0.wav";
+
+/// The bytes of the capture file before its first frame: its WAV header.
+pub const CAPTURE_HEAD_BYTES: usize = 44;
+
+/// The path of the capture file of the session folder `session`, such as
+/// `"sessions/<id>"`.
+pub fn capture_path(session: &str) -> String {
+    format!("{session}/{CAPTURE_FILE}")
+}
+
 /// The file name of the stem `name` in a session's `stems` folder: the
 /// name with letters, digits, spaces and dashes only, then `.wav`.  The
 /// page and the worker both use it, so they agree on the files.
@@ -653,10 +668,16 @@ impl ToWorker {
             }
             kind::DOWNLOAD => Request::Download,
             kind::FORGET_MODEL => Request::ForgetModel,
-            kind::SEPARATE => Request::Separate {
-                mix: mix(msg).map_err(bad)?,
-                session: string(msg, field::SESSION),
-            },
+            kind::SEPARATE => {
+                let mix = mix(msg).map_err(bad)?;
+                let session = string(msg, field::SESSION);
+                if matches!(mix, Mix::Capture { .. }) && session.is_some() {
+                    return Err(bad(
+                        "a capture's separation names no session: its capture_grow does".into(),
+                    ));
+                }
+                Request::Separate { mix, session }
+            }
             kind::CAPTURE_GROW => capture_grow(msg).map_err(bad)?,
             kind::SELFTEST => Request::Selftest {
                 base: string(msg, field::BASE),
@@ -709,9 +730,9 @@ pub enum Reply {
         done: f64,
         total: f64,
     },
-    /// Chunk `done` of `total` took `secs`.  `behind`: the chunk took longer
-    /// than its step of audio, so a growing separation falls behind the
-    /// capture.
+    /// Chunk `done` of `total` took `secs`.  `behind`: while a capture grows,
+    /// the chunk took longer than its step of audio, so the separation falls
+    /// behind the capture.
     Progress {
         done: u32,
         total: u32,
@@ -1326,6 +1347,14 @@ mod tests {
                 "alac"
             ]
         );
+    }
+
+    /// The capture file's layout, for both sides (review round 1 of M2 of
+    /// listen-along, finding 1-5).
+    #[test]
+    fn the_capture_file_is_src_0_wav_after_a_wav_header() {
+        assert_eq!(capture_path("sessions/1"), "sessions/1/src/0.wav");
+        assert_eq!(CAPTURE_HEAD_BYTES, 44);
     }
 
     #[test]

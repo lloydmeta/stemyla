@@ -671,17 +671,82 @@ pub(super) fn six_stem_hashes(stems: &Value) -> Option<Vec<(String, String)>> {
 
 /// Whether a `song: N lanes shown` line shows the original and six stems.
 pub(super) fn shows_six_stems(line: &str) -> bool {
-    number_after(line, "song: ").is_some_and(|lanes| lanes >= 7.0)
+    line.contains("lanes shown") && number_after(line, "song: ").is_some_and(|lanes| lanes >= 7.0)
+}
+
+/// Whether `line` ends the wait for the model: it loaded, it could not
+/// load, or the page failed.
+pub(super) fn ends_the_model_load(line: &str) -> bool {
+    line.contains("separator: model loaded")
+        || line.contains("could not be loaded")
+        || super::is_page_error(line)
+}
+
+/// Whether the line that ended the wait for the model says that it loaded.
+pub(super) fn model_loaded(line: Option<&str>) -> bool {
+    line.is_some_and(|l| l.contains("model loaded"))
+}
+
+/// Whether `line` ends the wait for a separation: its end, or a page
+/// error.
+pub(super) fn ends_a_separation(line: &str) -> bool {
+    a_separation_ended(Some(line)) || super::is_page_error(line)
+}
+
+/// Whether the line that ended the wait for a separation is its end.
+pub(super) fn a_separation_ended(line: Option<&str>) -> bool {
+    line.is_some_and(|l| l.contains("at the separation's end"))
+}
+
+/// Whether `line` is the worker's memory line at the start or the end of
+/// a separation.
+pub(super) fn a_memory_line_of_a_separation(line: &str) -> bool {
+    line.contains("memory: worker wasm") && line.contains("at the separation's")
+}
+
+/// Whether the stems of a [`STEMS_OF`] reply are of a generation after
+/// `after`: a separation kept new stems.
+pub(super) fn newer_stems(stems: &Value, after: f64) -> bool {
+    stems["generation"].as_f64().unwrap_or(0.0) > after
+}
+
+/// Whether the stem files of the two separations are there, and equal.
+pub(super) fn same_stems(
+    first: &Option<Vec<(String, String)>>,
+    second: &Option<Vec<(String, String)>>,
+) -> bool {
+    first.is_some() && first == second
+}
+
+/// The end of a wait of `secs` that starts at `start`.
+pub(super) fn deadline(start: Instant, secs: u64) -> Instant {
+    start + Duration::from_secs(secs)
+}
+
+/// Whether the wait of [`stems_kept`] ends at `now`: the six stems of a
+/// generation after `after` are kept, or the wait passed `end`.
+pub(super) fn stems_wait_ends(got: &Value, after: f64, now: Instant, end: Instant) -> bool {
+    (six_stem_hashes(got).is_some() && newer_stems(got, after)) || now > end
+}
+
+/// The waits of the scenario while the app's tab is hidden, in seconds:
+/// before the first read of the `.part` sizes, between the two reads, and
+/// after them.  Their sum is [`SEPARATE_LISTEN_SECS`].
+pub(super) fn listen_waits() -> [f64; 3] {
+    [
+        SEPARATE_LISTEN_SECS / 2.0,
+        SEPARATE_LISTEN_SECS / 4.0,
+        SEPARATE_LISTEN_SECS / 4.0,
+    ]
 }
 
 /// Waits up to `secs` for the stems of `session` to be in `meta` and in
 /// their files, with a generation after `after`.
 fn stems_kept(p: &mut Page, session: &str, after: f64, secs: u64) -> Result<Value> {
-    let end = Instant::now() + Duration::from_secs(secs);
+    let end = deadline(Instant::now(), secs);
     loop {
         let got = in_page(p, STEMS_OF, json!([session]), 60)?;
-        let generation = got["generation"].as_f64().unwrap_or(0.0);
-        if (six_stem_hashes(&got).is_some() && generation > after) || Instant::now() > end {
+        if stems_wait_ends(&got, after, Instant::now(), end) {
             return Ok(got);
         }
         p.idle(1.0)?;
@@ -709,19 +774,16 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
     let mut args = fake_device_args(&source.wav());
     args.push("--enable-unsafe-webgpu".into());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Only this scenario says this, before its driver starts
+    // (`capture_separate_with_no_driver_fails_before_a_browser_starts`).
+    eprintln!("capture-separate: the page query is {q}");
     let mut p = Page::open(o, base.clone(), &args, &format!("index.html?{q}"))?;
     p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     let from = p.mark();
     super::drop_model(&mut p, &model)?;
-    let loaded = p.wait_for(from, 1200, "the model to load", |l| {
-        l.contains("separator: model loaded")
-            || l.contains("could not be loaded")
-            || super::is_page_error(l)
-    })?;
+    let loaded = p.wait_for(from, 1200, "the model to load", ends_the_model_load)?;
     p.check(
-        loaded
-            .as_deref()
-            .is_some_and(|l| l.contains("model loaded")),
+        model_loaded(loaded.as_deref()),
         &format!("the model loads: {loaded:?}"),
     );
     p.idle(1.0)?;
@@ -769,11 +831,12 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         .execute("return document.visibilityState;", json!([]))?;
     let window = p.mark();
     p.session.switch_to(&other)?;
-    std::thread::sleep(Duration::from_secs_f64(SEPARATE_LISTEN_SECS / 2.0));
+    let [first_wait, between, last_wait] = listen_waits();
+    std::thread::sleep(Duration::from_secs_f64(first_wait));
     let before = in_page(&mut p, PART_SIZES, json!([session]), 60)?;
-    std::thread::sleep(Duration::from_secs_f64(SEPARATE_LISTEN_SECS / 4.0));
+    std::thread::sleep(Duration::from_secs_f64(between));
     let after = in_page(&mut p, PART_SIZES, json!([session]), 60)?;
-    std::thread::sleep(Duration::from_secs_f64(SEPARATE_LISTEN_SECS / 4.0));
+    std::thread::sleep(Duration::from_secs_f64(last_wait));
     p.session.switch_to(&app)?;
     p.poll()?;
     p.check(
@@ -799,10 +862,10 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         from,
         MODEL_RUN_SECS_OF_A_CAPTURE,
         "the capture's separation to end",
-        |l| l.contains("at the separation's end") || super::is_page_error(l),
+        ends_a_separation,
     )?;
     p.check(
-        ended.is_some_and(|l| l.contains("at the separation's end")),
+        a_separation_ended(ended.as_deref()),
         "the capture's separation ends",
     );
     let kept = kept_line(&session);
@@ -821,13 +884,11 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         growing["decoded"].is_number(),
         "the capture's meta has its decoded line",
     );
-    let lanes = p.wait_for(from, 120, "the stems to show", |l| {
-        l.contains("lanes shown") && shows_six_stems(l)
-    })?;
+    let lanes = p.wait_for(from, 120, "the stems to show", shows_six_stems)?;
     p.check(lanes.is_some(), "the capture opens with its six stem lanes");
     let memory: Vec<String> = p.log[started..]
         .iter()
-        .filter(|l| l.contains("memory: worker wasm") && l.contains("at the separation's"))
+        .filter(|l| a_memory_line_of_a_separation(l))
         .cloned()
         .collect();
     for l in memory {
@@ -842,10 +903,10 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         from,
         MODEL_RUN_SECS_OF_A_CAPTURE,
         "the second separation to end",
-        |l| l.contains("at the separation's end") || super::is_page_error(l),
+        ends_a_separation,
     )?;
     p.check(
-        again.is_some_and(|l| l.contains("at the separation's end")),
+        a_separation_ended(again.as_deref()),
         "the second separation ends",
     );
     let generation = growing["generation"].as_f64().unwrap_or(0.0);
@@ -855,11 +916,11 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         "capture-separate: the separation of the stopped capture's stems {whole}"
     ));
     p.check(
-        whole["generation"].as_f64().unwrap_or(0.0) > generation,
+        newer_stems(&whole, generation),
         "the second separation keeps new stems",
     );
     p.check(
-        first.is_some() && first == second,
+        same_stems(&first, &second),
         &format!("each stem file of the growing separation equals the separation of the stopped capture: {first:?} and {second:?}"),
     );
     let errors = p.errors();
@@ -1051,7 +1112,9 @@ mod tests {
         );
         assert!(!a_part_grew(&sizes(400.0, 400.0), &sizes(400.0, 400.0)));
         assert!(!a_part_grew(&sizes(400.0, 400.0), &json!({})));
-        let names = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+        // The worker's order, whose first name is not first in name order
+        // (finding 1-4 of review round 1).
+        let names = ["vocals", "bass", "drums", "other", "guitar", "piano"];
         let hashes: serde_json::Map<String, Value> = names
             .iter()
             .map(|n| (format!("{n}.wav"), json!(format!("h-{n}"))))
@@ -1059,11 +1122,12 @@ mod tests {
         let all = json!({"stems": names, "hashes": hashes});
         let got = six_stem_hashes(&all);
         assert_eq!(got.as_ref().map(Vec::len), Some(6));
-        assert_eq!(
-            got.as_ref().and_then(|g| g.first().cloned()),
-            Some(("bass.wav".to_string(), "h-bass".to_string())),
-            "in name order"
-        );
+        let in_order: Vec<(String, String)> =
+            ["bass", "drums", "guitar", "other", "piano", "vocals"]
+                .iter()
+                .map(|n| (format!("{n}.wav"), format!("h-{n}")))
+                .collect();
+        assert_eq!(got, Some(in_order), "in name order");
         let five = json!({"stems": &names[..5], "hashes": hashes});
         assert_eq!(six_stem_hashes(&five), None, "meta lists five stems");
         let mut missing = hashes.clone();
@@ -1076,6 +1140,74 @@ mod tests {
         ));
         assert!(!shows_six_stems("song: opened at 44100 Hz"));
         assert_eq!(SEPARATE_LISTEN_SECS, 8.0);
+    }
+
+    /// The lines, the waits and the compares of `capture-separate`, as
+    /// pure functions (the mutants of review round 1 of M2).
+    #[test]
+    fn the_lines_waits_and_compares_of_capture_separate() {
+        assert!(ends_the_model_load("separator: model loaded in 0.6 s"));
+        assert!(ends_the_model_load("the model could not be loaded: x"));
+        assert!(ends_the_model_load("PAGE ERROR: x"));
+        assert!(!ends_the_model_load("separator: kernels: matmul s64"));
+        assert!(model_loaded(Some("separator: model loaded in 0.6 s")));
+        assert!(!model_loaded(Some("the model could not be loaded")));
+        assert!(!model_loaded(None));
+        let end = "separator: memory: worker wasm 31 MB at the separation's end";
+        let start = "separator: memory: worker wasm 31 MB at the separation's start";
+        assert!(ends_a_separation(end));
+        assert!(ends_a_separation("PAGE ERROR: x"));
+        assert!(!ends_a_separation(start));
+        assert!(a_separation_ended(Some(end)));
+        assert!(!a_separation_ended(Some("PAGE ERROR: x")));
+        assert!(!a_separation_ended(None));
+        assert!(a_memory_line_of_a_separation(start));
+        assert!(a_memory_line_of_a_separation(end));
+        assert!(!a_memory_line_of_a_separation(
+            "separator: memory: worker wasm 31 MB, model on the GPU 350 MB"
+        ));
+        assert!(!a_memory_line_of_a_separation("at the separation's end"));
+        assert!(shows_six_stems("song: 7 lanes shown"));
+        assert!(!shows_six_stems("song: 7 frames"), "not a lanes line");
+        assert!(newer_stems(&json!({"generation": 2}), 1.0));
+        assert!(!newer_stems(&json!({"generation": 1}), 1.0));
+        assert!(!newer_stems(&json!({"generation": 0}), 1.0));
+        assert!(!newer_stems(&json!({}), 0.0));
+        let a = Some(vec![("bass.wav".to_string(), "h-1".to_string())]);
+        let b = Some(vec![("bass.wav".to_string(), "h-2".to_string())]);
+        assert!(same_stems(&a, &a.clone()));
+        assert!(!same_stems(&a, &b));
+        assert!(!same_stems(&None, &None), "no stems are not the same stems");
+        assert!(!same_stems(&None, &a));
+        let t0 = Instant::now();
+        assert_eq!(deadline(t0, 60), t0 + Duration::from_secs(60));
+        let end_at = deadline(t0, 60);
+        let names = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+        let hashes: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|n| (format!("{n}.wav"), json!("h")))
+            .collect();
+        let kept = json!({"stems": names, "hashes": hashes, "generation": 2});
+        let older = json!({"stems": names, "hashes": hashes, "generation": 1});
+        let none = json!({"stems": [], "hashes": {}, "generation": 2});
+        assert!(stems_wait_ends(&kept, 1.0, t0, end_at));
+        assert!(
+            !stems_wait_ends(&older, 1.0, t0, end_at),
+            "an older generation"
+        );
+        assert!(!stems_wait_ends(&none, 1.0, t0, end_at), "no stems");
+        assert!(
+            !stems_wait_ends(&none, 1.0, end_at, end_at),
+            "at the end, not past it"
+        );
+        assert!(stems_wait_ends(
+            &none,
+            1.0,
+            end_at + Duration::from_millis(1),
+            end_at
+        ));
+        assert_eq!(listen_waits(), [4.0, 2.0, 2.0]);
+        assert_eq!(listen_waits().iter().sum::<f64>(), SEPARATE_LISTEN_SECS);
     }
 
     /// The source WAV is the 16-bit mix, and goes with its folder when

@@ -225,6 +225,7 @@ async fn a_file_that_another_worker_holds_open_is_measured() {
         &format!("growing reads, one handle held, {}: {m:?}", browser()).into(),
     );
     assert_eq!(m.written, BLOCKS + 1, "{m:?}");
+    assert_eq!(m.unread, 0, "each span reads: {m:?}");
     assert_eq!(m.wrong_bytes, 0, "the bytes written: {m:?}");
     wipe().await;
 }

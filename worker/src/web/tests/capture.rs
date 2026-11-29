@@ -8,8 +8,9 @@ use super::*;
 use crate::web::capture::{
     CAPTURE_TRIES, CaptureEntry, KEPT_NOTHING, entry_of, separate_capture, separate_capture_from,
 };
-use crate::web::mix::{CAPTURE_HEAD, Growing};
+use crate::web::mix::Growing;
 use std::rc::Rc;
+use stem_protocol::CAPTURE_HEAD_BYTES as CAPTURE_HEAD;
 
 #[wasm_bindgen(inline_js = r#"
 function split_path(path) {
@@ -45,7 +46,9 @@ extern "C" {
 }
 
 /// The capture file of [`SESSION`].
-const CAPTURE_PATH: &str = "sessions/1792640000000/src/0.wav";
+fn capture_file() -> String {
+    stem_protocol::capture_path(SESSION)
+}
 
 /// Writes `bytes` at byte `at` of the file at `path`.
 async fn write_at(path: &str, bytes: &[u8], at: usize) {
@@ -145,6 +148,9 @@ struct Fed {
     before_end: Vec<String>,
     /// The replies sent after it.
     after_end: Vec<String>,
+    /// The count of messages sent, and the known frames, after each
+    /// `capture_grow`, the end included.
+    grown: Vec<(usize, usize)>,
 }
 
 /// Writes `mix` as a capture file in blocks, with a `capture_grow` after
@@ -153,23 +159,32 @@ struct Fed {
 async fn feed(mix: &Stereo, chunk: usize, how: &Feed, network: impl Network + 'static) -> Fed {
     fresh().await;
     let n = mix[0].len();
-    write_at(CAPTURE_PATH, &[0x5a; CAPTURE_HEAD], 0).await;
+    write_at(&capture_file(), &[0x5a; CAPTURE_HEAD], 0).await;
     let out = start(how.capture, chunk, network, false);
     let mut known = 0;
+    let mut grown = Vec::new();
+    let sent_now = || SENT.with_borrow(Vec::len);
     while known < n {
         let to = (known + how.block).min(n);
         let at = CAPTURE_HEAD + 8 * known;
-        write_at(CAPTURE_PATH, &frames_bytes(mix, known, to), at).await;
+        write_at(&capture_file(), &frames_bytes(mix, known, to), at).await;
         if how.noise_after > 0 {
-            write_at(CAPTURE_PATH, &noise(how.noise_after), CAPTURE_HEAD + 8 * to).await;
+            write_at(
+                &capture_file(),
+                &noise(how.noise_after),
+                CAPTURE_HEAD + 8 * to,
+            )
+            .await;
         }
         known = to;
         grow(how.capture, Some(SESSION), known, false).await;
+        grown.push((sent_now(), known));
         // The separation runs between the blocks.
         sleep(1).await;
     }
     let before_end = reply_types();
     grow(how.capture, Some(SESSION), n, true).await;
+    grown.push((sent_now(), n));
     let result = outcome(&out, 20_000).await;
     let after_end = reply_types()[before_end.len()..].to_vec();
     Fed {
@@ -177,7 +192,30 @@ async fn feed(mix: &Stereo, chunk: usize, how: &Feed, network: impl Network + 's
         stems: part_files().await,
         before_end,
         after_end,
+        grown,
     }
+}
+
+/// The `frames` and `len` of each `stored` reply since the last [`fresh`],
+/// with the known frames of the last `capture_grow` before it, from
+/// `grown` of [`Fed`].
+fn stored_with_known(grown: &[(usize, usize)]) -> Vec<(usize, usize, usize)> {
+    SENT.with_borrow(|s| {
+        s.iter()
+            .enumerate()
+            .filter(|(_, m)| field(m, "type").as_string().as_deref() == Some("stored"))
+            .map(|(i, m)| {
+                let number = |k: &str| field(m, k).as_f64().unwrap_or(f64::NAN) as usize;
+                let known = grown
+                    .iter()
+                    .filter(|(at, _)| *at <= i)
+                    .map(|(_, known)| *known)
+                    .max()
+                    .unwrap_or(0);
+                (number("frames"), number("len"), known)
+            })
+            .collect()
+    })
 }
 
 /// A network that waits `ms` for each chunk, then gives the fake stems.
@@ -249,6 +287,28 @@ async fn a_capture_grown_in_blocks_gives_the_stems_of_the_stored_path() {
                 "n={n}: the whole path writes nothing before the end"
             );
         }
+        // Finding 1-6 of review round 1: `stored_at_done` reads these.
+        let stored = stored_with_known(&fed.grown);
+        for (frames, len, known) in &stored {
+            assert!(
+                frames <= len && len <= known,
+                "n={n}: a stored reply holds at most its len, and len at most the known frames: {stored:?}"
+            );
+        }
+        assert_eq!(
+            stored.last().map(|(frames, len, _)| (*frames, *len)),
+            Some((n, n)),
+            "n={n}: the last stored reply holds the whole capture"
+        );
+        let last_progress = sent("progress").last().map(|p| {
+            let number = |k: &str| field(p, k).as_f64().unwrap_or(f64::NAN) as usize;
+            (number("done"), number("total"))
+        });
+        assert_eq!(
+            last_progress,
+            Some((chunks, chunks)),
+            "n={n}: the last progress counts the chunks of the whole capture"
+        );
         assert_eq!(entry_of(capture), None, "n={n}: the task removed its entry");
     }
     fresh().await;
@@ -281,7 +341,7 @@ async fn an_end_before_the_turn_of_the_separation_is_kept() {
     fresh().await;
     let mut bytes = vec![0x5a; CAPTURE_HEAD];
     bytes.extend(mix_file(&mix));
-    write_at(CAPTURE_PATH, &bytes, 0).await;
+    write_at(&capture_file(), &bytes, 0).await;
     // As a queued `init` does.
     let held = Held::turn().await;
     let out = start(21, FAKE_CHUNK, FakeNetwork { fail_at: None }, true);
@@ -339,7 +399,7 @@ async fn a_grow_keeps_its_session_and_an_end_with_none_cancels() {
     let mix = mix_of(FAKE_FRAMES);
     let mut bytes = vec![0x5a; CAPTURE_HEAD];
     bytes.extend(mix_file(&mix));
-    write_at(CAPTURE_PATH, &bytes, 0).await;
+    write_at(&capture_file(), &bytes, 0).await;
     let out = start(32, FAKE_CHUNK, FakeNetwork { fail_at: None }, false);
     let mut known = 0;
     let chunks_done = || {
@@ -394,13 +454,14 @@ async fn behind_says_when_a_chunk_takes_longer_than_its_step() {
     let chunk = 17_640;
     let step = chunk / 2;
     let mix = mix_of(6 * step);
-    for (ms, want) in [(400, true), (0, false)] {
+    // A number for each capture: a grow after the end of a task is dropped.
+    for (capture, ms, want) in [(51, 400, true), (52, 0, false)] {
         fresh().await;
         let mut bytes = vec![0x5a; CAPTURE_HEAD];
         bytes.extend(mix_file(&mix));
-        write_at(CAPTURE_PATH, &bytes, 0).await;
-        let out = start(51, chunk, SlowNetwork { ms }, false);
-        grow(51, Some(SESSION), 4 * step, false).await;
+        write_at(&capture_file(), &bytes, 0).await;
+        let out = start(capture, chunk, SlowNetwork { ms }, false);
+        grow(capture, Some(SESSION), 4 * step, false).await;
         until(|| {
             sent("progress")
                 .iter()
@@ -412,7 +473,7 @@ async fn behind_says_when_a_chunk_takes_longer_than_its_step() {
             .filter(|p| field(p, "done").as_f64() >= Some(1.0))
             .map(|p| field(p, "behind").as_bool() == Some(true))
             .collect();
-        grow(51, Some(SESSION), 6 * step, true).await;
+        grow(capture, Some(SESSION), 6 * step, true).await;
         assert_eq!(outcome(&out, 20_000).await, Some(Ok(())), "{ms} ms a chunk");
         assert!(
             behind.len() >= 2,
@@ -434,7 +495,7 @@ async fn a_refused_stem_write_of_a_capture_is_unstored() {
     let mix = mix_of(FAKE_FRAMES);
     let mut bytes = vec![0x5a; CAPTURE_HEAD];
     bytes.extend(mix_file(&mix));
-    write_at(CAPTURE_PATH, &bytes, 0).await;
+    write_at(&capture_file(), &bytes, 0).await;
     // The six headers, then the first segment's stems: the eighth write
     // is a stem's samples.
     start_sync_spy(8);
@@ -501,7 +562,7 @@ impl Growing for FailingSource {
 /// the separation ends.  A read that fails each time gives `unstored`.
 #[wasm_bindgen_test]
 async fn a_failed_read_of_a_capture_is_tried_again_then_unstored() {
-    for (fails, done) in [(1, true), (usize::MAX / 2, false)] {
+    for (capture, fails, done) in [(71, 1, true), (72, usize::MAX / 2, false)] {
         fresh().await;
         plant_folder(SESSION).await;
         let (reads, reopens) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -513,9 +574,9 @@ async fn a_failed_read_of_a_capture_is_tried_again_then_unstored() {
             fail_from: 3,
             fails,
         };
-        grow(71, Some(SESSION), FAKE_FRAMES, true).await;
+        grow(capture, Some(SESSION), FAKE_FRAMES, true).await;
         let result = separate_capture_from(
-            71,
+            capture,
             FAKE_CHUNK,
             2,
             |_| FakeNetwork { fail_at: None },
@@ -542,15 +603,15 @@ async fn a_failed_read_of_a_capture_is_tried_again_then_unstored() {
     fresh().await;
 }
 
-/// A measure for M2's rule of a forget (Step 4 of
-/// `plans/active/listen-along-m2.md`): a recursive removal of the session
-/// folder while `StemWriter` holds a sync access handle on each `.part`
-/// file.  The result is the browser's, so the test asserts only that the
-/// handles were held, and logs what the removal left.
+/// M2's rule of a forget (Step 4 of `plans/active/listen-along-m2.md`, TD-112):
+/// a recursive removal of the session folder while `StemWriter` holds a sync
+/// access handle on each `.part` file fails with NoModificationAllowedError.
+/// It removes nothing: the capture file and each `.part` file stay, and a
+/// later write succeeds.  Chrome 158 and Safari 27.2 gave this result.
 #[wasm_bindgen_test]
-async fn a_removal_of_the_session_while_the_stems_are_written_is_measured() {
+async fn a_removal_of_the_session_while_the_stems_are_written_removes_nothing() {
     fresh().await;
-    write_at(CAPTURE_PATH, &vec![0x5a; CAPTURE_HEAD + 8 * 1_000], 0).await;
+    write_at(&capture_file(), &vec![0x5a; CAPTURE_HEAD + 8 * 1_000], 0).await;
     let mut w = StemWriter::open(SESSION, &STEMS, 1_000)
         .await
         .expect("opened");
@@ -567,7 +628,7 @@ async fn a_removal_of_the_session_while_the_stems_are_written_is_measured() {
         names_in(SESSION).await,
         names_in(&format!("{SESSION}/src")).await,
         names_in(&format!("{SESSION}/stems")).await,
-        read_at(CAPTURE_PATH).await.map(|b| b.len()),
+        read_at(&capture_file()).await.map(|b| b.len()),
     );
     let put_after = w
         .put(&Segment {
@@ -583,7 +644,73 @@ async fn a_removal_of_the_session_while_the_stems_are_written_is_measured() {
         "a removal of the session while the stems are written: {removed}; left: session {:?}, src {:?}, stems {:?}, capture file {:?} bytes; a write after it: {put_after:?}; after the abandon: {after_abandon:?}",
         left.0, left.1, left.2, left.3
     );
-    web_sys::console::log_1(&line.into());
+    web_sys::console::log_1(&line.clone().into());
     assert_eq!(held, 100, "the handles were held and written");
+    assert!(
+        removed.starts_with("NoModificationAllowedError"),
+        "the removal fails: {line}"
+    );
+    let parts = STEMS
+        .iter()
+        .map(|n| format!("{n}.wav.part"))
+        .collect::<Vec<_>>();
+    let mut sorted = parts.clone();
+    sorted.sort();
+    assert_eq!(
+        left,
+        (
+            Some("src stems".to_string()),
+            Some("0.wav".to_string()),
+            Some(sorted.join(" ")),
+            Some(CAPTURE_HEAD + 8 * 1_000)
+        ),
+        "the removal removes nothing: {line}"
+    );
+    assert_eq!(put_after, None, "a later write succeeds: {line}");
     fresh().await;
+}
+
+/// Finding 1-7 of review round 1: an end of 0 frames that names a session
+/// is a capture that kept nothing.  The separation ends with the error of
+/// a cancel, and leaves no stem file.
+#[wasm_bindgen_test]
+async fn an_end_of_no_frames_cancels() {
+    fresh().await;
+    write_at(&capture_file(), &[0x5a; CAPTURE_HEAD], 0).await;
+    let out = start(81, FAKE_CHUNK, FakeNetwork { fail_at: None }, false);
+    grow(81, Some(SESSION), 0, true).await;
+    assert_eq!(outcome(&out, 10_000).await, Some(Err(KEPT_NOTHING.into())));
+    assert_eq!(
+        names_in(&format!("{SESSION}/stems")).await,
+        None,
+        "no stem file"
+    );
+    assert_eq!(sent("done").len(), 0, "{:?}", reply_types());
+    fresh().await;
+}
+
+/// Finding 1-10 of review round 1: once the task of a capture ended, a
+/// later `capture_grow` of it makes no entry again.
+#[wasm_bindgen_test]
+async fn a_grow_after_the_task_of_its_capture_ended_is_dropped() {
+    fresh().await;
+    plant_folder(SESSION).await;
+    let out = start(91, FAKE_CHUNK, FakeNetwork { fail_at: None }, false);
+    grow(91, None, 0, true).await;
+    assert_eq!(outcome(&out, 10_000).await, Some(Err(KEPT_NOTHING.into())));
+    assert_eq!(entry_of(91), None, "the task removed its entry");
+    grow(91, Some(SESSION), 44_100, false).await;
+    assert_eq!(entry_of(91), None, "a later grow makes no entry");
+    fresh().await;
+}
+
+/// Finding 1-11 of review round 1: the log of the network of a capture
+/// does not say "0 chunks".
+#[wasm_bindgen_test]
+fn the_network_of_a_capture_says_that_it_grows() {
+    assert_eq!(
+        crate::web::separating_text(0),
+        "separating a capture that grows"
+    );
+    assert_eq!(crate::web::separating_text(12), "separating 12 chunks");
 }

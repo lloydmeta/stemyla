@@ -828,9 +828,14 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
             }
         }
     };
-    // After the header, so the worker's last reads meet no write.
+    // After the header, so the worker's last reads meet no write.  A
+    // capture that wrote no frame kept nothing, so it cancels.
     if let Some(feed) = feed {
-        feed.end(frames);
+        if frames == 0 {
+            feed.cancel();
+        } else {
+            feed.end(frames);
+        }
     }
     Finished {
         session,

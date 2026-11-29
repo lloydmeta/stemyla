@@ -92,7 +92,6 @@ pub enum Event {
     Status(String),
     /// The worker died or its script did not load; it never answers again.
     Stopped(String),
-    Log(String),
     Selftest {
         ok: bool,
         text: String,
@@ -407,7 +406,12 @@ impl Separator {
                     first.then_some(Event::Error { of, text })
                 }
                 Reply::Status(text) => Some(Event::Status(text)),
-                Reply::Log(text) => Some(Event::Log(text)),
+                // At once: a hidden tab runs no egui frame to drain the queue
+                // (finding 1-14 of review round 1 of M2).
+                Reply::Log(text) => {
+                    log::info!("separator: {text}");
+                    None
+                }
                 Reply::Selftest { ok, text } => Some(Event::Selftest { ok, text }),
                 Reply::Bench(text) => Some(Event::Bench(text)),
                 Reply::Mp3 { name, file } => Some(Event::Mp3 { name, file }),
@@ -417,7 +421,13 @@ impl Separator {
                 Reply::Download { done, total } => Some(Event::Download { done, total }),
             };
             if let Some(event) = event {
-                ev.borrow_mut().push_back(event);
+                let mut queue = ev.borrow_mut();
+                // Only the last `progress` counts, so the queue keeps one.
+                if matches!(event, Event::Progress { .. }) {
+                    queue.retain(|e| !matches!(e, Event::Progress { .. }));
+                }
+                queue.push_back(event);
+                drop(queue);
                 ctx.request_repaint();
             }
         });
@@ -1157,6 +1167,28 @@ export function spy_on_post(worker) {
         .to_js()
         .0
         .into()
+    }
+
+    /// Finding 1-14 of review round 1 of M2: a hidden tab runs no egui
+    /// frame, so the queue must not grow with each chunk.  A log line goes
+    /// to the console at once, and the queue keeps the last `progress` only.
+    #[wasm_bindgen_test]
+    fn the_queue_keeps_one_progress_and_no_log_line() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        for done in 1..=50 {
+            deliver(&sep.worker, &progress(done));
+            deliver(&sep.worker, &Reply::Log("chunk".into()).to_js().0.into());
+        }
+        let events = sep.take_events();
+        let done: Vec<u32> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Progress { done, .. } => Some(*done),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done, vec![50], "the last progress only");
+        assert_eq!(events.len(), 1, "no log line waits in the queue");
     }
 
     fn progress(done: u32) -> JsValue {

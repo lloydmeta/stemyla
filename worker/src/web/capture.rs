@@ -56,6 +56,10 @@ struct CaptureState {
 
 thread_local! {
     static CAPTURES: RefCell<HashMap<u32, CaptureState>> = RefCell::new(HashMap::new());
+    /// The captures whose separation task ended.  A later `capture_grow` of
+    /// one of them makes no entry again (finding 1-10 of review round 1).
+    static ENDED: RefCell<std::collections::HashSet<u32>> =
+        RefCell::new(std::collections::HashSet::new());
 }
 
 /// What a separation reads of its capture.
@@ -90,8 +94,16 @@ async fn changed(capture: u32) {
 /// A `capture_grow` request: it keeps what the page said of `capture`, and
 /// wakes each task that waits on it.  It refuses, with a log line, a grow
 /// with fewer frames than the last, and anything after the end.  An end
-/// with no session cancels, whatever its frames.
+/// with no session cancels, whatever its frames.  So does an end of 0
+/// frames: the capture kept nothing.  A grow of a capture whose task ended
+/// is dropped.
 pub(super) fn capture_grow(capture: u32, session: Option<String>, frames: usize, end: bool) {
+    if ENDED.with_borrow(|ended| ended.contains(&capture)) {
+        log(&format!(
+            "capture {capture}: a capture_grow after the end of its separation is dropped"
+        ));
+        return;
+    }
     let woken = CAPTURES.with_borrow_mut(|all| {
         let c = all.entry(capture).or_default();
         if c.end {
@@ -100,7 +112,7 @@ pub(super) fn capture_grow(capture: u32, session: Option<String>, frames: usize,
             ));
             return Vec::new();
         }
-        if end && session.is_none() {
+        if end && (session.is_none() || frames == 0) {
             c.end = true;
             c.cancel = true;
         } else if frames < c.frames {
@@ -130,6 +142,7 @@ pub(super) struct CaptureEntry(pub(super) u32);
 impl Drop for CaptureEntry {
     fn drop(&mut self) {
         CAPTURES.with_borrow_mut(|all| all.remove(&self.0));
+        ENDED.with_borrow_mut(|ended| ended.insert(self.0));
     }
 }
 
@@ -340,9 +353,8 @@ async fn capture_chunks<S: Growing>(
             behind: growing && secs > chunk_secs,
         });
     }
-    if let Some(seg) = d.take_ready() {
-        emit(seg, d.output_len(), Some(writer)).await?;
-    }
+    // No segment is left: after the last chunk, `pos` is past the padded
+    // song, so its `take_ready` gave every frame that was left.
     Ok(())
 }
 

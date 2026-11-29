@@ -162,10 +162,24 @@ fn capture_with_no_driver_fails_before_a_browser_starts() {
     fails_before_a_browser_starts("capture", "capture", false);
 }
 
-/// M2 of listen-along: a `capture-separate` that does nothing fails this test.
+/// M2 of listen-along: a `capture-separate` that does nothing fails this
+/// test.  So does one that runs the body of `capture` (finding 1-13 of
+/// review round 1): only `run_separate` says its page query.
 #[test]
 fn capture_separate_with_no_driver_fails_before_a_browser_starts() {
-    fails_before_a_browser_starts("capture-separate", "capture-separate", true);
+    let dir = test_dir("capture-separate");
+    let weights = dir.join("model.safetensors");
+    std::fs::write(&weights, b"not a model").unwrap();
+    let weights = weights.to_str().unwrap().to_string();
+    let out = run_without_a_driver(&dir, "capture-separate", &["--weights", &weights]);
+    assert_fails_on_the_driver("capture-separate", &out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "capture-separate: the page query is chunk=16384&overlap=2&mm=s64&attn=split"
+        ),
+        "the body of capture-separate runs: {stderr}"
+    );
 }
 
 /// Review round 1 of the catch-up plan: a `bench` that does nothing fails

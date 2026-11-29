@@ -4414,7 +4414,12 @@ impl StemApp {
     fn begin_capture_separation(&mut self, name: &str) -> Option<separator::Feed> {
         self.capture_unstored = false;
         let sep = self.separator.as_mut()?;
-        if !sep.model_ready || sep.model_loading || sep.running || self.separating.is_some() {
+        if !sep.model_ready
+            || sep.model_loading
+            || sep.running
+            || sep.stopped.is_some()
+            || self.separating.is_some()
+        {
             return None;
         }
         let (used, quota) = self.usage;
@@ -4423,6 +4428,7 @@ impl StemApp {
                 "listen: the capture separates after the stop: {:.0} MB of browser storage is free",
                 (quota - used) / 1e6
             );
+            self.status = listen::NO_ROOM_TEXT.into();
             return None;
         }
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -4737,7 +4743,6 @@ impl StemApp {
                         self.status = "Self-test running (results in the browser console)…".into();
                     }
                 }
-                Event::Log(text) => log::info!("separator: {text}"),
                 Event::Mp3 { name, file }
                 | Event::Flac { name, file }
                 | Event::Alac { name, file }

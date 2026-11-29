@@ -179,5 +179,5 @@ Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, 
 
 Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 4 of `plans/active/listen-along-m2.md`).  A worker held a sync access handle on each of six files in `sessions/<id>/stems/`.  A recursive `removeEntry` of `sessions/<id>` then failed with NoModificationAllowedError in both browsers.  It removed nothing: the folder, the capture file in `src/` and the six files stayed, and a later write through each handle succeeded.
 
-* The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_is_measured` in `worker/src/web/tests/capture.rs` holds the measure.
+* The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_removes_nothing` in `worker/src/web/tests/capture.rs` asserts this result.
 * Rule: none.

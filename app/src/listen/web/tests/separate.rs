@@ -211,6 +211,20 @@ fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     no_room.usage = (1e9, 1e9 + need - 1.0);
     assert!(no_room.begin_capture_separation(NAME).is_none());
     assert_eq!(posts.length(), 0, "too little room, no post");
+    // Finding 1-2 of review round 1: the page says so.
+    assert_eq!(
+        no_room.status,
+        "Browser storage has no room for the stems while listening, so the capture separates after the stop."
+    );
+    assert_eq!(no_room.status, crate::listen::NO_ROOM_TEXT);
+    let (mut stopped, posts) = ready_app();
+    // Finding 1-8 of review round 1: the worker stopped.
+    if let Some(sep) = stopped.separator.as_mut() {
+        sep.stopped = Some("its script did not load".into());
+    }
+    assert!(stopped.begin_capture_separation(NAME).is_none());
+    assert_eq!(posts.length(), 0, "a stopped worker, no post");
+    assert!(stopped.separating.is_none(), "a stopped worker, no job");
     no_room.usage = (1e9, 1e9 + need);
     assert!(no_room.begin_capture_separation(NAME).is_some());
 }
@@ -513,4 +527,85 @@ fn an_error_of_a_capture_that_kept_nothing_sets_no_status() {
     assert!(app.separating.is_none());
     assert_eq!(app.status, NOTHING_CAPTURED_TEXT);
     drop(feed);
+}
+
+/// Finding 1-7 of review round 1: a capture whose first block fails wrote
+/// no frame, so it kept nothing.  It posts a cancel, not an end of 0
+/// frames that names the session.
+#[wasm_bindgen_test]
+async fn a_capture_that_wrote_no_frame_cancels() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (_guard, _seen) = scripted(Script::FailAt(0), Rc::new(Cell::new(false)));
+    let (mut app, posts) = ready_app();
+    let (left, right) = tone(RATE as usize / 2, 0.25);
+    let mut with_feed = options(usize::MAX, usize::MAX);
+    with_feed.feed = app.begin_capture_separation(NAME);
+    let (_, done) = play_through(&left, &right, with_feed).await;
+    assert_eq!(done.stop, Stop::WriteFailed);
+    assert_eq!(done.frames, 0, "no frame was written");
+    assert_eq!(grows(&posts), vec![(None, 0, true)], "a cancel");
+    crate::writer::end_test_client();
+    store::test_wipe().await;
+}
+
+/// Finding 1-9 of review round 1: `unstored` of a capture's job after the
+/// stop and the open.  The status line says that the stems are not kept.
+/// The session keeps its mix file and its `mix` line, no separation is
+/// posted again, and the job slot is free.
+#[wasm_bindgen_test]
+async fn unstored_after_the_stop_keeps_the_mix_and_says_so() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, posts) = ready_app();
+    let (running, done) = capture_with_feed(&mut app, RATE as usize).await;
+    let session = kept(&done);
+    app.listen = ListenStage::Running(running);
+    let opened = frames_until(&mut app, |a| {
+        a.opening.is_none() && a.session.as_deref() == Some(session.as_str())
+    })
+    .await;
+    assert!(opened, "the capture opened: {}", app.status);
+    let mix = vec![0u8; 8 * done.frames];
+    store::test_write(&store::mix_path(&session), &mix)
+        .await
+        .expect("planted");
+    let mut meta = meta_of(&session).await;
+    meta.mix = Some((done.frames, crate::store_meta::MIX_FORMAT.into()));
+    store::test_write(
+        &format!("sessions/{session}/meta"),
+        meta.to_text().as_bytes(),
+    )
+    .await
+    .expect("planted");
+    let posted = posts.length();
+    deliver(
+        &app,
+        Reply::Unstored {
+            text: "QuotaExceededError: full".into(),
+        },
+    );
+    frame(&mut app);
+    lt_sleep(300).await;
+    frame(&mut app);
+    assert_eq!(app.status, crate::listen::UNSTORED_TEXT);
+    assert!(app.separating.is_none(), "the job slot is free");
+    assert_eq!(posts.length(), posted, "no separation is posted again");
+    assert_eq!(
+        store::test_read(&store::mix_path(&session))
+            .await
+            .map(|b| b.len()),
+        Some(mix.len()),
+        "the mix file stays"
+    );
+    assert_eq!(
+        meta_of(&session).await.mix.map(|(frames, _)| frames),
+        Some(done.frames),
+        "the mix line stays"
+    );
+    store::test_wipe().await;
 }
