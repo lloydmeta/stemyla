@@ -1,5 +1,5 @@
 //! Browser tests of the page's side of a separation while a capture grows
-//! (Step 5 of `plans/active/listen-along-m2.md`).  A real capture runs with
+//! (Step 5 of `plans/completed/listen-along-m2.md`).  A real capture runs with
 //! the fake writer.  The separation worker is the page's `Separator` with
 //! a spy on its posts, and the test delivers the worker's replies.
 

@@ -1,5 +1,5 @@
 //! Browser tests of the separation of a capture that grows (Step 4 of
-//! `plans/active/listen-along-m2.md`), with the fake network.  A test
+//! `plans/completed/listen-along-m2.md`), with the fake network.  A test
 //! writes the capture file of [`SESSION`] in blocks, as the write worker
 //! does, and posts `capture_grow` through the worker's handler after each
 //! block, as the page does.
@@ -640,7 +640,7 @@ async fn a_failed_read_of_a_capture_is_tried_again_then_unstored() {
     fresh().await;
 }
 
-/// M2's rule of a forget (Step 4 of `plans/active/listen-along-m2.md`, TD-112):
+/// M2's rule of a forget (Step 4 of `plans/completed/listen-along-m2.md`, TD-112):
 /// a recursive removal of the session folder while `StemWriter` holds a sync
 /// access handle on each `.part` file fails with NoModificationAllowedError.
 /// It removes nothing: the capture file and each `.part` file stay, and a

@@ -1611,6 +1611,16 @@ pub const KNOWN_MISSED: &[Known] = &[
         code: "p.check(!restored, \"after the reload, no song shows\");",
         offset: 9,
     },
+    // M2 of `docs/plans/completed/listen-along-m2.md`, review rounds 1 and 2
+    // (findings 1-70 and 2-12): `stems_kept` reads the page of a live
+    // WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace stems_kept -> Result<Value> with Ok(Default::default())",
+        code: "let end = deadline(Instant::now(), secs);",
+        offset: 1,
+    },
 ];
 
 /// The missed lines of a run, split in two.  Each list keeps the order of

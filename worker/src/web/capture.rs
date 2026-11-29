@@ -35,7 +35,7 @@ use super::{Network, STEMS, Stop, emit, log, now_s, send, wasm_mb};
 pub(super) const KEPT_NOTHING: &str = stem_protocol::CAPTURE_KEPT_NOTHING;
 
 /// The tries of one span of a capture file, each with a new `File`: the
-/// most that a run of Step 1 of `plans/active/listen-along-m2.md` needed
+/// most that a run of Step 1 of `plans/completed/listen-along-m2.md` needed
 /// (1), plus 1.
 pub(super) const CAPTURE_TRIES: u32 = 2;
 
@@ -168,7 +168,7 @@ pub(super) fn entry_of(capture: u32) -> Option<(Option<String>, usize, bool, boo
 }
 
 /// Separates the capture `capture` through the network that `network`
-/// makes, as "The design" of `plans/active/listen-along-m2.md` says.  A
+/// makes, as "The design" of `plans/completed/listen-along-m2.md` says.  A
 /// cancel gives the error [`KEPT_NOTHING`], and leaves no stem file.
 pub(super) async fn separate_capture<N: Network>(
     capture: u32,

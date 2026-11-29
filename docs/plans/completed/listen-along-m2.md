@@ -251,6 +251,8 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-11-29: review round 2 fixes.  First failures, each on an assert, before each fix or with a stub: 2-1, `the_texts` and the click test with the old `NO_ROOM_TEXT` ("…, so the capture separates after the stop." for "…  Press Separate 6 stems after the stop.").  2-2, `the_status_row_shows_the_capture_job_behind_and_unstored` with a stub `status_row` that gives its input (`behind: false` for `true`).  `a_progress_carries_behind_to_the_capture_job` with no copy of `behind` into the job (`Some(false)` for `Some(true)`).  2-6, `the_queue_keeps_one_progress_and_no_log_line` with `queue.clear()` ("the other event stays first").  2-8, `a_capture_separation_is_encoded_with_no_session` with the old encoder (the decoder refused its `session`).  2-9, the new case of `a_grow_keeps_its_session_and_an_end_with_none_cancels` ("an end with fewer frames cancels": no end, no cancel).  Then `web-test --browser chrome` passed: `listen::web::tests` (37), `separator::` (17), `a_capture_` (10, 5 and 3), `web::tests::capture` (12) and `web::tests::growing` (2).  `e2e capture-separate --weights $STEMYLA_PERF_WEIGHTS` passed once on this Mac, on the growing path.
 * [x] 2026-11-29: review round 3 fixes.  First failures, each on an assert: 3-1, the new case of `a_grow_keeps_its_session_and_an_end_with_none_cancels` with the wake skipped (`None` for the error of a cancel).  At first it passed with that stub, since the separation did not yet wait.  So the case now lets the separation reach its wait first.  3-2, `the_texts` and `unstored_of_a_capture_says_the_reason_of_the_worker` with a stub `unstored_text` that gives the old fixed texts.  3-11, `the_room_of_a_capture_counts_its_file_its_stems_and_its_mix` with the old room (862,720,264 for 1,074,400,264 bytes).  Then `cargo test -p app --lib` (180) and `--test listen` (9) passed.  Then `web-test --browser chrome` passed: `listen::web::tests` (38), `separator::` (17) and `web::tests::capture` (12).
 * [x] 2026-11-29: review round 4 fixes.  4-1: `unstored_of_the_capture_leaves_it_listening_and_says_so` asserts that the note after the stop has no "Listening goes on."  First failure: with the note made by `unstored_text(why, true)`, it failed on that assert.  Then `web-test --browser chrome unstored_of_the_capture_leaves_it_listening_and_says_so` passed.
+* [x] 2026-11-29: review round 5: no findings; the stop rule of decision 0024 holds.
+* [x] 2026-11-29: review rounds: 5 rounds; the log is `reviews/listen-along-capture-2026-11-28-m2.md`.  Rounds 4 and 5 used the late rule.  Round 4 fixed 4-1, and reported 5 findings as not fixed (4-2, 4-3, 4-4, 4-5 and 4-6).  The mutant of `stems_kept` (findings 1-70 and 2-12) is in `KNOWN_MISSED` (TD-39).
 
 ## Surprises and discoveries
 
@@ -304,20 +306,26 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Outcomes and retrospective
 
-Achieved:
+Achieved, by the parent's M2 goals and acceptance:
 
-* With the model loaded, a capture separates while it grows, and its stems go to its own session.  When the user stops, the last chunks finish, and the capture opens with its stems.  `e2e capture-separate` shows, 3 times on this Mac, that the stems equal those of a separation of the stopped capture file, byte for byte.
-* `Demixer::growing` gives the stems of `Demixer::new` bit for bit, for each case of the native tests and four patterns of growth.
-* The worker reads the capture file as it grows: Step 1 measured 0 failed writes and reads in Chrome 158 and Safari 27.2, so M2 needs no fallback.
-* 14 new worker browser tests (12 in `worker/src/web/tests/capture.rs`, 2 in `growing.rs`), 15 new page browser tests (13 in `app/src/listen/web/tests/separate.rs`, 1 in `app/src/listen/web/tests.rs` and 1 in `app/src/separator.rs`), and the round trips of the new messages.
+* With the model ready at the click of "A browser tab", a capture separates while it grows.  Its job takes the one job slot, so "Separate 6 stems" is off while the page listens.  The worker writes the stems into the capture's own session, and `meta` lists them at `done`.  After the stop, the capture opens with its stems, also when the stop and `done` come while the app's tab is hidden.
+* The stems equal those of a separation of the stopped capture file.  `Demixer::growing` gives the stems of `Demixer::new` bit for bit, for each case of the native tests and four patterns of growth.  `e2e capture-separate` showed the same SHA-256s on this Mac, in each of its runs, each on the growing path.
+* The worker reads the capture file as it grows.  Step 1 measured 0 failed writes and reads in Chrome 158 and Safari 27.2, so M2 needs no fallback.
+* One encoder and one decoder for `capture_grow` and the new fields (PROTO-1).  The capture file's layout is in `stem-protocol` for both sides.
+* `behind` reaches the status row, and a failed stem write keeps the capture listening, with the worker's reason.
+* 14 new worker browser tests (12 in `worker/src/web/tests/capture.rs`, 2 in `growing.rs`).  15 new page browser tests (13 in `app/src/listen/web/tests/separate.rs`, 1 in `app/src/listen/web/tests.rs` and 1 in `app/src/separator.rs`).  Also the round trips of the new messages.
 
 Not achieved:
 
 * By hand, in the PR: a tab of a web player in Chrome, with the model loaded, from "Listen…" to "Stop listening".  No person did it yet.
-* CI does not run `capture-separate` (TD-39), and Safari runs none of the new page tests on this Mac (TD-96).
+* CI does not run `capture-separate`, since it needs a GPU and the weights (TD-39).  One of its mutants is in `KNOWN_MISSED`.
+* On this Mac, Safari holds back the audio of `web-test`, so the capture tests prove nothing there (TD-96).  CI's Safari job is the check.
 * A forget in another tab fails while a capture separates (TD-112).  A capture longer than 10 minutes can fill browser storage (TD-113).
+* Round 4 reported 5 findings as not fixed (4-2 to 4-6), under the late rule.
 
 To do differently:
 
-* Check that a stub of a pure model can show a wrong input before trusting an equality test of stems: the fake network of the demixer tests hides the right padding (Surprises, Step 2).
+* Make each new test fail first against a stub that the test can see.  The plan reviews found 2 blockers.  Review rounds 1 to 4 found mostly tests whose asserts were too weak to fail.  Examples: a prefix in `contains`, an order checked on one item, a test with no waiting task, and a stub that the test could not see.
+* Check that the fake model can show a wrong input before trusting an equality test of stems.  The pointwise fake network hides the right padding (Surprises, Step 2).
 * Measure each click position in the state of the scenario, a song shown or not, before the first run.
+* Ask what each failure says to the user before writing its text.  "Browser storage is full" was wrong for a failed read (review round 3).

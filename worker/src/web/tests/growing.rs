@@ -1,5 +1,5 @@
 //! Browser tests of reads of a file that another worker writes (Step 1 of
-//! `plans/active/listen-along-m2.md`).  A second worker, from a Blob URL,
+//! `plans/completed/listen-along-m2.md`).  A second worker, from a Blob URL,
 //! writes a capture file as the write worker does.  This worker reads each
 //! new span as `CaptureMix` does: a new `getFile()`, then `FileReaderSync`.
 
