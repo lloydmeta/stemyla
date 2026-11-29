@@ -43,7 +43,7 @@ Each fact below was read at `50231ae`.
 * Live edge: the frames of the capture file (`CaptureFile::frames`).
 * Ready count: the `frames` of the last `stored` of the capture's job.
 * Playable edge: the ready count rounded down to a whole block (`BLOCK_FRAMES`, 32,768 frames), while the song grows.  After `done`, it is the song's final frames.
-* Step: `chunk - chunk / overlap` frames, 294,400 at the default chunk (6.68 s).  `S` is the step in seconds.
+* Step: `chunk / overlap` frames, as `roformer/src/demix.rs` has it: 294,400 at the default chunk (6.68 s).  The plan first said `chunk - chunk / overlap`, which is the same only at overlap 2.  `S` is the step in seconds.
 * The link: the shared state of one growing song, which the click makes (see "The design").
 
 ### The design, simplest first
@@ -352,7 +352,15 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 * [x] 2026-11-29: Step 5: the end, with the same player.  The stop of a growing song runs `decode_capture` (M2's decode, no open).  `done` of its job runs `keep_growing_stems`: `store::keep_stored_stems_paused` pauses the reader for the moves only, then sets the new paths.  `end_growing_if_due` opens the session through `open_capture` once the decode has ended and the stems moved or failed.  In the open, `take_growing_end` and `keep_growing` keep the same player when the lane names are those of the click.  `make_lanes` is the lanes part of `load_song`.  "Listen…" is off until the end.  `decoder::test_decodes` counts the decodes for tests.  4 new browser tests in `app/src/listen/web/tests/growing.rs`, with the fake decode worker of `decode_tests` through `decode_responder`.  `web-test --browser chrome listen::web::tests` passed 51 of 51 in Chrome 158, and `stem` passed.  First failures, with stubs: a `take_growing_end` that always opens with `load_song` failed the order test ("StopThenDone: no open after the click", 2 for 1).  A stop that does nothing after a failure failed the test of a failure before the stop ("the end came").  An end that waits for the stems after a failure failed the test of a failure after the stop ("the end came").  A `take_growing_end` that ignores the lane names failed the test of a move that failed ("a new open", 1 for 1).  Changed M2 tests: `capture_with_feed` and `unstored_of_the_capture_leaves_it_listening_and_says_so` give the capture its link, as the page does.  `a_stop_in_a_hidden_tab_keeps_the_stems_with_the_capture`, `the_capture_opens_with_its_stems_whenever_done_comes` and `unstored_after_the_stop_keeps_the_mix_and_says_so` assert that the stop opens nothing and the same player plays on.  No test reads the log line "listen: the capture is kept with the same player, N lanes": the test page installs no logger.  Step 7 reads it.
 
-* [ ] Step 6: the UI and "Go live".
+* [ ] Step 6: the UI and "Go live".  2026-11-29: paused before any code, at 6ea0911, with a clean tree.  The second implementer read the code and found these points for the next one:
+  * `app` cannot take `roformer` (LAYER-1).  So `app/src/listen.rs` needs the default chunk (588,800) and overlap (2), with the values in force from the separator's `url_settings()`.
+  * The engine does not clamp a seek to the edge while the song grows (`end()` is `LIMIT_FRAMES`).  So the clamps of a seek and of a loop's end are in the app: the lane click and the loop drag of `lanes_view`.  The crossfade is `PlayerConfig::default().crossfade` (256).
+  * `Link` does not hold the live edge.  `write_chain` can set it next to `feed.grow(file.frames())`.
+  * Native snapshots cannot show a growing `StemApp`, since `growing_now()` is false outside wasm.  So put the pure parts and one function that paints a growing lane in `app/src/listen.rs`, and snapshot that in `app/tests/listen.rs`.
+  * `listen::status` gives a bool today.  "Go live" needs it to give which button was pressed.
+  * The status row shows only while `ListenStage::Running`.  After the stop and before the end, the song still grows, so the growing line and "Go live" need a place then.
+  * The transport status and the time label show the length of `LIMIT_FRAMES` (about 3,043 s).  Both need the growing text.
+  * The plan has no text for a paused growing song, or for a growing song after a failure.  Each needs a constant with a test, and a Decision log line.
 * [ ] Step 7: the e2e scenario `capture-play`.
 * [ ] Step 8: the docs.
 
