@@ -61,6 +61,12 @@ pub struct SharedParams {
     pub held_frames: AtomicU64,
     /// Published by the audio thread: the seeks that waited for their run.
     pub held_seeks: AtomicU64,
+    /// Set by the page: the frames of a growing song that its stems hold
+    /// now (M3 of listen-along).  `u64::MAX` for a song that does not grow.
+    ready: AtomicU64,
+    /// Set by the page: whether the song grows.  While it grows, the
+    /// player and the read-ahead buffer stop at the playable edge.
+    growing: AtomicBool,
 }
 
 impl SharedParams {
@@ -89,7 +95,32 @@ impl SharedParams {
             last_callback_frames: AtomicU64::new(0),
             held_frames: AtomicU64::new(0),
             held_seeks: AtomicU64::new(0),
+            ready: AtomicU64::new(u64::MAX),
+            growing: AtomicBool::new(false),
         }
+    }
+
+    /// The ready count: the frames that the stems of a growing song hold.
+    pub fn ready(&self) -> u64 {
+        self.ready.load(Relaxed)
+    }
+
+    pub fn set_ready(&self, frames: u64) {
+        self.ready.store(frames, Relaxed);
+    }
+
+    pub fn growing(&self) -> bool {
+        self.growing.load(Relaxed)
+    }
+
+    pub fn set_growing(&self, growing: bool) {
+        self.growing.store(growing, Relaxed);
+    }
+
+    /// The playable edge of a song of `frames` frames, from the ready count
+    /// and the growing flag ([`crate::source::playable_edge`]).
+    pub fn playable_edge(&self, frames: u64) -> u64 {
+        crate::source::playable_edge(frames, self.ready(), self.growing())
     }
 
     pub fn tempo(&self) -> f32 {

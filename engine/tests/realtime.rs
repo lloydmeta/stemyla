@@ -463,6 +463,33 @@ fn run(kind: StretcherKind, rate: u32, callback_frames: usize, lanes: Lanes) -> 
 
 /// The phases of stored lanes only.  Each fails unless its counter moved.
 fn stored_phases(rig: &mut Rig) {
+    rig.phase("growing", |r| {
+        // A growing song (M3 of listen-along): a hold at the playable
+        // edge, then the ready count grows and the song plays on.
+        r.params.set_tempo(1.0);
+        r.params.request_seek(r.seconds(1.0));
+        r.play(0.3);
+        let before = r.params.held_frames.load(Relaxed);
+        r.params.set_ready(r.seconds(3.0));
+        r.params.set_growing(true);
+        r.play(3.0);
+        let held = r.params.held_frames.load(Relaxed);
+        let at = r.playhead();
+        r.params.set_ready(r.seconds(6.0));
+        r.play(1.0);
+        let moved = r.playhead() > at;
+        r.params.set_growing(false);
+        r.params.set_ready(u64::MAX);
+        if held == before {
+            r.fail("growing", "held at no edge".into());
+        }
+        if !moved {
+            r.fail(
+                "growing",
+                "did not play on after the ready count grew".into(),
+            );
+        }
+    });
     rig.phase("reader stalls", |r| {
         // From 1 s at tempo 1, so the stall and the phases after it fit in
         // the song.

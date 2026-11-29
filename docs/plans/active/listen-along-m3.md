@@ -344,7 +344,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Progress
 
-* [ ] Step 1: the playable edge in the engine.
+* [x] 2026-11-29: Step 1: the playable edge in the engine.  `SharedParams::ready`, `growing` and `playable_edge`, `source::playable_edge`, `ReadAhead::edge`, and the hold at the edge (`Player::read_bound`, `reach` and `at_edge`).  9 new tests in `engine/src/readahead/tests/growing.rs`, and the phase "growing" in `engine/tests/realtime.rs`.  `cargo test -p engine` passes.  First failures, with the plan's stubs together (an edge with no rounding, a `wanted` with no edge, no hold, a stop at the edge): the edge test (300,000 for 294,912), the test of `wanted` (an edge of 98,404 for 98,304), the test of a fallen ready count ("past the edge"), the hold test ("no hold at the edge"), the test of the end ("no hold") and the tempo test ("no hold at 1.25").  Then one stub at a time, with the rest real: a `wanted` that ignores the edge (blocks 0 to 15 for 0 to 2), a `ReadAhead` that clips at `frames` after `done` (1 underrun), and a bound with no factor 2 (the chipmunk case at 3,072 frames from frame 344 "read to 98648, past the edge").  A hold on the run's readiness alone failed `a_growing_song_whose_ready_count_stays_ahead_never_holds` ("did not play").  A reach that ignores the loop failed the loop test (0 laps for 10).  With no hold, the phase "growing" failed on "held at no edge".  With no jump in a hold at the edge, the seek test failed on "read at 89344 after a seek to 32768".  The stub of a stop at the edge failed nothing alone (Decision log).
 * [ ] Step 2: the bytes of a `.part` file while it grows.
 * [ ] Step 3: the reader of a growing song.
 * [ ] Step 4: the link, the monitor and the open at the click.
@@ -355,7 +355,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Surprises and discoveries
 
-None yet.
+* 2026-11-29, Step 1: from frame 0, the chipmunk reads of a 3,072-frame callback are 6,144 frames.  Each block edge is 0, 2,048 or 4,096 frames past a multiple of 6,144.  So from frame 0, no read lands 5,376 to 6,144 frames before the edge, and a bound with no factor 2 passes.  The hold test also starts from frame 344, where the last read before the edge starts 5,800 frames before it.
 
 ## Decision log
 
@@ -371,6 +371,9 @@ None yet.
 * 2026-11-29, agent (plan review round 1): a failure of the stems has four causes and two cases, before and after the stop, each with a test.  The no-decode option at the stop was weighed (round 2 corrected its reason: it only moves the decode).
 * 2026-11-29, agent (plan review round 2): the hold and its end use one predicate, with the loop's wrap in the limit.  The reader waits 50 ms before its second try of a growing lane.  The end runs the lanes part of `load_song`, makes the session current, and logs the kept line.  A failure after the stop waits for the decode.  A move that failed opens the song with `load_song`.  Reason: each was a case that the round found in the code.
 * 2026-11-29, agent: the e2e scenario plays a 2-minute WAV of `long_song`, not a loop of the fake device.  Reason: it needs no check of the device's loop, and the capture stops before the file ends.
+* 2026-11-29, agent (Step 1): the hold checks the parts of the reach, each at most the bound long: from the position, and along a loop in force to its end and crossfade, then from its start.  Reason: one test then starts and ends the hold, and it reads the same parts that the `process` reads.
+* 2026-11-29, agent (Step 1): a seek while the player holds at the edge jumps at once, with no fade-out.  Reason: a hold reads nothing, so a fade-out would wait for the next `stored`.
+* 2026-11-29, agent (Step 1): the plan's stub "a player that stops at the edge" fails no test alone.  Reason: the hold comes before the stop check in `process`, so the head never reaches the edge while the song grows.  Each test asserts that `playing` stays true, and the stubs together failed on it first.
 
 ## Outcomes and retrospective
 

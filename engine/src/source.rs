@@ -17,6 +17,18 @@ use std::sync::Arc;
 /// The frames of every stored lane that the reader reads together.
 pub const BLOCK_FRAMES: u64 = 32_768;
 
+/// The last frame (exclusive) that the player may play of a song of
+/// `frames` frames (M3 of listen-along).  While the song grows, it is the
+/// ready count rounded down to a whole block, so the reader never reads a
+/// part of a block.  Else it is `min(frames, ready)`.
+pub fn playable_edge(frames: u64, ready: u64, growing: bool) -> u64 {
+    if growing {
+        (ready / BLOCK_FRAMES * BLOCK_FRAMES).min(frames)
+    } else {
+        frames.min(ready)
+    }
+}
+
 /// What the player tells its sources at the end of each `process`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hint {
