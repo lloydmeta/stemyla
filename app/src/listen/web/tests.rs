@@ -57,6 +57,7 @@ export async function lt_suspend_within(source, ms) { return lt_settles(source.c
 // `ms`.
 export async function lt_close_within(source, ms) { return lt_settles(source.ctx.close(), ms); }
 // The state and the clock of the source's context, for a failure message.
+export function lt_clock_s(source) { return source.ctx.currentTime; }
 export function lt_clock(source) { return `${source.ctx.state}, clock at ${source.ctx.currentTime} s`; }
 export function lt_stream(source) { return source.stream; }
 export function lt_play(source) { source.src.start(); }
@@ -156,6 +157,7 @@ extern "C" {
     async fn lt_close(source: &JsValue);
     fn lt_runs(source: &JsValue) -> bool;
     fn lt_clock(source: &JsValue) -> String;
+    fn lt_clock_s(source: &JsValue) -> f64;
     async fn lt_clock_stopped(source: &JsValue, ms: u32) -> bool;
     async fn lt_settles_within(promise: &JsValue, ms: u32) -> bool;
     fn lt_never() -> JsValue;
@@ -236,16 +238,24 @@ async fn end_leftovers() {
     }
 }
 
-/// What a test does when no session came: it skips only where the source's
-/// clock stopped outside Chrome, as Safari holds the audio back (TD-96).
+/// What a test does when no session came: it skips only outside Chrome,
+/// where the source's clock moved less than [`HELD_BACK_RATE`] of the time
+/// waited, as Safari holds the audio back (TD-96).
 #[derive(Debug, PartialEq, Eq)]
 enum NoSession {
     Skip,
     Fail,
 }
 
-fn no_session(clock_stopped: bool, in_chrome: bool) -> NoSession {
-    if clock_stopped && !in_chrome {
+/// The most seconds that a held-back source clock moves for each second
+/// waited.  A context that runs renders in real time, so its clock moves
+/// about 1 s for each second.  In CI run 46213280677 (Safari, attempt 2),
+/// a source held back moved 0.055 s in at least 10 s: 0.0055 s a second.
+/// The bound lies far from both.  A stopped clock moves 0 s.
+const HELD_BACK_RATE: f64 = 0.5;
+
+fn no_session(clock_moved_s: f64, waited_s: f64, in_chrome: bool) -> NoSession {
+    if clock_moved_s < HELD_BACK_RATE * waited_s && !in_chrome {
         NoSession::Skip
     } else {
         NoSession::Fail
@@ -256,6 +266,7 @@ fn no_session(clock_stopped: bool, in_chrome: bool) -> NoSession {
 /// a test where none comes, with the state of the capture and the clock of
 /// its source.
 async fn session_within(running: &Running, source: &JsValue, ms: u32) -> Option<String> {
+    let (clock_at_start, started) = (lt_clock_s(source), js_sys::Date::now());
     for _ in 0..ms / 20 {
         if let Some(id) = running.session() {
             return Some(id);
@@ -269,9 +280,11 @@ async fn session_within(running: &Running, source: &JsValue, ms: u32) -> Option<
         running.context_state(),
         lt_clock(source)
     );
-    let stopped = lt_clock_stopped(source, 500).await;
+    let moved = lt_clock_s(source) - clock_at_start;
+    let waited = (js_sys::Date::now() - started) / 1000.0;
+    let why = format!("{why}; the clock moved {moved:.3} s in {waited:.1} s");
     assert_eq!(
-        no_session(stopped, lt_in_chrome()),
+        no_session(moved, waited, lt_in_chrome()),
         NoSession::Skip,
         "{why}"
     );
@@ -1213,14 +1226,30 @@ async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
     store::test_wipe().await;
 }
 
-/// The wait for a session skips only where the source's clock stopped
-/// outside Chrome (finding 7-8).
+/// The wait for a session skips only outside Chrome, where the source's
+/// clock stopped (finding 7-8) or moved far less than the time waited, as
+/// in CI run 46213280677 (the intent review of M2).
 #[wasm_bindgen_test]
-fn a_missing_session_skips_only_for_a_stopped_clock_outside_chrome() {
-    assert_eq!(no_session(true, false), NoSession::Skip);
-    assert_eq!(no_session(true, true), NoSession::Fail);
-    assert_eq!(no_session(false, false), NoSession::Fail);
-    assert_eq!(no_session(false, true), NoSession::Fail);
+fn a_missing_session_skips_only_for_a_held_back_clock_outside_chrome() {
+    assert_eq!(no_session(0.0, 10.0, false), NoSession::Skip, "stopped");
+    assert_eq!(
+        no_session(0.055, 10.0, false),
+        NoSession::Skip,
+        "CI run 46213280677: the clock crept"
+    );
+    assert_eq!(
+        no_session(4.9, 10.0, false),
+        NoSession::Skip,
+        "under the bound"
+    );
+    assert_eq!(
+        no_session(5.0, 10.0, false),
+        NoSession::Fail,
+        "at the bound"
+    );
+    assert_eq!(no_session(9.9, 10.0, false), NoSession::Fail, "it runs");
+    assert_eq!(no_session(0.0, 10.0, true), NoSession::Fail, "Chrome");
+    assert_eq!(no_session(0.055, 10.0, true), NoSession::Fail, "Chrome");
 }
 
 /// The clock of a suspended source stays still, and the clock of a running

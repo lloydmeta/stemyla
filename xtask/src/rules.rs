@@ -67,6 +67,11 @@ const SKIP_ALLOWLIST: &[(&str, &str, &str)] = &[
         "a suspended audio context is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the test skips there; it asserts the audio clock in Chrome, and fails when a new audio context of the page runs",
     ),
     (
+        "app/src/streamtest.rs",
+        "skipped: the audio clock ran slower than real time: {l}",
+        "an audio clock that the browser holds back is not a need of STEMYLA_REQUIRE: Safari's clock crept at a fifth of real time on CI run 46213280677 (TD-96), so no buffer was late; the check of late buffers skips only outside Chrome, and fails in Chrome",
+    ),
+    (
         "app/src/listen/web/tests.rs",
         "skipped: the browser holds the audio back: {why}",
         "audio that the browser holds back is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the capture tests skip there; they fail in Chrome when a new audio context of the page stays suspended or a source's clock stops",

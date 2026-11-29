@@ -283,7 +283,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * 2026-11-29, agent (Step 6): the scenario checks that the worker took the growing path ("it separates while the capture grows").  Reason: on the whole path after the end, the compare with a second separation of the same file would pass with no growth.
 * 2026-11-29, agent (Step 5): `open_capture` stays the one open of a stopped capture, and now goes through `restore_stored`.  Reason: the tests of M1 that open a capture then test the path that the app runs, and `open_saved` has no second caller.
 * 2026-11-29, agent (Step 5): the page posts the end of a capture after `capture_close`, so the worker's last reads meet no write of the final header.  A failed write posts the end with the frames that the file holds, and a lost session or a capture with no sound posts a cancel.
-* 2026-11-29, agent (Step 5): after `unstored` of a capture's job while the page listens, the stop's open says "Browser storage is full, so the stems of this capture are not kept." as its note.  Reason: the plan gives the text for the status line after the stop, and the open's text would hide a status set before it.
+* 2026-11-29, agent (Step 5): after `unstored` of a capture's job while the page listens, the stop's open says "Browser storage is full, so the stems of this capture are not kept." as its note (replaced in review round 3).  Reason: the plan gives the text for the status line after the stop, and the open's text would hide a status set before it.
 * 2026-11-29, agent (Step 5): the docs that this step makes wrong change in its commit (DOC-1): the open in `docs/ARCHITECTURE.md`, and "Listen…" in `README.md`.  TD-113 holds the gap of a capture longer than 10 minutes.
 * 2026-11-29, agent (Step 4): a forget or a reset in another tab fails while a capture separates, since the removal of a folder with an open handle removes nothing.  The capture file stays, so the capture goes on, and M1's rule holds: a capture stops with `Gone` only when its file goes.  TD-112 holds the gap.  Reason: the measure shows no partial removal, so no fix is needed for M1's rule.
 * 2026-11-29, agent (Step 4): the capture's separation is in a new module, `worker/src/web/capture.rs`, with its own chunk loop, `capture_chunks`.  It shares `emit`, `Stop` and the stem writer with `separate_song`.  Reason: `worker/src/web.rs` has more than 2,000 lines (TD-18).  The capture's loop waits for the known frames and gets the file again before each read, which the loop of a song does not do.
@@ -322,6 +322,7 @@ Not achieved:
 * On this Mac, Safari holds back the audio of `web-test`, so the capture tests prove nothing there (TD-96).  CI's Safari job is the check.
 * A forget in another tab fails while a capture separates (TD-112).  A capture longer than 10 minutes can fill browser storage (TD-113).
 * Round 4 reported 5 findings as not fixed (4-2 to 4-6), under the late rule.
+* CI run 46213280677 on f2a6ef1 failed the Safari `web-test` in both attempts, on two older tests that M2 did not change.  They were `the_cleanup_skips_a_capture_whose_state_is_borrowed` (its source clock crept, but did not run) and `the_spike_logs_each_measure_and_leaves_no_files` (no late buffer).  The commit "Steady two Safari tests that a held-back clock fails" holds the fixes, after the intent review.
 
 To do differently:
 
