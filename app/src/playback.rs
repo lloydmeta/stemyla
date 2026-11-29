@@ -15,6 +15,13 @@
 //! page says so.  The reader holds the buffer only through a `Weak`, never
 //! across an `await`.  It stops when the buffer is gone or its
 //! [`Playback`] is dropped (`StemApp::load_song` drops it first).
+//!
+//! A growing song (M3 of listen-along) has a [`Growth`].  Its reader gets
+//! each lane's `File` again before each block, from the path list, since a
+//! `File` keeps the size that it had at `getFile()`.  It clamps each range
+//! at the playable edge.  It waits 50 ms before a second try.  Its idle
+//! wait ends early at a wake.  It pauses for the move of the stem files.
+//! It starts playback once, when it holds the run from frame 0.
 
 use crate::Inbox;
 use crate::store_meta::LaneFile;
@@ -41,11 +48,137 @@ export async function pb_read(files, ranges) {
 }
 export function pb_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 export function pb_now() { return performance.now(); }
+// A waker of the reader of a growing song: `pb_wait` ends at the earlier
+// of its timer and `pb_wake`.  A wake with no wait in flight ends the next
+// wait at once.  A hidden tab can slow the timer, not the wake.
+export function pb_waker() { return { wake: null, woken: false }; }
+export function pb_wake(w) { if (w.wake) w.wake(); else w.woken = true; }
+export function pb_wait(w, ms) {
+  if (w.woken) { w.woken = false; return Promise.resolve(); }
+  return new Promise((r) => {
+    const done = () => { clearTimeout(t); w.wake = null; w.woken = false; r(); };
+    const t = setTimeout(done, ms);
+    w.wake = done;
+  });
+}
 "#)]
 extern "C" {
     async fn pb_read(files: &Array, ranges: &[f64]) -> JsValue;
     async fn pb_sleep(ms: u32);
     fn pb_now() -> f64;
+    fn pb_waker() -> JsValue;
+    fn pb_wake(waker: &JsValue);
+    async fn pb_wait(waker: &JsValue, ms: u32);
+}
+
+/// The idle wait of a reader, in ms, when no block is due.
+pub const IDLE_MS: u32 = 10;
+/// The wait before the second try of a lane of a growing song, in ms.
+/// Chrome refuses a read of a `File` after a later write, and the write
+/// worker writes `src/0.wav` about once a second.
+pub const RETRY_MS: u32 = 50;
+/// The most time that [`Growth::pause_reads`] waits for a read in flight.
+const PAUSE_MOST_MS: f64 = 5_000.0;
+
+/// The automatic start of a growing song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// The reader sets `playing` when it holds the run from frame 0.
+    Armed,
+    /// A press of Play or Pause came first.
+    Cancelled,
+    Started,
+}
+
+/// What the reader of a growing song shares with the page (M3 of
+/// listen-along): the path of each stored lane, the waker, the pause for
+/// the move of the stem files, the idle wait and the automatic start.
+pub struct Growth {
+    /// The path of each stored lane, in order.  Empty until the first
+    /// sound: the reader then reads nothing.
+    paths: RefCell<Vec<String>>,
+    waker: JsValue,
+    paused: Cell<bool>,
+    /// Whether a read is in flight.
+    reading: Cell<bool>,
+    idle_ms: Cell<u32>,
+    start: Cell<Start>,
+    /// The first reads of a lane that failed, for tests.
+    first_failed: Cell<u64>,
+    /// `performance.now()` of the first sound, for the start's log line.
+    first_sound: Cell<Option<f64>>,
+}
+
+impl Growth {
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self {
+            paths: RefCell::new(Vec::new()),
+            waker: pb_waker(),
+            paused: Cell::new(false),
+            reading: Cell::new(false),
+            idle_ms: Cell::new(IDLE_MS),
+            start: Cell::new(Start::Armed),
+            first_failed: Cell::new(0),
+            first_sound: Cell::new(None),
+        })
+    }
+
+    /// Sets the path of each stored lane, and wakes the reader.
+    pub fn set_paths(&self, paths: Vec<String>) {
+        self.paths.replace(paths);
+        self.wake();
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.paths.borrow().clone()
+    }
+
+    /// Ends the reader's idle wait now.
+    pub fn wake(&self) {
+        pb_wake(&self.waker);
+    }
+
+    pub fn set_idle_ms(&self, ms: u32) {
+        self.idle_ms.set(ms);
+    }
+
+    pub fn start(&self) -> Start {
+        self.start.get()
+    }
+
+    /// A press of Play or Pause: the automatic start does not come.
+    pub fn cancel_start(&self) {
+        if self.start.get() == Start::Armed {
+            self.start.set(Start::Cancelled);
+        }
+    }
+
+    pub fn first_failed(&self) -> u64 {
+        self.first_failed.get()
+    }
+
+    pub fn set_first_sound(&self, at_ms: f64) {
+        self.first_sound.set(Some(at_ms));
+    }
+
+    /// Stops new reads, and waits until no read is in flight (at most
+    /// 5 s).  [`Self::resume_reads`] ends the pause.
+    pub async fn pause_reads(&self) {
+        self.paused.set(true);
+        let since = pb_now();
+        while self.reading.get() && pb_now() - since < PAUSE_MOST_MS {
+            pb_sleep(5).await;
+        }
+    }
+
+    pub fn resume_reads(&self) {
+        self.paused.set(false);
+        self.wake();
+    }
+
+    async fn idle(&self) {
+        pb_wait(&self.waker, self.idle_ms.get()).await;
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +235,8 @@ pub struct Playback {
     pub stored: usize,
     pub lanes: usize,
     pub stats: Rc<RefCell<Stats>>,
+    /// The shared state of a growing song's reader, or `None`.
+    pub growth: Option<Rc<Growth>>,
     stop: Rc<Cell<bool>>,
     /// Whether the reader's task runs.
     #[cfg_attr(
@@ -139,6 +274,10 @@ impl Playback {
     /// or the stored lanes need more than `MAX_READ_AHEAD_BYTES`: a memory
     /// lane then plays from memory, and a stored lane plays silence (D2 of
     /// the M7 plan).
+    ///
+    /// With `growth`, the song grows (M3 of listen-along).  The reader then
+    /// reads each lane from the path in `growth`, with a new `File` for
+    /// each block, and clamps each range at the playable edge.
     pub fn start(
         files: &[Option<LaneFile>],
         names: &[String],
@@ -146,6 +285,7 @@ impl Playback {
         params: Arc<SharedParams>,
         pending: Rc<RefCell<Inbox>>,
         ctx: Option<egui::Context>,
+        growth: Option<Rc<Growth>>,
     ) -> Option<(Self, LaneSources)> {
         #[cfg(test)]
         if REFUSED.get() {
@@ -160,7 +300,7 @@ impl Playback {
             return None;
         }
         let formats: Vec<_> = stored.iter().map(|(f, _)| f.format).collect();
-        let Some(ahead) = ReadAhead::new(&formats, frames as u64, params) else {
+        let Some(ahead) = ReadAhead::new(&formats, frames as u64, Arc::clone(&params)) else {
             log::warn!(
                 "playback: {} stored lanes need more than the read-ahead buffer holds; they play silence",
                 stored.len()
@@ -184,6 +324,8 @@ impl Playback {
             stats: Rc::clone(&stats),
             pending,
             ctx,
+            params,
+            growth: growth.clone(),
         };
         let running = Rc::new(Cell::new(true));
         let ended = Rc::clone(&running);
@@ -196,6 +338,7 @@ impl Playback {
             lanes: files.len(),
             ahead,
             stats,
+            growth,
             stop,
             running,
         };
@@ -246,6 +389,8 @@ struct Reader {
     stats: Rc<RefCell<Stats>>,
     pending: Rc<RefCell<Inbox>>,
     ctx: Option<egui::Context>,
+    params: Arc<SharedParams>,
+    growth: Option<Rc<Growth>>,
 }
 
 /// What one read of a lane's block gave.
@@ -259,35 +404,61 @@ enum Got {
 impl Reader {
     async fn run(self) {
         let mut handles = Vec::with_capacity(self.files.len());
-        for file in &self.files {
-            handles.push(crate::store::file_handle(&file.path).await);
+        if self.growth.is_none() {
+            for file in &self.files {
+                handles.push(crate::store::file_handle(&file.path).await);
+            }
         }
         loop {
             if self.stop.get() {
                 return;
             }
-            let (next, failed) = {
+            if let Some(growth) = &self.growth
+                && (growth.paused.get() || growth.paths.borrow().len() != self.files.len())
+            {
+                growth.idle().await;
+                continue;
+            }
+            let (next, failed, edge) = {
                 let Some(ahead) = self.ahead.upgrade() else {
                     return;
                 };
                 let failed: Vec<bool> = (0..self.files.len()).map(|l| ahead.is_failed(l)).collect();
-                (ahead.next_read(), failed)
+                (ahead.next_read(), failed, ahead.edge())
             };
             let Some(read) = next else {
-                pb_sleep(10).await;
+                match &self.growth {
+                    Some(growth) => growth.idle().await,
+                    None => pb_sleep(IDLE_MS).await,
+                }
                 continue;
             };
+            let growth = self.growth.clone();
+            if let Some(growth) = &growth {
+                growth.reading.set(true);
+                handles = self.growing_files(growth).await;
+            }
+            // A block is never read past the playable edge.
+            let frames = BLOCK_FRAMES.min(edge.saturating_sub(read.first_frame()));
             let ranges: Vec<(u64, u64)> = self
                 .files
                 .iter()
-                .map(|f| f.byte_range(read.first_frame(), BLOCK_FRAMES))
+                .map(|f| f.byte_range(read.first_frame(), frames))
                 .collect();
             let started = pb_now();
             let mut got = self.read(&handles, &ranges, &failed).await;
             // A read that failed gets the file again, and reads once more.
             for lane in 0..got.len() {
                 if let Got::Failed(_) = got[lane] {
-                    handles[lane] = crate::store::file_handle(&self.files[lane].path).await;
+                    let path = match &growth {
+                        Some(growth) => {
+                            growth.first_failed.set(growth.first_failed.get() + 1);
+                            pb_sleep(RETRY_MS).await;
+                            growth.paths.borrow().get(lane).cloned().unwrap_or_default()
+                        }
+                        None => self.files[lane].path.clone(),
+                    };
+                    handles[lane] = crate::store::file_handle(&path).await;
                     let only: Vec<bool> = (0..got.len()).map(|l| l != lane).collect();
                     let again = self.read(&handles, &ranges, &only).await;
                     if let Some(lane_got) = again.into_iter().nth(lane) {
@@ -296,10 +467,11 @@ impl Reader {
                 }
             }
             self.stats.borrow_mut().record(pb_now() - started);
-            if self.stop.get() {
-                return;
-            }
-            let Some(ahead) = self.ahead.upgrade() else {
+            let ahead = self.ahead.upgrade();
+            let (Some(ahead), false) = (ahead, self.stop.get()) else {
+                if let Some(growth) = &growth {
+                    growth.reading.set(false);
+                }
                 return;
             };
             for (lane, lane_got) in got.iter().enumerate() {
@@ -322,6 +494,47 @@ impl Reader {
                     bytes[n..].fill(0);
                 }
             });
+            if let Some(growth) = &growth {
+                growth.reading.set(false);
+                self.start_if_due(growth, &ahead);
+            }
+        }
+    }
+
+    /// A new `File` of each lane of a growing song, from its path: a
+    /// `File` keeps the size that it had at `getFile()`.
+    async fn growing_files(&self, growth: &Growth) -> Vec<Option<web_sys::File>> {
+        let paths = growth.paths();
+        let mut files = Vec::with_capacity(paths.len());
+        for path in &paths {
+            files.push(crate::store::file_handle(path).await);
+        }
+        files
+    }
+
+    /// The automatic start: once, when the buffer holds the run from frame
+    /// 0 after the first `stored`, unless Play or Pause came first.
+    fn start_if_due(&self, growth: &Growth, ahead: &ReadAhead) {
+        let due = growth.start() == Start::Armed
+            && ahead.edge() >= BLOCK_FRAMES
+            && ahead.holds(0)
+            && !self
+                .params
+                .playing
+                .load(std::sync::atomic::Ordering::Relaxed);
+        if !due {
+            return;
+        }
+        growth.start.set(Start::Started);
+        self.params
+            .playing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let after = growth.first_sound.get().map_or(String::new(), |at| {
+            format!(" {:.1} s", (pb_now() - at) / 1_000.0)
+        });
+        log::info!("listen: the stems start{after} after the first sound");
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
         }
     }
 

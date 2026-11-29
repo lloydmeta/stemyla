@@ -2756,6 +2756,7 @@ impl StemApp {
                 Arc::clone(params),
                 self.pending.clone(),
                 self.ctx.clone(),
+                None,
             );
             let Some((playback, stored)) = started else {
                 let protected = song.has_stored_lane().then(|| self.session.clone());

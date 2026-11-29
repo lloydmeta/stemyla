@@ -2350,6 +2350,13 @@ pub(crate) async fn test_remove(path: &str) -> bool {
     st_remove(path).await.as_bool() == Some(true)
 }
 
+/// Moves the file `from` onto `to` in `folder`, as `keep_stored_stems`
+/// moves a stem, for a test.
+#[cfg(test)]
+pub(crate) async fn test_move(folder: &str, from: &str, to: &str) -> bool {
+    move_file(folder, from, to).await
+}
+
 /// Waits until no save into session `id` runs, a mix removal included, for
 /// a test.
 #[cfg(test)]

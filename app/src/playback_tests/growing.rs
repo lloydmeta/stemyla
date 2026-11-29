@@ -1,0 +1,410 @@
+//! The reader of a growing song in a browser (Step 3 of
+//! `plans/active/listen-along-m3.md`): stored files that the test grows,
+//! moves and fails.
+
+use super::*;
+use playback::{Growth, Playback, Start};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const B: u64 = BLOCK_FRAMES;
+/// The song's frames while it grows: a stand-in for the capture's limit.
+const LIMIT: u64 = 1_000 * B;
+const ID: &str = "1792640000123";
+
+#[wasm_bindgen(inline_js = r#"
+// Records the range of each slice of a lane file (*.part or *.wav), until
+// `gr_ranges`.
+let real_slice = null;
+let ranges = null;
+export function gr_spy_ranges() {
+  real_slice = Blob.prototype.slice;
+  ranges = [];
+  Blob.prototype.slice = function (start, end) {
+    if (/\.(part|wav)$/.test(this.name || "")) ranges.push([this.name, start ?? 0, end ?? this.size]);
+    return real_slice.apply(this, arguments);
+  };
+}
+export function gr_ranges() { Blob.prototype.slice = real_slice; return ranges; }
+// Fails the first read of a slice of the file `name` with
+// NotReadableError.  Records the time of that failure, the time of the
+// next read of the file, and whether that read is of the same `File`.
+let fail = null;
+export function gr_fail_once(name) {
+  const slice = Blob.prototype.slice;
+  const read = Blob.prototype.arrayBuffer;
+  fail = { failed_at: -1, next_at: -1, file: null, same: true };
+  Blob.prototype.slice = function () {
+    const b = slice.apply(this, arguments);
+    if (this.name === name) b.__file = this;
+    return b;
+  };
+  Blob.prototype.arrayBuffer = function () {
+    if (this.__file) {
+      if (fail.failed_at < 0) {
+        fail.failed_at = performance.now();
+        fail.file = this.__file;
+        return Promise.reject(new DOMException("held by a write", "NotReadableError"));
+      }
+      if (fail.next_at < 0) {
+        fail.next_at = performance.now();
+        fail.same = this.__file === fail.file;
+      }
+    }
+    return read.call(this);
+  };
+  fail.restore = () => { Blob.prototype.slice = slice; Blob.prototype.arrayBuffer = read; };
+}
+export function gr_fail_result() { fail.restore(); return [fail.failed_at, fail.next_at, fail.same]; }
+"#)]
+extern "C" {
+    fn gr_spy_ranges();
+    fn gr_ranges() -> js_sys::Array;
+    fn gr_fail_once(name: &str);
+    fn gr_fail_result() -> js_sys::Array;
+}
+
+fn part_path() -> String {
+    format!("sessions/{ID}/stems/bass.wav.part")
+}
+
+fn wav_path() -> String {
+    format!("sessions/{ID}/stems/bass.wav")
+}
+
+fn original_path() -> String {
+    format!("sessions/{ID}/src/0.wav")
+}
+
+/// The original's sample at frame `i`.
+fn original(i: usize) -> f32 {
+    0.3 * (0.0007 * i as f32).sin()
+}
+
+/// A `.part` file of `frames` frames of tone `k`: a header of 44 zero
+/// bytes, as the worker writes it, then 16-bit stereo, right = -left.
+fn part_file(frames: usize, k: usize) -> Vec<u8> {
+    let left = stem_wave(frames, k);
+    let mut out = vec![0u8; 44];
+    for v in left {
+        for side in [v, -v] {
+            out.extend(((side * 32_768.0).round() as i16).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// The capture file of `frames` frames: 44 header bytes, then f32 stereo.
+fn original_file(frames: usize) -> Vec<u8> {
+    let samples: Vec<f32> = (0..frames).map(original).collect();
+    let mut out = vec![0u8; 44];
+    out.extend(interleaved(&samples, &samples));
+    out
+}
+
+/// Writes the two lane files with `frames` frames, the stem of tone `k`.
+async fn plant(frames: usize, k: usize) {
+    store::test_write(&part_path(), &part_file(frames, k))
+        .await
+        .expect("planted");
+    store::test_write(&original_path(), &original_file(frames))
+        .await
+        .expect("planted");
+}
+
+/// A growing song of a stem lane and the original, and its reader.
+struct Grown {
+    playback: Playback,
+    sources: playback::LaneSources,
+    params: Arc<SharedParams>,
+    growth: Rc<Growth>,
+}
+
+impl Grown {
+    /// Starts the reader with the ready count `ready`.  With `paths`, the
+    /// path list names the two files.
+    fn start(ready: u64, paths: bool, idle_ms: u32) -> Self {
+        let params = Arc::new(SharedParams::new(2));
+        params.set_growing(true);
+        params.set_ready(ready);
+        let growth = Growth::new();
+        growth.set_idle_ms(idle_ms);
+        if paths {
+            growth.set_paths(vec![part_path(), original_path()]);
+        }
+        let lane = |format| {
+            Some(LaneFile {
+                path: String::new(),
+                format,
+                data_offset: 44,
+                data_frames: LIMIT,
+            })
+        };
+        let files = [
+            lane(engine::readahead::LaneFormat::Pcm16),
+            lane(engine::readahead::LaneFormat::F32),
+        ];
+        let names = ["bass".to_string(), "original".to_string()];
+        let (playback, sources) = Playback::start(
+            &files,
+            &names,
+            LIMIT as usize,
+            Arc::clone(&params),
+            Rc::new(RefCell::new(Inbox::default())),
+            None,
+            Some(Rc::clone(&growth)),
+        )
+        .expect("a reader");
+        Self {
+            playback,
+            sources,
+            params,
+            growth,
+        }
+    }
+
+    fn holds(&self, block: u64) -> bool {
+        self.playback.ahead.holds(block)
+    }
+
+    fn playing(&self) -> bool {
+        self.params.playing.load(Relaxed)
+    }
+
+    /// Waits up to `ms` for `done`.  Gives whether it held.
+    async fn until(&self, ms: f64, done: impl Fn(&Self) -> bool) -> bool {
+        let since = pb_test_now();
+        while pb_test_now() - since < ms {
+            if done(self) {
+                return true;
+            }
+            pb_test_sleep(10).await;
+        }
+        done(self)
+    }
+
+    /// The samples of lane `lane` at frames `from..from + n`, through its
+    /// source.
+    fn samples(&self, lane: usize, from: u64, n: usize) -> (Vec<f32>, Vec<f32>) {
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let source = self.sources[lane].as_ref().expect("a stored lane");
+        source.read(from, &mut l, &mut r);
+        (l, r)
+    }
+
+    /// Asserts that blocks `blocks` of the stem hold tone `k`, and of the
+    /// original its samples.
+    fn assert_blocks(&self, blocks: std::ops::Range<u64>, k: usize) {
+        let n = B as usize;
+        for block in blocks {
+            let from = block * B;
+            let tone = stem_wave((from as usize) + n, k).split_off(from as usize);
+            let minus: Vec<f32> = tone.iter().map(|v| -v).collect();
+            assert_eq!(
+                self.samples(0, from, n),
+                (tone, minus),
+                "stem block {block}"
+            );
+            let samples: Vec<f32> = (from as usize..from as usize + n).map(original).collect();
+            assert_eq!(
+                self.samples(1, from, n),
+                (samples.clone(), samples),
+                "original block {block}"
+            );
+        }
+    }
+
+    fn assert_no_failure(&self) {
+        let ahead = &self.playback.ahead;
+        assert_eq!(ahead.failed_lanes(), 0, "failed lanes");
+        assert_eq!(ahead.underruns(), 0, "underruns");
+    }
+}
+
+async fn fresh() {
+    store::test_remove(&format!("sessions/{ID}")).await;
+}
+
+#[wasm_bindgen_test]
+async fn a_growing_reader_never_reads_past_the_edge() {
+    fresh().await;
+    plant(4 * B as usize, 0).await;
+    gr_spy_ranges();
+    let last = 2 * B + 500;
+    let song = Grown::start(last, true, 10);
+    let held = song.until(3_000.0, |s| s.holds(0) && s.holds(1)).await;
+    pb_test_sleep(100).await;
+    let early_block = song.holds(2);
+    // After `done`: the edge is the final frames, inside block 2.
+    song.params.set_growing(false);
+    song.growth.wake();
+    let last_held = song.until(3_000.0, |s| s.holds(2)).await;
+    let ranges = gr_ranges();
+    assert!(held && last_held, "the reader read the blocks");
+    assert!(
+        !early_block,
+        "block 2 was read while the edge was {}",
+        2 * B
+    );
+    let mut reached = 0;
+    for range in ranges.iter() {
+        let range: js_sys::Array = range.unchecked_into();
+        let name = range.get(0).as_string().unwrap_or_default();
+        let end = range.get(2).as_f64().unwrap_or(f64::MAX) as u64;
+        let per_frame = if name.ends_with(".part") { 4 } else { 8 };
+        let edge_byte = 44 + per_frame * last;
+        assert!(
+            end <= edge_byte,
+            "{name}: a read to byte {end}, past {edge_byte}"
+        );
+        if end == edge_byte {
+            reached += 1;
+        }
+    }
+    assert_eq!(reached, 2, "each lane read to the final frames");
+    song.assert_no_failure();
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn a_lane_file_that_grows_after_the_first_file_reads_each_block() {
+    fresh().await;
+    plant(B as usize, 0).await;
+    let song = Grown::start(B, true, 10);
+    assert!(song.until(3_000.0, |s| s.holds(0)).await, "block 0");
+    plant(3 * B as usize, 0).await;
+    song.params.set_ready(3 * B);
+    song.growth.wake();
+    let held = song.until(3_000.0, |s| s.holds(1) && s.holds(2)).await;
+    assert!(held, "blocks 1 and 2");
+    song.assert_blocks(0..3, 0);
+    assert_eq!(song.growth.first_failed(), 0, "first reads that failed");
+    song.assert_no_failure();
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn a_failed_first_read_tries_again_after_the_wait_with_a_new_file() {
+    fresh().await;
+    plant(2 * B as usize, 0).await;
+    gr_fail_once("bass.wav.part");
+    let song = Grown::start(2 * B, true, 10);
+    let held = song.until(3_000.0, |s| s.holds(0) && s.holds(1)).await;
+    let result = gr_fail_result();
+    let (failed_at, next_at) = (
+        result.get(0).as_f64().unwrap_or(-1.0),
+        result.get(1).as_f64().unwrap_or(-1.0),
+    );
+    assert!(held, "blocks 0 and 1");
+    assert!(
+        failed_at >= 0.0 && next_at >= 0.0,
+        "{failed_at} then {next_at}"
+    );
+    assert!(
+        next_at - failed_at >= f64::from(playback::RETRY_MS) - 5.0,
+        "the second try came {} ms after the failure",
+        next_at - failed_at
+    );
+    assert_eq!(result.get(2).as_bool(), Some(false), "a new File");
+    assert_eq!(song.growth.first_failed(), 1);
+    song.assert_blocks(0..2, 0);
+    song.assert_no_failure();
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn the_waker_starts_a_read_at_once() {
+    fresh().await;
+    plant(2 * B as usize, 0).await;
+    let song = Grown::start(0, true, 10_000);
+    pb_test_sleep(100).await;
+    assert!(!song.holds(0), "nothing is ready");
+    song.params.set_ready(B);
+    song.growth.wake();
+    assert!(
+        song.until(2_000.0, |s| s.holds(0)).await,
+        "the block was not read within 2 s of the wake"
+    );
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn the_automatic_start_comes_once_after_the_run_from_zero_is_held() {
+    fresh().await;
+    plant(3 * B as usize, 0).await;
+    let song = Grown::start(0, true, 10);
+    pb_test_sleep(100).await;
+    assert!(!song.playing(), "playing before the first stored");
+    song.params.set_ready(B);
+    song.growth.wake();
+    assert!(song.until(3_000.0, Grown::playing).await, "no start");
+    assert!(
+        song.holds(0),
+        "the start came before the run from 0 was held"
+    );
+    assert_eq!(song.growth.start(), Start::Started);
+    song.params.playing.store(false, Relaxed);
+    song.params.set_ready(2 * B);
+    song.growth.wake();
+    assert!(song.until(3_000.0, |s| s.holds(1)).await, "block 1");
+    pb_test_sleep(50).await;
+    assert!(!song.playing(), "a second start");
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn a_press_before_the_automatic_start_cancels_it() {
+    fresh().await;
+    plant(2 * B as usize, 0).await;
+    let song = Grown::start(0, true, 10);
+    song.growth.cancel_start();
+    song.params.set_ready(B);
+    song.growth.wake();
+    assert!(song.until(3_000.0, |s| s.holds(0)).await, "block 0");
+    pb_test_sleep(50).await;
+    assert!(!song.playing(), "a start after a press");
+    assert_eq!(song.growth.start(), Start::Cancelled);
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn the_reader_pauses_for_the_move_of_the_stem_files() {
+    fresh().await;
+    plant(3 * B as usize, 0).await;
+    let song = Grown::start(B, true, 10);
+    assert!(song.until(3_000.0, |s| s.holds(0)).await, "block 0");
+    song.growth.pause_reads().await;
+    let folder = format!("sessions/{ID}/stems");
+    assert!(
+        store::test_move(&folder, "bass.wav.part", "bass.wav").await,
+        "moved"
+    );
+    // Other bytes in the moved file: a read of the `.wav` gives tone 1.
+    store::test_write(&wav_path(), &part_file(3 * B as usize, 1))
+        .await
+        .expect("written");
+    song.growth.set_paths(vec![wav_path(), original_path()]);
+    song.growth.resume_reads();
+    song.params.set_ready(3 * B);
+    song.growth.wake();
+    let held = song.until(3_000.0, |s| s.holds(1) && s.holds(2)).await;
+    assert!(held, "blocks 1 and 2 after the move");
+    song.assert_blocks(1..3, 1);
+    song.assert_no_failure();
+    fresh().await;
+}
+
+#[wasm_bindgen_test]
+async fn an_empty_path_list_reads_nothing_and_fails_no_lane() {
+    fresh().await;
+    plant(2 * B as usize, 0).await;
+    gr_spy_ranges();
+    let song = Grown::start(2 * B, false, 10);
+    pb_test_sleep(300).await;
+    let ranges = gr_ranges();
+    assert!(!song.holds(0), "a block was read with no path");
+    assert_eq!(ranges.length(), 0, "reads with no path");
+    assert_eq!(song.playback.ahead.failed_lanes(), 0, "failed lanes");
+    assert_eq!(song.growth.paths(), Vec::<String>::new());
+    fresh().await;
+}
