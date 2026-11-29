@@ -175,8 +175,8 @@ pub(super) trait Growing: MixSource<Error = String> {
 
 /// The capture file of a session ([`stem_protocol::capture_path`]), read
 /// from byte [`stem_protocol::CAPTURE_HEAD_BYTES`] while it grows.  It reads
-/// no frame past the known frames.  The page writes the file between reads, so it does not use
-/// [`StoredMix::unchanged`].
+/// no frame past the known frames.  The page writes the file between
+/// reads, so it does not use [`StoredMix::unchanged`].
 pub(super) struct CaptureMix {
     path: String,
     file: Option<Blob>,

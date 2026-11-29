@@ -39,9 +39,10 @@
 //!   [`CAPTURE_HEAD_BYTES`] (44), and writes the stems to
 //!   `<session>/stems/`.  `end: true` says that the capture stopped, with
 //!   `frames` its final frames.  An end with no `session`, or of 0 frames,
-//!   cancels the separation.  A grow (not an end) with no `session` keeps the session
-//!   of an earlier one.  It has no reply, and it does not wait for the
-//!   turn of an earlier request.  A request with a missing or wrong
+//!   or with fewer frames than the last grow, cancels the separation.  A
+//!   grow (not an end) with no `session` keeps the session of an earlier
+//!   one.  It has no reply, and it does not wait for the turn of an
+//!   earlier request.  A request with a missing or wrong
 //!   `capture`, `frames` or `end`, or a `session` that is not text, is
 //!   refused.
 //! * `{type: "selftest", base?: string}`: compare GPU results with the CPU
@@ -499,12 +500,15 @@ pub enum Request {
     Separate {
         mix: Mix,
         /// The session folder to write the stems to (the storage path), or
-        /// `None` to send them to the page (the memory path).
+        /// `None` to send them to the page (the memory path).  A capture
+        /// ([`Mix::Capture`]) names no session: the encoder writes none, and
+        /// the decoder refuses one.
         session: Option<String>,
     },
     /// The known frames of the capture `capture`, which the page wrote to
-    /// its file.  `session` is its session folder; an end (`end`) with no
-    /// session cancels the capture's separation.
+    /// its file.  `session` is its session folder.  An end (`end`) with no
+    /// session, or of 0 frames, cancels the capture's separation.  The
+    /// worker also cancels at an end with fewer frames than the last grow.
     CaptureGrow {
         capture: u32,
         session: Option<String>,
@@ -592,7 +596,12 @@ impl Request {
                     }
                     Mix::Capture { capture } => set(&o, field::CAPTURE, *capture),
                 }
-                if let Some(s) = session {
+                // A capture names no session: its `capture_grow` does, and the
+                // decoder refuses one here.
+                if let Some(s) = session
+                    .as_ref()
+                    .filter(|_| !matches!(mix, Mix::Capture { .. }))
+                {
                     set(&o, field::SESSION, s.as_str());
                 }
             }

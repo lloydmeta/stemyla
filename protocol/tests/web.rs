@@ -1917,3 +1917,27 @@ fn a_progress_with_no_behind_is_not_behind() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Finding 2-8 of review round 2 of M2: the one encoder writes no `session`
+/// for a capture's separation, which the one decoder would refuse.
+#[wasm_bindgen_test]
+fn a_capture_separation_is_encoded_with_no_session() {
+    let r = Request::Separate {
+        mix: Mix::Capture { capture: 3 },
+        session: Some("sessions/1".into()),
+    };
+    let (msg, transfer) = r.to_js(&settings());
+    let got = ToWorker::from_js(&post(&msg, &transfer))
+        .ok()
+        .map(|w| w.request);
+    assert!(
+        matches!(
+            got,
+            Some(Request::Separate {
+                mix: Mix::Capture { capture: 3 },
+                session: None
+            })
+        ),
+        "{got:?}"
+    );
+}

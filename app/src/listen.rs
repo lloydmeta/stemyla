@@ -96,7 +96,7 @@ pub const UNSTORED_TEXT: &str =
     "Browser storage is full, so the stems of this capture are not kept.";
 /// The status line when browser storage has too little room for a capture
 /// and its stems at the click of "A browser tab".
-pub const NO_ROOM_TEXT: &str = "Browser storage has no room for the stems while listening, so the capture separates after the stop.";
+pub const NO_ROOM_TEXT: &str = "Browser storage has no room for the stems while listening.  Press Separate 6 stems after the stop.";
 /// The frames of capture that browser storage must have room for, with
 /// their stems, before a capture separates while it grows: 10 minutes.
 pub const CAPTURE_ROOM_FRAMES: usize = 10 * 60 * 44_100;
@@ -747,7 +747,7 @@ mod tests {
         );
         assert_eq!(
             NO_ROOM_TEXT,
-            "Browser storage has no room for the stems while listening, so the capture separates after the stop."
+            "Browser storage has no room for the stems while listening.  Press Separate 6 stems after the stop."
         );
         assert_eq!(CAPTURE_ROOM_FRAMES, 26_460_000, "10 minutes");
         assert_eq!(TAB_AUDIO_KEY, "stemyla.listen.tab-audio");

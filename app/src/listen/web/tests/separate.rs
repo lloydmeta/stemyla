@@ -214,7 +214,7 @@ fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     // Finding 1-2 of review round 1: the page says so.
     assert_eq!(
         no_room.status,
-        "Browser storage has no room for the stems while listening, so the capture separates after the stop."
+        "Browser storage has no room for the stems while listening.  Press Separate 6 stems after the stop."
     );
     assert_eq!(no_room.status, crate::listen::NO_ROOM_TEXT);
     let (mut stopped, posts) = ready_app();
@@ -356,7 +356,8 @@ async fn a_stop_in_a_hidden_tab_keeps_the_stems_with_the_capture() {
     assert!(app.separating.is_none(), "the job ended");
     assert!(forget_enabled(&session, app.separating.as_ref(), false));
     // The capture opens after its stop.
-    frames_until(&mut app, |a| a.opening.is_none() && a.song_serial != shown).await;
+    let opened = frames_until(&mut app, |a| a.opening.is_none() && a.song_serial != shown).await;
+    assert!(opened, "the capture opens after its stop: {}", app.status);
     store::test_wipe().await;
 }
 
@@ -608,4 +609,30 @@ async fn unstored_after_the_stop_keeps_the_mix_and_says_so() {
         "the mix line stays"
     );
     store::test_wipe().await;
+}
+
+/// Finding 2-2 of review round 2: a `progress` of the worker carries
+/// `behind` to the capture's job, and a later one clears it.
+#[wasm_bindgen_test]
+fn a_progress_carries_behind_to_the_capture_job() {
+    let (mut app, _posts) = ready_app();
+    let feed = app.begin_capture_separation(NAME);
+    for behind in [true, false] {
+        deliver(
+            &app,
+            Reply::Progress {
+                done: 1,
+                total: 4,
+                secs: 0.5,
+                behind,
+            },
+        );
+        frame(&mut app);
+        assert_eq!(
+            app.separating.as_ref().map(|j| j.behind()),
+            Some(behind),
+            "the job after a progress with behind {behind}"
+        );
+    }
+    drop(feed);
 }

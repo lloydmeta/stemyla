@@ -214,11 +214,11 @@ async fn a_file_that_another_worker_writes_block_by_block_reads_as_it_grows() {
     wipe().await;
 }
 
-/// `StemWriter`'s way: one handle for all the blocks.  A measure for the
-/// reads of the stem files (Step 6 and M3): it asserts only that the
-/// writes ran and that each span read holds the bytes written.
+/// `StemWriter`'s way: one handle for all the blocks, for the reads of the
+/// stem files (Step 6 and M3).  Each write runs, and each span reads, with
+/// the bytes written.
 #[wasm_bindgen_test]
-async fn a_file_that_another_worker_holds_open_is_measured() {
+async fn a_file_that_another_worker_holds_open_reads_as_it_grows() {
     wipe().await;
     let m = measure("sessions/1/stems/bass.part", true).await;
     web_sys::console::log_1(

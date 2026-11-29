@@ -393,6 +393,14 @@ async fn a_grow_keeps_its_session_and_an_end_with_none_cancels() {
             Some(200),
             "fewer frames are refused"
         );
+        // Finding 2-9 of review round 2: an end with fewer frames is not
+        // lost: it cancels.
+        grow(31, Some(SESSION), 150, true).await;
+        assert_eq!(
+            entry_of(31),
+            Some((Some(SESSION.to_string()), 200, true, true)),
+            "an end with fewer frames cancels"
+        );
     }
     assert_eq!(entry_of(31), None);
 

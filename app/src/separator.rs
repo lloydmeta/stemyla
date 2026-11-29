@@ -1175,11 +1175,21 @@ export function spy_on_post(worker) {
     #[wasm_bindgen_test]
     fn the_queue_keeps_one_progress_and_no_log_line() {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        // Another event before the progress events stays, in its place
+        // (finding 2-6 of review round 2).
+        deliver(
+            &sep.worker,
+            &Reply::Status("waiting".into()).to_js().0.into(),
+        );
         for done in 1..=50 {
             deliver(&sep.worker, &progress(done));
             deliver(&sep.worker, &Reply::Log("chunk".into()).to_js().0.into());
         }
         let events = sep.take_events();
+        assert!(
+            matches!(events.first(), Some(Event::Status(text)) if text == "waiting"),
+            "the other event stays first"
+        );
         let done: Vec<u32> = events
             .iter()
             .filter_map(|e| match e {
@@ -1188,7 +1198,11 @@ export function spy_on_post(worker) {
             })
             .collect();
         assert_eq!(done, vec![50], "the last progress only");
-        assert_eq!(events.len(), 1, "no log line waits in the queue");
+        assert_eq!(
+            events.len(),
+            2,
+            "the other event and the last progress; no log line waits in the queue"
+        );
     }
 
     fn progress(done: u32) -> JsValue {

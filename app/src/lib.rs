@@ -2095,6 +2095,21 @@ pub fn separation_path(
     }
 }
 
+/// The status row of a running capture: what the capture says (`base`),
+/// with whether the capture's job falls behind, and whether browser
+/// storage refused its stems (`unstored`, M2 of listen-along).
+pub fn status_row(
+    base: listen::Listening,
+    job: Option<&SeparationJob>,
+    unstored: bool,
+) -> listen::Listening {
+    listen::Listening {
+        behind: job.is_some_and(|j| j.is_capture() && j.behind()),
+        unstored,
+        ..base
+    }
+}
+
 /// Whether the page offers Separate: not while a separation starts
 /// (`separating`, until the worker runs it) or while the page reads the
 /// stems of a storage-path separation back (`reading_stems`, D6 of M3).
@@ -4303,14 +4318,11 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_status(&mut self, ui: &mut egui::Ui) {
         if let ListenStage::Running(running) = &self.listen {
-            let listening = listen::Listening {
-                behind: self
-                    .separating
-                    .as_ref()
-                    .is_some_and(|j| j.is_capture() && j.behind()),
-                unstored: self.capture_unstored,
-                ..running.listening()
-            };
+            let listening = status_row(
+                running.listening(),
+                self.separating.as_ref(),
+                self.capture_unstored,
+            );
             if listen::status(ui, &listening) {
                 running.stop();
             }
@@ -4425,7 +4437,7 @@ impl StemApp {
         let (used, quota) = self.usage;
         if quota - used < storage_path_needs(listen::CAPTURE_ROOM_FRAMES, false) {
             log::info!(
-                "listen: the capture separates after the stop: {:.0} MB of browser storage is free",
+                "listen: no separation while listening: {:.0} MB of browser storage is free",
                 (quota - used) / 1e6
             );
             self.status = listen::NO_ROOM_TEXT.into();
@@ -7547,6 +7559,46 @@ mod tests {
         assert!(!forget_enabled("1792640000000", Some(&job), false));
         assert!(forget_enabled("1", Some(&job), false));
         assert!(!job_of_a_song_is_a_capture());
+    }
+
+    /// Finding 2-2 of review round 2 of M2: the status row shows the
+    /// `behind` of the capture's job and the refusal of its stems.
+    #[test]
+    fn the_status_row_shows_the_capture_job_behind_and_unstored() {
+        let base = listen::Listening {
+            frames: 44_100,
+            ..listen::Listening::default()
+        };
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut capture = SeparationJob::capture("Tab capture 2026-11-29 10-00".into(), cell);
+        assert_eq!(status_row(base, Some(&capture), false), base);
+        capture.behind = true;
+        let behind = listen::Listening {
+            behind: true,
+            ..base
+        };
+        assert_eq!(status_row(base, Some(&capture), false), behind);
+        assert_eq!(
+            status_row(base, Some(&capture), true),
+            listen::Listening {
+                unstored: true,
+                ..behind
+            }
+        );
+        assert_eq!(
+            status_row(base, None, true),
+            listen::Listening {
+                unstored: true,
+                ..base
+            }
+        );
+        let mut song = job(1, Some("1"));
+        song.behind = true;
+        assert_eq!(
+            status_row(base, Some(&song), false),
+            base,
+            "only a capture's job falls behind the music"
+        );
     }
 
     fn job_of_a_song_is_a_capture() -> bool {

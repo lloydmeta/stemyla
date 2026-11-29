@@ -95,7 +95,8 @@ async fn changed(capture: u32) {
 /// wakes each task that waits on it.  It refuses, with a log line, a grow
 /// with fewer frames than the last, and anything after the end.  An end
 /// with no session cancels, whatever its frames.  So does an end of 0
-/// frames: the capture kept nothing.  A grow of a capture whose task ended
+/// frames: the capture kept nothing.  So does an end with fewer frames
+/// than the last grow.  A grow of a capture whose task ended
 /// is dropped.
 pub(super) fn capture_grow(capture: u32, session: Option<String>, frames: usize, end: bool) {
     if ENDED.with_borrow(|ended| ended.contains(&capture)) {
@@ -113,6 +114,15 @@ pub(super) fn capture_grow(capture: u32, session: Option<String>, frames: usize,
             return Vec::new();
         }
         if end && (session.is_none() || frames == 0) {
+            c.end = true;
+            c.cancel = true;
+        } else if frames < c.frames && end {
+            // The end is not lost: the capture cannot shrink, so it cancels
+            // (finding 2-9 of review round 2).
+            log(&format!(
+                "capture {capture}: an end of {frames} frames, after {}, cancels",
+                c.frames
+            ));
             c.end = true;
             c.cancel = true;
         } else if frames < c.frames {
