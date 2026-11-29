@@ -76,6 +76,8 @@ impl DecodeClient {
         request: &DecodeRequest,
         guard: DecodeGuard,
     ) -> Pin<Box<dyn Future<Output = Ended>>> {
+        #[cfg(test)]
+        DECODES.set(DECODES.get() + 1);
         self.post(request.to_js().0, guard)
     }
 
@@ -233,6 +235,18 @@ impl DecodeClient {
             let _ = w.resolve.call0(&JsValue::NULL);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The decodes posted, for a test.
+    static DECODES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The decodes posted on this page so far, for a test.
+#[cfg(test)]
+pub fn test_decodes() -> u32 {
+    DECODES.get()
 }
 
 /// Browser tests of the client, with a worker that has no script: a spy

@@ -4,7 +4,10 @@
 //! A real capture runs with the fake writer, and the test delivers the
 //! worker's replies.
 
-use super::separate::{NAME, STEMS, deliver, frame, ready_app};
+use super::separate::{
+    NAME, STEMS, deliver, deliver_stored_and_done, frame, frames_until, meta_of, plant_parts,
+    ready_app,
+};
 use super::*;
 use crate::listen::growing::{LANES, Link};
 use crate::{ListenStage, Output, StemApp, listen};
@@ -367,4 +370,267 @@ fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
     frame(&mut app);
     assert!(!app.growing_now());
     assert_eq!(app.allowed(), listen::allowed(false));
+}
+
+/// The order of the stop and `done` (Step 5 of the M3 plan).
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    StopThenDone,
+    DoneThenStop,
+    BothBeforeAFrame,
+}
+
+/// What a test of the end reads: the app after the end, the session, the
+/// click's `SharedParams`, the song serial and the decodes at the click.
+struct Ended {
+    app: StemApp,
+    id: String,
+    params: Arc<engine::SharedParams>,
+    serial: u64,
+    decodes: u32,
+    frames: usize,
+}
+
+/// A growing capture of 2 s, its stop and its job's `done` in `order`,
+/// with the `.part` files of `stems` planted.  A failure before the stop
+/// comes with `unstored_before`, and one after it with `unstored_after`.
+/// `None` when the browser holds the audio back.
+async fn end_in(
+    order: Order,
+    stems: usize,
+    unstored_before: bool,
+    unstored_after: bool,
+) -> Option<Ended> {
+    if held_back_by_the_browser().await {
+        return None;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let frames_cell = Rc::new(std::cell::Cell::new(0));
+    app.decoder = decode_responder(Rc::clone(&frames_cell));
+    let grown = grow(&mut app, 2 * RATE as usize).await;
+    let id = session_within(&grown.running, &grown.source, 5_000).await?;
+    let params = app.params.clone().expect("params");
+    let serial = app.song_serial;
+    let decodes = crate::decoder::test_decodes();
+    let ended = lt_ended(&grown.source, 10_000).await;
+    assert!(ended, "the source ended");
+    lt_sleep(200).await;
+    grown.running.stop();
+    let done = finished(&grown.running).await;
+    lt_close(&grown.source).await;
+    let frames = done.frames;
+    frames_cell.set(frames);
+    plant_parts(&id, frames).await;
+    for name in &STEMS[stems..] {
+        store::test_remove(&format!("sessions/{id}/stems/{name}.wav.part")).await;
+    }
+    frame(&mut app);
+    if unstored_before {
+        deliver(
+            &app,
+            Reply::Unstored {
+                text: "full".into(),
+            },
+        );
+    }
+    let stop = |app: &mut StemApp| app.listen = ListenStage::Running(grown.running.clone());
+    match order {
+        Order::StopThenDone => {
+            stop(&mut app);
+            frame(&mut app);
+            if unstored_after {
+                deliver(
+                    &app,
+                    Reply::Unstored {
+                        text: "full".into(),
+                    },
+                );
+            } else {
+                deliver_stored_and_done(&app, frames);
+            }
+        }
+        Order::DoneThenStop => {
+            deliver_stored_and_done(&app, frames);
+            frame(&mut app);
+            stop(&mut app);
+        }
+        Order::BothBeforeAFrame => {
+            deliver_stored_and_done(&app, frames);
+            stop(&mut app);
+        }
+    }
+    let over = frames_until(&mut app, |a| a.growing.is_none() && a.opening.is_none()).await;
+    assert!(over, "the end came: {}", app.status);
+    // The open of the end applies in a frame after its task.
+    for _ in 0..50 {
+        frame(&mut app);
+        if app.song.as_ref().is_some_and(|s| s.frames == frames) {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    Some(Ended {
+        app,
+        id,
+        params,
+        serial,
+        decodes,
+        frames,
+    })
+}
+
+/// A decode worker that answers each decode as the decode worker does:
+/// it writes the parts of a decode of `frames` frames, then replies
+/// `decoded`.  It answers each other request with `unstored`, so the page
+/// makes the overviews itself.
+fn decode_responder(frames: Rc<std::cell::Cell<usize>>) -> crate::decoder::DecodeClient {
+    use stem_protocol::decode::{DecodeReply, DecodeRequest};
+    let fake = Rc::new(crate::decode_tests::Fake::new());
+    let client = fake.client.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut seen = 0;
+        // Ends when the test's page has no work for it: 60 s at most.
+        for _ in 0..3_000 {
+            while fake.posts.length() > seen {
+                let post = fake.posts.get(seen);
+                seen += 1;
+                match DecodeRequest::from_js(&post) {
+                    Ok(req) => {
+                        let n = frames.get();
+                        let samples = crate::decode_tests::planted(&req, n, &[false]);
+                        crate::decode_tests::plant_parts(&req, n, &samples, true).await;
+                        fake.reply(DecodeReply::Decoded {
+                            frames: n as u64,
+                            new_mix: true,
+                            channels: vec![2],
+                        });
+                    }
+                    Err(_) => fake.reply(DecodeReply::Unstored {
+                        text: "the test makes no overviews".into(),
+                    }),
+                }
+            }
+            lt_sleep(20).await;
+        }
+    });
+    client
+}
+
+#[wasm_bindgen_test]
+async fn the_end_keeps_the_same_player_in_each_order() {
+    for order in [
+        Order::StopThenDone,
+        Order::DoneThenStop,
+        Order::BothBeforeAFrame,
+    ] {
+        let Some(end) = end_in(order, 6, false, false).await else {
+            return;
+        };
+        let Ended {
+            app,
+            id,
+            params,
+            serial,
+            decodes,
+            frames,
+        } = end;
+        assert_eq!(
+            app.song_serial, serial,
+            "{order:?}: no open after the click"
+        );
+        let now = app.params.clone().expect("params");
+        assert!(
+            Arc::ptr_eq(&now, &params),
+            "{order:?}: the same SharedParams"
+        );
+        assert_eq!(names(&app), Vec::from(LANES.map(String::from)), "{order:?}");
+        assert_eq!(
+            crate::decoder::test_decodes() - decodes,
+            1,
+            "{order:?}: one decode"
+        );
+        let meta = meta_of(&id).await;
+        assert_eq!(meta.stems.len(), 6, "{order:?}: {:?}", meta.stems);
+        assert!(meta.decoded.is_some(), "{order:?}: the decoded line");
+        assert!(meta.mix.is_some(), "{order:?}: the mix line");
+        let complete = matches!(
+            store::open_stored(&id).await,
+            Some(Ok(store::StoredSong::Complete { .. }))
+        );
+        assert!(complete, "{order:?}: the session is complete");
+        for lane in &app.lanes[1..] {
+            assert!(
+                !lane.columns.is_empty(),
+                "{order:?}: {} has no waveform",
+                lane.name
+            );
+        }
+        assert_eq!(store::test_made_current().as_deref(), Some(id.as_str()));
+        assert_eq!(
+            app.allowed(),
+            listen::allowed(false),
+            "{order:?}: the controls"
+        );
+        assert_eq!(app.song.as_ref().map(|s| s.frames), Some(frames));
+        assert!(!params.growing(), "{order:?}: growing");
+        assert_eq!(params.ready(), frames as u64);
+        let playback = app.playback.as_ref().expect("the same reader");
+        assert_eq!(playback.ahead.failed_lanes(), 0, "{order:?}: failed lanes");
+        let paths = playback.growth.as_ref().expect("a growth").paths();
+        assert!(
+            paths[0].ends_with("/stems/bass.wav"),
+            "{order:?}: {paths:?}"
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+async fn a_move_that_failed_opens_the_kept_song_with_load_song() {
+    let Some(end) = end_in(Order::StopThenDone, 5, false, false).await else {
+        return;
+    };
+    assert_ne!(end.app.song_serial, end.serial, "a new open");
+    assert!(
+        !names(&end.app).contains(&"bass".to_string()),
+        "no stem lanes"
+    );
+    assert!(end.app.growing.is_none());
+}
+
+#[wasm_bindgen_test]
+async fn a_failure_before_the_stop_opens_the_capture_by_m2s_path() {
+    let Some(end) = end_in(Order::StopThenDone, 6, true, false).await else {
+        return;
+    };
+    assert_ne!(end.app.song_serial, end.serial, "M2's open");
+    assert!(
+        !names(&end.app).contains(&"bass".to_string()),
+        "no stem lanes"
+    );
+}
+
+#[wasm_bindgen_test]
+async fn a_failure_after_the_stop_waits_for_the_decode() {
+    let Some(end) = end_in(Order::StopThenDone, 6, false, true).await else {
+        return;
+    };
+    assert_ne!(
+        end.app.song_serial, end.serial,
+        "the open replaces the song"
+    );
+    assert!(
+        !names(&end.app).contains(&"bass".to_string()),
+        "no stem lanes"
+    );
+    assert_eq!(
+        crate::decoder::test_decodes() - end.decodes,
+        1,
+        "one decode"
+    );
+    let complete = matches!(
+        store::open_stored(&end.id).await,
+        Some(Ok(store::StoredSong::Complete { .. }))
+    );
+    assert!(complete, "the session opens complete");
 }

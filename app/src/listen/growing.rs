@@ -112,7 +112,15 @@ pub struct Link {
     first_sound_ms: Cell<Option<f64>>,
     last_stored_ms: Cell<Option<f64>>,
     failed: Cell<bool>,
+    /// The reason of an `unstored` of the job, for the status of the end.
+    unstored: RefCell<Option<String>>,
     ended: Cell<bool>,
+    /// The end (Step 5 of the M3 plan): the stop, the end of the stop's
+    /// decode, the move of the stems, and the open of the kept song.
+    stopped: Cell<bool>,
+    decoded: Cell<bool>,
+    kept: Cell<bool>,
+    ending: Cell<bool>,
 }
 
 impl Link {
@@ -130,7 +138,12 @@ impl Link {
             first_sound_ms: Cell::new(None),
             last_stored_ms: Cell::new(None),
             failed: Cell::new(false),
+            unstored: RefCell::new(None),
             ended: Cell::new(false),
+            stopped: Cell::new(false),
+            decoded: Cell::new(false),
+            kept: Cell::new(false),
+            ending: Cell::new(false),
         }
     }
 
@@ -195,6 +208,20 @@ impl Link {
         lg_set_gain(&self.gain.borrow(), 1.0);
     }
 
+    /// `unstored` of the job, with its reason: a failure.
+    pub fn unstored(&self, reason: &str) {
+        self.unstored.replace(Some(reason.to_string()));
+        self.fail();
+    }
+
+    /// The status of the end after `unstored`, as M2's open says it.
+    pub fn unstored_note(&self) -> Option<String> {
+        self.unstored
+            .borrow()
+            .as_deref()
+            .map(|why| super::unstored_text(why, false))
+    }
+
     pub fn failed(&self) -> bool {
         self.failed.get()
     }
@@ -208,6 +235,39 @@ impl Link {
     #[cfg(test)]
     pub fn gain_value(&self) -> Option<f64> {
         Some(lg_gain_value(&self.gain.borrow())).filter(|v| !v.is_nan())
+    }
+
+    /// The capture stopped, with a session.
+    pub fn stop(&self) {
+        self.stopped.set(true);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    /// The stop's decode ended: `meta` has its `decoded` line, or the
+    /// decode failed and the open decodes again.
+    pub fn set_decoded(&self) {
+        self.decoded.set(true);
+    }
+
+    /// The stems moved into place, and their overviews are made.
+    pub fn set_kept(&self) {
+        self.kept.set(true);
+    }
+
+    /// Whether the kept song opens now: the stop's decode ended, and the
+    /// stems moved or failed.  It gives true once.
+    pub fn end_due(&self) -> bool {
+        let due = self.stopped.get()
+            && self.decoded.get()
+            && (self.kept.get() || self.failed.get())
+            && !self.ending.get();
+        if due {
+            self.ending.set(true);
+        }
+        due
     }
 
     /// The time of the first sound, `performance.now()` in ms.

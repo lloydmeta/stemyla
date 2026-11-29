@@ -93,7 +93,7 @@ pub(super) fn deliver(app: &StemApp, reply: Reply) {
 }
 
 /// The worker's last `stored` of `frames` and its `done`.
-fn deliver_stored_and_done(app: &StemApp, frames: usize) {
+pub(super) fn deliver_stored_and_done(app: &StemApp, frames: usize) {
     deliver(
         app,
         Reply::Stored {
@@ -127,7 +127,7 @@ pub(super) async fn frames_until(app: &mut StemApp, done: impl Fn(&StemApp) -> b
 
 /// The worker's `.part` file of each stem of a capture of `frames`, in
 /// session `id`.
-async fn plant_parts(id: &str, frames: usize) {
+pub(super) async fn plant_parts(id: &str, frames: usize) {
     for (k, name) in STEMS.iter().enumerate() {
         let level = 0.05 * (k + 1) as f32;
         let wave: Vec<f32> = (0..frames)
@@ -159,6 +159,8 @@ async fn capture_with_feed(app: &mut StemApp, frames: usize) -> (Running, Finish
     let source = running_source(&left, &right).await;
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = feed;
+    // M3: the page gives a growing song's capture its link.
+    with_feed.link = app.growing.clone();
     let running = capture(&source, with_feed).await;
     lt_play(&source);
     let ended = lt_ended(&source, 10_000).await;
@@ -357,9 +359,12 @@ async fn a_stop_in_a_hidden_tab_keeps_the_stems_with_the_capture() {
     assert_eq!(meta.stems.len(), 6, "{:?}", meta.stems);
     assert!(app.separating.is_none(), "the job ended");
     assert!(forget_enabled(&session, app.separating.as_ref(), false));
-    // The capture opens after its stop.
-    let opened = frames_until(&mut app, |a| a.opening.is_none() && a.song_serial != shown).await;
-    assert!(opened, "the capture opens after its stop: {}", app.status);
+    // M3: after its stop, the capture stays the open song, with the same
+    // player and its stems.
+    let ended = frames_until(&mut app, |a| a.growing.is_none()).await;
+    assert!(ended, "the growing song ended: {}", app.status);
+    assert_eq!(app.song_serial, shown, "no open after the stop");
+    assert_eq!(app.song.as_ref().map(|s| s.lanes.len()), Some(7));
     store::test_wipe().await;
 }
 
@@ -418,24 +423,23 @@ async fn the_capture_opens_with_its_stems_whenever_done_comes() {
             deliver_stored_and_done(&app, done.frames);
         }
         frame(&mut app);
-        assert_eq!(
-            app.opening.as_ref().map(|(_, id)| id.clone()),
-            Some(session.clone()),
-            "{at:?}: the stop's open sets opening"
-        );
+        // M3: the stop opens nothing; the capture is the open song.
+        assert_eq!(app.opening, None, "{at:?}: the stop opens nothing");
+        assert_eq!(app.session.as_deref(), Some(session.as_str()), "{at:?}");
         if matches!(at, DoneAt::During) {
             deliver_stored_and_done(&app, done.frames);
         }
-        let opened = frames_until(&mut app, |a| {
-            a.opening.is_none() && a.session.as_deref() == Some(session.as_str())
-        })
-        .await;
-        assert!(opened, "{at:?}: the capture opened: {}", app.status);
         if matches!(at, DoneAt::After) {
+            for _ in 0..10 {
+                frame(&mut app);
+                lt_sleep(20).await;
+            }
+            assert!(app.growing.is_some(), "{at:?}: the end waits for done");
             deliver_stored_and_done(&app, done.frames);
         }
         let with_stems = frames_until(&mut app, |a| {
-            a.separating.is_none()
+            a.growing.is_none()
+                && a.separating.is_none()
                 && !a.reading_stems
                 && a.song.as_ref().is_some_and(|s| s.lanes.len() >= 7)
         })
@@ -475,6 +479,8 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     let source = running_source(&left, &right).await;
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = feed;
+    // M3: the page gives a growing song's capture its link.
+    with_feed.link = app.growing.clone();
     let running = capture(&source, with_feed).await;
     lt_play(&source);
     app.listen = ListenStage::Running(running.clone());
@@ -581,11 +587,9 @@ async fn unstored_after_the_stop_keeps_the_mix_and_says_so() {
     let (running, done) = capture_with_feed(&mut app, RATE as usize).await;
     let session = kept(&done);
     app.listen = ListenStage::Running(running);
-    let opened = frames_until(&mut app, |a| {
-        a.opening.is_none() && a.session.as_deref() == Some(session.as_str())
-    })
-    .await;
-    assert!(opened, "the capture opened: {}", app.status);
+    // M3: the capture is the open song; its stop decodes with no open.
+    let named = frames_until(&mut app, |a| a.session.as_deref() == Some(session.as_str())).await;
+    assert!(named, "the capture is the open song: {}", app.status);
     let mix = vec![0u8; 8 * done.frames];
     store::test_write(&store::mix_path(&session), &mix)
         .await

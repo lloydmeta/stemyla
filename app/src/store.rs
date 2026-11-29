@@ -767,10 +767,25 @@ pub struct StoredStems {
 /// mixes two separations.  This holds also when the page stops part of
 /// the way.  If the first write of `meta` fails, nothing moves.
 pub async fn keep_stored_stems(id: &str, names: &[String]) -> StoredStems {
-    saving(id, keep_stored_now(id, names)).await
+    saving(id, keep_stored_now(id, names, None)).await
 }
 
-async fn keep_stored_now(id: &str, names: &[String]) -> StoredStems {
+/// [`keep_stored_stems`] of a growing song (M3 of listen-along): the
+/// reader of `growth` pauses only for the moves.  Then it reads each stem
+/// from its new path, and the original from the capture file.
+pub async fn keep_stored_stems_paused(
+    id: &str,
+    names: &[String],
+    growth: &crate::playback::Growth,
+) -> StoredStems {
+    saving(id, keep_stored_now(id, names, Some(growth))).await
+}
+
+async fn keep_stored_now(
+    id: &str,
+    names: &[String],
+    growth: Option<&crate::playback::Growth>,
+) -> StoredStems {
     // Held from the first read of `meta` to its last write; the moves are
     // short.
     let _meta = lock_meta(id).await;
@@ -799,6 +814,9 @@ async fn keep_stored_now(id: &str, names: &[String]) -> StoredStems {
     }
     let mut paths = Vec::with_capacity(names.len());
     let mut unmoved = Vec::new();
+    if let Some(growth) = growth {
+        growth.pause_reads().await;
+    }
     for name in names {
         let file = stem_file(name);
         let part = format!("{file}.part");
@@ -808,6 +826,13 @@ async fn keep_stored_now(id: &str, names: &[String]) -> StoredStems {
             paths.push(format!("{folder}/{part}"));
             unmoved.push(part);
         }
+    }
+    if let Some(growth) = growth {
+        // A move that failed keeps its `.part` path.
+        let mut lanes = paths.clone();
+        lanes.push(format!("{base}/src/0.wav"));
+        growth.set_paths(lanes);
+        growth.resume_reads();
     }
     let kept = if unmoved.is_empty() {
         #[expect(

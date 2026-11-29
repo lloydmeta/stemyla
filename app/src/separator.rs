@@ -412,7 +412,7 @@ impl Separator {
                 Reply::Unstored { text } => {
                     let ended = posted.borrow_mut().pop_front();
                     if let Some(link) = ended.as_ref().and_then(Posted::link) {
-                        link.fail();
+                        link.unstored(&text);
                     }
                     Some(Event::Unstored(text))
                 }

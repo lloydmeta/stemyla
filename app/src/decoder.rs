@@ -16,5 +16,7 @@ pub const FILES: [&str; 3] = [LOADER, "./decode-worker.js", "./decode-worker_bg.
 
 #[cfg(target_arch = "wasm32")]
 mod client;
+#[cfg(all(test, target_arch = "wasm32"))]
+pub use client::test_decodes;
 #[cfg(target_arch = "wasm32")]
 pub use client::{DecodeClient, Ended};
