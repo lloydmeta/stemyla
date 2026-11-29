@@ -509,6 +509,13 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
         "{}",
         app.status
     );
+    // The note after the stop has no "Listening goes on." (finding 4-1 of
+    // review round 4).  Another note can follow it, so not `ends_with`.
+    assert!(
+        !app.status.contains("Listening goes on"),
+        "the note after the stop: {}",
+        app.status
+    );
     assert!(
         listed().await.contains(&session),
         "the session stays, with its files"
