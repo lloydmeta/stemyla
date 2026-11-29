@@ -207,7 +207,7 @@ fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     assert!(no_model.separating.is_none());
 
     let (mut no_room, posts) = ready_app();
-    let need = crate::storage_path_needs(crate::listen::CAPTURE_ROOM_FRAMES, false);
+    let need = crate::capture_room_needs(crate::listen::CAPTURE_ROOM_FRAMES);
     no_room.usage = (1e9, 1e9 + need - 1.0);
     assert!(no_room.begin_capture_separation(NAME).is_none());
     assert_eq!(posts.length(), 0, "too little room, no post");
@@ -485,7 +485,10 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     );
     frame(&mut app);
     assert!(app.separating.is_none(), "the job slot is free");
-    assert!(app.capture_unstored);
+    assert_eq!(
+        app.capture_unstored.as_deref(),
+        Some("QuotaExceededError: full")
+    );
     assert!(running.finished().is_none(), "the capture goes on");
     assert!(matches!(app.listen, ListenStage::Running(_)));
     lt_ended(&source, 10_000).await;
@@ -499,7 +502,10 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     .await;
     assert!(opened, "the capture opened: {}", app.status);
     assert!(
-        app.status.contains(crate::listen::UNSTORED_TEXT),
+        app.status.contains(&crate::listen::unstored_text(
+            "QuotaExceededError: full",
+            false
+        )),
         "{}",
         app.status
     );
@@ -593,7 +599,10 @@ async fn unstored_after_the_stop_keeps_the_mix_and_says_so() {
     frame(&mut app);
     lt_sleep(300).await;
     frame(&mut app);
-    assert_eq!(app.status, crate::listen::UNSTORED_TEXT);
+    assert_eq!(
+        app.status,
+        crate::listen::unstored_text("QuotaExceededError: full", false)
+    );
     assert!(app.separating.is_none(), "the job slot is free");
     assert_eq!(posts.length(), posted, "no separation is posted again");
     assert_eq!(
@@ -634,5 +643,40 @@ fn a_progress_carries_behind_to_the_capture_job() {
             "the job after a progress with behind {behind}"
         );
     }
+    drop(feed);
+}
+
+/// Finding 3-2 of review round 3: `unstored` of a capture's job keeps the
+/// worker's reason, such as a read that failed, while the page listens and
+/// after the stop.
+#[wasm_bindgen_test]
+fn unstored_of_a_capture_says_the_reason_of_the_worker() {
+    let why = "the capture file could not be read: NotReadableError: x";
+    let (mut app, _posts) = ready_app();
+    app.listen = ListenStage::Starting;
+    let feed = app.begin_capture_separation(NAME);
+    deliver(&app, Reply::Unstored { text: why.into() });
+    frame(&mut app);
+    let row = crate::status_row(
+        crate::listen::Listening::default(),
+        app.separating.as_ref(),
+        app.capture_unstored.as_deref(),
+    );
+    assert!(
+        row.warnings().iter().any(|w| w.contains(why)),
+        "the status row while listening: {:?}",
+        row.warnings()
+    );
+    drop(feed);
+
+    let (mut app, _posts) = ready_app();
+    let feed = app.begin_capture_separation(NAME);
+    deliver(&app, Reply::Unstored { text: why.into() });
+    frame(&mut app);
+    assert!(
+        app.status.contains(why),
+        "the status line after the stop: {}",
+        app.status
+    );
     drop(feed);
 }

@@ -489,7 +489,7 @@ impl Running {
             not_muted: s.not_muted,
             voice_processing: s.voice_processing,
             behind: false,
-            unstored: false,
+            unstored: None,
         }
     }
 

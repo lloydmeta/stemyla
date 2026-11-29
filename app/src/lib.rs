@@ -585,7 +585,7 @@ impl ListenStage {
 #[cfg_attr(mutants, mutants::skip)]
 fn open_finished_capture(
     finished: listen::web::Finished,
-    note: Option<&'static str>,
+    note: Option<String>,
     decoder: &decoder::DecodeClient,
     pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
     ctx: &egui::Context,
@@ -603,13 +603,13 @@ fn open_finished_capture(
     ctx.request_repaint();
     let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
     let opens = std::rc::Rc::clone(opens);
-    let note = finished.text.or(note);
+    let note = finished.text.map(str::to_string).or(note);
     let opening = id.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let opened = open_capture(&id, &decoder, memory_limit)
             .await
             .map(|opened| Opened {
-                note: note.map(str::to_string).or(opened.note.clone()),
+                note: note.or(opened.note.clone()),
                 ..opened
             });
         {
@@ -1561,7 +1561,7 @@ pub struct StemApp {
     /// Browser storage refused the stems of the capture that runs (M2 of
     /// listen-along): its status row says so, and the stop's open too.
     #[cfg(target_arch = "wasm32")]
-    capture_unstored: bool,
+    capture_unstored: Option<String>,
     /// The save in progress, one at a time.
     #[cfg(target_arch = "wasm32")]
     saving: Option<Saving>,
@@ -2074,6 +2074,14 @@ pub fn storage_path_needs(frames: usize, mix_kept: bool) -> f64 {
     storage_needed(frames) + mix
 }
 
+/// Bytes of browser storage that a capture of `frames` needs, to separate
+/// while it grows: its file, its stems, and the `mix.f32` that the stop's
+/// open writes (8 bytes a frame each, finding 3-11 of review round 3 of
+/// M2 of listen-along).
+pub fn capture_room_needs(frames: usize) -> f64 {
+    storage_path_needs(frames, false) + 8.0 * frames as f64
+}
+
 /// The storage path if the song has a session and `free_bytes` holds
 /// `needed_bytes` ([`storage_path_needs`]); else the memory path if the
 /// song fits it with `lanes` lanes in memory ([`fits_memory_path`]); else
@@ -2096,16 +2104,16 @@ pub fn separation_path(
 }
 
 /// The status row of a running capture: what the capture says (`base`),
-/// with whether the capture's job falls behind, and whether browser
-/// storage refused its stems (`unstored`, M2 of listen-along).
+/// with whether the capture's job falls behind, and why browser storage
+/// failed its stems, if it did (`unstored`, M2 of listen-along).
 pub fn status_row(
     base: listen::Listening,
     job: Option<&SeparationJob>,
-    unstored: bool,
+    unstored: Option<&str>,
 ) -> listen::Listening {
     listen::Listening {
         behind: job.is_some_and(|j| j.is_capture() && j.behind()),
-        unstored,
+        unstored: unstored.map(str::to_string),
         ..base
     }
 }
@@ -2290,7 +2298,7 @@ impl Default for StemApp {
             #[cfg(target_arch = "wasm32")]
             listen: ListenStage::Closed,
             #[cfg(target_arch = "wasm32")]
-            capture_unstored: false,
+            capture_unstored: None,
             #[cfg(target_arch = "wasm32")]
             saving: None,
             #[cfg(target_arch = "wasm32")]
@@ -4027,9 +4035,9 @@ impl StemApp {
         // after the stop.  The user can press "Separate 6 stems" later.
         if job.is_capture() {
             if self.listening() {
-                self.capture_unstored = true;
+                self.capture_unstored = Some(text);
             } else {
-                self.status = listen::UNSTORED_TEXT.into();
+                self.status = listen::unstored_text(&text, false);
             }
             return;
         }
@@ -4321,7 +4329,7 @@ impl StemApp {
             let listening = status_row(
                 running.listening(),
                 self.separating.as_ref(),
-                self.capture_unstored,
+                self.capture_unstored.as_deref(),
             );
             if listen::status(ui, &listening) {
                 running.stop();
@@ -4347,7 +4355,10 @@ impl StemApp {
             ListenStage::Running(running) => {
                 if let Some(finished) = running.finished() {
                     self.listen = ListenStage::Closed;
-                    let note = self.capture_unstored.then_some(listen::UNSTORED_TEXT);
+                    let note = self
+                        .capture_unstored
+                        .as_deref()
+                        .map(|why| listen::unstored_text(why, false));
                     let opening = open_finished_capture(
                         finished,
                         note,
@@ -4424,7 +4435,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn begin_capture_separation(&mut self, name: &str) -> Option<separator::Feed> {
-        self.capture_unstored = false;
+        self.capture_unstored = None;
         let sep = self.separator.as_mut()?;
         if !sep.model_ready
             || sep.model_loading
@@ -4435,7 +4446,7 @@ impl StemApp {
             return None;
         }
         let (used, quota) = self.usage;
-        if quota - used < storage_path_needs(listen::CAPTURE_ROOM_FRAMES, false) {
+        if quota - used < capture_room_needs(listen::CAPTURE_ROOM_FRAMES) {
             log::info!(
                 "listen: no separation while listening: {:.0} MB of browser storage is free",
                 (quota - used) / 1e6
@@ -7509,6 +7520,18 @@ mod tests {
         assert!(!kept.contains("not kept"), "{kept}");
     }
 
+    /// Finding 3-11 of review round 3 of M2: the room of a capture counts its
+    /// file, its stems and the mix file of the stop's open.
+    #[test]
+    fn the_room_of_a_capture_counts_its_file_its_stems_and_its_mix() {
+        let frames = listen::CAPTURE_ROOM_FRAMES;
+        assert_eq!(
+            capture_room_needs(frames),
+            storage_path_needs(frames, false) + 8.0 * frames as f64
+        );
+        assert_eq!(capture_room_needs(frames), 1_074_400_264.0, "about 1.1 GB");
+    }
+
     #[test]
     fn separate_waits_for_a_start_for_stored_stems_and_for_the_end_of_listening() {
         assert!(separate_enabled(false, false, false));
@@ -7571,31 +7594,32 @@ mod tests {
         };
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let mut capture = SeparationJob::capture("Tab capture 2026-11-29 10-00".into(), cell);
-        assert_eq!(status_row(base, Some(&capture), false), base);
+        assert_eq!(status_row(base.clone(), Some(&capture), None), base);
         capture.behind = true;
         let behind = listen::Listening {
             behind: true,
-            ..base
+            ..base.clone()
         };
-        assert_eq!(status_row(base, Some(&capture), false), behind);
+        assert_eq!(status_row(base.clone(), Some(&capture), None), behind);
+        let why = "QuotaExceededError: full";
         assert_eq!(
-            status_row(base, Some(&capture), true),
+            status_row(base.clone(), Some(&capture), Some(why)),
             listen::Listening {
-                unstored: true,
+                unstored: Some(why.into()),
                 ..behind
             }
         );
         assert_eq!(
-            status_row(base, None, true),
+            status_row(base.clone(), None, Some(why)),
             listen::Listening {
-                unstored: true,
-                ..base
+                unstored: Some(why.into()),
+                ..base.clone()
             }
         );
         let mut song = job(1, Some("1"));
         song.behind = true;
         assert_eq!(
-            status_row(base, Some(&song), false),
+            status_row(base.clone(), Some(&song), None),
             base,
             "only a capture's job falls behind the music"
         );

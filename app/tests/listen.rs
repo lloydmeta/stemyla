@@ -5,8 +5,8 @@
 
 use app::listen::{
     BEHIND_TEXT, DialogOutcome, Listening, NO_TAB_AUDIO_BEFORE, NOT_MUTED_TEXT, NOTICE, Offer,
-    SILENT_TEXT, STOP_BUTTON, TAB_OPTION, UNSTORED_LISTENING_TEXT, VOICE_PROCESSING_TEXT,
-    WAITING_TEXT, dialog, status,
+    SILENT_TEXT, STOP_BUTTON, TAB_OPTION, VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, status,
+    unstored_text,
 };
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
@@ -154,25 +154,26 @@ fn snapshots() {
 /// stems, which wins over falling behind.
 #[test]
 fn the_status_says_when_the_separation_falls_behind_or_is_not_kept() {
+    let not_kept = unstored_text("QuotaExceededError: full", true);
     let behind = status_harness(Listening {
         frames: 44_100,
         behind: true,
         ..Listening::default()
     });
     assert!(behind.query_by_label(BEHIND_TEXT).is_some());
-    assert!(behind.query_by_label(UNSTORED_LISTENING_TEXT).is_none());
+    assert!(behind.query_by_label(&not_kept).is_none());
     let unstored = status_harness(Listening {
         frames: 44_100,
         behind: true,
-        unstored: true,
+        unstored: Some("QuotaExceededError: full".into()),
         ..Listening::default()
     });
-    assert!(unstored.query_by_label(UNSTORED_LISTENING_TEXT).is_some());
+    assert!(unstored.query_by_label(&not_kept).is_some());
     assert!(unstored.query_by_label(BEHIND_TEXT).is_none());
     let neither = status_harness(Listening {
         frames: 44_100,
         ..Listening::default()
     });
     assert!(neither.query_by_label(BEHIND_TEXT).is_none());
-    assert!(neither.query_by_label(UNSTORED_LISTENING_TEXT).is_none());
+    assert!(neither.query_by_label(&not_kept).is_none());
 }

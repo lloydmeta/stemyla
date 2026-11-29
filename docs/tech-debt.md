@@ -595,7 +595,7 @@ It breaks no rule.  It concerns `no_tracked_file_holds_a_machine_path` in `xtask
 
 ### TD-113: a capture longer than 10 minutes can fill browser storage
 
-It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  At the click of "A browser tab", the page starts the capture's separation only with room in browser storage.  The room is that of 10 minutes of capture and its stems (`listen::CAPTURE_ROOM_FRAMES`, `storage_path_needs`).  It reads the usage that it last read, since `store::usage` is async.  A longer capture, or another tab that writes meanwhile, can still fill browser storage.  Then the first write that fails decides.  A stem write gives `unstored`.  Then the worker removes its `.part` files, and the capture goes on.  A write of the capture stops listening, as in M1.
+It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  At the click of "A browser tab", the page starts the capture's separation only with room in browser storage.  The room is that of 10 minutes of capture, its stems and the `mix.f32` of the stop's open, about 1.1 GB (`listen::CAPTURE_ROOM_FRAMES`, `capture_room_needs`).  It reads the usage that it last read, since `store::usage` is async.  A longer capture, or another tab that writes meanwhile, can still fill browser storage.  Then the first write that fails decides.  A stem write gives `unstored`.  Then the worker removes its `.part` files, and the capture goes on.  A write of the capture stops listening, as in M1.
 
 * What guards it: `the_click_posts_the_capture_separation_only_with_the_model_and_room` and `unstored_of_the_capture_leaves_it_listening_and_says_so`.
 * Fix: the page reads the usage while the capture grows, and stops the separation before the capture's writes fail.

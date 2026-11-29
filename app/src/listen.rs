@@ -86,14 +86,18 @@ pub const SEPARATE_LISTENING_HOVER: &str = "Stop listening first.";
 /// The status row, when the last `progress` of the capture's separation
 /// said that it falls behind.
 pub const BEHIND_TEXT: &str = "The separation falls behind the music on this device.  Listening goes on, and the stems end after the stop.";
-/// The status row, after browser storage refused the stems of the
-/// capture while the page listens.
-pub const UNSTORED_LISTENING_TEXT: &str =
-    "Browser storage is full, so the stems of this capture are not kept.  Listening goes on.";
-/// The status line, after browser storage refused the stems of the
-/// capture, after the stop.
-pub const UNSTORED_TEXT: &str =
-    "Browser storage is full, so the stems of this capture are not kept.";
+/// The text after browser storage failed the stems of the capture, for
+/// the worker's `reason`: in the status row while the page listens, else
+/// in the status line (finding 3-2 of review round 3 of M2).
+pub fn unstored_text(reason: &str, listening: bool) -> String {
+    let text =
+        format!("Browser storage failed ({reason}), so the stems of this capture are not kept.");
+    if listening {
+        format!("{text}  Listening goes on.")
+    } else {
+        text
+    }
+}
 /// The status line when browser storage has too little room for a capture
 /// and its stems at the click of "A browser tab".
 pub const NO_ROOM_TEXT: &str = "Browser storage has no room for the stems while listening.  Press Separate 6 stems after the stop.";
@@ -373,7 +377,7 @@ pub fn dialog(ctx: &egui::Context, offer: Offer) -> DialogOutcome {
 }
 
 /// What the status row shows while a capture runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listening {
     /// The frames kept.
     pub frames: usize,
@@ -387,8 +391,8 @@ pub struct Listening {
     pub voice_processing: bool,
     /// The capture's separation falls behind the music.
     pub behind: bool,
-    /// Browser storage refused the stems of the capture.
-    pub unstored: bool,
+    /// Why browser storage failed the stems of the capture, if it did.
+    pub unstored: Option<String>,
 }
 
 impl Listening {
@@ -402,16 +406,18 @@ impl Listening {
     }
 
     /// The warnings under the first line, in order.
-    pub fn warnings(&self) -> Vec<&'static str> {
+    pub fn warnings(&self) -> Vec<String> {
+        let unstored = self.unstored.as_deref().map(|why| unstored_text(why, true));
         [
             (self.silent, SILENT_TEXT),
             (self.not_muted, NOT_MUTED_TEXT),
             (self.voice_processing, VOICE_PROCESSING_TEXT),
-            (self.behind && !self.unstored, BEHIND_TEXT),
-            (self.unstored, UNSTORED_LISTENING_TEXT),
+            (self.behind && unstored.is_none(), BEHIND_TEXT),
         ]
         .into_iter()
-        .filter_map(|(shown, text)| shown.then_some(text))
+        .filter(|(shown, _)| *shown)
+        .map(|(_, text)| text.to_string())
+        .chain(unstored)
         .collect()
     }
 }
@@ -737,13 +743,15 @@ mod tests {
             BEHIND_TEXT,
             "The separation falls behind the music on this device.  Listening goes on, and the stems end after the stop."
         );
+        // Finding 3-2 of review round 3: the worker's reason, in neutral words.
+        let why = "the capture file could not be read: NotReadableError: x";
         assert_eq!(
-            UNSTORED_LISTENING_TEXT,
-            "Browser storage is full, so the stems of this capture are not kept.  Listening goes on."
+            unstored_text(why, true),
+            "Browser storage failed (the capture file could not be read: NotReadableError: x), so the stems of this capture are not kept.  Listening goes on."
         );
         assert_eq!(
-            UNSTORED_TEXT,
-            "Browser storage is full, so the stems of this capture are not kept."
+            unstored_text(why, false),
+            "Browser storage failed (the capture file could not be read: NotReadableError: x), so the stems of this capture are not kept."
         );
         assert_eq!(
             NO_ROOM_TEXT,
@@ -769,7 +777,7 @@ mod tests {
             not_muted: true,
             voice_processing: true,
             behind: false,
-            unstored: false,
+            unstored: None,
         };
         assert_eq!(all.line(), "Listening to a tab: 1:01 captured.");
         assert_eq!(
@@ -788,12 +796,12 @@ mod tests {
         assert_eq!(behind.warnings(), [BEHIND_TEXT]);
         let unstored = Listening {
             behind: true,
-            unstored: true,
+            unstored: Some("QuotaExceededError: full".into()),
             ..Listening::default()
         };
         assert_eq!(
             unstored.warnings(),
-            [UNSTORED_LISTENING_TEXT],
+            [unstored_text("QuotaExceededError: full", true)],
             "the stems are not kept, so falling behind does not matter"
         );
     }

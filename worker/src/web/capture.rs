@@ -48,7 +48,8 @@ struct CaptureState {
     frames: usize,
     /// The capture stopped: `frames` are its final frames.
     end: bool,
-    /// An end with no session: the capture kept nothing.
+    /// A cancel: an end with no session, of 0 frames, or with fewer frames
+    /// than the last grow.
     cancel: bool,
     /// The tasks that wait for the next `capture_grow`.
     waiting: Vec<js_sys::Function>,
@@ -93,11 +94,11 @@ async fn changed(capture: u32) {
 
 /// A `capture_grow` request: it keeps what the page said of `capture`, and
 /// wakes each task that waits on it.  It refuses, with a log line, a grow
-/// with fewer frames than the last, and anything after the end.  An end
-/// with no session cancels, whatever its frames.  So does an end of 0
-/// frames: the capture kept nothing.  So does an end with fewer frames
-/// than the last grow.  A grow of a capture whose task ended
-/// is dropped.
+/// (not an end) with fewer frames than the last, and anything after the
+/// end.  An end with no session cancels, whatever its frames.  So does an
+/// end of 0 frames: the capture kept nothing.  So does an end with fewer
+/// frames than the last grow.  A grow of a capture whose task ended is
+/// dropped.
 pub(super) fn capture_grow(capture: u32, session: Option<String>, frames: usize, end: bool) {
     if ENDED.with_borrow(|ended| ended.contains(&capture)) {
         log(&format!(

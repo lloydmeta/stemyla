@@ -373,9 +373,11 @@ async fn an_end_before_the_turn_of_the_separation_is_kept() {
 }
 
 /// A grow with no session keeps the session of an earlier one, and a grow
-/// with fewer frames is refused.  An end with no session cancels, also
-/// after 2 chunks: no stem file stays, and the result is the error of a
-/// capture that kept nothing.
+/// (not an end) with fewer frames is refused.  An end with fewer frames
+/// cancels.  An end with no session cancels, also after 2 chunks: no stem
+/// file stays, and the result is the error of a capture that kept nothing.
+/// So does an end with fewer frames than the last grow, while the
+/// separation runs.
 #[wasm_bindgen_test]
 async fn a_grow_keeps_its_session_and_an_end_with_none_cancels() {
     fresh().await;
@@ -431,6 +433,33 @@ async fn a_grow_keeps_its_session_and_an_end_with_none_cancels() {
         "no stem file stays"
     );
     assert_eq!(entry_of(32), None, "the task removed its entry");
+
+    // Finding 3-1 of review round 3: an end with fewer frames than the last
+    // grow cancels a separation that runs, and wakes it.
+    SENT.with_borrow_mut(Vec::clear);
+    let out = start(33, FAKE_CHUNK, FakeNetwork { fail_at: None }, false);
+    let mut known = 0;
+    while chunks_done() < 2.0 && known < FAKE_FRAMES {
+        known = (known + 1_000).min(FAKE_FRAMES);
+        grow(33, Some(SESSION), known, false).await;
+        sleep(5).await;
+    }
+    assert!(chunks_done() >= 2.0, "2 chunks ran before the end");
+    // The separation ran each chunk that it can, and waits for a grow: so
+    // only the wake of the end ends it.
+    sleep(200).await;
+    assert_eq!(outcome(&out, 10).await, None, "the separation waits");
+    grow(33, Some(SESSION), known - 500, true).await;
+    assert_eq!(
+        outcome(&out, 10_000).await,
+        Some(Err(KEPT_NOTHING.into())),
+        "an end with fewer frames cancels the separation that runs"
+    );
+    assert_eq!(
+        part_files().await,
+        vec![None; STEMS.len()],
+        "no stem file stays"
+    );
     fresh().await;
 }
 
