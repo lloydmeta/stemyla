@@ -254,6 +254,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-11-29: review round 5: no findings; the stop rule of decision 0024 holds.
 * [x] 2026-11-29: review rounds: 5 rounds; the log is `reviews/listen-along-capture-2026-11-28-m2.md`.  Rounds 4 and 5 used the late rule.  Round 4 fixed 4-1, and reported 5 findings as not fixed (4-2, 4-3, 4-4, 4-5 and 4-6).  The mutant of `stems_kept` (findings 1-70 and 2-12) is in `KNOWN_MISSED` (TD-39).
 * [x] 2026-11-29: the fix of 6-2.  `no_session` skips outside Chrome also where the source's clock stood still for the last 500 ms, as before 583aa76.  First failure: `a_missing_session_skips_only_for_a_held_back_clock_outside_chrome` with the second input not used, on "it ran, then stopped" (Fail for Skip).  Then `web-test listen::web::tests` passed in Chrome (38) and in Safari on this Mac (38, with the audio held back, TD-96).
+* [x] 2026-11-29: review rounds 6 to 8, after the intent review, with the late rule.  Round 6 fixed 6-1 (the text of TD-96), and round 7 fixed 7-1 (the reason given for 6-2).  Round 8 found 2 nits only, so the stop rule of decision 0024 holds.  Rounds 6 to 8 reported 12 nits as not fixed.  14 agents, 712,395 tokens, 17.5 wall minutes.
 
 ## Surprises and discoveries
 
