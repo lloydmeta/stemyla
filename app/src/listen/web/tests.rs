@@ -1277,8 +1277,8 @@ fn a_missing_session_skips_only_for_a_held_back_clock_outside_chrome() {
         NoSession::Fail,
         "Chrome"
     );
-    // A clock that ran, then stopped, as in CI run 46148174320 (finding 6-2
-    // of review round 6).
+    // A clock that runs for most of the wait and then stops (finding 6-2 of
+    // review round 6).  No CI run has shown this shape yet.
     assert_eq!(
         no_session(7.0, 10.0, true, false),
         NoSession::Skip,

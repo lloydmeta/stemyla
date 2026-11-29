@@ -268,6 +268,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 ## Decision log
 
 * 2026-11-29, orchestrator: 6-2 fixed after round 6 by the orchestrator's choice, since it brings back a CI failure.
+* 2026-11-29, agent (review round 7, finding 7-1): the reason above is not shown.  CI run 46148174320 had a clock that stopped at 0.06 s, which the rate rule already skips.  The stopped-clock rule guards a shape that no run has shown.
 * 2026-11-29, agent (review round 3): the text of `unstored` of a capture keeps the worker's reason, as the song's path does: "Browser storage failed (<reason>), so the stems of this capture are not kept."  While the page listens, "Listening goes on." follows.  `listen::unstored_text` makes it, and `Listening.unstored` holds the reason.  Reason: a read that fails is not a full storage (finding 3-2).  This replaces the texts of "The design" and Step 5.
 * 2026-11-29, agent (review round 3): the room of a capture counts the `mix.f32` of the stop's open too: about 1.1 GB, not 0.9 GB (`capture_room_needs`, finding 3-11).
 * 2026-11-29, agent (review round 2): the status row of a capture comes from `status_row`, a pure function with a unit test.  So the copy of `behind` and of the refusal of the stems has a test (finding 2-2).
