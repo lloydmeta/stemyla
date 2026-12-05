@@ -1,5 +1,5 @@
 //! Browser tests of the open at the click of a growing song (Step 4 of
-//! `plans/active/listen-along-m3.md`): the link, the monitor, the ready
+//! `plans/completed/listen-along-m3.md`): the link, the monitor, the ready
 //! count from the separator's `onmessage`, the failures and the controls.
 //! A real capture runs with the fake writer, and the test delivers the
 //! worker's replies.

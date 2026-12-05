@@ -2,7 +2,7 @@
 //! `plans/completed/listen-along-m2.md`).  A second worker, from a Blob URL,
 //! writes a capture file as the write worker does.  This worker reads each
 //! new span as `CaptureMix` does: a new `getFile()`, then `FileReaderSync`.
-//! Step 2 of `plans/active/listen-along-m3.md` adds a second worker that
+//! Step 2 of `plans/completed/listen-along-m3.md` adds a second worker that
 //! reads each `.part` file of `StemWriter` as the page does.
 
 use super::*;
@@ -310,7 +310,7 @@ struct PartMeasure {
     wrong: u32,
 }
 
-/// Step 2 of `plans/active/listen-along-m3.md`: after each segment that
+/// Step 2 of `plans/completed/listen-along-m3.md`: after each segment that
 /// `StemWriter` writes, with no flush, a second worker reads each `.part`
 /// file as the page's reader does.  Each read gives the bytes written.
 #[wasm_bindgen_test]

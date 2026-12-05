@@ -366,6 +366,9 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 * [x] 2026-12-05: review round 3 fixes.  3-1: a diff of "The delay" in the parent, for the orchestrator.  The ready edge lags the live edge by at most about 18 s, and "Go live" brings the lag to about 19 s.  3-2: `the_status_row_counts_the_music_from_the_first_sound`.  First failures: a `Link::music_frames` that gives `live`, and a `growing_row` with `music: link.live()`.  Each failed on "the music: 441000 frames for 882015 to 882015".  `capture-play` asserts a lag of "Go live" from 15 s to 22 s (`lag_in_band`).  First failure, with a stub that gives `lag.is_some()`: the assert of a lag 0.1 s below the band.  3-3: after the stop, `Link::music_frames` stays at its value at the stop, and at most the live edge.  First failure of `the_music_stops_at_the_stop_of_the_capture`: "the music after a late stop" (882,002 for 441,000).  With a cap at the live edge and no freeze, it failed on "the music 50 ms after the stop" (223,366 for 220,501).  3-4: this plan and `docs/ARCHITECTURE.md` call `music` a count of frames.  3-5: `the_paused_keep_gives_the_reader_each_stem_by_its_name`.  First failure, with the old call site (the paths by position, then the capture): the paths in the reversed order of the names.  3-6: PROTO-1 names the 3 tests of the stem layout.  3-7 is refuted, so nothing changes.  Runs, Chrome 158: `web-test --browser chrome music` passed 2 of 2, and `the_paused_keep_gives` passed.  `e2e capture-play --browser chrome --weights $STEMYLA_PERF_WEIGHTS` passed once on the M2 Pro.  The stems started 21.0 s after the first sound, and "Go live" left 18.8 s of lag, in the band.  The 25 `playback:` lines had underruns 0, held 0 and failed lanes 0.  The 742 reads cover blocks 0 to 105 of each lane, each equal to the kept file.  The latest `stored` came 0.34 s late, so the guard stays 1 s.
 
+* [x] 2026-12-05: review round 4: 6 nits, each reported, not fixed under the late rule.  No blocker, no confirmed should-fix and no finding on a strict rule, so the stop rule of decision 0024 holds.
+* [x] 2026-12-05: review rounds: 4 rounds, 38 agents, 3,050,564 tokens, 147.3 wall minutes, 0 interventions.  Rounds 1 to 3 fixed each confirmed finding (23299e3, e7d9986, 04376a5), and the orchestrator applied three diffs of the parent plan.  Round 4 reported 6 nits as not fixed.  The log is `reviews/listen-along-capture-2026-11-28-m3.md`.
+
 ## Surprises and discoveries
 
 * 2026-11-29, Step 1: from frame 0, the chipmunk reads of a 3,072-frame callback are 6,144 frames.  Each block edge is 0, 2,048 or 4,096 frames past a multiple of 6,144.  So from frame 0, no read lands 5,376 to 6,144 frames before the edge, and a bound with no factor 2 passes.  The hold test also starts from frame 344, where the last read before the edge starts 5,800 frames before it.
@@ -441,4 +444,27 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 ## Outcomes and retrospective
 
-Not started.
+Achieved, by the parent's M3 goals and acceptance:
+
+* A capture that separates while it grows is the open song from the click of "A browser tab".  Its stems start by themselves, also with the app's tab hidden.  `e2e capture-play` measured the start at 21.0 s after the first sound, on this Mac.
+* The stems play with no gaps while the capture and the separation go on.  Each run of `capture-play` had 0 underruns, 0 held frames and 0 failed lanes.  All 742 block reads equal the kept files, so the frames that played are the kept stems.
+* "Go live" brings the lag, counted from the first sound, to about 19 s (18.8 s measured).  Seek, loop, pause and tempo work on the ready part.
+* The user does not hear the song twice: the monitor of a growing song is silent from the click, and comes back only at a failure of the stems.
+* At the end, the song is a normal kept song on the same player.  The stop decodes the capture in its own worker and opens nothing.  The parent's test case changed to match (the orchestrator's diff).
+* The engine holds at the playable edge, and after `done` until the last part block is read.  The allocation test covers both holds (RT-1).
+* The stem order and the stem header size are in `stem-protocol`, tied by tests to the worker and to `roformer`.
+
+Not achieved:
+
+* By hand, in the PR: a tab of a web player in Chrome, from "Listen…" to "Stop listening", with the drums muted.  No person did it yet.
+* The guard of "Go live" is measured on this Mac only (TD-114).  The e2e flags hide the user activation at the click and the slow timers of a hidden tab (TD-115).  No automated run checks a growing song in Safari (TD-116).
+* The margin of the start holds only while a chunk takes less than about 5.7 s.  Safari's chunk on this Mac is 5.40 s (Surprises, Step 7).
+* `capture-play` needs a GPU and the weights, so CI does not run it (TD-39).
+* Round 4 reported 6 doc nits as not fixed (4-1 to 4-6).
+
+To do differently:
+
+* Name what each measure counts from before a number goes in a doc.  Rounds 1 to 3 each corrected the start or the lag, because the clock of the first sound and the reference of the lag changed.
+* Give each wiring of a pure function a test, not only the function.  Rounds 2 and 3 found tests that could not tell the new wiring from the old (the live edge, the music count, the reader's pause).
+* Write each polling loop so that it cannot match itself, and end it before the final report.  Three loops of round 1 ran for hours.
+* Split a step that holds a design and its UI.  An implementer ran out of context after Step 5, and a second one after reading Step 6.

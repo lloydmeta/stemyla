@@ -1,5 +1,5 @@
 //! The reader of a growing song in a browser (Step 3 of
-//! `plans/active/listen-along-m3.md`): stored files that the test grows,
+//! `plans/completed/listen-along-m3.md`): stored files that the test grows,
 //! moves and fails.
 
 use super::*;
