@@ -89,7 +89,7 @@ The separator keeps a clone of the link with the capture's posted job.  So `onme
 #### What the user hears before the stems are ready
 
 * For a growing song, the monitor plays to a `GainNode` in the capture's context, with gain 0 from the start.  `Options::monitor` takes that node.  So the user hears silence from the click until the stems start.  The stems then start at the first sound of the song, 0:00.
-* Reason: the stems lag the music by about 21 s.  A monitor that plays until the stems start makes the user hear those 21 s twice.
+* Reason: the stems lag the music by about 20 s.  A monitor that plays until the stems start makes the user hear those 20 s twice.
 * The status row says what happens: "Separating the first part.  The stems start in about 20 s."
 * If the capture's job ends with `unstored` or an error while the page listens, the gain goes back to 1, and the stems pause (see "A failure of the stems").
 * For a capture with no separation, the monitor plays as in M1.
@@ -120,6 +120,7 @@ The separator keeps a clone of the link with the capture's posted job.  So `onme
   * `c_k` is the time of chunk `k`.
   * `r` is the cut of the rounding, at most 0.74 s.
 * The proof.  Chunks 0 and 1 both wait for more than `2 * border` frames, so the first `stored` comes at `2S + b + c_0 + c_1`.  Chunk `k + 1` gives its `stored` at about `(k + 2)S + b_{k+1} + c_{k+1}`.  At that time the head is at `kS + (b_{k+1} - b) + c_{k+1} - c_0 - c_1`, and the edge is at least `kS - r`.  So the head stays behind the edge while `c_{k+1} + (b_{k+1} - b) + r < c_0 + c_1`.  At 3.43 s for each chunk, the worst case is `3.43 + 1 + 0.74 = 5.17 < 6.86`: a margin of at least 1.69 s.  The hold's bound takes at most 0.25 s of it, so about 1.4 s stays.  A chunk slower by more than that makes the player hold at the edge, then play on.
+* A limit of the proof, found in Step 7 (Surprises).  The proof takes the GPU as free when the input of each chunk arrives, so it holds while `2c < S`.  With slower chunks, they run back to back.  Then the head reaches the edge when a chunk takes more than about 5.7 s.  Safari's chunk on this Mac is 5.40 s (the perf gate).
 * Hidden tabs.  The tab is silent until the stems start, so a timer can be slow.  The reader waits for the earlier of its 10 ms timer and the waker.  So each `stored` starts the reads at once.
 
 #### The reader of a growing song
@@ -322,7 +323,7 @@ In `xtask/src/e2e/capture.rs`, with `capture-play` in `SCENARIOS`, its usage tex
 ### Step 8: the docs
 
 * `docs/ARCHITECTURE.md`: the growing song: the link, the playable edge, the start, "Go live" and the end with the same player.
-* `README.md`: with the model loaded, the stems play while the page listens, about 21 s behind.
+* `README.md`: with the model loaded, the stems play while the page listens, about 20 s behind.
 * `docs/tech-debt.md`: each gap that M3 leaves, in the same commit as its cause.  Known now:
   * The guard of "Go live" is measured on this Mac only.
   * The e2e flags have `--autoplay-policy=no-user-gesture-required`, so no e2e run checks the output's start at the click with a real user activation.
