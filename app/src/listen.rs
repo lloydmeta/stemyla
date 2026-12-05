@@ -468,6 +468,9 @@ pub const GO_LIVE_BUTTON: &str = "Go live";
 /// The label of the band of a stem lane between the playable edge and the
 /// live edge.
 pub const SEPARATING_LABEL: &str = "separating";
+/// The status line of a growing song, before ", playing on" and the
+/// output.  The status row says its state.
+pub const GROWING_STATUS: &str = "Stems of the captured tab";
 /// The text of a growing song after its stems failed.
 pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
 
@@ -554,7 +557,7 @@ pub fn paint_growing_lane(
 ) {
     let x_of = |f: u64| rect.left() + (f as f64 / view as f64) as f32 * rect.width();
     let filled = egui::Rect::from_x_y_ranges(rect.left()..=x_of(span.filled), rect.y_range());
-    painter.rect_filled(filled, 2.0, color.gamma_multiply(0.35));
+    painter.rect_filled(filled, 2.0, color.gamma_multiply(0.55));
     let Some(band) = &span.band else {
         return;
     };
@@ -1273,6 +1276,7 @@ mod tests {
     #[test]
     fn the_growing_texts() {
         assert_eq!(GO_LIVE_BUTTON, "Go live");
+        assert_eq!(GROWING_STATUS, "Stems of the captured tab");
         assert_eq!(SEPARATING_LABEL, "separating");
         assert_eq!(
             STEMS_FAILED_TEXT,

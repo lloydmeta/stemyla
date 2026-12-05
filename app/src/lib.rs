@@ -2799,10 +2799,10 @@ impl StemApp {
         {
             self.saving = None;
         }
-        // A growing song says its state in the status row, not its length
+        // A growing song says its state in the status row, not the length
         // of the capture's limit (M3).
         self.status = if growth.is_some() {
-            String::new()
+            listen::GROWING_STATUS.to_string()
         } else {
             format!(
                 "{} stems, {:.1} s at {} Hz",
@@ -3701,8 +3701,7 @@ impl StemApp {
                 ui.monospace(format!("{t:>5.1} s / {length:.1} s"));
             }
         });
-        // A growing song says its state in the status row (M3).
-        if self.params.is_some() && !self.status.is_empty() {
+        if self.params.is_some() {
             ui.label(&self.status);
         }
     }

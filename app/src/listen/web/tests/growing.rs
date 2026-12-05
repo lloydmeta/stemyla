@@ -185,7 +185,8 @@ fn the_status_row_of_a_growing_song_follows_its_edges() {
     let row = app.growing_row().expect("a row");
     assert_eq!(row.edge, 294_912, "the ready count in whole blocks");
     assert_eq!(
-        app.status, "",
+        app.status,
+        listen::GROWING_STATUS,
         "the status row says the state, not the limit"
     );
     link(&app).fail();

@@ -126,14 +126,16 @@ fn growing_harness(
                                 eframe::egui::Sense::hover(),
                             );
                             painter.rect_filled(resp.rect, 2.0, ui.visuals().extreme_bg_color);
-                            let span = lane_span(name == "original", row.live, row.edge);
-                            paint_growing_lane(
-                                &painter,
-                                resp.rect,
-                                view,
-                                &span,
-                                eframe::egui::Color32::from_rgb(90, 160, 230),
-                            );
+                            let original = name == "original";
+                            let span = lane_span(original, row.live, row.edge);
+                            // The app paints a muted lane, as the original
+                            // is by default, in grey.
+                            let color = if original {
+                                eframe::egui::Color32::from_gray(90)
+                            } else {
+                                eframe::egui::Color32::from_rgb(90, 160, 230)
+                            };
+                            paint_growing_lane(&painter, resp.rect, view, &span, color);
                         });
                     }
                 });
