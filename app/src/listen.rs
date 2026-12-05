@@ -239,12 +239,41 @@ impl Capture {
 /// The frames of the kept song at the stop (M4): the `written` frames
 /// less the capture's trailing zeros.  It trims only when the file holds
 /// each frame that the capture kept, so a refused block never trims sound.
+/// It never trims below [`fewest_stated_frames`], so the open takes the
+/// file.
 pub fn trimmed_frames(capture: &Capture, written: usize) -> usize {
     if capture.frames() == written {
-        written - capture.trailing_zeros()
+        (written - capture.trailing_zeros()).max(fewest_stated_frames(written))
     } else {
         written
     }
+}
+
+/// The fewest frames that the final header of a capture file of
+/// `written` frames can state.  The file keeps each byte written.  The
+/// page's open refuses a file larger than the largest file of its stated
+/// length (`engine::decode::largest_file`).  The result is at most
+/// `written`.
+pub fn fewest_stated_frames(written: usize) -> usize {
+    let bytes =
+        engine::wav::HEADER_BYTES as u64 + written as u64 * engine::wav::F32_FRAME_BYTES as u64;
+    let holds = |frames: usize| {
+        let song = engine::decode::song_frames(frames as u64, CAPTURE_RATE);
+        let length = engine::decode::HeadLength::Frames(song);
+        engine::decode::largest_file(length, usize::try_from(song).unwrap_or(usize::MAX)) >= bytes
+    };
+    // The largest file grows with its frames: the search finds the first
+    // frames that hold the bytes.
+    let (mut low, mut high) = (0, written);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if holds(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low
 }
 
 /// What the stream of a pick gives.
@@ -1223,6 +1252,70 @@ mod tests {
         assert_eq!(c.trailing_zeros(), 6);
         assert_eq!(trimmed_frames(&c, written), written);
         assert_eq!(trimmed_frames(&c, c.frames()), written, "all written");
+    }
+
+    /// The bytes of a capture file of `written` frames: the header, then
+    /// two 32-bit floats for each frame.
+    fn capture_bytes(written: usize) -> u64 {
+        (engine::wav::HEADER_BYTES + written * engine::wav::F32_FRAME_BYTES) as u64
+    }
+
+    /// The refusal of the page's open for a capture file of `written`
+    /// frames whose final header states `stated` frames: from its head,
+    /// and from the `decoded` frames of `meta`.
+    fn refusals(stated: usize, written: usize) -> [Option<crate::TooLongToOpen>; 2] {
+        let header = engine::wav::header_f32(Some(stated), CAPTURE_RATE);
+        let bytes = capture_bytes(written);
+        let file = "capture.wav".to_string();
+        [
+            crate::refusal_of_heads(&[(file.clone(), Vec::from(header), bytes)], LIMIT_FRAMES),
+            crate::refusal_of_sizes(&[(file, bytes)], stated),
+        ]
+    }
+
+    /// The fewest stated frames hold the bytes written, and one frame
+    /// fewer does not.  A small file can state 0 frames: the room for tags
+    /// holds it.
+    #[test]
+    fn the_fewest_stated_frames_hold_the_bytes_written() {
+        let holds = |stated: usize, written: usize| {
+            let length = engine::decode::HeadLength::Frames(stated as u64);
+            engine::decode::largest_file(length, stated) >= capture_bytes(written)
+        };
+        assert_eq!(fewest_stated_frames(0), 0);
+        assert_eq!(fewest_stated_frames(BLOCK_FRAMES), 0, "the room for tags");
+        for written in [61 * BLOCK_FRAMES, 600 * BLOCK_FRAMES, LIMIT_FRAMES] {
+            let fewest = fewest_stated_frames(written);
+            assert!(fewest > 0 && fewest < written, "{fewest} of {written}");
+            assert!(holds(fewest, written), "{fewest} of {written}");
+            assert!(!holds(fewest - 1, written), "{fewest} of {written}");
+        }
+    }
+
+    /// The fix after Step 3 of M4: 1 s of sound, then 60 s of exact
+    /// zeros.  The file holds more bytes than the largest file of 1 s, so
+    /// the trim states fewer zeros, and the open takes the file.
+    #[test]
+    fn a_trimmed_capture_with_long_zeros_still_opens() {
+        let mut c = Capture::new(LIMIT_FRAMES, SILENCE_FRAMES);
+        c.push(&block(BLOCK_FRAMES, |_| (0.5, -0.5)));
+        let silence = zeros(BLOCK_FRAMES);
+        for _ in 0..60 {
+            c.push(&silence);
+        }
+        let written = c.frames();
+        assert_eq!(written, 61 * BLOCK_FRAMES);
+        let trimmed = trimmed_frames(&c, written);
+        assert_eq!(refusals(trimmed, written), [None, None], "{trimmed} frames");
+        assert!(
+            trimmed > BLOCK_FRAMES && trimmed < written,
+            "{trimmed} frames"
+        );
+        let fewer = refusals(trimmed - 1, written);
+        assert!(
+            fewer.iter().all(Option::is_some),
+            "the trim keeps no extra zero"
+        );
     }
 
     #[test]
