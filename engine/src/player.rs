@@ -330,21 +330,22 @@ impl Player {
         Run([(p, p + xf), (w, (w + bound).min(tail)), wrap])
     }
 
-    /// Whether a growing song holds at the playable edge: a run that the
-    /// next `process` can read passes the edge, or is not ready.  The same
-    /// test starts and ends the hold, so the player never holds and plays
-    /// in turn.
+    /// Whether a song with a ready count holds at the playable edge.  The
+    /// player holds while a run that the next `process` can read, clipped
+    /// to [`Self::end`], is not ready.  While the song grows, it also holds
+    /// while such a run passes the edge.  The same test starts and ends the
+    /// hold, so the player never holds and plays in turn.  After the end,
+    /// the hold waits for the last part block (review round 1 of M3).
     fn at_edge(&self, out: usize) -> bool {
-        if !self.params.growing() {
+        let growing = self.params.growing();
+        if !growing && self.params.ready() == u64::MAX {
             return false;
         }
         let edge = self.params.playable_edge(self.frames as u64);
+        let end = self.end();
         self.reach(out).parts().any(|(from, to)| {
-            to > edge
-                || !self
-                    .sources
-                    .iter()
-                    .all(|source| source.ready(from, (to - from) as usize))
+            let frames = to.min(end).saturating_sub(from) as usize;
+            (growing && to > edge) || !self.sources.iter().all(|source| source.ready(from, frames))
         })
     }
 
@@ -1636,6 +1637,90 @@ mod tests {
             twin.lane.last_seek_hint(),
             Some(None),
             "it played from there"
+        );
+    }
+
+    /// A player of a silent song of 100,000 frames, at `pos` with
+    /// `looping`, with the default config and the crossfade 256.
+    fn placed(stretcher: Box<dyn Stretcher>, pos: u64, looping: Option<(u64, u64)>) -> Player {
+        let s = song(vec![("lloyd", vec![0.0; 100_000])]);
+        let params = Arc::new(SharedParams::new(1));
+        let mut p = Player::with_config(s, params, stretcher, PlayerConfig::default());
+        p.pos = pos;
+        p.looping = looping;
+        p
+    }
+
+    /// The bound of one `process` of 512 frames: 1,536 frames at the
+    /// highest tempo, two hops of 256, the crossfade of 256 and the
+    /// latency (review round 1 of M3, the missed mutants of `read_bound`).
+    #[test]
+    fn the_read_bound_counts_the_tempo_the_hops_the_crossfade_and_the_latency() {
+        let varispeed = placed(Box::new(Varispeed::new()), 0, None);
+        assert_eq!(varispeed.read_bound(512), 2_304);
+        assert_eq!(varispeed.read_bound(3_072), 9_216 + 768);
+        let wsola = placed(crate::stretch::StretcherKind::Wsola.build(44_100), 0, None);
+        let latency = wsola.stretcher.latency().ceil() as u64;
+        assert!(latency > 0, "WSOLA has a latency");
+        assert_eq!(wsola.read_bound(512), 2_304 + latency);
+    }
+
+    /// The runs that one `process` of 512 frames reaches, with the bound
+    /// 2,304 and the crossfade 256 (review round 1 of M3, the missed
+    /// mutants of `reach`).
+    #[test]
+    fn the_reach_follows_the_bound_and_wraps_along_a_loop() {
+        let reach = |pos: u64, looping: Option<(u64, u64)>| {
+            placed(Box::new(Varispeed::new()), pos, looping).reach(512)
+        };
+        let none = (0, 0);
+        assert_eq!(reach(1_000, None), Run([(1_000, 3_304), none, none]));
+        let lp = Some((10_000, 20_000));
+        // Inside the loop, far from its end: no wrap.
+        assert_eq!(reach(12_000, lp), Run([(12_000, 14_304), none, none]));
+        // A run that ends at the loop's end exactly: no wrap.
+        assert_eq!(reach(17_696, lp), Run([(17_696, 20_000), none, none]));
+        // A run past the loop's end: to the end and its crossfade, then
+        // from the loop's start.
+        assert_eq!(
+            reach(19_000, lp),
+            Run([(19_000, 20_256), (10_000, 12_304), none])
+        );
+        // After the loop's end: the crossfade from the position, then from
+        // the wrapped position.
+        assert_eq!(
+            reach(25_000, lp),
+            Run([(25_000, 25_256), (15_000, 17_304), none])
+        );
+        assert_eq!(
+            reach(29_000, lp),
+            Run([(29_000, 29_256), (19_000, 20_256), (10_000, 12_304)])
+        );
+        // A wrapped run that ends at the loop's end exactly: no wrap.
+        assert_eq!(
+            reach(27_696, lp),
+            Run([(27_696, 27_952), (17_696, 20_000), none])
+        );
+        // A loop shorter than the bound: each part stops at the tail.
+        let short = Some((10_000, 11_000));
+        assert_eq!(
+            reach(10_500, short),
+            Run([(10_500, 11_256), (10_000, 11_256), none])
+        );
+        // At the loop's end: the crossfade, then twice from the start.
+        assert_eq!(
+            reach(11_000, short),
+            Run([(11_000, 11_256), (10_000, 11_256), (10_000, 11_256)])
+        );
+        assert_eq!(
+            reach(11_100, short),
+            Run([(11_100, 11_356), (10_100, 11_256), (10_000, 11_256)])
+        );
+        // A long loop: the run from its start stops at the bound.
+        let long = Some((1_000, 90_000));
+        assert_eq!(
+            reach(89_000, long),
+            Run([(89_000, 90_256), (1_000, 3_304), none])
         );
     }
 }

@@ -1055,6 +1055,86 @@ pub(super) fn go_live_lag(line: &str) -> Option<f64> {
     before.rsplit(' ').next()?.parse().ok()
 }
 
+/// Whether the stems started within [`MOST_START_SECS`] of the first
+/// sound.
+pub(super) fn starts_in_time(start: Option<f64>) -> bool {
+    start.is_some_and(|s| s <= MOST_START_SECS)
+}
+
+/// Whether `line` ends the wait for the end with the same player: the kept
+/// line, or a page error.
+pub(super) fn ends_the_keep(line: &str) -> bool {
+    line.contains("listen: the capture is kept with the same player") || super::is_page_error(line)
+}
+
+/// Whether playback stopped at the song's end: the capture kept `frames`
+/// frames, and playback stopped at `end_frame`, at or past them.
+pub(super) fn plays_to_the_end(frames: f64, end_frame: f64) -> bool {
+    frames > 0.0 && end_frame >= frames
+}
+
+/// The `playback:` lines of `log`, and those of them with an underrun, a
+/// held frame or a failed lane.
+pub(super) fn playback_lines(log: &[String]) -> (Vec<&String>, Vec<&String>) {
+    let playback: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains("playback: lanes from storage"))
+        .collect();
+    let unclean = playback
+        .iter()
+        .copied()
+        .filter(|l| !playback_clean(l))
+        .collect();
+    (playback, unclean)
+}
+
+/// Whether `log` has a `playback:` line, and each is clean.
+pub(super) fn each_playback_clean(log: &[String]) -> bool {
+    let (playback, unclean) = playback_lines(log);
+    !playback.is_empty() && unclean.is_empty()
+}
+
+/// `Ok` when `log` has one `lanes shown` line: the click's player plays to
+/// the end.  Else the count of such lines.
+pub(super) fn one_open(log: &[String]) -> Result<(), usize> {
+    let shows = log.iter().filter(|l| l.contains("lanes shown")).count();
+    if shows == 1 { Ok(()) } else { Err(shows) }
+}
+
+/// The last block that played, when playback stopped at `end_frame`.
+pub(super) fn last_block(end_frame: f64) -> u64 {
+    (end_frame as u64).saturating_sub(1) / BLOCK_FRAMES
+}
+
+/// The reads whose hash differs from that of the kept file, as `lane
+/// block`.  A count of hashes other than that of the reads adds a line.
+pub(super) fn blocks_that_differ(reads: &[BlockRead], hashes: &[Value]) -> Vec<String> {
+    let mut differ: Vec<String> = reads
+        .iter()
+        .zip(hashes)
+        .filter(|(r, h)| h.as_str() != Some(r.sha256.as_str()))
+        .map(|(r, _)| format!("{} {}", r.lane, r.block))
+        .collect();
+    if hashes.len() != reads.len() {
+        differ.push(format!("{} hashes for {} reads", hashes.len(), reads.len()));
+    }
+    differ
+}
+
+/// The note of the measure of the guard of "Go live", from the times of
+/// the `stored` lines.  An error with fewer than two times.
+pub(super) fn guard_measure(times: &[f64]) -> Result<String, String> {
+    match latest_lateness(times, PLAY_STEP_SECS) {
+        Some(late) => Ok(format!(
+            "capture-play: stored at {times:?} s after the first sound; the latest came {late:.2} s late; guard {:.2} s",
+            go_live_guard(late)
+        )),
+        None => Err(format!(
+            "at least 2 stored lines give a time, to measure the guard: {times:?}"
+        )),
+    }
+}
+
 /// The frame of a `playback: playing stopped at frame N` line.
 pub(super) fn stopped_at(line: &str) -> Option<f64> {
     number_after(line, "playback: playing stopped at frame ")
@@ -1074,7 +1154,8 @@ pub(super) const PLAY_AFTER_GO_LIVE_SECS: f64 = 25.0;
 /// The most seconds from the first sound to the start of the stems.
 pub(super) const MOST_START_SECS: f64 = 25.0;
 /// The step of the default chunk and overlap, in seconds.
-pub(super) const PLAY_STEP_SECS: f64 = 294_400.0 / 44_100.0;
+pub(super) const PLAY_STEP_SECS: f64 =
+    (roformer::CHUNK / roformer::OVERLAP) as f64 / roformer::SAMPLE_RATE as f64;
 /// The lanes of a growing song, in the order of the page.
 pub(super) const PLAY_LANES: [&str; 7] = [
     "bass", "drums", "other", "vocals", "guitar", "piano", "original",
@@ -1182,7 +1263,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
     // 2. The start, while the app's tab was hidden.
     let start = p.log[clicked..].iter().find_map(|l| start_secs(l));
     p.check(
-        start.is_some_and(|s| s <= MOST_START_SECS),
+        starts_in_time(start),
         &format!("the stems start within {MOST_START_SECS} s of the first sound: {start:?}"),
     );
     p.idle(3.0)?;
@@ -1215,10 +1296,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
         stop,
         MODEL_RUN_SECS_OF_A_CAPTURE,
         "the end with the same player",
-        |l| {
-            l.contains("listen: the capture is kept with the same player")
-                || super::is_page_error(l)
-        },
+        ends_the_keep,
     )?;
     p.check(
         kept.as_deref()
@@ -1230,7 +1308,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
     })?;
     let end_frame = ended.as_deref().and_then(stopped_at).unwrap_or(0.0);
     p.check(
-        frames > 0.0 && end_frame >= frames,
+        plays_to_the_end(frames, end_frame),
         &format!("playback ends at the song's end, {frames} frames: {end_frame}"),
     );
     p.screenshot("capture_play_kept")?;
@@ -1241,25 +1319,21 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
 
     // 5. The checks of the log.
     let log: Vec<String> = p.log[clicked..].to_vec();
-    let playback: Vec<&String> = log
-        .iter()
-        .filter(|l| l.contains("playback: lanes from storage"))
-        .collect();
-    let unclean: Vec<&&String> = playback.iter().filter(|l| !playback_clean(l)).collect();
+    let (playback, unclean) = playback_lines(&log);
     p.check(
-        !playback.is_empty() && unclean.is_empty(),
+        each_playback_clean(&log),
         &format!(
             "each of {} playback lines has no underrun, no held frame and no failed lane: {unclean:?}",
             playback.len()
         ),
     );
-    let shows = log.iter().filter(|l| l.contains("lanes shown")).count();
+    let shows = one_open(&log);
     p.check(
-        shows == 1,
-        &format!("the click's player plays to the end: {shows} lines of lanes shown"),
+        shows.is_ok(),
+        &format!("the click's player plays to the end: lines of lanes shown {shows:?}"),
     );
     let reads: Vec<BlockRead> = log.iter().filter_map(|l| block_read(l)).collect();
-    let last = (end_frame as u64).saturating_sub(1) / BLOCK_FRAMES;
+    let last = last_block(end_frame);
     let missing = missing_blocks(&reads, &PLAY_LANES, last);
     p.check(
         missing.is_empty(),
@@ -1280,14 +1354,9 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
             .collect();
         let hashes = in_page(&mut p, SLICE_HASHES, json!([slices]), 300)?;
         let hashes = hashes.as_array().cloned().unwrap_or_default();
-        let differ: Vec<String> = reads
-            .iter()
-            .zip(&hashes)
-            .filter(|(r, h)| h.as_str() != Some(r.sha256.as_str()))
-            .map(|(r, _)| format!("{} {}", r.lane, r.block))
-            .collect();
+        let differ = blocks_that_differ(&reads, &hashes);
         p.check(
-            hashes.len() == reads.len() && differ.is_empty(),
+            differ.is_empty(),
             &format!(
                 "each block that played equals the kept file at its place: {} of {} differ: {differ:?}",
                 differ.len(),
@@ -1296,11 +1365,10 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
         );
     }
     let times: Vec<f64> = log.iter().filter_map(|l| stored_secs(l)).collect();
-    let lateness = latest_lateness(&times, PLAY_STEP_SECS);
-    p.note(&format!(
-        "capture-play: stored at {times:?} s after the first sound; the latest came {lateness:?} s late; guard {:?} s",
-        lateness.map(go_live_guard)
-    ));
+    match guard_measure(&times) {
+        Ok(note) => p.note(&note),
+        Err(why) => p.check(false, &why),
+    }
 
     // 6. After a reload, the kept song opens complete.
     p.reload()?;
@@ -1710,7 +1778,7 @@ mod tests {
 
     #[test]
     fn the_guard_of_go_live_is_twice_the_latest_lateness_and_at_least_1_s() {
-        let step = 294_400.0 / 44_100.0;
+        let step = PLAY_STEP_SECS;
         let times = [21.0, 21.0 + step + 0.4, 21.0 + 2.0 * step + 0.3];
         let late = latest_lateness(&times, step);
         assert!(late.is_some_and(|l| (l - 0.4).abs() < 1e-9), "{late:?}");
@@ -1718,6 +1786,88 @@ mod tests {
         assert_eq!(go_live_guard(0.3), 1.0);
         assert_eq!(go_live_guard(0.8), 1.6);
         assert_eq!(go_live_guard(-2.0), 1.0);
+    }
+
+    /// The page's default chunk and overlap are `roformer`'s, and the step
+    /// of `capture-play` is theirs (review round 1 of M3, findings 1-5
+    /// and 1-14).
+    #[test]
+    fn the_page_takes_the_chunk_and_the_overlap_of_the_model() {
+        assert_eq!(stem_protocol::DEFAULT_CHUNK, roformer::CHUNK);
+        assert_eq!(stem_protocol::DEFAULT_OVERLAP, roformer::OVERLAP);
+        assert_eq!(PLAY_STEP_SECS, 294_400.0 / 44_100.0, "6.68 s");
+    }
+
+    /// The measure of the guard needs two `stored` lines with a time
+    /// (review round 1 of M3, finding 1-7).
+    #[test]
+    fn the_measure_of_the_guard_needs_two_stored_times() {
+        let step = PLAY_STEP_SECS;
+        let note = guard_measure(&[21.0, 21.0 + step + 0.4]).expect("a measure");
+        assert!(note.contains("came 0.40 s late"), "{note}");
+        assert!(note.contains("guard 1.00 s"), "{note}");
+        let late = guard_measure(&[21.0, 21.0 + step + 0.8]).expect("a measure");
+        assert!(late.contains("guard 1.60 s"), "{late}");
+        assert!(guard_measure(&[21.0]).is_err(), "one time");
+        assert!(guard_measure(&[]).is_err(), "no time");
+    }
+
+    /// The checks of `run_play`, as pure functions (review round 1 of M3,
+    /// the missed mutants of `run_play`).
+    #[test]
+    fn the_checks_of_capture_play_pass_only_a_clean_run() {
+        assert!(starts_in_time(Some(20.0)));
+        assert!(starts_in_time(Some(MOST_START_SECS)));
+        assert!(!starts_in_time(Some(MOST_START_SECS + 0.1)));
+        assert!(!starts_in_time(None));
+
+        assert!(ends_the_keep(
+            "listen: the capture is kept with the same player, 7 lanes"
+        ));
+        assert!(ends_the_keep("PAGE ERROR: lloyd"));
+        assert!(!ends_the_keep("listen: stored 294400 frames"));
+
+        assert!(plays_to_the_end(1_000.0, 1_000.0));
+        assert!(plays_to_the_end(1_000.0, 1_200.0));
+        assert!(!plays_to_the_end(1_000.0, 999.0));
+        assert!(!plays_to_the_end(0.0, 10.0), "no frames");
+
+        let line = |u: u32, h: u32| {
+            format!("playback: lanes from storage 7, underruns {u}, held {h}, failed lanes 0, ok")
+        };
+        let clean = vec![line(0, 0), line(0, 0)];
+        assert!(each_playback_clean(&clean));
+        let (playback, unclean) = playback_lines(&clean);
+        assert_eq!((playback.len(), unclean.len()), (2, 0));
+        let dirty = vec![line(0, 0), line(1, 0), "listen: stored".to_string()];
+        let (playback, unclean) = playback_lines(&dirty);
+        assert_eq!(playback.len(), 2);
+        assert_eq!(unclean, [&dirty[1]]);
+        assert!(!each_playback_clean(&dirty));
+        assert!(!each_playback_clean(&[line(0, 3)]), "held");
+        assert!(!each_playback_clean(&[]), "no playback line");
+
+        let shown = |n: usize| -> Vec<String> {
+            (0..n).map(|_| "song: 7 lanes shown".to_string()).collect()
+        };
+        assert_eq!(one_open(&shown(1)), Ok(()));
+        assert_eq!(one_open(&shown(2)), Err(2));
+        assert_eq!(one_open(&shown(0)), Err(0));
+
+        assert_eq!(last_block(5_000_000.0), 152);
+        assert_eq!(last_block(32_768.0), 0);
+        assert_eq!(last_block(32_769.0), 1);
+        assert_eq!(last_block(0.0), 0);
+
+        let reads = [read(0, "bass", 32_768, true), read(1, "bass", 65_536, true)];
+        let same = [json!("ab"), json!("ab")];
+        assert!(blocks_that_differ(&reads, &same).is_empty());
+        let one_differs = [json!("ab"), json!("cd")];
+        assert_eq!(blocks_that_differ(&reads, &one_differs), ["bass 1"]);
+        assert_eq!(
+            blocks_that_differ(&reads, &same[..1]),
+            ["1 hashes for 2 reads"]
+        );
     }
 
     /// The source WAV is the 16-bit mix, and goes with its folder when

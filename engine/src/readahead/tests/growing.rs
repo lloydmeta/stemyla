@@ -381,3 +381,96 @@ fn a_seek_back_while_the_player_holds_at_the_edge_jumps_at_once() {
         song.assert_clean(kind);
     }
 }
+
+/// After `done`, a player that holds at the rounded edge holds until the
+/// reader fills the last part block, then plays on to the end (review
+/// round 1 of M3, finding 1-4).
+#[test]
+fn after_the_end_a_hold_at_the_rounded_edge_waits_for_the_last_block() {
+    let last = 6 * B - 100;
+    for kind in SHIPPED {
+        for chipmunk in [false, true] {
+            let mut song = Growing::new(kind, WEB, 10 * B as usize, last);
+            song.params.chipmunk.store(chipmunk, Relaxed);
+            let label = song.label(kind);
+            assert!(song.play_until(400, |s| s.held() > 0), "{label}: no hold");
+            assert!(
+                song.player.read_position() <= 5 * B,
+                "{label}: past the edge"
+            );
+            song.params.set_growing(false);
+            let held = song.held();
+            for _ in 0..6 {
+                song.player.render(WEB);
+            }
+            assert_eq!(
+                song.ahead.underruns(),
+                0,
+                "{label}: underruns before the read"
+            );
+            assert_eq!(song.held(), held + 6 * WEB as u64, "{label}: did not hold");
+            assert!(song.playing(), "{label}: stopped in the hold");
+            assert!(
+                song.play_until(400, |s| !s.playing()),
+                "{label}: did not play on to the end"
+            );
+            assert!(song.params.playhead() >= last, "{label}: stopped early");
+            song.assert_clean(kind);
+        }
+    }
+}
+
+/// A reader that lags inside the edge makes a growing song hold, with no
+/// underrun, until the reader fills the run (review round 1 of M3,
+/// finding 1-15).
+#[test]
+fn a_reader_that_lags_inside_the_edge_makes_the_player_hold() {
+    for kind in SHIPPED {
+        for chipmunk in [false, true] {
+            let mut song = Growing::new(kind, WEB, 60 * B as usize, 50 * B);
+            song.params.chipmunk.store(chipmunk, Relaxed);
+            let label = song.label(kind);
+            keep_up(&song.ahead, &song.files);
+            for _ in 0..(40 * B as usize / WEB) {
+                song.player.render(WEB);
+            }
+            let at = song.player.read_position();
+            assert!(song.held() > 0, "{label}: no hold at {at}");
+            assert!(at < 50 * B, "{label}: held at the edge, not inside it");
+            assert!(
+                at > 4 * B,
+                "{label}: held at {at}, before the held blocks end"
+            );
+            assert_eq!(song.ahead.underruns(), 0, "{label}: underruns");
+            assert!(song.playing(), "{label}: stopped in the hold");
+            assert!(
+                song.play_until(400, |s| s.player.read_position() > at + 2 * B),
+                "{label}: did not play on"
+            );
+            song.assert_clean(kind);
+        }
+    }
+}
+
+/// A growing song with a loop longer than the read-ahead buffer loops
+/// with no read past the edge, no underrun, and no hold that never ends.
+#[test]
+fn a_long_loop_loops_while_the_song_grows() {
+    for kind in SHIPPED {
+        let mut song = Growing::new(kind, WEB, 60 * B as usize, 40 * B);
+        song.params.set_loop(B, 31 * B);
+        let (mut laps, mut last, mut callbacks) = (0, 0, 0);
+        while laps < 3 && callbacks < 4_000 {
+            song.step();
+            callbacks += 1;
+            let head = song.params.playhead();
+            if head < last {
+                laps += 1;
+            }
+            last = head;
+        }
+        let label = song.label(kind);
+        assert_eq!(laps, 3, "{label}: laps in {callbacks} callbacks");
+        song.assert_clean(kind);
+    }
+}

@@ -218,7 +218,7 @@ fn go_live_seeks_one_step_and_the_guard_behind_the_edge() {
 }
 
 #[wasm_bindgen_test]
-async fn the_link_follows_the_frames_of_the_capture_file() {
+async fn the_link_follows_the_frames_that_the_capture_accepts() {
     if held_back_by_the_browser().await {
         return;
     }
@@ -472,13 +472,27 @@ async fn end_in(
     unstored_before: bool,
     unstored_after: bool,
 ) -> Option<Ended> {
+    let failures = (unstored_before, unstored_after);
+    end_with(order, stems, failures, false, None).await
+}
+
+/// [`end_in`], with a decode worker that fails each decode when
+/// `decodes_fail`.  When `before_end` is given, the test waits with no
+/// frame until the end's open is in the inbox, and calls it.
+async fn end_with(
+    order: Order,
+    stems: usize,
+    (unstored_before, unstored_after): (bool, bool),
+    decodes_fail: bool,
+    before_end: Option<&dyn Fn(&StemApp)>,
+) -> Option<Ended> {
     if held_back_by_the_browser().await {
         return None;
     }
     store::test_wipe().await;
     let (mut app, _posts) = ready_app();
     let frames_cell = Rc::new(std::cell::Cell::new(0));
-    app.decoder = decode_responder(Rc::clone(&frames_cell));
+    app.decoder = decode_responder(Rc::clone(&frames_cell), decodes_fail);
     let grown = grow(&mut app, 2 * RATE as usize).await;
     let id = session_within(&grown.running, &grown.source, 5_000).await?;
     let params = app.params.clone().expect("params");
@@ -531,6 +545,16 @@ async fn end_in(
             stop(&mut app);
         }
     }
+    if let Some(check) = before_end {
+        frame(&mut app);
+        let mut waits = 0;
+        while app.pending.borrow().song.is_none() && waits < 500 {
+            lt_sleep(20).await;
+            waits += 1;
+        }
+        assert!(app.pending.borrow().song.is_some(), "the end's open came");
+        check(&app);
+    }
     let over = frames_until(&mut app, |a| a.growing.is_none() && a.opening.is_none()).await;
     assert!(over, "the end came: {}", app.status);
     // The open of the end applies in a frame after its task.
@@ -553,9 +577,13 @@ async fn end_in(
 
 /// A decode worker that answers each decode as the decode worker does:
 /// it writes the parts of a decode of `frames` frames, then replies
-/// `decoded`.  It answers each other request with `unstored`, so the page
-/// makes the overviews itself.
-fn decode_responder(frames: Rc<std::cell::Cell<usize>>) -> crate::decoder::DecodeClient {
+/// `decoded`.  When `fails`, it replies `undecodable` to each decode.  It
+/// answers each other request with `unstored`, so the page makes the
+/// overviews itself.
+fn decode_responder(
+    frames: Rc<std::cell::Cell<usize>>,
+    fails: bool,
+) -> crate::decoder::DecodeClient {
     use stem_protocol::decode::{DecodeReply, DecodeRequest};
     let fake = Rc::new(crate::decode_tests::Fake::new());
     let client = fake.client.clone();
@@ -567,6 +595,9 @@ fn decode_responder(frames: Rc<std::cell::Cell<usize>>) -> crate::decoder::Decod
                 let post = fake.posts.get(seen);
                 seen += 1;
                 match DecodeRequest::from_js(&post) {
+                    Ok(_) if fails => fake.reply(DecodeReply::Undecodable {
+                        text: "the test fails each decode".into(),
+                    }),
                     Ok(req) => {
                         let n = frames.get();
                         let samples = crate::decode_tests::planted(&req, n, &[false]);
@@ -704,4 +735,101 @@ async fn a_failure_after_the_stop_waits_for_the_decode() {
         Some(Ok(store::StoredSong::Complete { .. }))
     );
     assert!(complete, "the session opens complete");
+}
+
+/// A capture that keeps nothing shows a stored earlier song again with its
+/// session, so Forget stays off for it.  This holds also after the first
+/// sound named the capture's session (review round 1 of M3, finding 1-1).
+#[wasm_bindgen_test]
+fn a_cancelled_pick_names_the_session_of_a_stored_earlier_song_again() {
+    let (earlier, capture) = ("1792640000123", "1792640000999");
+    for named in [false, true] {
+        let (mut app, _posts) = ready_app();
+        let store = app.lane_store.clone().expect("a lane store");
+        let song = engine::Song {
+            sample_rate: RATE,
+            frames: 1_000,
+            stems: vec![engine::Stem {
+                name: "lloyd".into(),
+                left: vec![0.1; 1_000].into(),
+                right: vec![0.1; 1_000].into(),
+            }],
+        };
+        let files = vec![Some(crate::store_meta::LaneFile::f32(
+            format!("sessions/{earlier}/decoded/0.f32"),
+            1_000,
+        ))];
+        app.session = Some(earlier.into());
+        app.open_song(crate::lanes::Shown::with_files(song, files, &store));
+        assert!(store::protected(earlier), "named {named}: protected first");
+        let _feed = app.begin_capture_separation(NAME);
+        if named {
+            link(&app).first_sound(capture, None);
+            frame(&mut app);
+            assert_eq!(app.session.as_deref(), Some(capture), "the capture's");
+        }
+        app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: x".into()));
+        frame(&mut app);
+        assert_eq!(
+            names(&app),
+            vec!["lloyd"],
+            "named {named}: the earlier song"
+        );
+        assert_eq!(
+            app.session.as_deref(),
+            Some(earlier),
+            "named {named}: its session"
+        );
+        assert!(
+            store::protected(earlier),
+            "named {named}: Forget is off for it"
+        );
+        assert!(
+            !store::protected(capture),
+            "named {named}: the capture is not protected"
+        );
+    }
+}
+
+/// When the end's open fails, the growth ends, and the page shows the
+/// error (review round 1 of M3, finding 1-2).
+#[wasm_bindgen_test]
+async fn a_failed_open_at_the_end_ends_the_growth_and_says_why() {
+    let Some(end) = end_with(Order::StopThenDone, 6, (false, false), true, None).await else {
+        return;
+    };
+    assert!(end.app.growing.is_none(), "the growth ended");
+    assert!(end.app.allowed().open, "the opens are on");
+    assert!(
+        end.app.status.contains("the test fails each decode"),
+        "the status: {}",
+        end.app.status
+    );
+}
+
+/// "Separate 6 stems" stays off after the stop and `done`, until the end
+/// opens the kept song (review round 1 of M3, finding 1-3).
+#[wasm_bindgen_test]
+async fn separate_stays_off_until_the_end_of_a_growing_song() {
+    let before_end = |app: &StemApp| {
+        assert!(app.growing.is_some(), "the song still grows");
+        assert!(
+            !app.separate_offered(),
+            "Separate is offered before the end"
+        );
+        assert!(!app.allowed().separate, "the allowed controls");
+    };
+    let Some(end) = end_with(
+        Order::DoneThenStop,
+        6,
+        (false, false),
+        false,
+        Some(&before_end),
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(end.app.growing.is_none(), "the end came");
+    assert!(end.app.allowed().separate, "Separate after the end");
 }

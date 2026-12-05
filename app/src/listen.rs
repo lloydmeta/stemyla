@@ -345,10 +345,13 @@ pub struct Allowed {
     pub spectrograms: bool,
     /// `MixFollower`, which draws the mix lane.
     pub mix_follower: bool,
+    /// "Separate 6 stems": the stems of the growing song are not yet
+    /// kept, and its lanes are of the capture's limit.
+    pub separate: bool,
 }
 
-/// The controls that a song turns on: each is off while it grows.
-/// "Separate 6 stems" is off too, since the capture's job holds the slot.
+/// The controls that a song turns on: each is off while it grows, also
+/// after the job's `done` and the stop, until the end.
 pub fn allowed(growing: bool) -> Allowed {
     let on = !growing;
     Allowed {
@@ -357,6 +360,7 @@ pub fn allowed(growing: bool) -> Allowed {
         save: on,
         spectrograms: on,
         mix_follower: on,
+        separate: on,
     }
 }
 
@@ -475,10 +479,9 @@ pub const GROWING_STATUS: &str = "Stems of the captured tab";
 pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
 
 /// The chunk and the overlap of the worker when the page's query names
-/// none (`roformer::CHUNK` and `roformer::OVERLAP`; `app` cannot take
-/// `roformer`, LAYER-1).
-pub const DEFAULT_CHUNK: usize = 588_800;
-pub const DEFAULT_OVERLAP: usize = 2;
+/// none.  `stem-protocol` holds them, and a test of `xtask` ties them to
+/// `roformer::CHUNK` and `roformer::OVERLAP` (LAYER-1).
+pub use stem_protocol::{DEFAULT_CHUNK, DEFAULT_OVERLAP};
 /// The time of one chunk on this Mac, in seconds: the lower quartile that
 /// `e2e perf` gates.  The estimate of the first stems uses it.
 pub const CHUNK_SECS: f64 = 3.43;
@@ -656,6 +659,13 @@ pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) 
         (Some(listening), None) => listening.line(),
         (None, None) => String::new(),
     }
+}
+
+/// The time of the first sound, in ms: the arrival of its block at
+/// `arrival_ms`, less the `kept` frames that the block holds from the first
+/// sound on, at [`CAPTURE_RATE`].
+pub fn first_sound_ms(arrival_ms: f64, kept: usize) -> f64 {
+    arrival_ms - kept as f64 * 1000.0 / f64::from(CAPTURE_RATE)
 }
 
 /// The log line of a `stored` of a growing song's job, with its time after
@@ -939,6 +949,7 @@ mod tests {
             save: false,
             spectrograms: false,
             mix_follower: false,
+            separate: false,
         };
         assert_eq!(allowed(true), off);
         let on = Allowed {
@@ -947,6 +958,7 @@ mod tests {
             save: true,
             spectrograms: true,
             mix_follower: true,
+            separate: true,
         };
         assert_eq!(allowed(false), on);
         assert_eq!(GROWING_HOVER, "Wait for the end of listening.");
@@ -1219,6 +1231,15 @@ mod tests {
             },
             "never past the live edge"
         );
+    }
+
+    /// Review round 1 of M3, finding 1-9: the first sound comes before the
+    /// arrival of its block, by the frames that the block keeps.
+    #[test]
+    fn the_first_sound_is_the_arrival_of_its_block_less_its_kept_frames() {
+        assert_eq!(first_sound_ms(10_000.0, 44_100), 9_000.0);
+        assert_eq!(first_sound_ms(5_000.0, 4_410), 4_900.0);
+        assert_eq!(first_sound_ms(5_000.0, 0), 5_000.0);
     }
 
     #[test]

@@ -378,6 +378,9 @@ struct State {
     /// written, and one end.
     feed: Option<Feed>,
     link: Option<Rc<Link>>,
+    /// The time of the first sound, from the arrival of its block
+    /// ([`super::first_sound_ms`]).
+    first_sound_ms: Option<f64>,
 }
 
 /// A running capture.  Dropping it does not stop it: call [`Running::stop`]
@@ -417,6 +420,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         repaint: options.repaint,
         feed: options.feed,
         link: options.link,
+        first_sound_ms: None,
     }));
     // The handlers reach the handles through a weak link, so the handles and
     // their closures form no cycle.
@@ -628,7 +632,15 @@ fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Ar
             let mut s = state.borrow_mut();
             let queued = s.backlog.push(bytes);
             if queued.is_ok() {
+                if s.kept == 0 && s.link.is_some() {
+                    let now = super::growing::now_ms();
+                    s.first_sound_ms = Some(super::first_sound_ms(now, frames));
+                }
                 s.kept += frames;
+                // The live edge counts each frame that the capture accepted.
+                if let Some(link) = &s.link {
+                    link.grow(s.kept);
+                }
             }
             queued
         };
@@ -692,7 +704,7 @@ async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uin
                         }
                         // Outside egui frames: the reader reads from now.
                         if let Some(link) = &s.link {
-                            link.first_sound(file.id());
+                            link.first_sound(file.id(), s.first_sound_ms);
                         }
                         drop(s);
                         file
@@ -712,9 +724,6 @@ async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uin
                 let s = state.borrow();
                 if let Some(feed) = &s.feed {
                     feed.grow(file.frames());
-                }
-                if let Some(link) = &s.link {
-                    link.grow(file.frames());
                 }
             }
             Err(CaptureError::Gone) => {

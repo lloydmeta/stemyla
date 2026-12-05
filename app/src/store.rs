@@ -830,7 +830,7 @@ async fn keep_stored_now(
     if let Some(growth) = growth {
         // A move that failed keeps its `.part` path.
         let mut lanes = paths.clone();
-        lanes.push(format!("{base}/src/0.wav"));
+        lanes.push(stem_protocol::capture_path(&base));
         growth.set_paths(lanes);
         growth.resume_reads();
     }

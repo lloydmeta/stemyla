@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M3 of `plans/active/listen-along.md`.  The parent's M3 section stays the criteria.  After M3, a capture that separates while it grows is the open song from the click of "A browser tab".  Its stems start to play by themselves about 21 s after the first sound, also while the app's tab is hidden.  They play with no gaps while the capture and the separation continue.  "Go live" brings the lag to about 18 s.  The user does not hear the song twice.  At the end, the song is a normal kept song, and the same player plays on.
+This is the milestone plan for M3 of `plans/active/listen-along.md`.  The parent's M3 section stays the criteria.  After M3, a capture that separates while it grows is the open song from the click of "A browser tab".  Its stems start to play by themselves about 21 s after the first sound, also while the app's tab is hidden.  They play with no gaps while the capture and the separation continue.  "Go live" brings the lag to about 18.5 s.  The user does not hear the song twice.  At the end, the song is a normal kept song, and the same player plays on.
 
 M3 does not add the loopback input, the setup steps or the zero trim (M4).
 
@@ -40,7 +40,7 @@ Each fact below was read at `50231ae`.
 ### Terms
 
 * Growing song: the open song of a capture that separates while it grows.
-* Live edge: the frames of the capture file (`CaptureFile::frames`).
+* Live edge: the frames that the capture accepted from the worklet (`Running::listening().frames`).  Review round 1 changed it from the frames of the capture file.
 * Ready count: the `frames` of the last `stored` of the capture's job.
 * Playable edge: the ready count rounded down to a whole block (`BLOCK_FRAMES`, 32,768 frames), while the song grows.  After `done`, it is the song's final frames.
 * Step: `chunk / overlap` frames, as `roformer/src/demix.rs` has it: 294,400 at the default chunk (6.68 s).  The plan first said `chunk - chunk / overlap`, which is the same only at overlap 2.  `S` is the step in seconds.
@@ -58,14 +58,14 @@ Each fact below was read at `50231ae`.
 * `SharedParams` gets two atomics: `ready` (frames, `u64::MAX` by default) and `growing` (false by default).  A song that does not grow does not change.
 * One function in `engine::source` gives the playable edge: while `growing`, `ready` rounded down to `BLOCK_FRAMES`; else `min(frames, ready)`.  Reason for the rounding: the reader then never reads a part of a block.  The cost is at most one block (0.74 s) of lag, which the parent's "The delay" already counts.
 * `ReadAhead` wants no block at or past the playable edge.  While the song grows, `ready()` of a frame at or past the edge is false, by a check of the edge.  Reason: after a failure sets `ready` to 0, or after M4 lowers it, the slots still hold older blocks.  After `growing` goes false, `read` and `ready` clip at the edge, not at `frames`.  So the stretcher's reads past the final frames count no underrun.
-* `Player`: while the song grows, its runs use the capture's limit (`LIMIT_FRAMES`) as `frames`, so a run past the edge is not ready.  It never stops at the end while the song grows.  After `growing` goes false, the end is the playable edge, and the stop at the end, `jump_to` and `loop_in_force` use it.
+* `Player`: while the song grows, its runs use the capture's limit (`LIMIT_FRAMES`) as `frames`, so a run past the edge is not ready.  It never stops at the end while the song grows.  After `growing` goes false, the end is the playable edge, and the stop at the end, `jump_to` and `loop_in_force` use it.  The player then holds until the runs that it can read, clipped to the end, are ready (review round 1).
 * The hold at the edge.  Before each `process` reads, the player finds the last frame that the `process` can read, the limit.
   * The bound is `2 * out.len() * MAX_TEMPO + 2 * hop + crossfade + latency`.  `latency` is the stretcher's `latency()`, rounded up.  The factor 2 covers the chipmunk mode, which reads two frames for each output frame.
   * The limit is `pos + bound`.  While a loop is in force and `pos < e`, the limit is `min(pos + bound, e + crossfade)`, since the reads wrap there (`next_run`).
   * The player holds while the limit passes the playable edge, or while the run from `pos` is not ready.  One predicate decides the hold and the end of the hold, so the player cannot hold and play in turn.
   * A hold is as after a jump: silence, and `held_frames` grows.
   * Why not a hold on `!run_ready(pos)` alone: `ReadAhead::ready` can need 2 blocks, so the hold could start up to 1.49 s early.  At a callback of 3,072 frames, the bound is about 10,000 frames (0.23 s).  WSOLA's latency is about 529 frames (`engine/src/stretch/wsola_adapter.rs`).  So the margin of the start (below) loses at most 0.25 s.
-* RT-1: the callback reads two atomics more.  It allocates nothing new.
+* RT-1: the callback reads two atomics more, and checks the readiness of up to three runs.  It allocates nothing new.
 
 #### The stem files
 
@@ -323,7 +323,7 @@ In `xtask/src/e2e/capture.rs`, with `capture-play` in `SCENARIOS`, its usage tex
 ### Step 8: the docs
 
 * `docs/ARCHITECTURE.md`: the growing song: the link, the playable edge, the start, "Go live" and the end with the same player.
-* `README.md`: with the model loaded, the stems play while the page listens, about 20 s behind.
+* `README.md`: with the model loaded, the stems play while the page listens, about 21 s behind.
 * `docs/tech-debt.md`: each gap that M3 leaves, in the same commit as its cause.  Known now:
   * The guard of "Go live" is measured on this Mac only.
   * The e2e flags have `--autoplay-policy=no-user-gesture-required`, so no e2e run checks the output's start at the click with a real user activation.
@@ -360,6 +360,8 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 
 * [x] 2026-12-05: Step 8: the docs.  `docs/ARCHITECTURE.md` gets the playable edge in the engine, the reader of a growing song, the start and the measured lag; Steps 6 and 7 gave it the view, "Go live" and `capture-play`.  `README.md` says that the stems start about 20 s after the first sound, and that "Go live" brings them to about 18 s behind.  `docs/invariants.md` names the phase "growing" of `the_callback_does_not_allocate_after_warm_up` under RT-1.  No new test enforces MEM-1, so its text does not change.  Step 7 added TD-114, TD-115 and TD-116, and named them under VERIFY-1.  `cargo run -p xtask -- docs-check` passes.
 
+* [x] 2026-12-05: review round 1 fixes.  1-1: `Link` keeps the earlier song's session, and `show_earlier` names it again before the open.  First failure of `a_cancelled_pick_names_the_session_of_a_stored_earlier_song_again`: "named false: its session" (`None` for the earlier id).  1-2: a failed or stale end's open ends the growth (`Link::ends_with`).  First failure of `a_failed_open_at_the_end_ends_the_growth_and_says_why`: "the end came" (the growth stayed).  1-3: `listen::Allowed::separate`, which `StemApp::separate_offered` reads.  First failures: `a_growing_song_turns_off_each_open_and_each_reader_of_its_files` (`separate: true` for `false`), and `separate_stays_off_until_the_end_of_a_growing_song` ("Separate is offered before the end").  1-4: after `done`, `Player::at_edge` holds until the runs that the player can read, clipped to the end, are ready.  First failure of `after_the_end_a_hold_at_the_rounded_edge_waits_for_the_last_block`: "underruns before the read" (4 for 0).  1-15: `a_reader_that_lags_inside_the_edge_makes_the_player_hold` passes on the code.  With `||` changed to `&&` in `at_edge`, it failed on "no hold".  1-5 and 1-14: `stem_protocol::DEFAULT_CHUNK` and `DEFAULT_OVERLAP`, and `PLAY_STEP_SECS` from `roformer`.  First failure of `the_page_takes_the_chunk_and_the_overlap_of_the_model`, with a protocol chunk of 588,801: 588,801 for 588,800.  1-6: `stem_protocol::capture_path` and `CAPTURE_HEAD_BYTES`.  1-7: `guard_measure` fails a run with fewer than 2 `stored` times; with a stub that gives `Ok`, its test failed on "came 0.40 s late".  1-9: `listen::first_sound_ms`, and the live edge counts the frames that the capture accepted.  First failure of `the_first_sound_is_the_arrival_of_its_block_less_its_kept_frames`: 10,000 for 9,000.  New tests for the missed mutants in `engine/src/player.rs`: `the_read_bound_counts_the_tempo_the_hops_the_crossfade_and_the_latency`, `the_reach_follows_the_bound_and_wraps_along_a_loop` and `a_long_loop_loops_while_the_song_grows`.  For `StemApp::transport`: `the_classic_drums_button_is_off_while_it_runs` in `app/tests/ui.rs`.  Each of the mutants 3712:29 and 3713:29 failed it on "the button is off while it runs".  For `run_play`: `the_checks_of_capture_play_pass_only_a_clean_run`.  `cargo mutants -p engine -f engine/src/player.rs --re 'read_bound|reach|at_edge'`: 57 tested, 54 caught, 3 missed.  Two missed mutants of `reach` (324:14 `<=`, 329:33 `>=`) then failed two new cases of the reach test, applied by hand.  The third, `<=` in the guard of `at_edge`, was equal to the code, so the guard is gone (Decision log).  `cargo mutants -p xtask -f xtask/src/e2e/capture.rs` over the new check functions and `PLAY_STEP_SECS`: 44 tested, 44 caught.  Browser runs, Chrome 158: `web-test --browser chrome listen::web::tests` passed 57 of 57, and `playback` passed 26 of 26.  `e2e capture-play --browser chrome --weights $STEMYLA_PERF_WEIGHTS` passed once, Chrome 158 on the M2 Pro.  The stems started 21.0 s after the first sound, and "Go live" left 18.5 s of lag.  The 25 `playback:` lines had underruns 0, held 0 and failed lanes 0.  The 742 reads cover blocks 0 to 105 of each lane, each equal to the kept file.  The latest `stored` came 0.34 s late, so the guard stays 1 s.  Docs: 1-8, 1-10 to 1-13 and 1-16.  `.cargo/mutants.toml` and TD-33 leave out `app/src/listen/growing.rs` and `app/src/playback_tests/growing.rs`.
+
 ## Surprises and discoveries
 
 * 2026-11-29, Step 1: from frame 0, the chipmunk reads of a 3,072-frame callback are 6,144 frames.  Each block edge is 0, 2,048 or 4,096 frames past a multiple of 6,144.  So from frame 0, no read lands 5,376 to 6,144 frames before the edge, and a bound with no factor 2 passes.  The hold test also starts from frame 344, where the last read before the edge starts 5,800 frames before it.
@@ -368,6 +370,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * 2026-12-05, Step 7: in each run of `capture-play`, the first `stored` came about 19.95 s after the first sound, and the second only 3.48 s later.  Chunk 2 needs 3 steps of capture, which come at 20.0 s, so its `stored` comes at about 23.4 s.  Until the stop, each later `stored` came 5.98 s to 7.04 s after the one before it, since the page posts the capture in blocks of about 1 s.  The latest came 0.33 s, 0.34 s and 0.36 s after the last one plus one step.  Each chunk took 3.42 s to 3.51 s.
 * 2026-12-05, Step 7: a stopped run of `capture-play` left its Chrome running, and it went on separating.  The next run shared the GPU with it.  Its chunks took 5.6 s to 6.4 s, the stems started 25.2 s after the first sound, and the player held 24,576 frames.  At the first `stored`, the edge is 262,144 frames (5.94 s), so a chunk of more than about 5.7 s makes the head reach the edge.  The player then held and played on, as the design says.  So the margin of the start holds only while a chunk takes less than about 5.7 s.
 * 2026-12-05, Step 7: ChromeDriver starts Chrome with `--disable-background-timer-throttling` and `--disable-backgrounding-occluded-windows`.  So the hidden app's tab of `capture-play` does not slow its timers (TD-115).
+* 2026-12-05, review round 1: with the first sound timed from the arrival of its block, the start measures 21.0 s, not 20.0 s.  The first `stored` came 20.95 s after the first sound, not 19.95 s.  So the true first sound came about 1 s before the first write, one block of the worklet.
 
 ## Decision log
 
@@ -414,6 +417,12 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * 2026-12-05, agent (Step 7): `capture-play` writes its 2-minute WAV in the temporary folder, as `SourceWav` does, not in `target/e2e`.  Reason: Chrome's fake device reads no file in a folder that macOS guards, and the repo is in Documents.
 * 2026-12-05, agent (Step 7): the checks of the hashes cover each block from 0 to the block of the end of playback, of each of the 7 lanes.  "Go live" skips no block, since the reader reads ahead to the edge before the seek.
 * 2026-12-05, agent (Step 7): TD-114, TD-115 and TD-116 come with this step, since its scenario makes each gap known.  TD-115 also names the timer flags of ChromeDriver.
+* 2026-12-05, agent (review round 1, finding 1-4): after `done`, `Player::at_edge` holds until the runs that it can read, to the end, are ready.  It applies to a song whose ready count is set.  Reason: the simpler of the two options.  It changes the engine only, and an engine test covers it.  The other option, a reader that ends the growth after the last block, needs the page.
+* 2026-12-05, agent (review round 1, findings 1-5 and 1-14): `stem-protocol` holds the default chunk and overlap.  `app` takes `stem-protocol` on each target, since native code reads the step.  `xtask` takes `stem-protocol` as a dev-dependency, and a test ties both to `roformer` (LAYER-1).  This replaces the Step 6 line on `app/src/listen.rs`.
+* 2026-12-05, agent (review round 1, finding 1-9): the live edge counts the frames that the capture accepted, not only the written ones.  The lag of "Go live" still leaves out the block in the worklet, up to about 1 s.  Reason: a small change in `on_block`.
+* 2026-12-05, agent (review round 1, finding 1-9): the first sound is the arrival of its block, less its frames from the first sound on.  The function is `listen::first_sound_ms`.  The start and the stored times count from it.
+* 2026-12-05, agent (review round 1, finding 1-2): a failed or stale end's open ends the growth, and the page shows the open's error.  The song stays on the click's player, and the opens come on.
+* 2026-12-05, agent (review round 1): for a run past the end, `Player::at_edge` asks for 0 frames, with no guard.  Reason: the guard `from < to` had an equal mutant, `<=`, and a ready state of 0 frames is true.
 
 ## Outcomes and retrospective
 

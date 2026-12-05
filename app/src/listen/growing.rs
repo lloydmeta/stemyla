@@ -47,9 +47,9 @@ pub const STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "pia
 pub const LANES: [&str; 7] = [
     "bass", "drums", "other", "vocals", "guitar", "piano", "original",
 ];
-/// The bytes before the first frame of a stem file and of the capture
-/// file.
-const HEAD_BYTES: u64 = 44;
+/// The bytes before the first frame of a stem file: its 16-bit WAV
+/// header.
+const STEM_HEAD_BYTES: u64 = 44;
 
 /// The path of each lane file of session `id`, in the order of
 /// [`LANES`]: each stem's `.part` file, then the capture file.
@@ -58,7 +58,7 @@ pub fn lane_paths(id: &str) -> Vec<String> {
     STEMS
         .iter()
         .map(|name| format!("{folder}/stems/{}.part", stem_protocol::stem_file(name)))
-        .chain(std::iter::once(format!("{folder}/src/0.wav")))
+        .chain(std::iter::once(stem_protocol::capture_path(&folder)))
         .collect()
 }
 
@@ -68,10 +68,10 @@ pub fn lane_paths(id: &str) -> Vec<String> {
 pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     let frames = super::LIMIT_FRAMES;
     let lane = |name: &str| {
-        let format = if name == "original" {
-            LaneFormat::F32
+        let (format, data_offset) = if name == "original" {
+            (LaneFormat::F32, stem_protocol::CAPTURE_HEAD_BYTES as u64)
         } else {
-            LaneFormat::Pcm16
+            (LaneFormat::Pcm16, STEM_HEAD_BYTES)
         };
         ShownLane {
             name: name.to_string(),
@@ -79,7 +79,7 @@ pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
                 file: LaneFile {
                     path: String::new(),
                     format,
-                    data_offset: HEAD_BYTES,
+                    data_offset,
                     data_frames: frames as u64,
                 },
                 overview: Rc::new(Overview {
@@ -98,6 +98,11 @@ pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     }
 }
 
+/// The time now, `performance.now()` in ms.
+pub fn now_ms() -> f64 {
+    lg_now()
+}
+
 /// The link of one growing song.  See the module doc.
 pub struct Link {
     /// The growing song's controls, with `growing` true.
@@ -107,10 +112,13 @@ pub struct Link {
     /// The song shown before the click, to show again if the capture keeps
     /// nothing.
     pub earlier: Option<Rc<Shown>>,
+    /// The session of the song shown before the click, which the page
+    /// names again with it, so Forget stays off for it.
+    pub earlier_session: Option<String>,
     session: RefCell<Option<String>>,
     gain: RefCell<JsValue>,
     first_sound_ms: Cell<Option<f64>>,
-    /// The live edge: the frames of the capture file.
+    /// The live edge: the frames that the capture accepted.
     live: Cell<u64>,
     last_stored_ms: Cell<Option<f64>>,
     failed: Cell<bool>,
@@ -123,18 +131,27 @@ pub struct Link {
     decoded: Cell<bool>,
     kept: Cell<bool>,
     ending: Cell<bool>,
+    /// The token of the end's open, so a failed open ends the growth.
+    end_token: Cell<Option<u64>>,
 }
 
 impl Link {
     /// The link of the song whose controls are `params`, and whose reader
-    /// shares `growth`.  It sets the ready count to 0 and `growing`.
-    pub fn new(params: Arc<SharedParams>, growth: Rc<Growth>, earlier: Option<Rc<Shown>>) -> Self {
+    /// shares `growth`.  `earlier` is the song shown before the click, with
+    /// its session.  It sets the ready count to 0 and `growing`.
+    pub fn new(
+        params: Arc<SharedParams>,
+        growth: Rc<Growth>,
+        earlier: Option<Rc<Shown>>,
+        earlier_session: Option<String>,
+    ) -> Self {
         params.set_ready(0);
         params.set_growing(true);
         Self {
             params,
             growth,
             earlier,
+            earlier_session,
             session: RefCell::new(None),
             gain: RefCell::new(JsValue::NULL),
             first_sound_ms: Cell::new(None),
@@ -147,6 +164,7 @@ impl Link {
             decoded: Cell::new(false),
             kept: Cell::new(false),
             ending: Cell::new(false),
+            end_token: Cell::new(None),
         }
     }
 
@@ -159,21 +177,23 @@ impl Link {
     }
 
     /// The first sound: the capture file of session `id` is open.  The
-    /// reader gets the path of each lane.
-    pub fn first_sound(&self, id: &str) {
+    /// reader gets the path of each lane.  `at` is the time of the first
+    /// sound ([`super::first_sound_ms`]), or now when it is not known.
+    pub fn first_sound(&self, id: &str, at: Option<f64>) {
         self.session.replace(Some(id.to_string()));
-        let now = lg_now();
-        self.first_sound_ms.set(Some(now));
-        self.growth.set_first_sound(now);
+        let at = at.unwrap_or_else(lg_now);
+        self.first_sound_ms.set(Some(at));
+        self.growth.set_first_sound(at);
         self.growth.set_paths(lane_paths(id));
     }
 
-    /// A write of the capture: the capture file holds `frames` frames.
+    /// The capture accepted `frames` frames from the worklet, which it
+    /// writes to the capture file in order.
     pub fn grow(&self, frames: usize) {
         self.live.set(frames as u64);
     }
 
-    /// The live edge: the frames of the capture file.
+    /// The live edge: the frames that the capture accepted.
     pub fn live(&self) -> u64 {
         self.live.get()
     }
@@ -285,6 +305,16 @@ impl Link {
             self.ending.set(true);
         }
         due
+    }
+
+    /// The end's open has the token `token`.
+    pub fn set_end_token(&self, token: u64) {
+        self.end_token.set(Some(token));
+    }
+
+    /// Whether the open of `token` is the end's open.
+    pub fn ends_with(&self, token: u64) -> bool {
+        self.end_token.get() == Some(token)
     }
 
     /// The time of the first sound, `performance.now()` in ms.

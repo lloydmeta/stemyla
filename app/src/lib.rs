@@ -965,6 +965,7 @@ fn end_growing_if_due(
         return;
     }
     let token = next_token(opens);
+    link.set_end_token(token);
     let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
     let opens = std::rc::Rc::clone(opens);
     let note = link.unstored_note();
@@ -3815,15 +3816,11 @@ impl StemApp {
         if self.song.is_none() {
             return;
         }
-        if !separate_enabled(
-            self.separating.is_some(),
-            self.reading_stems,
-            self.listening(),
-        ) || self.shown_session_decoding()
-            || self.classic_running()
-        {
+        if !self.separate_offered() {
             let why = if self.listening() {
                 listen::SEPARATE_LISTENING_HOVER
+            } else if !self.allowed().separate {
+                listen::GROWING_HOVER
             } else if self.classic_running() {
                 "Making classic drums…"
             } else if self.reading_stems {
@@ -3846,6 +3843,21 @@ impl StemApp {
         }
     }
 
+    /// Whether the page offers "Separate 6 stems" for the shown song now.
+    /// Not while a separation starts, its stems are read, the page listens,
+    /// the shown session decodes, classic drums runs or the song grows.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn separate_offered(&self) -> bool {
+        separate_enabled(
+            self.separating.is_some(),
+            self.reading_stems,
+            self.listening(),
+        ) && !self.shown_session_decoding()
+            && !self.classic_running()
+            && self.allowed().separate
+    }
+
     /// Separate was pressed: records the start (D10 of M3), then asks the
     /// browser for its free storage and the session for its usable mix
     /// file, which choose the path when they arrive
@@ -3853,13 +3865,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn start_separation(&mut self, ctx: &egui::Context) {
-        if !separate_enabled(
-            self.separating.is_some(),
-            self.reading_stems,
-            self.listening(),
-        ) || self.shown_session_decoding()
-            || self.classic_running()
-        {
+        if !self.separate_offered() {
             return;
         }
         let Some(song) = &self.song else {
@@ -4811,6 +4817,7 @@ impl StemApp {
         // open as any song, so the swap of the player uses the output's
         // health check and the click's user activation.
         let earlier = self.song.clone();
+        let earlier_session = self.session.clone();
         let growth = playback::Growth::new();
         // `e2e capture-play` checks the bytes of each block that plays.
         growth.set_check_reads(separator::has_param("checkreads"));
@@ -4822,7 +4829,12 @@ impl StemApp {
             Some(std::rc::Rc::clone(&growth)),
         );
         let params = self.params.clone()?;
-        let link = std::rc::Rc::new(listen::growing::Link::new(params, growth, earlier));
+        let link = std::rc::Rc::new(listen::growing::Link::new(
+            params,
+            growth,
+            earlier,
+            earlier_session,
+        ));
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let posted = self
             .separator
@@ -4941,13 +4953,18 @@ impl StemApp {
     }
 
     /// A growing song whose capture keeps nothing: the song shown before
-    /// the click comes back, paused at 0:00.  With none, no song shows.
+    /// the click comes back with its session, paused at 0:00.  With none,
+    /// no song shows.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn show_earlier(&mut self, link: &listen::growing::Link) {
         self.growing = None;
         match &link.earlier {
-            Some(earlier) => self.open_song(Shown::clone(earlier)),
+            Some(earlier) => {
+                // Before the open, so `store::set_playing` protects it.
+                self.session = link.earlier_session.clone();
+                self.open_song(Shown::clone(earlier));
+            }
             None => self.close_song(),
         }
     }
@@ -5101,6 +5118,16 @@ impl StemApp {
                 Ok(opened) => Ok(opened),
                 Err(e) => Err(Some(e)),
             };
+            // M3: the end's open of a growing song that fails, or that a
+            // newer open replaced, ends the growth too.
+            if self
+                .growing
+                .as_ref()
+                .is_some_and(|link| link.ends_with(token))
+                && r.is_err()
+            {
+                self.growing = None;
+            }
             match r {
                 Err(None) => {}
                 Ok(opened) => {

@@ -387,6 +387,14 @@ impl Settings {
     }
 }
 
+/// The chunk of the demixer, in frames, when the page's query names none.
+/// It is `roformer::CHUNK`: a test of `xtask` checks it, since this crate
+/// cannot take `roformer` (LAYER-1).
+pub const DEFAULT_CHUNK: usize = 588_800;
+/// The overlap of the demixer when the page's query names none.  It is
+/// `roformer::OVERLAP`.
+pub const DEFAULT_OVERLAP: usize = 2;
+
 /// The capture file in its session folder (M1 of listen-along): a 32-bit
 /// float stereo WAV.  The page writes it, and the worker reads it while it
 /// grows.
