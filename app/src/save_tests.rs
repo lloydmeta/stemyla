@@ -322,7 +322,10 @@ async fn a_refused_open_or_write_removes_the_file_and_says_why() {
     let mut job = mix_save(&shown, SAVE);
     run_job(&mut job).await;
     let record = store::tests::stop_spy();
-    let refused_write = (job.is_done(), job.sink().failed());
+    // The refusal can come after the last block is in: the job can then be
+    // done, but its end stage fails (CI run 46162476675).
+    let end = finish(&mut job).await;
+    let refused_write = (job.sink().failed(), end);
     drop(job);
     writes_end().await;
     let write_file = store::test_read(SAVE).await.is_some();
@@ -339,9 +342,12 @@ async fn a_refused_open_or_write_removes_the_file_and_says_why() {
     );
     assert!(matches!(end, Finish::Failed(_)), "{end:?}");
     assert!(!open_file, "a refused open leaves no file");
-    let (done, failed) = refused_write;
+    let (failed, end) = refused_write;
     assert_eq!(record, "whole refused", "a write, then the refusal");
-    assert!(!done, "a failed write stops the job");
+    assert!(
+        matches!(end, Finish::Failed(_)),
+        "a failed write fails the save: {end:?}"
+    );
     assert!(
         failed
             .as_deref()

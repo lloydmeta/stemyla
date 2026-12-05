@@ -1,0 +1,1490 @@
+//! "Listen…": the page captures the sound of another browser tab, and keeps
+//! it as a song (M1 of `docs/plans/active/listen-along.md`).
+//!
+//! This module compiles natively, so the tests of the capture and its UI
+//! need no browser.  [`Capture`] keeps the frames from the first sound to
+//! the stop, [`TabCheck`] reads the stream after the pick, and [`Backlog`]
+//! holds the blocks that wait for the write worker.  [`dialog`] and
+//! [`status`] are the UI.  The browser glue is in `listen/web.rs`.
+
+use eframe::egui;
+use std::collections::VecDeque;
+use std::ops::Range;
+
+#[cfg(target_arch = "wasm32")]
+pub mod growing;
+#[cfg(test)]
+pub(crate) mod holding;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
+/// The rate of the capture context, in Hz: the rate of the song.
+pub const CAPTURE_RATE: u32 = 44_100;
+
+/// The frames of one block that the worklet posts: about 1 s.
+pub const BLOCK_FRAMES: usize = 44_100;
+
+/// The most blocks that wait on the page for the write worker: about 30 s,
+/// 10.6 MB.  One more stops the capture (MEM-4).
+pub const MAX_WAITING_BLOCKS: usize = 30;
+
+/// The frames of exact zeros after which the page says that the tab shares
+/// only silence: 10 s.
+pub const SILENCE_FRAMES: usize = 10 * CAPTURE_RATE as usize;
+
+/// The most frames of a capture: the decode limit of decision 0013, so the
+/// capture always opens.
+pub const LIMIT_FRAMES: usize = (engine::decode::MAX_DECODED_BYTES / 8) as usize;
+
+/// The `localStorage` key that keeps "this browser shared no tab audio".
+pub const TAB_AUDIO_KEY: &str = "stemyla.listen.tab-audio";
+
+/// The value of [`TAB_AUDIO_KEY`] after a pick with no audio track.
+pub const TAB_AUDIO_NONE: &str = "none";
+
+/// The button of the top bar.
+pub const LISTEN_BUTTON: &str = "Listen…";
+/// The hover text of [`LISTEN_BUTTON`].
+pub const LISTEN_HOVER: &str = "Capture the sound of another browser tab";
+/// The title of the source dialog.
+pub const DIALOG_TITLE: &str = "Listen along";
+/// The option of the source dialog for a browser tab.
+pub const TAB_OPTION: &str = "A browser tab";
+/// The rights notice of the source dialog.
+pub const NOTICE: &str =
+    "Capture only what you have the right to record.  The capture stays in this browser.";
+/// Shown in the dialog when the last pick in this browser gave no audio.
+pub const NO_TAB_AUDIO_BEFORE: &str = "Last time, this browser shared no sound of a tab.";
+/// The status before the first sound.
+pub const WAITING_TEXT: &str = "Listening to a tab: waiting for sound…";
+/// The button of the status row.
+pub const STOP_BUTTON: &str = "Stop listening";
+/// Shown when the last [`SILENCE_FRAMES`] were all silence.
+pub const SILENT_TEXT: &str =
+    "This tab shares only silence.  Play the song in the tab, or stop listening.";
+/// Shown when the browser did not mute the captured tab.
+pub const NOT_MUTED_TEXT: &str =
+    "The tab still plays its sound.  Mute the tab, so the sound plays only once.";
+/// Shown when the pick gave no audio track.
+pub const NO_AUDIO_TEXT: &str =
+    "The tab shared no sound.  When you pick the tab, also share its sound.";
+/// Shown when the capture stopped at [`LIMIT_FRAMES`].
+pub const LIMIT_TEXT: &str = "Listening stopped at 50 minutes, the longest song that opens.";
+/// Shown when more than [`MAX_WAITING_BLOCKS`] blocks waited.
+pub const BACKLOG_TEXT: &str = "Browser storage could not keep up, so listening stopped.";
+/// Shown when a write of the capture failed.
+pub const WRITE_FAILED_TEXT: &str = "Browser storage refused the capture, so listening stopped.";
+/// Shown when the browser changes the sound (echo cancellation, gain
+/// control or noise suppression).
+pub const VOICE_PROCESSING_TEXT: &str =
+    "This browser changes the tab's sound, so the capture is not exact.";
+/// Shown when a capture stops before its first sound.
+pub const NOTHING_CAPTURED_TEXT: &str = "Nothing was captured: the tab shared only silence.";
+/// The hover text of a disabled [`LISTEN_BUTTON`] while a separation runs
+/// (M2 of `plans/active/listen-along.md`).
+pub const LISTEN_BUSY_HOVER: &str = "A separation runs.  Listen after it ends.";
+/// The hover text of a disabled "Separate 6 stems" while the page listens.
+pub const SEPARATE_LISTENING_HOVER: &str = "Stop listening first.";
+/// The status row, when the last `progress` of the capture's separation
+/// said that it falls behind.
+pub const BEHIND_TEXT: &str = "The separation falls behind the music on this device.  Listening goes on, and the stems end after the stop.";
+/// The text after browser storage failed the stems of the capture, for
+/// the worker's `reason`: in the status row while the page listens, else
+/// in the status line (finding 3-2 of review round 3 of M2).
+pub fn unstored_text(reason: &str, listening: bool) -> String {
+    let text =
+        format!("Browser storage failed ({reason}), so the stems of this capture are not kept.");
+    if listening {
+        format!("{text}  Listening goes on.")
+    } else {
+        text
+    }
+}
+/// The status line when browser storage has too little room for a capture
+/// and its stems at the click of "A browser tab".
+pub const NO_ROOM_TEXT: &str = "Browser storage has no room for the stems while listening.  Press Separate 6 stems after the stop.";
+/// The frames of capture that browser storage must have room for, with
+/// their stems, before a capture separates while it grows: 10 minutes.
+pub const CAPTURE_ROOM_FRAMES: usize = 10 * 60 * 44_100;
+
+/// The status with sound: the minutes and seconds of the kept frames.
+pub fn captured_text(frames: usize) -> String {
+    let secs = frames / CAPTURE_RATE as usize;
+    format!(
+        "Listening to a tab: {}:{:02} captured.",
+        secs / 60,
+        secs % 60
+    )
+}
+
+/// The song's name, from the local date and time of the capture.  It has
+/// no dot, since `file_title` cuts at the last dot, and it never names the
+/// tab.
+pub fn capture_name(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> String {
+    format!("Tab capture {year:04}-{month:02}-{day:02} {hour:02}-{minute:02}")
+}
+
+/// What one [`Capture::push`] gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    /// The samples of the block to write, as indices into the block: from
+    /// the first sound on, up to the limit.  Empty before the first sound.
+    pub write: Range<usize>,
+    /// The capture reached its limit, at this push or before.
+    pub at_limit: bool,
+}
+
+/// The state of one capture: the frames kept from the first sound, and
+/// the run of silence at the end.  It holds no samples.
+#[derive(Clone, Debug)]
+pub struct Capture {
+    limit_frames: usize,
+    silence_frames: usize,
+    frames: usize,
+    started: bool,
+    silent_run: usize,
+}
+
+impl Capture {
+    /// A capture that keeps at most `limit_frames` frames, and calls
+    /// `silence_frames` of exact zeros silence.
+    pub fn new(limit_frames: usize, silence_frames: usize) -> Self {
+        Self {
+            limit_frames,
+            silence_frames,
+            frames: 0,
+            started: false,
+            silent_run: 0,
+        }
+    }
+
+    /// Takes one block of interleaved stereo samples, and gives the part
+    /// to write.  A frame is silence when both its samples are zero
+    /// (`-0.0` too).  Panics on a block of an odd length.
+    pub fn push(&mut self, block: &[f32]) -> Pushed {
+        assert!(
+            block.len().is_multiple_of(2),
+            "a stereo block has whole frames"
+        );
+        let block_frames = block.len() / 2;
+        let mut first_sound = None;
+        for (frame, pair) in block.chunks_exact(2).enumerate() {
+            if pair[0] == 0.0 && pair[1] == 0.0 {
+                self.silent_run += 1;
+            } else {
+                self.silent_run = 0;
+                first_sound.get_or_insert(frame);
+            }
+        }
+        let start = if self.started { Some(0) } else { first_sound };
+        let Some(start) = start else {
+            return Pushed {
+                write: 0..0,
+                at_limit: self.at_limit(),
+            };
+        };
+        self.started = true;
+        let room = self.limit_frames - self.frames;
+        let kept = (block_frames - start).min(room);
+        self.frames += kept;
+        Pushed {
+            write: 2 * start..2 * (start + kept),
+            at_limit: self.at_limit(),
+        }
+    }
+
+    /// The frames kept.
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// No sound yet.
+    pub fn waiting(&self) -> bool {
+        !self.started
+    }
+
+    /// The last `silence_frames` frames were all silence.
+    pub fn silent(&self) -> bool {
+        self.silent_run >= self.silence_frames
+    }
+
+    /// The capture kept its limit of frames.
+    pub fn at_limit(&self) -> bool {
+        self.frames >= self.limit_frames
+    }
+}
+
+/// What the stream of a pick gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabCheck {
+    /// No audio track: the user did not share the tab's sound, or the
+    /// browser cannot.
+    NoAudio,
+    /// An audio track, and the browser does not say that it mutes the tab.
+    NotMuted,
+    /// An audio track, and the tab is muted.
+    Ready,
+}
+
+impl TabCheck {
+    /// The check of a stream: whether it has an audio track, and the
+    /// `suppressLocalAudioPlayback` of its settings, if stated.
+    pub fn of(has_audio: bool, suppressed: Option<bool>) -> TabCheck {
+        match (has_audio, suppressed) {
+            (false, _) => TabCheck::NoAudio,
+            (true, Some(true)) => TabCheck::Ready,
+            (true, _) => TabCheck::NotMuted,
+        }
+    }
+}
+
+/// More than the most blocks would wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Full;
+
+/// The blocks that wait for the write worker.  At most one write is in
+/// flight; the others wait here, at most `max` of them.
+#[derive(Debug)]
+pub struct Backlog<T> {
+    waiting: VecDeque<T>,
+    max: usize,
+    in_flight: bool,
+    /// A block was refused: each later block is refused too.
+    refused: bool,
+}
+
+impl<T> Backlog<T> {
+    /// An empty backlog of at most `max` waiting blocks.
+    pub fn new(max: usize) -> Self {
+        Self {
+            waiting: VecDeque::new(),
+            max,
+            in_flight: false,
+            refused: false,
+        }
+    }
+
+    /// Adds `block`.  With no write in flight, it gives the block back to
+    /// post now, and it is then in flight.  Else the block waits.  `Full`
+    /// when one more would pass the most; the block is then dropped, and so
+    /// is each later block, so the blocks written have no gap.
+    pub fn push(&mut self, block: T) -> Result<Option<T>, Full> {
+        if self.refused {
+            return Err(Full);
+        }
+        if !self.in_flight {
+            self.in_flight = true;
+            return Ok(Some(block));
+        }
+        if self.waiting.len() >= self.max {
+            self.refused = true;
+            return Err(Full);
+        }
+        self.waiting.push_back(block);
+        Ok(None)
+    }
+
+    /// The write in flight ended: gives the next block to post, if one
+    /// waits.  It is then in flight.
+    pub fn done(&mut self) -> Option<T> {
+        let next = self.waiting.pop_front();
+        self.in_flight = next.is_some();
+        next
+    }
+
+    /// Drops the waiting blocks, as after a failed write.
+    pub fn clear(&mut self) {
+        self.waiting.clear();
+    }
+
+    /// A block was refused, so each later block is.
+    pub fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// The blocks that wait.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// No write in flight, and no block waits.
+    pub fn idle(&self) -> bool {
+        !self.in_flight && self.waiting.is_empty()
+    }
+}
+
+/// The top bar shows "Listen…" only when the browser has a route to
+/// capture.
+pub fn listen_offered(has_display_media: bool) -> bool {
+    has_display_media
+}
+
+/// "Listen…" is enabled unless a capture, a reset or a separation runs.
+/// A separation holds the one job slot that a capture's separation takes.
+pub fn listen_enabled(capturing: bool, resetting: bool, separating: bool) -> bool {
+    !capturing && !resetting && !separating
+}
+
+/// "Listen…" waits for an open or a save when the model is ready: the
+/// click then opens the growing song, and `load_song` ends them (M3).
+pub fn listen_waits(model_ready: bool, opening: bool, saving: bool) -> bool {
+    model_ready && (opening || saving)
+}
+
+/// The controls that a song turns on (M3 of listen-along).  A growing
+/// song turns each one off: an open would replace it while the capture
+/// goes on, and the others read the lane files up to the song's frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    /// A dropped file, the file picker, the Storage menu's "Open" and the
+    /// demo song.
+    pub open: bool,
+    pub classic_drums: bool,
+    /// The save and the export.
+    pub save: bool,
+    pub spectrograms: bool,
+    /// `MixFollower`, which draws the mix lane.
+    pub mix_follower: bool,
+    /// "Separate 6 stems": the stems of the growing song are not yet
+    /// kept, and its lanes are of the capture's limit.
+    pub separate: bool,
+}
+
+/// The controls that a song turns on: each is off while it grows, also
+/// after the job's `done` and the stop, until the end.
+pub fn allowed(growing: bool) -> Allowed {
+    let on = !growing;
+    Allowed {
+        open: on,
+        classic_drums: on,
+        save: on,
+        spectrograms: on,
+        mix_follower: on,
+        separate: on,
+    }
+}
+
+/// The hover text of a control that a growing song turns off.
+pub const GROWING_HOVER: &str = "Wait for the end of listening.";
+
+/// The sessions that the Storage menu lists: all but the one that a
+/// capture writes now.
+pub fn listed<'a, T>(
+    sessions: &'a [(String, T)],
+    capturing: Option<&'a str>,
+) -> impl Iterator<Item = &'a (String, T)> + 'a {
+    sessions
+        .iter()
+        .filter(move |(id, _)| Some(id.as_str()) != capturing)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogOutcome {
+    Open,
+    Cancelled,
+    Tab,
+}
+
+/// What the dialog shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+    /// The last pick in this browser gave no audio track.
+    pub no_tab_audio_before: bool,
+}
+
+/// The source dialog: the option "A browser tab", the rights notice and
+/// "Cancel".
+#[cfg_attr(mutants, mutants::skip)]
+pub fn dialog(ctx: &egui::Context, offer: Offer) -> DialogOutcome {
+    let mut outcome = DialogOutcome::Open;
+    let modal = egui::Modal::new(egui::Id::new("listen_dialog")).show(ctx, |ui| {
+        ui.set_max_width(440.0);
+        ui.heading(DIALOG_TITLE);
+        ui.label(NOTICE);
+        ui.separator();
+        if ui.button(TAB_OPTION).clicked() {
+            outcome = DialogOutcome::Tab;
+        }
+        if offer.no_tab_audio_before {
+            ui.small(NO_TAB_AUDIO_BEFORE);
+        }
+        ui.separator();
+        if ui.button("Cancel").clicked() {
+            outcome = DialogOutcome::Cancelled;
+        }
+    });
+    if outcome == DialogOutcome::Open && modal.should_close() {
+        DialogOutcome::Cancelled
+    } else {
+        outcome
+    }
+}
+
+/// What the status row shows while a capture runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listening {
+    /// The frames kept.
+    pub frames: usize,
+    /// No sound yet.
+    pub waiting: bool,
+    /// The last [`SILENCE_FRAMES`] were all silence.
+    pub silent: bool,
+    /// The browser does not mute the tab.
+    pub not_muted: bool,
+    /// The browser changes the tab's sound.
+    pub voice_processing: bool,
+    /// The capture's separation falls behind the music.
+    pub behind: bool,
+    /// Why browser storage failed the stems of the capture, if it did.
+    pub unstored: Option<String>,
+}
+
+impl Listening {
+    /// The first line of the status row.
+    pub fn line(&self) -> String {
+        if self.waiting {
+            WAITING_TEXT.to_string()
+        } else {
+            captured_text(self.frames)
+        }
+    }
+
+    /// The warnings under the first line, in order.
+    pub fn warnings(&self) -> Vec<String> {
+        let unstored = self.unstored.as_deref().map(|why| unstored_text(why, true));
+        [
+            (self.silent, SILENT_TEXT),
+            (self.not_muted, NOT_MUTED_TEXT),
+            (self.voice_processing, VOICE_PROCESSING_TEXT),
+            (self.behind && unstored.is_none(), BEHIND_TEXT),
+        ]
+        .into_iter()
+        .filter(|(shown, _)| *shown)
+        .map(|(_, text)| text.to_string())
+        .chain(unstored)
+        .collect()
+    }
+}
+
+/// The button of the status row that brings a growing song's head near
+/// the music (M3 of listen-along).
+pub const GO_LIVE_BUTTON: &str = "Go live";
+/// The label of the band of a stem lane between the playable edge and the
+/// live edge.
+pub const SEPARATING_LABEL: &str = "separating";
+/// The status line of a growing song, before ", playing on" and the
+/// output.  The status row says its state.
+pub const GROWING_STATUS: &str = "Stems of the captured tab";
+/// The text of a growing song after its stems failed.
+pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
+
+/// The chunk and the overlap of the worker when the page's query names
+/// none.  `stem-protocol` holds them, and a test of `xtask` ties them to
+/// `roformer::CHUNK` and `roformer::OVERLAP` (LAYER-1).
+pub use stem_protocol::{DEFAULT_CHUNK, DEFAULT_OVERLAP};
+/// The time of one chunk on this Mac, in seconds: the lower quartile that
+/// `e2e perf` gates.  The estimate of the first stems uses it.
+pub const CHUNK_SECS: f64 = 3.43;
+/// The guard of "Go live", in seconds: the larger of 1 s and twice the
+/// latest lateness of a `stored`.  `e2e capture-play` measured at most
+/// 0.36 s on the M2 Pro (Step 7 of the M3 plan, TD-114).
+pub const GO_LIVE_GUARD_SECS: f64 = 1.0;
+
+/// The step of the demixer in frames, `chunk / overlap`, as the worker
+/// takes the settings: a value that the query does not name is the
+/// default.
+pub fn step_frames(chunk: Option<usize>, overlap: Option<usize>) -> usize {
+    chunk.unwrap_or(DEFAULT_CHUNK) / overlap.unwrap_or(DEFAULT_OVERLAP).max(1)
+}
+
+/// The target of "Go live", in frames: `edge - (step - since) - guard`,
+/// with `since` (the seconds since the last `stored`) clamped to
+/// `0..step`.  `None` if the target is not past `head`.
+pub fn go_live_target(
+    edge: u64,
+    head: u64,
+    since_secs: f64,
+    step_secs: f64,
+    guard_secs: f64,
+) -> Option<u64> {
+    let since = since_secs.clamp(0.0, step_secs);
+    let back = ((step_secs - since + guard_secs) * f64::from(CAPTURE_RATE)).round() as u64;
+    edge.checked_sub(back).filter(|&target| target > head)
+}
+
+/// A seek of a growing song clamps to its playable edge.  Else the player
+/// clamps it.
+pub fn clamp_seek(frame: u64, edge: u64, growing: bool) -> u64 {
+    if growing { frame.min(edge) } else { frame }
+}
+
+/// The loop of a growing song ends at most `crossfade` frames before the
+/// playable edge, since each wrap reads `crossfade` frames after the end.
+pub fn clamp_loop(start: u64, end: u64, edge: u64, crossfade: u64, growing: bool) -> (u64, u64) {
+    if !growing {
+        return (start, end);
+    }
+    let last = edge.saturating_sub(crossfade);
+    (start.min(last), end.min(last))
+}
+
+/// The frames that the lanes view of a growing song spans: the live edge.
+pub fn view_frames(live: u64) -> u64 {
+    live.max(1)
+}
+
+/// What one lane of a growing song shows: a fill from 0 to `filled`, and
+/// the band "separating" over `band`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneSpan {
+    pub filled: u64,
+    pub band: Option<Range<u64>>,
+}
+
+/// The original lane fills to the live edge.  Each other lane fills to
+/// the playable edge, with the band from there to the live edge.
+pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
+    let filled = if original { live } else { edge.min(live) };
+    LaneSpan {
+        filled,
+        band: (filled < live).then_some(filled..live),
+    }
+}
+
+/// Paints one lane of a growing song: no waveform, a fill and the band.
+#[cfg_attr(mutants, mutants::skip)]
+pub fn paint_growing_lane(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: u64,
+    span: &LaneSpan,
+    color: egui::Color32,
+) {
+    let x_of = |f: u64| rect.left() + (f as f64 / view as f64) as f32 * rect.width();
+    let filled = egui::Rect::from_x_y_ranges(rect.left()..=x_of(span.filled), rect.y_range());
+    painter.rect_filled(filled, 2.0, color.gamma_multiply(0.55));
+    let Some(band) = &span.band else {
+        return;
+    };
+    let band = egui::Rect::from_x_y_ranges(x_of(band.start)..=x_of(band.end), rect.y_range());
+    let clipped = painter.with_clip_rect(band.intersect(painter.clip_rect()));
+    let stroke = egui::Stroke::new(1.0, color.gamma_multiply(0.6));
+    let mut x = band.left() - rect.height();
+    while x < band.right() {
+        clipped.line_segment(
+            [
+                egui::pos2(x, rect.bottom()),
+                egui::pos2(x + rect.height(), rect.top()),
+            ],
+            stroke,
+        );
+        x += 8.0;
+    }
+    clipped.text(
+        band.left_center() + egui::vec2(4.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        SEPARATING_LABEL,
+        egui::FontId::proportional(11.0),
+        color,
+    );
+}
+
+/// What the status row says of a growing song.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrowingRow {
+    /// The live edge: the frames that the capture accepted.
+    pub live: u64,
+    /// The frames of the music since the first sound ([`music_frames`]),
+    /// and after the stop, the frames at the stop.  The lag counts from it,
+    /// as the start does.
+    pub music: u64,
+    /// The playable edge.
+    pub edge: u64,
+    /// The player's head.
+    pub head: u64,
+    /// The automatic start waits: no start and no press yet.
+    pub armed: bool,
+    pub playing: bool,
+    /// The stems failed.
+    pub failed: bool,
+    /// The song still grows (`SharedParams::growing`).
+    pub growing: bool,
+    /// The demixer's step, in frames.
+    pub step: u64,
+}
+
+impl GrowingRow {
+    /// The line of the status row, after the first sound.
+    pub fn line(&self) -> String {
+        let clock = |frames: u64| crate::clock(frames as usize);
+        let captured = format!("Captured {}.", clock(self.live));
+        if self.failed {
+            return format!("{captured}  {STEMS_FAILED_TEXT}");
+        }
+        if self.armed {
+            return format!(
+                "{captured}  Separating the first part.  The stems start in about {} s.",
+                first_part_secs(self.step, self.live)
+            );
+        }
+        let ready = format!("Stems ready to {}.", clock(self.edge));
+        if self.playing {
+            let behind = lag_secs(self.music, self.head).round() as u64;
+            format!(
+                "{captured}  {ready}  Playing {}, {behind} s behind the music.",
+                clock(self.head)
+            )
+        } else {
+            format!("{captured}  {ready}  Paused at {}.", clock(self.head))
+        }
+    }
+
+    /// "Go live" is on while the song grows and its stems play.
+    pub fn go_live_on(&self) -> bool {
+        self.growing && self.playing && !self.failed
+    }
+}
+
+/// The seconds until the first stems, after `live` frames of capture:
+/// `2 * step + 2 * CHUNK_SECS + block - captured`, rounded, and at least 1.
+/// The block is the wait of the page's post of a block ([`BLOCK_FRAMES`]).
+pub fn first_part_secs(step: u64, live: u64) -> u64 {
+    let rate = f64::from(CAPTURE_RATE);
+    let block = BLOCK_FRAMES as f64 / rate;
+    let left = 2.0 * step as f64 / rate + 2.0 * CHUNK_SECS + block - live as f64 / rate;
+    left.round().max(1.0) as u64
+}
+
+/// The frames of the music `since_ms` ms after the first sound, at
+/// [`CAPTURE_RATE`].  The start counts from the same first sound.
+pub fn music_frames(since_ms: f64) -> u64 {
+    (since_ms.max(0.0) * f64::from(CAPTURE_RATE) / 1000.0).round() as u64
+}
+
+/// The lag of frame `at` behind the music, in seconds: the `music` frames
+/// since the first sound ([`music_frames`]), less `at`.
+pub fn lag_secs(music: u64, at: u64) -> f64 {
+    music.saturating_sub(at) as f64 / f64::from(CAPTURE_RATE)
+}
+
+/// The first line of the status row: the wait for sound, else the line
+/// of a growing song, else the time captured.
+pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) -> String {
+    match (listening, growing) {
+        (Some(listening), _) if listening.waiting => listening.line(),
+        (_, Some(growing)) => growing.line(),
+        (Some(listening), None) => listening.line(),
+        (None, None) => String::new(),
+    }
+}
+
+/// The time of the first sound, in ms: the arrival of its block at
+/// `arrival_ms`, less the `kept` frames that the block holds from the first
+/// sound on, at [`CAPTURE_RATE`].
+pub fn first_sound_ms(arrival_ms: f64, kept: usize) -> f64 {
+    arrival_ms - kept as f64 * 1000.0 / f64::from(CAPTURE_RATE)
+}
+
+/// The reader's lane paths of a growing song after the move of its stems.
+/// They follow the reader's lane order: each stem of `stem_protocol::STEMS`,
+/// then `capture`.  A stem takes the path at its name's index in `names`,
+/// else its path from `unmoved`.
+pub fn kept_lane_paths(
+    names: &[String],
+    paths: &[String],
+    unmoved: impl Fn(&str) -> String,
+    capture: String,
+) -> Vec<String> {
+    stem_protocol::STEMS
+        .iter()
+        .map(|stem| {
+            names
+                .iter()
+                .position(|name| name == stem)
+                .and_then(|i| paths.get(i).cloned())
+                .unwrap_or_else(|| unmoved(stem))
+        })
+        .chain(std::iter::once(capture))
+        .collect()
+}
+
+/// The log line of a `stored` of a growing song's job, with its time after
+/// the first sound.  `e2e capture-play` reads it to measure the guard of
+/// "Go live".
+pub fn stored_line(frames: usize, after_first_sound_ms: Option<f64>) -> String {
+    match after_first_sound_ms {
+        Some(ms) => format!(
+            "listen: stored {frames} frames {:.2} s after the first sound",
+            ms / 1000.0
+        ),
+        None => format!("listen: stored {frames} frames before the first sound"),
+    }
+}
+
+/// The start of the log line of one lane of one block that the reader of
+/// a growing song filled, with `?checkreads=1`: the block, the lane, the
+/// byte range read, the playable edge, whether the song grows, and the
+/// count of failed first reads.  The page adds the SHA-256 of the bytes,
+/// in hex.  `e2e capture-play` reads it.
+pub fn check_read_line(
+    block: u64,
+    lane: &str,
+    bytes: Range<u64>,
+    edge: u64,
+    growing: bool,
+    first_failed: u64,
+) -> String {
+    format!(
+        "checkreads: block {block} lane {lane} bytes {}..{} edge {edge} growing {growing} first-failed {first_failed} sha256 ",
+        bytes.start, bytes.end
+    )
+}
+
+/// A press in the status row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Stop,
+    GoLive,
+}
+
+/// The status row: "Stop listening" while the capture runs, "Go live"
+/// while a growing song's stems play, its line, and the capture's
+/// warnings.  After the stop, a growing song keeps its row with no "Stop
+/// listening" until its end.
+#[cfg_attr(mutants, mutants::skip)]
+pub fn status(
+    ui: &mut egui::Ui,
+    listening: Option<&Listening>,
+    growing: Option<&GrowingRow>,
+) -> Option<Press> {
+    let mut press = None;
+    // The buttons come first, so they stay in place while the line changes.
+    ui.horizontal_wrapped(|ui| {
+        if listening.is_some() && ui.button(STOP_BUTTON).clicked() {
+            press = Some(Press::Stop);
+        }
+        if growing.is_some_and(GrowingRow::go_live_on) && ui.button(GO_LIVE_BUTTON).clicked() {
+            press = Some(Press::GoLive);
+        }
+        ui.label(status_line(listening, growing));
+    });
+    for warning in listening.map(Listening::warnings).unwrap_or_default() {
+        ui.colored_label(ui.visuals().warn_fg_color, warning);
+    }
+    press
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page reads a stem after the header that the worker writes: the
+    /// 16-bit WAV header of `engine::wav` (review round 2 of M3, finding
+    /// 2-3).
+    #[test]
+    fn a_stem_file_starts_after_the_header_of_engine_wav() {
+        assert_eq!(engine::wav::HEADER_BYTES, stem_protocol::STEM_HEAD_BYTES);
+    }
+
+    /// The reader takes each kept stem by its name, in its own lane order
+    /// (review round 2 of M3, finding 2-3).
+    #[test]
+    fn the_reader_takes_each_kept_stem_by_its_name() {
+        let names: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .rev()
+            .map(|name| name.to_string())
+            .collect();
+        let paths: Vec<String> = names.iter().map(|n| format!("s/stems/{n}.wav")).collect();
+        let part = |name: &str| format!("s/stems/{name}.wav.part");
+        let want: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .map(|n| format!("s/stems/{n}.wav"))
+            .chain(["s/src/0.wav".to_string()])
+            .collect();
+        assert_eq!(
+            kept_lane_paths(&names, &paths, part, "s/src/0.wav".into()),
+            want
+        );
+        // "piano", first in `names`, is left out: it keeps its `.part` path.
+        let kept = kept_lane_paths(&names[1..], &paths[1..], part, "s/src/0.wav".into());
+        assert_eq!(kept[5], "s/stems/piano.wav.part");
+        assert_eq!(kept[..5], want[..5]);
+    }
+
+    /// A block of `frames` frames whose frame `i` is `(f(i), g(i))`.
+    fn block(frames: usize, f: impl Fn(usize) -> (f32, f32)) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|i| {
+                let (l, r) = f(i);
+                [l, r]
+            })
+            .collect()
+    }
+
+    fn zeros(frames: usize) -> Vec<f32> {
+        vec![0.0; 2 * frames]
+    }
+
+    #[test]
+    fn a_capture_starts_at_the_first_frame_with_sound() {
+        let mut c = Capture::new(1_000, 100);
+        let b = block(10, |i| if i < 4 { (0.0, 0.0) } else { (0.5, 0.0) });
+        let pushed = c.push(&b);
+        assert_eq!(pushed.write, 8..20);
+        assert!(!pushed.at_limit);
+        assert_eq!(c.frames(), 6);
+        assert!(!c.waiting());
+    }
+
+    #[test]
+    fn sound_in_the_right_channel_alone_starts_the_capture() {
+        let mut c = Capture::new(1_000, 100);
+        let b = block(6, |i| if i == 3 { (0.0, -0.1) } else { (0.0, 0.0) });
+        assert_eq!(c.push(&b).write, 6..12);
+        assert_eq!(c.frames(), 3);
+    }
+
+    #[test]
+    fn minus_zero_is_silence() {
+        let mut c = Capture::new(1_000, 100);
+        let b = block(5, |_| (-0.0, -0.0));
+        assert_eq!(c.push(&b).write, 0..0);
+        assert!(c.waiting());
+        assert_eq!(c.frames(), 0);
+    }
+
+    #[test]
+    fn before_the_first_sound_nothing_is_written() {
+        let mut c = Capture::new(1_000, 100);
+        assert_eq!(c.push(&zeros(8)).write, 0..0);
+        assert_eq!(c.push(&zeros(8)).write, 0..0);
+        assert!(c.waiting());
+    }
+
+    #[test]
+    fn the_silence_before_the_sound_can_span_blocks() {
+        let mut c = Capture::new(1_000, 100);
+        assert_eq!(c.push(&zeros(7)).write, 0..0);
+        let b = block(7, |i| if i < 2 { (0.0, 0.0) } else { (0.25, 0.25) });
+        assert_eq!(c.push(&b).write, 4..14);
+        assert_eq!(c.frames(), 5);
+        // After the first sound, every frame is kept, silence too.
+        assert_eq!(c.push(&zeros(7)).write, 0..14);
+        assert_eq!(c.frames(), 12);
+    }
+
+    #[test]
+    fn the_silence_flag_rises_before_and_after_the_first_sound_and_clears() {
+        let mut c = Capture::new(1_000, 10);
+        c.push(&zeros(9));
+        assert!(!c.silent(), "9 frames of zeros are not yet 10");
+        c.push(&zeros(1));
+        assert!(c.silent(), "before the first sound");
+        c.push(&block(1, |_| (0.1, 0.1)));
+        assert!(!c.silent(), "sound clears it");
+        c.push(&zeros(6));
+        c.push(&zeros(3));
+        assert!(!c.silent());
+        c.push(&zeros(1));
+        assert!(c.silent(), "after the first sound, across blocks");
+        c.push(&block(3, |i| if i == 2 { (0.0, 0.3) } else { (0.0, 0.0) }));
+        assert!(!c.silent(), "sound at the end of a block clears it");
+    }
+
+    #[test]
+    fn the_limit_in_a_block_keeps_no_frame_after_it() {
+        let mut c = Capture::new(10, 100);
+        let first = c.push(&block(6, |_| (0.5, 0.5)));
+        assert_eq!(first.write, 0..12);
+        assert!(!first.at_limit);
+        let second = c.push(&block(6, |_| (0.5, 0.5)));
+        assert_eq!(second.write, 0..8);
+        assert!(second.at_limit);
+        assert_eq!(c.frames(), 10);
+        let after = c.push(&block(6, |_| (0.5, 0.5)));
+        assert_eq!(after.write, 0..0);
+        assert!(after.at_limit);
+        assert_eq!(c.frames(), 10);
+    }
+
+    #[test]
+    fn the_limit_can_fall_in_the_first_block_with_sound() {
+        let mut c = Capture::new(3, 100);
+        let b = block(8, |i| if i < 2 { (0.0, 0.0) } else { (1.5, -1.5) });
+        let pushed = c.push(&b);
+        assert_eq!(pushed.write, 4..10);
+        assert!(pushed.at_limit);
+    }
+
+    #[test]
+    #[should_panic(expected = "whole frames")]
+    fn a_block_of_an_odd_length_panics() {
+        Capture::new(10, 10).push(&[0.0; 3]);
+    }
+
+    #[test]
+    fn the_page_limit_is_the_decode_limit() {
+        assert_eq!(LIMIT_FRAMES, 134_217_728);
+        assert_eq!(LIMIT_FRAMES * 8, engine::decode::MAX_DECODED_BYTES as usize);
+        // The limit text names the whole minutes of the limit.
+        let minutes = LIMIT_FRAMES / CAPTURE_RATE as usize / 60;
+        assert!(LIMIT_TEXT.contains(&format!("at {minutes} minutes")));
+        assert_eq!(SILENCE_FRAMES, 441_000);
+    }
+
+    #[test]
+    fn a_block_is_about_a_second_and_the_backlog_about_30() {
+        assert_eq!(BLOCK_FRAMES, 44_100);
+        assert_eq!(BLOCK_FRAMES * engine::wav::F32_FRAME_BYTES, 352_800);
+        assert_eq!(MAX_WAITING_BLOCKS, 30);
+    }
+
+    #[test]
+    fn a_tab_check_reads_the_track_and_the_suppression() {
+        assert_eq!(TabCheck::of(false, Some(true)), TabCheck::NoAudio);
+        assert_eq!(TabCheck::of(false, None), TabCheck::NoAudio);
+        assert_eq!(TabCheck::of(true, Some(false)), TabCheck::NotMuted);
+        assert_eq!(TabCheck::of(true, None), TabCheck::NotMuted);
+        assert_eq!(TabCheck::of(true, Some(true)), TabCheck::Ready);
+    }
+
+    #[test]
+    fn a_backlog_posts_one_and_holds_the_rest_in_order() {
+        let mut b = Backlog::new(2);
+        assert!(b.idle());
+        assert_eq!(b.push(1), Ok(Some(1)));
+        assert!(!b.idle());
+        assert_eq!(b.push(2), Ok(None));
+        assert_eq!(b.done(), Some(2));
+        assert_eq!(b.push(3), Ok(None));
+        assert_eq!(b.push(4), Ok(None));
+        assert_eq!(b.waiting(), 2);
+        assert_eq!(b.done(), Some(3));
+        assert_eq!(b.done(), Some(4));
+        assert!(!b.idle(), "4 is in flight");
+        assert_eq!(b.done(), None);
+        assert!(b.idle());
+        assert_eq!(b.push(5), Ok(Some(5)), "nothing in flight: post now");
+        assert_eq!(b.push(6), Ok(None));
+        assert_eq!(b.push(7), Ok(None));
+        assert_eq!(b.push(8), Err(Full), "one more than the most");
+    }
+
+    /// Once a block is refused, each later block is refused too, also after
+    /// the writes drain: so the file never holds a block after a gap
+    /// (finding 1-1 of review round 1).
+    #[test]
+    fn a_backlog_refuses_every_block_after_its_first_refusal() {
+        let mut b = Backlog::new(1);
+        assert_eq!(b.push(1), Ok(Some(1)));
+        assert_eq!(b.push(2), Ok(None));
+        assert!(!b.refused());
+        assert_eq!(b.push(3), Err(Full));
+        assert!(b.refused());
+        assert_eq!(b.done(), Some(2));
+        assert_eq!(b.done(), None);
+        assert!(b.idle());
+        assert_eq!(b.push(4), Err(Full), "refused after the writes drained");
+        assert_eq!(b.waiting(), 0);
+    }
+
+    #[test]
+    fn a_cleared_backlog_drops_the_waiting_blocks() {
+        let mut b = Backlog::new(5);
+        assert_eq!(b.push(1), Ok(Some(1)));
+        assert_eq!(b.push(2), Ok(None));
+        assert_eq!(b.push(3), Ok(None));
+        b.clear();
+        assert_eq!(b.waiting(), 0);
+        assert_eq!(b.done(), None);
+        assert!(b.idle());
+    }
+
+    #[test]
+    fn the_app_choices() {
+        assert!(listen_offered(true));
+        assert!(!listen_offered(false));
+        assert!(listen_enabled(false, false, false));
+        assert!(!listen_enabled(true, false, false));
+        assert!(!listen_enabled(false, true, false));
+        assert!(!listen_enabled(true, true, false));
+        assert!(
+            !listen_enabled(false, false, true),
+            "a separation holds the job slot"
+        );
+    }
+
+    #[test]
+    fn a_growing_song_turns_off_each_open_and_each_reader_of_its_files() {
+        let off = Allowed {
+            open: false,
+            classic_drums: false,
+            save: false,
+            spectrograms: false,
+            mix_follower: false,
+            separate: false,
+        };
+        assert_eq!(allowed(true), off);
+        let on = Allowed {
+            open: true,
+            classic_drums: true,
+            save: true,
+            spectrograms: true,
+            mix_follower: true,
+            separate: true,
+        };
+        assert_eq!(allowed(false), on);
+        assert_eq!(GROWING_HOVER, "Wait for the end of listening.");
+    }
+
+    #[test]
+    fn listen_waits_for_an_open_or_a_save_only_with_the_model() {
+        assert!(listen_waits(true, true, false));
+        assert!(listen_waits(true, false, true));
+        assert!(!listen_waits(true, false, false));
+        assert!(!listen_waits(false, true, true));
+    }
+
+    #[test]
+    fn the_storage_menu_leaves_out_the_session_that_a_capture_writes() {
+        let sessions = vec![
+            ("3".to_string(), "lloyd"),
+            ("2".to_string(), "beachape"),
+            ("1".to_string(), "acme"),
+        ];
+        let ids = |capturing| -> Vec<&str> {
+            listed(&sessions, capturing)
+                .map(|(id, _)| id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(None), ["3", "2", "1"]);
+        assert_eq!(ids(Some("2")), ["3", "1"]);
+        assert_eq!(ids(Some("9")), ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn the_captured_text_gives_minutes_and_seconds() {
+        assert_eq!(captured_text(0), "Listening to a tab: 0:00 captured.");
+        assert_eq!(
+            captured_text(83 * 44_100 + 44_099),
+            "Listening to a tab: 1:23 captured."
+        );
+        assert_eq!(
+            captured_text(LIMIT_FRAMES),
+            "Listening to a tab: 50:43 captured."
+        );
+    }
+
+    #[test]
+    fn the_name_has_the_date_and_time_and_no_dot() {
+        let name = capture_name(2026, 11, 28, 14, 5);
+        assert_eq!(name, "Tab capture 2026-11-28 14-05");
+        assert!(!name.contains('.'));
+        assert_eq!(crate::store_meta::file_title(&format!("{name}.wav")), name);
+        assert_eq!(
+            capture_name(2027, 1, 2, 3, 4),
+            "Tab capture 2027-01-02 03-04"
+        );
+    }
+
+    #[test]
+    fn the_texts() {
+        assert_eq!(LISTEN_BUTTON, "Listen…");
+        assert_eq!(LISTEN_HOVER, "Capture the sound of another browser tab");
+        assert_eq!(DIALOG_TITLE, "Listen along");
+        assert_eq!(TAB_OPTION, "A browser tab");
+        assert_eq!(
+            NOTICE,
+            "Capture only what you have the right to record.  The capture stays in this browser."
+        );
+        assert_eq!(
+            NO_TAB_AUDIO_BEFORE,
+            "Last time, this browser shared no sound of a tab."
+        );
+        assert_eq!(WAITING_TEXT, "Listening to a tab: waiting for sound…");
+        assert_eq!(STOP_BUTTON, "Stop listening");
+        assert_eq!(
+            SILENT_TEXT,
+            "This tab shares only silence.  Play the song in the tab, or stop listening."
+        );
+        assert_eq!(
+            NOT_MUTED_TEXT,
+            "The tab still plays its sound.  Mute the tab, so the sound plays only once."
+        );
+        assert_eq!(
+            NO_AUDIO_TEXT,
+            "The tab shared no sound.  When you pick the tab, also share its sound."
+        );
+        assert_eq!(
+            LIMIT_TEXT,
+            "Listening stopped at 50 minutes, the longest song that opens."
+        );
+        assert_eq!(
+            BACKLOG_TEXT,
+            "Browser storage could not keep up, so listening stopped."
+        );
+        assert_eq!(
+            WRITE_FAILED_TEXT,
+            "Browser storage refused the capture, so listening stopped."
+        );
+        assert_eq!(
+            VOICE_PROCESSING_TEXT,
+            "This browser changes the tab's sound, so the capture is not exact."
+        );
+        assert_eq!(
+            NOTHING_CAPTURED_TEXT,
+            "Nothing was captured: the tab shared only silence."
+        );
+        assert_eq!(
+            LISTEN_BUSY_HOVER,
+            "A separation runs.  Listen after it ends."
+        );
+        assert_eq!(SEPARATE_LISTENING_HOVER, "Stop listening first.");
+        assert_eq!(
+            BEHIND_TEXT,
+            "The separation falls behind the music on this device.  Listening goes on, and the stems end after the stop."
+        );
+        // Finding 3-2 of review round 3: the worker's reason, in neutral words.
+        let why = "the capture file could not be read: NotReadableError: x";
+        assert_eq!(
+            unstored_text(why, true),
+            "Browser storage failed (the capture file could not be read: NotReadableError: x), so the stems of this capture are not kept.  Listening goes on."
+        );
+        assert_eq!(
+            unstored_text(why, false),
+            "Browser storage failed (the capture file could not be read: NotReadableError: x), so the stems of this capture are not kept."
+        );
+        assert_eq!(
+            NO_ROOM_TEXT,
+            "Browser storage has no room for the stems while listening.  Press Separate 6 stems after the stop."
+        );
+        assert_eq!(CAPTURE_ROOM_FRAMES, 26_460_000, "10 minutes");
+        assert_eq!(TAB_AUDIO_KEY, "stemyla.listen.tab-audio");
+        assert_eq!(TAB_AUDIO_NONE, "none");
+    }
+
+    const S: u64 = 294_400;
+
+    #[test]
+    fn the_step_is_chunk_over_overlap_with_the_defaults_of_the_worker() {
+        assert_eq!(step_frames(None, None), S as usize, "6.68 s");
+        assert_eq!(step_frames(Some(16_384), None), 8_192);
+        assert_eq!(step_frames(None, Some(1)), 588_800);
+        assert_eq!(step_frames(Some(16_384), Some(4)), 4_096);
+        assert_eq!(DEFAULT_CHUNK, 588_800);
+        assert_eq!(DEFAULT_OVERLAP, 2);
+    }
+
+    #[test]
+    fn go_live_aims_one_step_and_the_guard_behind_the_edge_right_after_a_stored() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        let target = go_live_target(edge, 0, 0.0, step_s, 1.0);
+        assert_eq!(target, Some(edge - S - 44_100));
+    }
+
+    #[test]
+    fn go_live_aims_the_guard_behind_the_edge_one_step_after_a_stored() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        assert_eq!(
+            go_live_target(edge, 10, step_s, step_s, 1.0),
+            Some(edge - 44_100)
+        );
+        assert_eq!(
+            go_live_target(edge, 10, 2.0, step_s, 0.5),
+            Some(edge - (S - 2 * 44_100) - 22_050)
+        );
+    }
+
+    #[test]
+    fn go_live_clamps_the_time_since_the_last_stored_to_one_step() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        assert_eq!(
+            go_live_target(edge, 10, step_s + 5.0, step_s, 1.0),
+            Some(edge - 44_100),
+            "a late stored"
+        );
+        assert_eq!(
+            go_live_target(edge, 10, -1.0, step_s, 1.0),
+            Some(edge - S - 44_100),
+            "a clock that went back"
+        );
+    }
+
+    #[test]
+    fn go_live_does_nothing_when_its_target_is_not_past_the_head() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        let target = edge - S - 44_100;
+        assert_eq!(go_live_target(edge, target, 0.0, step_s, 1.0), None);
+        assert_eq!(go_live_target(edge, target + 1, 0.0, step_s, 1.0), None);
+        assert_eq!(
+            go_live_target(edge, target - 1, 0.0, step_s, 1.0),
+            Some(target)
+        );
+        assert_eq!(
+            go_live_target(100_000, 0, 0.0, step_s, 1.0),
+            None,
+            "an edge less than a step"
+        );
+    }
+
+    #[test]
+    fn a_seek_of_a_growing_song_clamps_to_the_edge_and_after_the_end_does_not() {
+        assert_eq!(clamp_seek(500_000, 294_912, true), 294_912);
+        assert_eq!(clamp_seek(100_000, 294_912, true), 100_000);
+        assert_eq!(clamp_seek(500_000, 294_912, false), 500_000);
+    }
+
+    #[test]
+    fn a_loop_of_a_growing_song_ends_a_crossfade_before_the_edge_and_after_the_end_does_not() {
+        let edge = 294_912;
+        assert_eq!(
+            clamp_loop(100_000, 400_000, edge, 256, true),
+            (100_000, edge - 256)
+        );
+        assert_eq!(
+            clamp_loop(100_000, 200_000, edge, 256, true),
+            (100_000, 200_000)
+        );
+        assert_eq!(
+            clamp_loop(300_000, 400_000, edge, 256, true),
+            (edge - 256, edge - 256),
+            "a loop past the edge is empty, so `set_loop` turns it off"
+        );
+        assert_eq!(
+            clamp_loop(100_000, 400_000, edge, 256, false),
+            (100_000, 400_000)
+        );
+    }
+
+    #[test]
+    fn the_drawn_edges_follow_the_capture_and_the_playable_edge() {
+        let (live, edge) = (441_000, 294_912);
+        assert_eq!(view_frames(live), live, "the view spans the capture");
+        assert_eq!(view_frames(0), 1, "before the first sound");
+        assert_eq!(
+            lane_span(true, live, edge),
+            LaneSpan {
+                filled: live,
+                band: None
+            },
+            "the original fills to the live edge"
+        );
+        assert_eq!(
+            lane_span(false, live, edge),
+            LaneSpan {
+                filled: edge,
+                band: Some(edge..live)
+            },
+            "a stem fills to the playable edge, then the band"
+        );
+        assert_eq!(
+            lane_span(false, live, 0),
+            LaneSpan {
+                filled: 0,
+                band: Some(0..live)
+            }
+        );
+        assert_eq!(
+            lane_span(false, edge, edge),
+            LaneSpan {
+                filled: edge,
+                band: None
+            },
+            "no band when the stems hold the whole capture"
+        );
+        assert_eq!(
+            lane_span(false, 100, 200),
+            LaneSpan {
+                filled: 100,
+                band: None
+            },
+            "never past the live edge"
+        );
+    }
+
+    /// Review round 1 of M3, finding 1-9: the first sound comes before the
+    /// arrival of its block, by the frames that the block keeps.
+    #[test]
+    fn the_first_sound_is_the_arrival_of_its_block_less_its_kept_frames() {
+        assert_eq!(first_sound_ms(10_000.0, 44_100), 9_000.0);
+        assert_eq!(first_sound_ms(5_000.0, 4_410), 4_900.0);
+        assert_eq!(first_sound_ms(5_000.0, 0), 5_000.0);
+    }
+
+    #[test]
+    fn the_first_stems_come_two_steps_and_two_chunks_after_the_first_sound() {
+        assert_eq!(first_part_secs(S, 0), 21, "13.35 s + 6.86 s + 1 s");
+        assert_eq!(first_part_secs(S, 12 * 44_100), 9);
+        assert_eq!(first_part_secs(S, 25 * 44_100), 1, "at least 1 s");
+    }
+
+    /// The lag counts from the first sound, as the start does (review
+    /// round 2 of M3, finding 2-7).
+    #[test]
+    fn the_lag_counts_the_time_since_the_first_sound() {
+        assert_eq!(music_frames(1_000.0), 44_100);
+        assert_eq!(music_frames(20_500.0), 904_050);
+        assert_eq!(music_frames(-5.0), 0, "a clock before the first sound");
+        assert_eq!(lag_secs(music_frames(21_000.0), 2 * 44_100), 19.0);
+        assert_eq!(lag_secs(music_frames(500.0), 44_100), 0.0, "never below 0");
+    }
+
+    #[test]
+    fn the_line_of_a_growing_song_says_what_plays() {
+        let playing = GrowingRow {
+            live: (2 * 60 + 41) * 44_100,
+            // The block in the worklet: the music is 1 s past the live edge.
+            music: (2 * 60 + 42) * 44_100,
+            edge: (2 * 60 + 27) * 44_100 + 100,
+            head: (2 * 60 + 23) * 44_100 - 300,
+            armed: false,
+            playing: true,
+            failed: false,
+            growing: true,
+            step: S,
+        };
+        assert_eq!(
+            playing.line(),
+            "Captured 2:41.  Stems ready to 2:27.  Playing 2:22, 19 s behind the music."
+        );
+        assert!(playing.go_live_on());
+        let first = GrowingRow {
+            live: 12 * 44_100,
+            edge: 0,
+            head: 0,
+            armed: true,
+            playing: false,
+            ..playing.clone()
+        };
+        assert_eq!(
+            first.line(),
+            "Captured 0:12.  Separating the first part.  The stems start in about 9 s."
+        );
+        assert!(!first.go_live_on());
+        let paused = GrowingRow {
+            playing: false,
+            ..playing.clone()
+        };
+        assert_eq!(
+            paused.line(),
+            "Captured 2:41.  Stems ready to 2:27.  Paused at 2:22."
+        );
+        assert!(!paused.go_live_on());
+        let failed = GrowingRow {
+            failed: true,
+            playing: false,
+            ..playing.clone()
+        };
+        assert_eq!(
+            failed.line(),
+            format!("Captured 2:41.  {STEMS_FAILED_TEXT}")
+        );
+        assert!(!failed.go_live_on());
+        let ended = GrowingRow {
+            growing: false,
+            ..playing.clone()
+        };
+        assert!(!ended.go_live_on(), "after done the song does not grow");
+    }
+
+    #[test]
+    fn the_status_line_waits_for_sound_then_follows_the_growing_song() {
+        let waiting = Listening {
+            waiting: true,
+            ..Listening::default()
+        };
+        let row = GrowingRow {
+            live: 44_100,
+            armed: true,
+            growing: true,
+            step: S,
+            ..GrowingRow::default()
+        };
+        assert_eq!(status_line(Some(&waiting), Some(&row)), WAITING_TEXT);
+        let sound = Listening {
+            frames: 44_100,
+            ..Listening::default()
+        };
+        assert_eq!(status_line(Some(&sound), Some(&row)), row.line());
+        assert_eq!(status_line(None, Some(&row)), row.line(), "after the stop");
+        assert_eq!(status_line(Some(&sound), None), sound.line());
+    }
+
+    #[test]
+    fn the_log_lines_of_capture_play() {
+        assert_eq!(
+            stored_line(294_400, Some(21_034.0)),
+            "listen: stored 294400 frames 21.03 s after the first sound"
+        );
+        assert_eq!(
+            stored_line(10, None),
+            "listen: stored 10 frames before the first sound"
+        );
+        assert_eq!(
+            check_read_line(3, "bass", 393_260..524_332, 294_912, true, 1),
+            "checkreads: block 3 lane bass bytes 393260..524332 edge 294912 growing true first-failed 1 sha256 "
+        );
+    }
+
+    #[test]
+    fn the_growing_texts() {
+        assert_eq!(GO_LIVE_BUTTON, "Go live");
+        assert_eq!(GROWING_STATUS, "Stems of the captured tab");
+        assert_eq!(SEPARATING_LABEL, "separating");
+        assert_eq!(
+            STEMS_FAILED_TEXT,
+            "The separation stopped, so this capture keeps no stems."
+        );
+        assert_eq!(GO_LIVE_GUARD_SECS, 1.0);
+        assert_eq!(CHUNK_SECS, 3.43);
+    }
+
+    #[test]
+    fn the_status_line_and_its_warnings() {
+        let waiting = Listening {
+            waiting: true,
+            ..Listening::default()
+        };
+        assert_eq!(waiting.line(), WAITING_TEXT);
+        assert!(waiting.warnings().is_empty());
+        let all = Listening {
+            frames: 44_100 * 61,
+            waiting: false,
+            silent: true,
+            not_muted: true,
+            voice_processing: true,
+            behind: false,
+            unstored: None,
+        };
+        assert_eq!(all.line(), "Listening to a tab: 1:01 captured.");
+        assert_eq!(
+            all.warnings(),
+            [SILENT_TEXT, NOT_MUTED_TEXT, VOICE_PROCESSING_TEXT]
+        );
+        let muted_ok = Listening {
+            not_muted: true,
+            ..Listening::default()
+        };
+        assert_eq!(muted_ok.warnings(), [NOT_MUTED_TEXT]);
+        let behind = Listening {
+            behind: true,
+            ..Listening::default()
+        };
+        assert_eq!(behind.warnings(), [BEHIND_TEXT]);
+        let unstored = Listening {
+            behind: true,
+            unstored: Some("QuotaExceededError: full".into()),
+            ..Listening::default()
+        };
+        assert_eq!(
+            unstored.warnings(),
+            [unstored_text("QuotaExceededError: full", true)],
+            "the stems are not kept, so falling behind does not matter"
+        );
+    }
+}

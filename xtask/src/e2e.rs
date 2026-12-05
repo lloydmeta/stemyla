@@ -1,7 +1,7 @@
 //! `xtask e2e <scenario> [options]`: drives the built web app (`app/dist`)
 //! in Safari or Chrome through WebDriver and checks what it does.
 //!
-//! Scenarios (the first eight need no model and run in CI):
+//! Scenarios (the first nine need no model and run in CI):
 //! * `smoke`: drop generated stems, Play (every lane from browser storage),
 //!   change the tempo.
 //! * `decode`: the decode worker writes the session files of a 44.1 kHz
@@ -20,6 +20,21 @@
 //! * `audio-resume`: a song restored at page load plays after one click,
 //!   with Web Audio behaving as in Safari; stems stored with it come back
 //!   with it.
+//! * `capture`: "Listen…" and "A browser tab" capture the `synth` mix: from a
+//!   second tab on the tab route off macOS, else from Chrome's fake input
+//!   device (TD-109).  A reload
+//!   keeps what the capture wrote, and the Storage menu opens it; "Stop
+//!   listening" opens the kept song with the frames of its time; the end of
+//!   the track stops a capture too (M1 of listen-along, `e2e/capture.rs`).
+//! * `capture-separate`: with the model loaded (`--weights`), a capture on
+//!   the fake route separates while it grows, and opens with its stems.
+//!   "Separate 6 stems" of the opened capture gives the same stem files
+//!   (M2 of listen-along, `e2e/capture.rs`).
+//! * `capture-play`: with the model loaded (`--weights`) and the default
+//!   chunk, a capture on the fake route plays its stems while it grows,
+//!   with the app's tab hidden at the start.  "Go live" brings the lag
+//!   to 15 s to 22 s, and the frames that played equal the kept files (M3
+//!   of listen-along, `e2e/capture.rs`).
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).
@@ -149,6 +164,8 @@
 //! `--head-query Q` (`perf`), and click
 //! positions `--play-x`,
 //! `--tempo-x`, `--download-x`, `--separate-x` (CSS pixels in the top bar).
+//! `capture` takes `--listen-x`, `--tab-x`, `--tab-y`, `--stop-x`,
+//! `--stop-y`, `--storage-x`, `--open-x` and `--open-y`.
 //!
 //! Each scenario has a time limit from its start ([`scenario_limit_secs`]).
 //! Each run of `perf` has its own limit, from when the run opens its page
@@ -170,6 +187,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod capture;
 mod decode;
 mod old_session;
 mod perf;
@@ -187,18 +205,36 @@ const SAVE_Y: f64 = 111.0;
 const ITEM_X: f64 = 100.0;
 const ITEM_Y: f64 = 168.0;
 const ITEM_DY: f64 = 21.0;
+/// `capture`'s clicks, with no model loaded (see [`Opts`]).  "Listen…" and the
+/// Storage menu are in the top bar; "A browser tab" is in the source
+/// dialog, in the middle of the viewport; "Stop listening" is in the
+/// status row under the top bar of a page with a song shown, before the
+/// row's line; "Open" is the first of the Storage menu's list.  "Stop
+/// listening" was measured again on 2026-12-05 (M3 of listen-along), with
+/// the top bar in two rows of one line each.
+const LISTEN_X: f64 = 611.0;
+const TAB_X: f64 = 374.0;
+const TAB_Y: f64 = 362.0;
+const STOP_X: f64 = 52.0;
+const STOP_Y: f64 = 76.0;
+const STORAGE_X: f64 = 498.0;
+const OPEN_X: f64 = 676.0;
+const OPEN_Y: f64 = 82.0;
 /// The longest wait, in seconds, for a run of the model on the GPU: 4
 /// hours, for a slow GPU or SwiftShader.  The scenario's time limit
 /// ([`scenario_limit_secs`]) can end a wait sooner.
 const MODEL_RUN_SECS: u64 = 4 * 3600;
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 16] = [
+const SCENARIOS: [&str; 19] = [
     "smoke",
     "decode",
     "playback",
     "old-session",
     "audio-resume",
+    "capture",
+    "capture-separate",
+    "capture-play",
     "storage",
     "flac",
     "save",
@@ -213,9 +249,10 @@ const SCENARIOS: [&str; 16] = [
 ];
 
 /// The time limit of `smoke`, `decode`, `playback`, `old-session`,
-/// `audio-resume` and `flac`, in seconds.  CI run 40894815433 ran these and
-/// `storage` in 4.0 minutes together.  `old-session` took 46 s on CI, and
-/// `flac` 26 s on the maintainer's Mac.
+/// `audio-resume`, `capture` and `flac`, in seconds.  CI run 40894815433 ran
+/// these but `capture`, and `storage`, in 4.0 minutes together.
+/// `old-session` took 46 s on CI, and `flac` 26 s on the maintainer's Mac.
+/// `capture` took about 25 s on the M2 Pro (M1 of listen-along).
 const NO_MODEL_LIMIT_S: u64 = 15 * 60;
 /// The time limit of `storage`, in seconds.  With `--weights`, it also loads
 /// a real model, and no run of that was measured.
@@ -225,8 +262,10 @@ const STORAGE_LIMIT_S: u64 = 30 * 60;
 /// on the M2 Pro.
 const PERF_RUN_LIMIT_S: u64 = 10 * 60;
 /// The time limit of `bench`, `selftest`, `separate`, `worker-check`,
-/// `stored-stems` and `memory-budget`, in seconds.  No whole run of these was
-/// measured, so the limit is generous.
+/// `stored-stems`, `memory-budget`, `capture-separate` and `capture-play`,
+/// in seconds.  No whole run of the first six was measured, so the limit
+/// is generous.
+/// `capture-separate` took about 25 s on the M2 Pro (M2 of listen-along).
 const GPU_LIMIT_S: u64 = 60 * 60;
 /// The time limit of `weights`, in seconds.  No whole run was measured, so
 /// the limit is generous.  Its part 3 alone separates about 60 s of audio 10
@@ -247,14 +286,13 @@ const WEIGHTS_LIMIT_S: u64 = 2 * 60 * 60;
 fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
     let model_run = |secs| if swiftshader { MODEL_RUN_SECS } else { secs };
     Some(match scenario {
-        "smoke" | "decode" | "playback" | "old-session" | "audio-resume" | "flac" => {
+        "smoke" | "decode" | "playback" | "old-session" | "audio-resume" | "capture" | "flac" => {
             NO_MODEL_LIMIT_S
         }
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
-        "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget" => {
-            model_run(GPU_LIMIT_S)
-        }
+        "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
+        | "capture-separate" | "capture-play" => model_run(GPU_LIMIT_S),
         "weights" => model_run(WEIGHTS_LIMIT_S),
         "perf" => model_run(PERF_RUN_LIMIT_S),
         _ => return None,
@@ -340,6 +378,17 @@ pub struct Opts {
     pub tempo_x: f64,
     pub download_x: f64,
     pub separate_x: f64,
+    /// `capture`: "Listen…" in the top bar, "A browser tab" in its dialog,
+    /// "Stop listening" in the status row, the Storage menu, and the first
+    /// "Open" of its list, in CSS pixels of the viewport.
+    pub listen_x: f64,
+    pub tab_x: f64,
+    pub tab_y: f64,
+    pub stop_x: f64,
+    pub stop_y: f64,
+    pub storage_x: f64,
+    pub open_x: f64,
+    pub open_y: f64,
     /// The mix lane's "Save" button, and its menu's first item (`save`),
     /// in CSS pixels of the viewport.
     pub save_x: f64,
@@ -386,13 +435,23 @@ impl Opts {
             base_dist: None,
             head_query: None,
             // Positions in the 1100-pixel top bar with no model loaded.
-            play_x: 600.0,
+            // "Listen…" (M1 of listen-along) comes before Play, and moves
+            // Play and the tempo slider 62 pixels right.
+            play_x: 662.0,
             // 75% on the 50..150% tempo slider while playing ("Pause" is
             // wider than "Play" and pushes the slider right).
-            tempo_x: 737.0,
+            tempo_x: 799.0,
             download_x: 263.0,
             // "Separate 6 stems" takes the place of the model buttons.
             separate_x: 245.0,
+            listen_x: LISTEN_X,
+            tab_x: TAB_X,
+            tab_y: TAB_Y,
+            stop_x: STOP_X,
+            stop_y: STOP_Y,
+            storage_x: STORAGE_X,
+            open_x: OPEN_X,
+            open_y: OPEN_Y,
             // The mix lane's Save button and its menu, with a song of a
             // source and two stems shown (`save`).
             save_x: SAVE_X,
@@ -436,6 +495,14 @@ impl Opts {
                 "--tempo-x" => o.tempo_x = value()?.parse()?,
                 "--download-x" => o.download_x = value()?.parse()?,
                 "--separate-x" => o.separate_x = value()?.parse()?,
+                "--listen-x" => o.listen_x = value()?.parse()?,
+                "--tab-x" => o.tab_x = value()?.parse()?,
+                "--tab-y" => o.tab_y = value()?.parse()?,
+                "--stop-x" => o.stop_x = value()?.parse()?,
+                "--stop-y" => o.stop_y = value()?.parse()?,
+                "--storage-x" => o.storage_x = value()?.parse()?,
+                "--open-x" => o.open_x = value()?.parse()?,
+                "--open-y" => o.open_y = value()?.parse()?,
                 "--save-x" => o.save_x = value()?.parse()?,
                 "--save-y" => o.save_y = value()?.parse()?,
                 "--item-x" => o.item_x = value()?.parse()?,
@@ -500,6 +567,9 @@ pub fn run(args: &[String]) -> Result<()> {
         "playback" => playback::run(&o),
         "old-session" => old_session::run(&o),
         "audio-resume" => audio_resume(&o),
+        "capture" => capture::run(&o),
+        "capture-separate" => capture::run_separate(&o),
+        "capture-play" => capture::run_play(&o),
         "storage" => storage(&o),
         "flac" => flac(&o),
         "save" => save::run(&o),
@@ -4260,6 +4330,118 @@ mod tests {
         assert_eq!(scenario_limit_secs("weights", true), Some(MODEL_RUN_SECS));
     }
 
+    /// `capture-play` needs the model: it has the limit of the GPU
+    /// scenarios, its query with no chunk or overlap, and its clicks with
+    /// the growing song shown (M3 of listen-along).
+    #[test]
+    fn capture_play_has_the_model_limit_its_query_and_its_clicks() {
+        assert!(SCENARIOS.contains(&"capture-play"));
+        assert_eq!(
+            scenario_limit_secs("capture-play", false),
+            Some(GPU_LIMIT_S)
+        );
+        assert_eq!(
+            scenario_limit_secs("capture-play", true),
+            Some(MODEL_RUN_SECS)
+        );
+        let plain = Opts::parse(&args("capture-play"));
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        let plain = plain.unwrap_or_else(|_| unreachable!());
+        let q = query(&plain, capture::PLAY_QUERY);
+        assert_eq!(q, "checkreads=1");
+        assert!(
+            !q.contains("chunk") && !q.contains("overlap"),
+            "the default chunk"
+        );
+        assert_eq!(
+            (
+                capture::PLAY_GO_LIVE_X,
+                capture::PLAY_STOP_X,
+                capture::PLAY_ROW_Y
+            ),
+            (126.0, 52.0, 76.0)
+        );
+        assert_eq!(capture::PLAY_MINUTES, 2);
+        assert!(
+            capture::PLAY_HIDDEN_SECS + capture::PLAY_AFTER_GO_LIVE_SECS + 10.0
+                < f64::from(capture::PLAY_MINUTES) * 60.0,
+            "the capture stops before the file ends"
+        );
+    }
+
+    /// `capture-separate` needs the model: it has the limit of the GPU
+    /// scenarios, its query, and its clicks with the model loaded (M2 of
+    /// listen-along).
+    #[test]
+    fn capture_separate_has_the_model_limit_its_query_and_its_clicks() {
+        assert!(SCENARIOS.contains(&"capture-separate"));
+        assert_eq!(
+            scenario_limit_secs("capture-separate", false),
+            Some(GPU_LIMIT_S)
+        );
+        assert_eq!(
+            scenario_limit_secs("capture-separate", true),
+            Some(MODEL_RUN_SECS)
+        );
+        assert_eq!(
+            capture::SEPARATE_QUERY,
+            "chunk=16384&overlap=2&mm=s64&attn=split"
+        );
+        let plain = Opts::parse(&args("capture-separate"));
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        let plain = plain.unwrap_or_else(|_| unreachable!());
+        assert_eq!(
+            query(&plain, capture::SEPARATE_QUERY),
+            capture::SEPARATE_QUERY
+        );
+        let asked = Opts::parse(&args("capture-separate --query chunk=8192"));
+        assert!(asked.is_ok(), "{:?}", asked.err());
+        let asked = asked.unwrap_or_else(|_| unreachable!());
+        assert_eq!(query(&asked, capture::SEPARATE_QUERY), "chunk=8192");
+        assert_eq!(
+            (
+                capture::MODEL_LISTEN_X,
+                capture::MODEL_STOP_X,
+                capture::MODEL_STOP_Y
+            ),
+            (322.0, 52.0, 76.0)
+        );
+    }
+
+    /// `capture` needs no model, has the no-model limit, and takes its
+    /// clicks as options (M1 of listen-along).
+    #[test]
+    fn capture_has_the_no_model_limit_and_its_clicks() {
+        assert!(SCENARIOS.contains(&"capture"));
+        assert_eq!(
+            scenario_limit_secs("capture", false),
+            Some(NO_MODEL_LIMIT_S)
+        );
+        assert_eq!(scenario_limit_secs("capture", true), Some(NO_MODEL_LIMIT_S));
+        let parsed = Opts::parse(&args(
+            "capture --listen-x 1 --tab-x 2 --tab-y 3 --stop-x 4 --stop-y 5 --storage-x 6 --open-x 7 --open-y 8",
+        ));
+        assert!(parsed.is_ok(), "{:?}", parsed.err());
+        let o = parsed.unwrap_or_else(|_| unreachable!());
+        assert_eq!(
+            [
+                o.listen_x,
+                o.tab_x,
+                o.tab_y,
+                o.stop_x,
+                o.stop_y,
+                o.storage_x,
+                o.open_x,
+                o.open_y
+            ],
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        );
+        let defaults = Opts::parse(&args("capture"));
+        assert!(defaults.is_ok());
+        let d = defaults.unwrap_or_else(|_| unreachable!());
+        assert_eq!((d.listen_x, d.storage_x), (LISTEN_X, STORAGE_X));
+    }
+
     /// * The line names the scenario, its limit and what it waited for.
     /// * `Opts::parse` gives the limit of the scenario and its options.
     /// * `Opts::parse` refuses a name that is not a scenario.
@@ -4361,6 +4543,10 @@ mod tests {
                 } else if request.ends_with("/execute/async") {
                     std::thread::sleep(script.delay);
                     (script.status, script.value.clone())
+                } else if request.ends_with("/window/new") {
+                    (200, json!({ "handle": "lloyd-tab" }))
+                } else if request.starts_with("GET ") && request.ends_with("/window") {
+                    (200, json!("lloyd-app"))
                 } else {
                     (200, Value::Null)
                 };
@@ -4399,6 +4585,35 @@ mod tests {
     /// The requests that a fake driver received until now.
     fn received(rx: &std::sync::mpsc::Receiver<Request>) -> Vec<Request> {
         rx.try_iter().collect()
+    }
+
+    /// The tabs of `e2e capture`: the window in focus, a new tab, a switch
+    /// and a close, as WebDriver asks for them.
+    #[test]
+    fn a_session_opens_switches_and_closes_tabs() {
+        let (port, rx) = fake_driver(&[], ScriptReply::ok(Value::Null));
+        let session = Session::at(port, "lloyd");
+        assert_eq!(session.window().unwrap(), "lloyd-app");
+        assert_eq!(session.new_tab().unwrap(), "lloyd-tab");
+        session.switch_to("lloyd-tab").unwrap();
+        session.close_window().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let requests = received(&rx);
+        assert_eq!(
+            requests,
+            [
+                ("GET /session/lloyd/window".to_string(), Value::Null),
+                (
+                    "POST /session/lloyd/window/new".to_string(),
+                    json!({ "type": "tab" })
+                ),
+                (
+                    "POST /session/lloyd/window".to_string(),
+                    json!({ "handle": "lloyd-tab" })
+                ),
+                ("DELETE /session/lloyd/window".to_string(), Value::Null),
+            ]
+        );
     }
 
     /// The script timeout in milliseconds of each `timeouts` request.

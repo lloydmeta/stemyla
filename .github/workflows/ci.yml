@@ -125,6 +125,7 @@ jobs:
       # generated shaders are complete, that Rec keeps a buffer alive, and
       # that Gpu's device and from_device stay private (MEM-3, compile-fail
       # doctests).  mem3_lint_is_on runs here, but the clippy job proves it.
+      # The step stops with SIGSEGV at times (TD-110).
       - run: cargo test --locked -p roformer-gpu --lib
       - run: cargo test --locked -p roformer-gpu --doc
       # Stable rustdoc does not check the error code of a compile_fail
@@ -192,6 +193,9 @@ jobs:
     # the spare minutes first.  A hung browser must not hold the runner for
     # GitHub's 6 h default.  `the_ci_job_limit_holds_its_save_steps`
     # (xtask/src/e2e/save.rs) checks that the limit holds the save step.
+    # M1 of docs/plans/active/listen-along.md adds `e2e capture`, about 25 s
+    # on the M2 Pro, and 23 capture tests to `web-test`, about 20 s; both
+    # fit the spare minutes.
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,6 +224,13 @@ jobs:
       - run: cargo run --locked -p xtask -- e2e playback --browser chrome
       - run: cargo run --locked -p xtask -- e2e old-session --browser chrome
       - run: cargo run --locked -p xtask -- e2e audio-resume --browser chrome
+      - run: cargo run --locked -p xtask -- e2e capture --browser chrome
+        # "Listen…" on the tab route here, off macOS; on macOS the scenario
+        # takes Chrome's fake input device (TD-109).  tab-capture fails a run
+        # that does not take the tab route.  The fake route took about 25 s
+        # on the M2 Pro (M1 of docs/plans/active/listen-along.md).
+        env:
+          STEMYLA_REQUIRE: tab-capture
       - run: cargo run --locked -p xtask -- e2e storage --browser chrome
       - run: cargo run --locked -p xtask -- e2e flac --browser chrome
       - run: cargo run --locked -p xtask -- e2e save --browser chrome

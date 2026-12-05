@@ -899,3 +899,5 @@ fn decode_frames_converts_whole_frames_as_the_buffer_does() {
     assert_eq!(l, [0.5, pcm16_to_f32(1)]);
     assert_eq!(r, [-1.0, pcm16_to_f32(-1)]);
 }
+
+mod growing;

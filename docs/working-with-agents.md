@@ -122,7 +122,7 @@ Each recipe gives a prompt to start from, what the agent does, and what to check
 ### Change the UI
 
 * Prompt: "Change <the view>.  Update the snapshots of the views that change."
-* The agent: runs `UPDATE_SNAPSHOTS=1 cargo test -p app --test ui`, and looks at each changed `<name>.png` against its `<name>.old.png`.  It commits only the PNGs of the views that it changed, restores the others with `git checkout`, and names each changed PNG in the PR.
+* The agent: runs `UPDATE_SNAPSHOTS=1 cargo test -p app --test ui --test listen`, and looks at each changed `<name>.png` against its `<name>.old.png`.  It commits only the PNGs of the views that it changed, restores the others with `git checkout`, and names each changed PNG in the PR.
 * A snapshot that fails on a local machine with no change of the UI is not updated.  Ask the maintainer: CI compares the snapshots on lavapipe.
 * A snapshot that fails on CI and passes locally can occur on any PR.  Do not change the `threshold`, `max_failed_pixels` or any `kittest.toml`.  Download the `ui-snapshots` artifact, and read the failed pixels at each threshold in the log.  A failure at the default means a pixel changed by more than 1 colour level.  A Mesa or runner update can cause it, or new UI content that renders differently on lavapipe.  Stop and ask the maintainer, who chooses what to change (TD-29).
 * The `.new.png` in the artifact is lavapipe's image.  Do not commit it without the maintainer's approval.

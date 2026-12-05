@@ -28,7 +28,9 @@
 //! a kernel name from `roformer_gpu::TILES`, to compare kernels end to end)
 //! and `attn` (`auto`, `split`, `fused`, `time` / `freq` for fused
 //! attention on that axis only, or `vfused` for the vec4 fused kernel on
-//! the time axis; by default each GPU's measured choice).
+//! the time axis; by default each GPU's measured choice).  `checkreads=1`
+//! makes the reader of a growing song log each lane of each block that it
+//! fills, with the SHA-256 of its bytes, for `e2e capture-play`.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -42,6 +44,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::assemble::Assembly;
+use crate::listen::growing::Link;
 
 /// Written by Trunk's loader shim (`data-loader-shim`, file hashing off).
 /// The worker runs the network with the WGSL kernels of `roformer-gpu`.
@@ -57,10 +60,12 @@ pub enum Event {
         stored: bool,
         text: String,
     },
+    /// `behind`: the chunk took longer than its step of audio.
     Progress {
         done: u32,
         total: u32,
         secs: f64,
+        behind: bool,
     },
     Stem {
         name: String,
@@ -90,7 +95,6 @@ pub enum Event {
     Status(String),
     /// The worker died or its script did not load; it never answers again.
     Stopped(String),
-    Log(String),
     Selftest {
         ok: bool,
         text: String,
@@ -169,9 +173,13 @@ pub struct Separator {
     pub bench_pending: bool,
     /// Bytes downloaded and expected while the model downloads.
     pub download: Option<(f64, f64)>,
+    /// The number of the last capture that [`Separator::separate_capture`]
+    /// posted.
+    captures: u32,
 }
 
-fn has_param(name: &str) -> bool {
+/// Whether the page's query has the key `name`.
+pub(crate) fn has_param(name: &str) -> bool {
     web_sys::window()
         .and_then(|w| w.location().search().ok())
         .is_some_and(|s| {
@@ -197,8 +205,19 @@ type StoredSoFar = Option<(usize, usize, Vec<String>)>;
 enum Posted {
     /// The stems come back in `segment` replies, into `Assembly`.
     Memory,
-    /// The worker writes the stems, with the last `stored` reply so far.
-    Storage(StoredSoFar),
+    /// The worker writes the stems, with the last `stored` reply so far,
+    /// and the link of a growing song (M3 of listen-along).
+    Storage(StoredSoFar, Option<Rc<Link>>),
+}
+
+impl Posted {
+    /// The link of a growing song's job.
+    fn link(&self) -> Option<&Rc<Link>> {
+        match self {
+            Posted::Storage(_, link) => link.as_ref(),
+            Posted::Memory => None,
+        }
+    }
 }
 
 /// What `done` means on the storage path: the stems, if the last `stored`
@@ -338,9 +357,17 @@ impl Separator {
                     stored,
                     text,
                 }),
-                Reply::Progress { done, total, secs } => {
-                    Some(Event::Progress { done, total, secs })
-                }
+                Reply::Progress {
+                    done,
+                    total,
+                    secs,
+                    behind,
+                } => Some(Event::Progress {
+                    done,
+                    total,
+                    secs,
+                    behind,
+                }),
                 Reply::Segment { start, len, stems } => {
                     let placed = asm
                         .borrow_mut()
@@ -351,14 +378,21 @@ impl Separator {
                     })
                 }
                 Reply::Stored { frames, len, stems } => {
-                    if let Some(Posted::Storage(last)) = posted.borrow_mut().front_mut() {
+                    if let Some(Posted::Storage(last, link)) = posted.borrow_mut().front_mut() {
+                        // At once: a hidden tab runs no egui frame (M3).
+                        if let Some(link) = link {
+                            link.stored(frames);
+                        }
                         *last = Some((frames, len, stems));
                     }
                     None
                 }
                 Reply::Done { secs } => {
                     let ended = posted.borrow_mut().pop_front();
-                    if let Some(Posted::Storage(last)) = ended {
+                    if let Some(Posted::Storage(last, link)) = ended {
+                        if let Some(link) = link {
+                            link.done(last.as_ref().map(|(frames, len, _)| (*frames, *len)));
+                        }
                         Some(stored_at_done(last, secs))
                     } else {
                         let done = asm.borrow_mut().done();
@@ -379,7 +413,10 @@ impl Separator {
                     }
                 }
                 Reply::Unstored { text } => {
-                    posted.borrow_mut().pop_front();
+                    let ended = posted.borrow_mut().pop_front();
+                    if let Some(link) = ended.as_ref().and_then(Posted::link) {
+                        link.unstored(&text);
+                    }
                     Some(Event::Unstored(text))
                 }
                 // An error of a request other than `separate` leaves a
@@ -389,12 +426,20 @@ impl Separator {
                 }
                 Reply::Error { of, text } => {
                     let ended = posted.borrow_mut().pop_front();
+                    if let Some(link) = ended.as_ref().and_then(Posted::link) {
+                        link.fail();
+                    }
                     let first =
-                        matches!(ended, Some(Posted::Storage(_))) || asm.borrow_mut().abandon();
+                        matches!(ended, Some(Posted::Storage(..))) || asm.borrow_mut().abandon();
                     first.then_some(Event::Error { of, text })
                 }
                 Reply::Status(text) => Some(Event::Status(text)),
-                Reply::Log(text) => Some(Event::Log(text)),
+                // At once: a hidden tab runs no egui frame to drain the queue
+                // (finding 1-14 of review round 1 of M2).
+                Reply::Log(text) => {
+                    log::info!("separator: {text}");
+                    None
+                }
                 Reply::Selftest { ok, text } => Some(Event::Selftest { ok, text }),
                 Reply::Bench(text) => Some(Event::Bench(text)),
                 Reply::Mp3 { name, file } => Some(Event::Mp3 { name, file }),
@@ -404,7 +449,13 @@ impl Separator {
                 Reply::Download { done, total } => Some(Event::Download { done, total }),
             };
             if let Some(event) = event {
-                ev.borrow_mut().push_back(event);
+                let mut queue = ev.borrow_mut();
+                // Only the last `progress` counts, so the queue keeps one.
+                if matches!(event, Event::Progress { .. }) {
+                    queue.retain(|e| !matches!(e, Event::Progress { .. }));
+                }
+                queue.push_back(event);
+                drop(queue);
                 ctx.request_repaint();
             }
         });
@@ -425,6 +476,9 @@ impl Separator {
         let onerror = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             dead.terminate();
             asm.borrow_mut().clear();
+            for link in posted.borrow().iter().filter_map(Posted::link) {
+                link.fail();
+            }
             posted.borrow_mut().clear();
             let reason = e
                 .dyn_ref::<web_sys::ErrorEvent>()
@@ -454,6 +508,7 @@ impl Separator {
             selftest_pending: has_param("selftest"),
             bench_pending: has_param("bench"),
             download: None,
+            captures: 0,
         })
     }
 
@@ -596,7 +651,7 @@ impl Separator {
             // Behind any separation that the worker has not ended: its
             // replies come first.  `Assembly` stays as it is for that one.
             self.separations.borrow_mut().push_back(match session {
-                Some(_) => Posted::Storage(None),
+                Some(_) => Posted::Storage(None, None),
                 None => Posted::Memory,
             });
             self.running = true;
@@ -604,6 +659,128 @@ impl Separator {
             self.stems.clear();
         }
         sent
+    }
+
+    /// The worker's `onerror` handler, for a test: the test page's
+    /// separator has none set.
+    #[cfg(test)]
+    pub fn onerror_for_test(&self) -> js_sys::Function {
+        self._onerror
+            .as_ref()
+            .unchecked_ref::<js_sys::Function>()
+            .clone()
+    }
+
+    /// The demixer's step in frames, from the settings in force (M3 of
+    /// listen-along).
+    pub fn step_frames(&self) -> usize {
+        crate::listen::step_frames(self.settings.chunk, self.settings.overlap)
+    }
+
+    /// Starts the separation of a capture that grows, by a new number, on
+    /// the storage path (M2 of `plans/active/listen-along.md`).  `session`
+    /// is the cell that the capture sets to its session id at its first
+    /// sound.  The [`Feed`] posts the capture's growth and its end.  `None`
+    /// if the request could not be sent.
+    ///
+    /// With `link`, the capture is a growing song: `onmessage` gives it the
+    /// ready count, `done` and the failures (M3 of listen-along).
+    pub fn separate_capture(
+        &mut self,
+        session: Rc<RefCell<Option<String>>>,
+        link: Option<Rc<Link>>,
+    ) -> Option<Feed> {
+        self.captures = self.captures.wrapping_add(1);
+        let capture = self.captures;
+        let request = Request::Separate {
+            mix: Mix::Capture { capture },
+            session: None,
+        };
+        if !post(&self.worker, &request, &self.settings) {
+            return None;
+        }
+        self.separations
+            .borrow_mut()
+            .push_back(Posted::Storage(None, link));
+        self.running = true;
+        self.progress = (0, 0, 0.0);
+        self.stems.clear();
+        Some(Feed {
+            worker: self.worker.clone(),
+            capture,
+            settings: self.settings.clone(),
+            session,
+            ended: false,
+        })
+    }
+}
+
+/// The growth of one capture, for the worker's separation of it: each
+/// `capture_grow` names the capture's session folder, from the shared cell.
+/// It is not `Clone`: a clone that drops would cancel the live capture.
+/// Dropped with no end, it posts a cancel, so the worker's turn is never
+/// held for ever.
+pub struct Feed {
+    worker: Worker,
+    capture: u32,
+    settings: Settings,
+    session: Rc<RefCell<Option<String>>>,
+    ended: bool,
+}
+
+impl Feed {
+    /// The capture's session id, at its first sound: the job of the
+    /// capture reads it from the same cell.
+    pub fn set_session(&self, id: &str) {
+        *self.session.borrow_mut() = Some(id.to_string());
+    }
+
+    fn post(&self, frames: usize, end: bool, named: bool) {
+        let session = named
+            .then(|| {
+                self.session
+                    .borrow()
+                    .as_deref()
+                    .map(crate::store::session_folder)
+            })
+            .flatten();
+        let request = Request::CaptureGrow {
+            capture: self.capture,
+            session,
+            frames,
+            end,
+        };
+        if !post(&self.worker, &request, &self.settings) {
+            log::warn!(
+                "separator: capture_grow of capture {} was not sent",
+                self.capture
+            );
+        }
+    }
+
+    /// The capture file holds `frames` frames.
+    pub fn grow(&self, frames: usize) {
+        self.post(frames, false, true);
+    }
+
+    /// The capture stopped, and its file holds `frames` frames.
+    pub fn end(mut self, frames: usize) {
+        self.post(frames, true, true);
+        self.ended = true;
+    }
+
+    /// The capture kept nothing, or its session is gone.
+    pub fn cancel(mut self) {
+        self.post(0, true, false);
+        self.ended = true;
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.post(0, true, false);
+        }
     }
 }
 
@@ -1046,11 +1223,48 @@ export function spy_on_post(worker) {
         .into()
     }
 
+    /// Finding 1-14 of review round 1 of M2: a hidden tab runs no egui
+    /// frame, so the queue must not grow with each chunk.  A log line goes
+    /// to the console at once, and the queue keeps the last `progress` only.
+    #[wasm_bindgen_test]
+    fn the_queue_keeps_one_progress_and_no_log_line() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        // Another event before the progress events stays, in its place
+        // (finding 2-6 of review round 2).
+        deliver(
+            &sep.worker,
+            &Reply::Status("waiting".into()).to_js().0.into(),
+        );
+        for done in 1..=50 {
+            deliver(&sep.worker, &progress(done));
+            deliver(&sep.worker, &Reply::Log("chunk".into()).to_js().0.into());
+        }
+        let events = sep.take_events();
+        assert!(
+            matches!(events.first(), Some(Event::Status(text)) if text == "waiting"),
+            "the other event stays first"
+        );
+        let done: Vec<u32> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Progress { done, .. } => Some(*done),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done, vec![50], "the last progress only");
+        assert_eq!(
+            events.len(),
+            2,
+            "the other event and the last progress; no log line waits in the queue"
+        );
+    }
+
     fn progress(done: u32) -> JsValue {
         Reply::Progress {
             done,
             total: 4,
             secs: 0.0,
+            behind: false,
         }
         .to_js()
         .0

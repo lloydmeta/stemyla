@@ -24,6 +24,12 @@
 //!   player renders silence and does not move until the run is ready (a
 //!   hold).  It counts the frames in [`SharedParams::held_frames`].
 //!
+//! * While a song grows ([`SharedParams::growing`]), the player holds at
+//!   the playable edge: before each `process`, it finds the runs that the
+//!   `process` can read.  If one passes the edge or is not ready, it holds.
+//!   It never stops at the end while the song grows.  After the song stops
+//!   growing, the end is the playable edge.
+//!
 //! At the end of each `process`, the player gives its sources
 //! [`Hint::Reading`] and [`Hint::Seek`]: the seek that holds or fades out, or
 //! else the position that it has not played from since a jump.  So the
@@ -33,7 +39,7 @@
 
 use crate::params::{MAX_TEMPO, SharedParams};
 use crate::song::Song;
-use crate::source::{Hint, StemSource, loop_in_force, memory_sources, next_run};
+use crate::source::{Hint, Run, StemSource, loop_in_force, memory_sources, next_run};
 use crate::stretch::{MAX_PUSH_FRAMES, Stretcher, StretcherKind};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -267,9 +273,21 @@ impl Player {
         }
     }
 
+    /// The last frame (exclusive) that the player plays.  While the song
+    /// grows, it is the song's frames (the capture's limit), so the player
+    /// never stops at an end.  Else it is the playable edge.
+    fn end(&self) -> u64 {
+        let frames = self.frames as u64;
+        if self.params.growing() {
+            frames
+        } else {
+            self.params.playable_edge(frames)
+        }
+    }
+
     /// Whether every source holds the next run from `p`, with `looping`.
     fn run_ready(&self, p: u64, looping: Option<(u64, u64)>) -> bool {
-        let run = next_run(p, self.frames as u64, looping, self.cfg.crossfade as u64);
+        let run = next_run(p, self.end(), looping, self.cfg.crossfade as u64);
         self.sources
             .iter()
             .all(|source| run.ready(|from, frames| source.ready(from, frames)))
@@ -281,16 +299,66 @@ impl Player {
         self.fresh && !self.run_ready(self.pos, self.looping)
     }
 
+    /// The most frames that one `process` of `out` output frames reads
+    /// from its position: two input frames for each output frame at the
+    /// highest tempo (the chipmunk mode reads two), two hops, the
+    /// crossfade and the stretcher's latency.
+    fn read_bound(&self, out: usize) -> u64 {
+        let latency = self.stretcher.latency().max(0.0).ceil() as u64;
+        let most = (2.0 * out as f64 * f64::from(MAX_TEMPO)).ceil() as u64;
+        most + 2 * self.cfg.hop as u64 + self.cfg.crossfade as u64 + latency
+    }
+
+    /// The runs that one `process` of `out` frames can read from the
+    /// position: each part is at most [`Self::read_bound`] long.  Along a
+    /// loop in force, the reads wrap at its end and its crossfade.
+    fn reach(&self, out: usize) -> Run {
+        let bound = self.read_bound(out);
+        let xf = self.cfg.crossfade as u64;
+        let p = self.pos;
+        let Some((s, e)) = loop_in_force(self.looping, self.end()) else {
+            return Run([(p, p + bound), (0, 0), (0, 0)]);
+        };
+        let tail = e + xf;
+        let from_start = (s, (s + bound).min(tail));
+        if p < e {
+            let wrap = if p + bound > e { from_start } else { (0, 0) };
+            return Run([(p, (p + bound).min(tail)), wrap, (0, 0)]);
+        }
+        let w = dsp::wrap_loop(p as usize, s as usize, e as usize) as u64;
+        let wrap = if w + bound > e { from_start } else { (0, 0) };
+        Run([(p, p + xf), (w, (w + bound).min(tail)), wrap])
+    }
+
+    /// Whether a song with a ready count holds at the playable edge.  The
+    /// player holds while a run that the next `process` can read, clipped
+    /// to [`Self::end`], is not ready.  While the song grows, it also holds
+    /// while such a run passes the edge.  The same test starts and ends the
+    /// hold, so the player never holds and plays in turn.  After the end,
+    /// the hold waits for the last part block (review round 1 of M3).
+    fn at_edge(&self, out: usize) -> bool {
+        let growing = self.params.growing();
+        if !growing && self.params.ready() == u64::MAX {
+            return false;
+        }
+        let edge = self.params.playable_edge(self.frames as u64);
+        let end = self.end();
+        self.reach(out).parts().any(|(from, to)| {
+            let frames = to.min(end).saturating_sub(from) as usize;
+            (growing && to > edge) || !self.sources.iter().all(|source| source.ready(from, frames))
+        })
+    }
+
     /// Where the next read wraps to if the player takes `wanted` now, when
     /// that is a jump: the read position is at or after the loop's end.
     fn wrap_target(&self, wanted: Option<(u64, u64)>) -> Option<u64> {
-        let (s, e) = loop_in_force(wanted, self.frames as u64)?;
+        let (s, e) = loop_in_force(wanted, self.end())?;
         (self.pos >= e).then(|| dsp::wrap_loop(self.pos as usize, s as usize, e as usize) as u64)
     }
 
     /// Takes a new seek and a change of the loop, and starts each seek
     /// whose run is ready.  A seek whose run is not ready waits.
-    fn take_seeks(&mut self, playing: bool) {
+    fn take_seeks(&mut self, playing: bool, out: usize) {
         let p = Arc::clone(&self.params);
         let wanted = p.loop_region();
         if let Some(target) = p.take_seek() {
@@ -331,6 +399,11 @@ impl Player {
             return;
         };
         if !playing || self.holding() {
+            self.jump_to(pending.target);
+        } else if self.at_edge(out) {
+            // A hold at the edge reads nothing, so a fade-out would wait
+            // for the edge to grow.  The seek jumps at once.
+            self.fade = Fade::None;
             self.jump_to(pending.target);
         } else if self.run_ready(pending.target, wanted) {
             if self.cfg.crossfade > 0 {
@@ -383,7 +456,7 @@ impl Player {
         let p = Arc::clone(&self.params);
         let playing = p.playing.load(Relaxed);
 
-        self.take_seeks(playing);
+        self.take_seeks(playing, out_l.len());
 
         if !playing {
             out_l.fill(0.0);
@@ -405,7 +478,7 @@ impl Player {
             self.jump_to(here);
         }
 
-        if self.holding() {
+        if self.holding() || self.at_edge(out_l.len()) {
             out_l.fill(0.0);
             out_r.fill(0.0);
             p.held_frames.fetch_add(out_l.len() as u64, Relaxed);
@@ -445,7 +518,8 @@ impl Player {
         let shown = self.shown_head();
         p.playhead.store(shown, Relaxed);
         let seeking = self.pending.is_some() || matches!(self.fade, Fade::Out { .. });
-        if p.loop_region().is_none() && head >= self.frames as u64 && !seeking {
+        let ends = !p.growing() && head >= self.end();
+        if p.loop_region().is_none() && ends && !seeking {
             p.playing.store(false, Relaxed);
         }
         self.give_hints();
@@ -487,7 +561,7 @@ impl Player {
     /// Moves the read position, takes the loop of `params`, and resets the
     /// stretcher.
     fn jump_to(&mut self, target: u64) {
-        self.pos = target.min(self.frames as u64);
+        self.pos = target.min(self.end());
         self.fresh = true;
         self.looping = self.params.loop_region();
         self.stretcher.reset();
@@ -541,11 +615,11 @@ impl Player {
     /// handles loop wraps with a crossfade.
     fn read_mixed(&mut self, n: usize) {
         self.fresh = false;
-        let looping = self.looping;
+        let looping = loop_in_force(self.looping, self.end());
 
         // 1. Work out which song frame each output frame comes from.
         for i in 0..n {
-            if let Some((s, e)) = loop_in_force(looping, self.frames as u64)
+            if let Some((s, e)) = looping
                 && self.pos >= e
             {
                 if self.cfg.crossfade > 0 {
@@ -1563,6 +1637,90 @@ mod tests {
             twin.lane.last_seek_hint(),
             Some(None),
             "it played from there"
+        );
+    }
+
+    /// A player of a silent song of 100,000 frames, at `pos` with
+    /// `looping`, with the default config and the crossfade 256.
+    fn placed(stretcher: Box<dyn Stretcher>, pos: u64, looping: Option<(u64, u64)>) -> Player {
+        let s = song(vec![("lloyd", vec![0.0; 100_000])]);
+        let params = Arc::new(SharedParams::new(1));
+        let mut p = Player::with_config(s, params, stretcher, PlayerConfig::default());
+        p.pos = pos;
+        p.looping = looping;
+        p
+    }
+
+    /// The bound of one `process` of 512 frames: 1,536 frames at the
+    /// highest tempo, two hops of 256, the crossfade of 256 and the
+    /// latency (review round 1 of M3, the missed mutants of `read_bound`).
+    #[test]
+    fn the_read_bound_counts_the_tempo_the_hops_the_crossfade_and_the_latency() {
+        let varispeed = placed(Box::new(Varispeed::new()), 0, None);
+        assert_eq!(varispeed.read_bound(512), 2_304);
+        assert_eq!(varispeed.read_bound(3_072), 9_216 + 768);
+        let wsola = placed(crate::stretch::StretcherKind::Wsola.build(44_100), 0, None);
+        let latency = wsola.stretcher.latency().ceil() as u64;
+        assert!(latency > 0, "WSOLA has a latency");
+        assert_eq!(wsola.read_bound(512), 2_304 + latency);
+    }
+
+    /// The runs that one `process` of 512 frames reaches, with the bound
+    /// 2,304 and the crossfade 256 (review round 1 of M3, the missed
+    /// mutants of `reach`).
+    #[test]
+    fn the_reach_follows_the_bound_and_wraps_along_a_loop() {
+        let reach = |pos: u64, looping: Option<(u64, u64)>| {
+            placed(Box::new(Varispeed::new()), pos, looping).reach(512)
+        };
+        let none = (0, 0);
+        assert_eq!(reach(1_000, None), Run([(1_000, 3_304), none, none]));
+        let lp = Some((10_000, 20_000));
+        // Inside the loop, far from its end: no wrap.
+        assert_eq!(reach(12_000, lp), Run([(12_000, 14_304), none, none]));
+        // A run that ends at the loop's end exactly: no wrap.
+        assert_eq!(reach(17_696, lp), Run([(17_696, 20_000), none, none]));
+        // A run past the loop's end: to the end and its crossfade, then
+        // from the loop's start.
+        assert_eq!(
+            reach(19_000, lp),
+            Run([(19_000, 20_256), (10_000, 12_304), none])
+        );
+        // After the loop's end: the crossfade from the position, then from
+        // the wrapped position.
+        assert_eq!(
+            reach(25_000, lp),
+            Run([(25_000, 25_256), (15_000, 17_304), none])
+        );
+        assert_eq!(
+            reach(29_000, lp),
+            Run([(29_000, 29_256), (19_000, 20_256), (10_000, 12_304)])
+        );
+        // A wrapped run that ends at the loop's end exactly: no wrap.
+        assert_eq!(
+            reach(27_696, lp),
+            Run([(27_696, 27_952), (17_696, 20_000), none])
+        );
+        // A loop shorter than the bound: each part stops at the tail.
+        let short = Some((10_000, 11_000));
+        assert_eq!(
+            reach(10_500, short),
+            Run([(10_500, 11_256), (10_000, 11_256), none])
+        );
+        // At the loop's end: the crossfade, then twice from the start.
+        assert_eq!(
+            reach(11_000, short),
+            Run([(11_000, 11_256), (10_000, 11_256), (10_000, 11_256)])
+        );
+        assert_eq!(
+            reach(11_100, short),
+            Run([(11_100, 11_356), (10_100, 11_256), (10_000, 11_256)])
+        );
+        // A long loop: the run from its start stops at the bound.
+        let long = Some((1_000, 90_000));
+        assert_eq!(
+            reach(89_000, long),
+            Run([(89_000, 90_256), (1_000, 3_304), none])
         );
     }
 }

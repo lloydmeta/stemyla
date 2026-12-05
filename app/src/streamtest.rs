@@ -600,6 +600,54 @@ export async function st_scratch_exists() {
             .unwrap_or_else(|_| panic!("no number after {label:?} in {line}"))
     }
 
+    /// The most seconds of wall time that the blocks of a run with a
+    /// running audio clock take, for each second played.  A run plays
+    /// `play_s` (1.0 s) of the audio clock.  In Chrome 158 on the M2 Pro, a
+    /// run of 1.0 s had 4 blocks of 0.25 s each (1.0 s of wall time), in 3
+    /// of 3 runs on 2026-11-29.  In Safari on CI run 46213280677 (attempt
+    /// 1), a run had 19 blocks (4.75 s) for 1.0 s played: the clock ran at
+    /// about a fifth of real time, so no buffer was late against it.  The
+    /// bound lies between them.
+    const MOST_WALL_PER_PLAYED: f64 = 2.0;
+
+    /// Whether the audio clock of the run of `line`, a run with blocks, ran
+    /// in real time: its blocks took at most [`MOST_WALL_PER_PLAYED`] of
+    /// the seconds played.
+    fn clock_ran_in_real_time(line: &str) -> bool {
+        let wall = number(line, "blocks ") * number(line, " block every ");
+        wall <= MOST_WALL_PER_PLAYED * played_s(line)
+    }
+
+    /// The seconds of a run, from "1.0 s played" in `line`.
+    fn played_s(line: &str) -> f64 {
+        line.split(" s played")
+            .next()
+            .and_then(|head| head.rsplit(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no seconds played in {line}"))
+    }
+
+    /// The intent review of M2: a run whose audio clock ran far slower than
+    /// real time makes no late buffer, so the test skips that check.
+    #[wasm_bindgen_test]
+    fn a_run_with_blocks_ran_in_real_time_only_with_few_blocks() {
+        let line = |blocks: u32| {
+            format!(
+                "playback: tempo 1.5, 150 ms block every 0.25 s, blocks {blocks}: underruns 0, \
+                 late buffers 0 (buffers of 64 ms that started after their time), \
+                 1.0 s played from 0 s, clock audio at 48000 Hz"
+            )
+        };
+        assert_eq!(played_s(&line(4)), 1.0);
+        assert!(clock_ran_in_real_time(&line(4)), "Chrome on the M2 Pro");
+        assert!(clock_ran_in_real_time(&line(8)), "at the bound");
+        assert!(!clock_ran_in_real_time(&line(9)), "past the bound");
+        assert!(
+            !clock_ran_in_real_time(&line(19)),
+            "Safari on CI run 46213280677"
+        );
+    }
+
     /// The spike with a short song: each measure logs its line, fast reads
     /// give no underruns, a block longer than two buffers makes late
     /// buffers, every write gets a whole array (MEM-5), and no file is
@@ -643,6 +691,16 @@ export async function st_scratch_exists() {
         for l in &playback {
             if l.contains(" ms block every ") {
                 assert!(number(l, "blocks ") > 0.0, "no block ran: {l}");
+                if !clock_ran_in_real_time(l) {
+                    // The browser held the audio back: its clock crept, so
+                    // no buffer started after its time (TD-96).
+                    assert!(
+                        !st_in_chrome(),
+                        "web-test runs Chrome with audio allowed: {l}"
+                    );
+                    console_log!("skipped: the audio clock ran slower than real time: {l}");
+                    continue;
+                }
                 assert!(number(l, "late buffers ") > 0.0, "{l}");
             } else {
                 assert_eq!(number(l, "late buffers "), 0.0, "{l}");

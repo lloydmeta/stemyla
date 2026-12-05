@@ -751,6 +751,33 @@ impl Session {
         Ok(((at(0), at(1)), (at(2), at(3))))
     }
 
+    /// The handle of the window in focus.
+    pub fn window(&self) -> Result<String> {
+        Ok(self
+            .call("GET", "/window", None)?
+            .as_str()
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Opens a new tab, and gives its handle.  The session stays on the
+    /// window it was on.
+    pub fn new_tab(&self) -> Result<String> {
+        let v = self.call("POST", "/window/new", Some(json!({ "type": "tab" })))?;
+        Ok(v["handle"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Switches to the window `handle`, which Chrome brings to the front.
+    pub fn switch_to(&self, handle: &str) -> Result<()> {
+        self.call("POST", "/window", Some(json!({ "handle": handle })))
+            .map(drop)
+    }
+
+    /// Closes the window in focus.  Switch to another one after.
+    pub fn close_window(&self) -> Result<()> {
+        self.call("DELETE", "/window", None).map(drop)
+    }
+
     pub fn screenshot(&self, path: &Path) -> Result<()> {
         let b64 = self.call("GET", "/screenshot", None)?;
         let png = base64_decode(b64.as_str().context("screenshot is not text")?)?;

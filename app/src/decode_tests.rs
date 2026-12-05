@@ -103,14 +103,14 @@ extern "C" {
 
 /// A decode worker with no script, which said `decode-alive`, and a spy
 /// on what the page posts to it.
-struct Fake {
-    client: decoder::DecodeClient,
+pub(crate) struct Fake {
+    pub(crate) client: decoder::DecodeClient,
     worker: web_sys::Worker,
-    posts: js_sys::Array,
+    pub(crate) posts: js_sys::Array,
 }
 
 impl Fake {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let client = decoder::DecodeClient::new("./no-such-decode-worker.js");
         let worker = client.worker().expect("a worker");
         worker.set_onerror(None);
@@ -135,7 +135,7 @@ impl Fake {
         DecodeRequest::from_js(&self.posts.get(n)).expect("a decode request")
     }
 
-    fn reply(&self, reply: DecodeReply) {
+    pub(crate) fn reply(&self, reply: DecodeReply) {
         dt_deliver(&self.worker, &reply.to_js().0);
     }
 }
@@ -211,7 +211,11 @@ fn interleaved(left: &[f32], right: &[f32]) -> Vec<u8> {
 
 /// The samples that the worker decodes for each source of `req`, in its
 /// order: a tone for each, with the right side alike for `mono`.
-fn planted(req: &DecodeRequest, frames: usize, mono: &[bool]) -> Vec<(Vec<f32>, Vec<f32>)> {
+pub(crate) fn planted(
+    req: &DecodeRequest,
+    frames: usize,
+    mono: &[bool],
+) -> Vec<(Vec<f32>, Vec<f32>)> {
     req.sources
         .iter()
         .zip(mono)
@@ -230,7 +234,7 @@ fn planted(req: &DecodeRequest, frames: usize, mono: &[bool]) -> Vec<(Vec<f32>, 
 /// Plants the part files of a decode of `req`: each source's samples in
 /// its session file, and overviews of the right size.  With `new_mix`
 /// false, no `mix.f32` part (D8).
-async fn plant_parts(
+pub(crate) async fn plant_parts(
     req: &DecodeRequest,
     frames: usize,
     samples: &[(Vec<f32>, Vec<f32>)],
@@ -1111,6 +1115,8 @@ fn the_page_names_the_session_of_its_separation_for_d7() {
         stage,
         keeps_stems: true,
         lanes: LANE_BUDGET,
+        capture_session: None,
+        behind: false,
     };
     let mut named = Vec::new();
     for stage in [

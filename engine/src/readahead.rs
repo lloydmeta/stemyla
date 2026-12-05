@@ -394,11 +394,28 @@ impl ReadAhead {
         self.held_slot(block).is_some()
     }
 
-    /// The blocks the reader wants now, most wanted first (D4).
+    /// The playable edge of the song ([`SharedParams::playable_edge`]).
+    pub fn edge(&self) -> u64 {
+        self.params.playable_edge(self.frames)
+    }
+
+    /// The last frame (exclusive) that the callback reads: the song's
+    /// frames while it grows, else the playable edge.  So after the song
+    /// stops growing, a read past its final frames counts no underrun.
+    fn end(&self) -> u64 {
+        if self.params.growing() {
+            self.frames
+        } else {
+            self.edge()
+        }
+    }
+
+    /// The blocks the reader wants now, most wanted first (D4).  No block
+    /// at or past the playable edge is wanted.
     pub fn wanted(&self) -> Vec<u64> {
         let seek = self.seek.load(Relaxed);
         wanted_blocks(&Want {
-            frames: self.frames,
+            frames: self.edge(),
             heard: self.heard.load(Relaxed),
             seek: (seek != NO_BLOCK).then_some(seek),
             looping: self.params.loop_region(),
@@ -478,7 +495,7 @@ impl ReadAhead {
             return;
         }
         let format = self.formats[lane];
-        let end = (from + left.len() as u64).min(self.frames);
+        let end = (from + left.len() as u64).min(self.end());
         let mut pos = from;
         let mut missing = 0;
         while pos < end {
@@ -516,7 +533,12 @@ impl ReadAhead {
         if self.is_failed(lane) {
             return true;
         }
-        let end = (from + frames as u64).min(self.frames);
+        // While the song grows, the slots can hold blocks past the edge,
+        // after the ready count falls (a failure of the stems).
+        if self.params.growing() && frames > 0 && from + frames as u64 > self.edge() {
+            return false;
+        }
+        let end = (from + frames as u64).min(self.end());
         if from >= end {
             return true;
         }

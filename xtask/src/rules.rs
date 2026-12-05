@@ -66,6 +66,16 @@ const SKIP_ALLOWLIST: &[(&str, &str, &str)] = &[
         "skipped: the audio context is suspended",
         "a suspended audio context is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the test skips there; it asserts the audio clock in Chrome, and fails when a new audio context of the page runs",
     ),
+    (
+        "app/src/streamtest.rs",
+        "skipped: the audio clock ran slower than real time: {l}",
+        "an audio clock that the browser holds back is not a need of STEMYLA_REQUIRE: Safari's clock crept at a fifth of real time on CI run 46213280677 (TD-96), so no buffer was late; the check of late buffers skips only outside Chrome, and fails in Chrome",
+    ),
+    (
+        "app/src/listen/web/tests.rs",
+        "skipped: the browser holds the audio back: {why}",
+        "audio that the browser holds back is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the capture tests skip there; they fail in Chrome when a new audio context of the page stays suspended or a source's clock stops",
+    ),
 ];
 
 /// VERIFY-1: every skip message goes through `test_support::skip`, so that
@@ -1732,7 +1742,7 @@ pub fn snapshot_updates(texts: &[(String, String)]) -> Vec<Problem> {
                     file: file.clone(),
                     line: Some(index + 1),
                     message: format!(
-                        "VERIFY-1: {file}:{} names UPDATE_SNAPSHOTS, which makes egui_kittest rewrite a snapshot that does not match, so the test passes.  Fix: remove it.  If a snapshot fails and you did not change the UI, stop and ask the maintainer (TD-29).  To change a snapshot on purpose, run `UPDATE_SNAPSHOTS=1 cargo test -p app --test ui`.  Then commit only the PNGs of the views that you changed.",
+                        "VERIFY-1: {file}:{} names UPDATE_SNAPSHOTS, which makes egui_kittest rewrite a snapshot that does not match, so the test passes.  Fix: remove it.  If a snapshot fails and you did not change the UI, stop and ask the maintainer (TD-29).  To change a snapshot on purpose, run `UPDATE_SNAPSHOTS=1 cargo test -p app --test ui --test listen`.  Then commit only the PNGs of the views that you changed.",
                         index + 1
                     ),
                 })
@@ -3104,7 +3114,7 @@ const E2E_RUST: &str = "xtask/src/e2e.rs";
 
 /// Words in a message type's place in the e2e scripts that
 /// `stem_protocol::kind` does not have, each with its reason.
-pub const SCRIPT_ONLY_TYPES: [(&str, &str); 2] = [
+pub const SCRIPT_ONLY_TYPES: [(&str, &str); 3] = [
     (
         "worker-error",
         "the reply that `e2e.ask` makes when the worker throws",
@@ -3112,6 +3122,10 @@ pub const SCRIPT_ONLY_TYPES: [(&str, &str); 2] = [
     (
         "module",
         "the `Worker` constructor's option in `worker.js`, not a message",
+    ),
+    (
+        "tab",
+        "the type of a new window in WebDriver, in a test of `Session::new_tab` in e2e.rs, not a message",
     ),
 ];
 

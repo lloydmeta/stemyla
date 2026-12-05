@@ -17,6 +17,7 @@ pub mod decoder;
 pub mod export;
 pub mod lane_store;
 pub mod lanes;
+pub mod listen;
 #[cfg(target_arch = "wasm32")]
 pub mod picker;
 #[cfg(target_arch = "wasm32")]
@@ -401,6 +402,8 @@ pub struct Inbox {
     sessions: Option<Vec<(String, store_meta::Meta)>>,
     /// A reset that stopped short of reloading the page: its mode and why.
     reset_failed: Option<(reset::Reset, String)>,
+    /// A capture that started, or why it did not (M1 of listen-along).
+    listen_started: Option<Result<listen::web::Running, String>>,
     /// What a separation that is starting needs to choose its path: the
     /// serial of the song it was started on, the free bytes, and the frames
     /// of the session's usable mix file (D1 of M4).
@@ -450,6 +453,13 @@ struct MemoryInput {
 /// The stems of a separation as lanes, and the overview of their mix.
 #[cfg(target_arch = "wasm32")]
 type StemLanes = (Vec<ShownLane>, Option<std::rc::Rc<lanes::Overview>>);
+
+/// The reader of a growing song (M3 of listen-along).  Web only: a native
+/// build has no growing song.
+#[cfg(target_arch = "wasm32")]
+type Growing = std::rc::Rc<playback::Growth>;
+#[cfg(not(target_arch = "wasm32"))]
+type Growing = std::convert::Infallible;
 
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
@@ -541,6 +551,100 @@ enum ResetStage {
     Running,
     /// The mode chosen, kept so Try again repeats it, and why it stopped.
     Failed(reset::Reset, String),
+}
+
+/// Where "Listen…" is (M1 of listen-along).  Web only.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+enum ListenStage {
+    #[default]
+    Closed,
+    /// The source dialog is open.
+    Asking,
+    /// The browser's picker is open, or the capture starts.
+    Starting,
+    /// A capture runs, until it has stopped and its writes have ended.
+    Running(listen::web::Running),
+}
+
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+impl ListenStage {
+    /// The session that a running capture writes now.
+    fn session(&self) -> Option<String> {
+        match self {
+            ListenStage::Running(running) => running.session(),
+            _ => None,
+        }
+    }
+}
+
+/// Opens the kept capture of `finished`, with a token taken now, at its
+/// stop, as `open_picked` takes one (D12 of the M7 plan): so an open that
+/// starts later wins.  A capture that kept nothing says why.  The result
+/// arrives through the inbox.  `note`, if any, follows the open's text.
+///
+/// It opens the stored session as the Storage menu does (`restore_stored`),
+/// so the stems that `meta` lists show as lanes (M2 of listen-along).  It
+/// gives the token and the session, for `opening`; the open sets
+/// `open_done` at its end.  The open is new, so a reload restores it.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+fn open_finished_capture(
+    finished: listen::web::Finished,
+    note: Option<String>,
+    decoder: &decoder::DecodeClient,
+    pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
+    ctx: &egui::Context,
+    opens: &std::rc::Rc<std::cell::Cell<u64>>,
+    memory_limit: usize,
+) -> Option<(u64, String)> {
+    let Some(id) = finished.session else {
+        pending.borrow_mut().status = finished.text.map(str::to_string);
+        ctx.request_repaint();
+        return None;
+    };
+    let token = next_token(opens);
+    let name = finished.name;
+    pending.borrow_mut().status = Some(format!("Opening \"{name}\"…"));
+    ctx.request_repaint();
+    let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
+    let opens = std::rc::Rc::clone(opens);
+    let note = finished.text.map(str::to_string).or(note);
+    let opening = id.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let opened = open_capture(&id, &decoder, memory_limit)
+            .await
+            .map(|opened| Opened {
+                note: note.or(opened.note.clone()),
+                ..opened
+            });
+        {
+            let mut inbox = pending.borrow_mut();
+            inbox.status_of_open(token, opens.get(), None);
+            inbox.put_song(token, opened);
+            inbox.open_done = Some(token);
+        }
+        ctx.request_repaint();
+        refresh_storage(&pending).await;
+    });
+    Some((token, opening))
+}
+
+/// Ends a capture for a reset of mode `choice`, so `store::close` does not
+/// wait for it.  "Delete stored data" stops it at once and forgets its
+/// session.  "Refresh app files" keeps the kept songs, so it stops the
+/// capture as "Stop listening" does, and keeps it with its final header.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+async fn end_capture_for_reset(capture: Option<listen::web::Running>, choice: reset::Reset) {
+    let Some(capture) = capture else {
+        return;
+    };
+    match choice {
+        reset::Reset::RefreshFiles => capture.stop_and_wait().await,
+        reset::Reset::DeleteStored => capture.abort().await,
+    }
 }
 
 /// The type of a saved file of `format`, as its download has it (D6 of M8).
@@ -790,6 +894,97 @@ async fn open_chosen_now(
         }
     }
     opened
+}
+
+/// Opens the kept capture of session `id` (M1 of listen-along) as the
+/// Storage menu opens a kept song (`restore_stored`), so the stems that its
+/// `meta` lists show as lanes (M2).  The open is new, so the session
+/// becomes current once the song shows, and a reload restores it.  A
+/// failed open keeps the session: the capture is the user's only copy, and
+/// the Storage menu can open it again.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+async fn open_capture(
+    id: &str,
+    decoder: &decoder::DecodeClient,
+    memory_limit: usize,
+) -> anyhow::Result<Opened> {
+    match restore_stored(id, decoder, memory_limit).await {
+        None => Err(anyhow::anyhow!(
+            "browser storage could not give the capture"
+        )),
+        Some(Err(e)) => Err(e),
+        Some(Ok((opened, _, note))) => Ok(Opened {
+            note: note.map(|n| format!("It was {n}.")),
+            new_session: true,
+            ..opened
+        }),
+    }
+}
+
+/// The decode of a capture at its stop (M3 of listen-along): as the open
+/// of a session that needs a decode decodes it, with no song shown.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+async fn decode_capture(id: &str, decoder: &decoder::DecodeClient) -> Result<(), String> {
+    let _guard = store::OpenGuard::new(id);
+    let stored = store::open_stored(id)
+        .await
+        .ok_or_else(|| "the capture has no meta".to_string())?
+        .map_err(|e| format!("{e:#}"))?;
+    let (meta, sources) = match stored {
+        store::StoredSong::Complete { .. } => return Ok(()),
+        store::StoredSong::NeedsDecode { meta, sources, .. } => (meta, sources),
+    };
+    let mix_frames = store::usable_mix_frames(id, &meta).await;
+    match decode_session(id, &sources, mix_frames, decoder).await {
+        Decode::Song(_) => Ok(()),
+        Decode::Undecodable(text) | Decode::Reset(text) => Err(text),
+        Decode::OnThePage(failure) => Err(OnThePage::of(&failure).why),
+    }
+}
+
+/// Opens the kept song of a growing capture once its end is due: the stop's
+/// decode ended, and its stems moved or failed (M3 of listen-along).  The
+/// open is the Storage menu's, through the inbox.  So the session is
+/// current, and the page logs that it is kept.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+fn end_growing_if_due(
+    link: &listen::growing::Link,
+    decoder: &decoder::DecodeClient,
+    pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
+    ctx: &egui::Context,
+    opens: &std::rc::Rc<std::cell::Cell<u64>>,
+    memory_limit: usize,
+) {
+    let Some(id) = link.session() else {
+        return;
+    };
+    if !link.end_due() {
+        return;
+    }
+    let token = next_token(opens);
+    link.set_end_token(token);
+    let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
+    let opens = std::rc::Rc::clone(opens);
+    let note = link.unstored_note();
+    wasm_bindgen_futures::spawn_local(async move {
+        let opened = open_capture(&id, &decoder, memory_limit)
+            .await
+            .map(|opened| Opened {
+                note: note.or(opened.note.clone()),
+                ..opened
+            });
+        {
+            let mut inbox = pending.borrow_mut();
+            inbox.status_of_open(token, opens.get(), None);
+            inbox.put_song(token, opened);
+            inbox.open_done = Some(token);
+        }
+        ctx.request_repaint();
+        refresh_storage(&pending).await;
+    });
 }
 
 /// Opens the files of a pick, with the pick's token, taken once files are
@@ -1369,6 +1564,8 @@ pub struct StemApp {
     stats_timer: f32,
     /// (callbacks, total ns) at the previous log line.
     stats_prev: (u64, u64),
+    /// Whether the song played at the last frame, so a stop logs its line.
+    was_playing: bool,
     /// A classic-drums job running on another thread (native only).
     #[cfg(not(target_arch = "wasm32"))]
     classic_job: Option<ClassicJob>,
@@ -1432,6 +1629,17 @@ pub struct StemApp {
     stems_for_opening: Option<HeldStems>,
     #[cfg(target_arch = "wasm32")]
     reset: ResetStage,
+    /// Where "Listen…" is (M1 of listen-along).
+    #[cfg(target_arch = "wasm32")]
+    listen: ListenStage,
+    /// Browser storage refused the stems of the capture that runs (M2 of
+    /// listen-along): its status row says so, and the stop's open too.
+    #[cfg(target_arch = "wasm32")]
+    capture_unstored: Option<String>,
+    /// The link of the growing song, from the click of "A browser tab" to
+    /// its end (M3 of listen-along).
+    #[cfg(target_arch = "wasm32")]
+    growing: Option<std::rc::Rc<listen::growing::Link>>,
     /// The save in progress, one at a time.
     #[cfg(target_arch = "wasm32")]
     saving: Option<Saving>,
@@ -1556,6 +1764,13 @@ pub struct SeparationJob {
     /// The lanes that its song holds in memory after a separation on the
     /// memory path ([`lanes_of`]), for the memory path's checks.
     pub lanes: usize,
+    /// The session cell of a capture's job (M2 of
+    /// `plans/active/listen-along.md`).  The capture sets it at its first
+    /// sound, outside egui frames, and [`SeparationJob::take_capture_session`]
+    /// copies it into `session`.
+    capture_session: Option<std::rc::Rc<std::cell::RefCell<Option<String>>>>,
+    /// The last `progress` of a capture's job said that it falls behind.
+    behind: bool,
 }
 
 /// How far a separation has got.
@@ -1937,6 +2152,14 @@ pub fn storage_path_needs(frames: usize, mix_kept: bool) -> f64 {
     storage_needed(frames) + mix
 }
 
+/// Bytes of browser storage that a capture of `frames` needs, to separate
+/// while it grows: its file, its stems, and the `mix.f32` that the stop's
+/// open writes (8 bytes a frame each, finding 3-11 of review round 3 of
+/// M2 of listen-along).
+pub fn capture_room_needs(frames: usize) -> f64 {
+    storage_path_needs(frames, false) + 8.0 * frames as f64
+}
+
 /// The storage path if the song has a session and `free_bytes` holds
 /// `needed_bytes` ([`storage_path_needs`]); else the memory path if the
 /// song fits it with `lanes` lanes in memory ([`fits_memory_path`]); else
@@ -1958,11 +2181,26 @@ pub fn separation_path(
     }
 }
 
+/// The status row of a running capture: what the capture says (`base`),
+/// with whether the capture's job falls behind, and why browser storage
+/// failed its stems, if it did (`unstored`, M2 of listen-along).
+pub fn status_row(
+    base: listen::Listening,
+    job: Option<&SeparationJob>,
+    unstored: Option<&str>,
+) -> listen::Listening {
+    listen::Listening {
+        behind: job.is_some_and(|j| j.is_capture() && j.behind()),
+        unstored: unstored.map(str::to_string),
+        ..base
+    }
+}
+
 /// Whether the page offers Separate: not while a separation starts
 /// (`separating`, until the worker runs it) or while the page reads the
 /// stems of a storage-path separation back (`reading_stems`, D6 of M3).
-pub fn separate_enabled(separating: bool, reading_stems: bool) -> bool {
-    !separating && !reading_stems
+pub fn separate_enabled(separating: bool, reading_stems: bool, listening: bool) -> bool {
+    !separating && !reading_stems && !listening
 }
 
 /// Whether the Storage menu offers "Forget" for session `id` while `job`
@@ -2015,6 +2253,43 @@ pub enum StemsGo {
 }
 
 impl SeparationJob {
+    /// The job of the separation of a capture named `name`, which posts at
+    /// the click of "A browser tab".  Its serial is one that no song has,
+    /// and it has no session until the capture sets `session` at its first
+    /// sound.  The worker writes its stems, so its stage is `Storage`.
+    pub fn capture(name: String, session: std::rc::Rc<std::cell::RefCell<Option<String>>>) -> Self {
+        Self {
+            serial: u64::MAX,
+            session: None,
+            name: Some(name),
+            stage: JobStage::Storage,
+            keeps_stems: true,
+            lanes: LANE_BUDGET,
+            capture_session: Some(session),
+            behind: false,
+        }
+    }
+
+    /// Whether this is the job of a capture's separation.
+    pub fn is_capture(&self) -> bool {
+        self.capture_session.is_some()
+    }
+
+    /// Whether the last `progress` of a capture's job fell behind.
+    pub fn behind(&self) -> bool {
+        self.behind
+    }
+
+    /// Copies the capture's session id into `session`, once the capture
+    /// has one.  So each reader of `session` works for a capture's job.
+    pub fn take_capture_session(&mut self) {
+        if self.session.is_none()
+            && let Some(cell) = &self.capture_session
+        {
+            self.session = cell.borrow().clone();
+        }
+    }
+
     /// The job's song is shown if it has stayed open since Separate, or
     /// has been opened again from its stored session.
     pub fn destination(&self, shown_serial: u64, shown_session: Option<&str>) -> StemsGo {
@@ -2060,6 +2335,7 @@ impl Default for StemApp {
             silent_scratch: (vec![0.0; 8192], vec![0.0; 8192]),
             stats_timer: 2.0,
             stats_prev: (0, 0),
+            was_playing: false,
             #[cfg(not(target_arch = "wasm32"))]
             classic_job: None,
             #[cfg(target_arch = "wasm32")]
@@ -2098,6 +2374,12 @@ impl Default for StemApp {
             stems_for_opening: None,
             #[cfg(target_arch = "wasm32")]
             reset: ResetStage::Closed,
+            #[cfg(target_arch = "wasm32")]
+            listen: ListenStage::Closed,
+            #[cfg(target_arch = "wasm32")]
+            capture_unstored: None,
+            #[cfg(target_arch = "wasm32")]
+            growing: None,
             #[cfg(target_arch = "wasm32")]
             saving: None,
             #[cfg(target_arch = "wasm32")]
@@ -2230,6 +2512,15 @@ impl StemApp {
         self.song.as_ref().map(|s| s.files()).unwrap_or_default()
     }
 
+    /// Whether the page listens: from the source dialog to the end of the
+    /// capture's writes (M2 of listen-along).
+    pub fn listening(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return !matches!(self.listen, ListenStage::Closed);
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
     /// The shown song, as the one a separation starting now belongs to.
     pub fn separation_job(&self) -> Option<SeparationJob> {
         self.song.as_ref()?;
@@ -2246,6 +2537,8 @@ impl StemApp {
             stage: JobStage::Starting,
             keeps_stems: true,
             lanes: self.song.as_deref().map_or(LANE_BUDGET, lanes_of),
+            capture_session: None,
+            behind: false,
         })
     }
 
@@ -2409,29 +2702,17 @@ impl StemApp {
     /// with a file plays from browser storage through the read-ahead
     /// buffer (D8 of M6).
     pub fn load_song(&mut self, song: Shown) {
-        // The old lanes' jobs go before the new lanes are made.  The old
-        // player and the old reader go first too, so two read-ahead
-        // buffers never live at once (D9 of M6).
-        self.mix_follower = None;
-        self.spectrograms = spectrogram::Spectrograms::default();
-        self.stop_output();
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.playback = None;
-        }
-        self.lanes_generation += 1;
-        let mut song = song;
-        // The stored lanes read through the page's store, which asks for a
-        // repaint when a read ends.
-        if let Some(store) = &self.lane_store {
-            song.set_store(store);
-        }
-        let song = std::rc::Rc::new(song);
+        self.load_song_with(song, None);
+    }
+
+    /// The lanes of `song`, with their columns, as `load_song` makes them.
+    /// Gives whether the mix lane shows a mix.
+    fn make_lanes(&mut self, song: &Shown) -> bool {
         let mut lanes = Vec::with_capacity(song.lanes.len() + 1);
         // D4 of the M7 plan: the mix lane draws the mix of the sources in
         // memory, or the song's mix overview.  With neither, it starts
         // empty, and the follower makes it.
-        let mix = match (sources_in_memory(&song), &song.mix_overview) {
+        let mix = match (sources_in_memory(song), &song.mix_overview) {
             (Some(sources), _) => {
                 let (ml, mr) = mix_of_sources(&sources);
                 Some(lane_columns(&ml, &mr))
@@ -2466,8 +2747,40 @@ impl StemApp {
             });
         }
         self.lanes = lanes;
+        mix_shown
+    }
+
+    /// [`Self::load_song`], with the reader of a growing song when
+    /// `growth` is given (M3 of listen-along): its `SharedParams` then has
+    /// `growing` set and a ready count of 0.
+    fn load_song_with(&mut self, song: Shown, growth: Option<Growing>) {
+        // `e2e capture-separate` reads the lanes of the shown song here.
+        log::info!("song: {} lanes shown", song.lanes.len());
+        // The old lanes' jobs go before the new lanes are made.  The old
+        // player and the old reader go first too, so two read-ahead
+        // buffers never live at once (D9 of M6).
+        self.mix_follower = None;
+        self.spectrograms = spectrogram::Spectrograms::default();
+        self.stop_output();
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.playback = None;
+        }
+        self.lanes_generation += 1;
+        let mut song = song;
+        // The stored lanes read through the page's store, which asks for a
+        // repaint when a read ends.
+        if let Some(store) = &self.lane_store {
+            song.set_store(store);
+        }
+        let song = std::rc::Rc::new(song);
+        let mix_shown = self.make_lanes(&song);
         let params = Arc::new(SharedParams::new(song.lanes.len()));
         params.set_tempo(self.tempo_pct / 100.0);
+        if growth.is_some() {
+            params.set_growing(true);
+            params.set_ready(0);
+        }
         for (i, lane) in song.lanes.iter().enumerate() {
             if DERIVED.contains(&lane.name.as_str()) {
                 params.set_muted(i, true);
@@ -2480,13 +2793,29 @@ impl StemApp {
         } else {
             MixFollower::unshown()
         });
+        // A growing song's lane files are read only by its reader (M3).
+        if !listen::allowed(growth.is_some()).mix_follower {
+            self.mix_follower = None;
+        }
         // A save holds its song; it does not outlive the song's lanes.
         // `add_lane` keeps it, because the other lanes stay.
         #[cfg(target_arch = "wasm32")]
         {
             self.saving = None;
         }
-        let sources = self.lane_sources(&song, &params);
+        // A growing song says its state in the status row, not the length
+        // of the capture's limit (M3).
+        self.status = if growth.is_some() {
+            listen::GROWING_STATUS.to_string()
+        } else {
+            format!(
+                "{} stems, {:.1} s at {} Hz",
+                song.lanes.len(),
+                song.duration_s(),
+                song.sample_rate
+            )
+        };
+        let sources = self.lane_sources(&song, &params, growth);
         let player = Player::with_sources(
             song.sample_rate,
             song.frames,
@@ -2494,12 +2823,6 @@ impl StemApp {
             self.stretcher.build(song.sample_rate),
             PlayerConfig::default(),
             sources,
-        );
-        self.status = format!(
-            "{} stems, {:.1} s at {} Hz",
-            song.lanes.len(),
-            song.duration_s(),
-            song.sample_rate
         );
         self.song = Some(song);
         // D2 of the M7 plan: with no read-ahead buffer, a stored lane plays
@@ -2530,7 +2853,10 @@ impl StemApp {
         &mut self,
         song: &Shown,
         params: &Arc<SharedParams>,
+        growth: Option<Growing>,
     ) -> Vec<Arc<dyn engine::source::StemSource>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = growth;
         let memory = memory_or_silent_sources(song);
         #[cfg(target_arch = "wasm32")]
         {
@@ -2542,6 +2868,7 @@ impl StemApp {
                 Arc::clone(params),
                 self.pending.clone(),
                 self.ctx.clone(),
+                growth,
             );
             let Some((playback, stored)) = started else {
                 let protected = song.has_stored_lane().then(|| self.session.clone());
@@ -2812,6 +3139,37 @@ impl StemApp {
     }
 
     /// True while a separation starts or runs, or its stems are read.
+    /// Whether the shown song grows (M3 of listen-along).
+    pub fn growing_now(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.growing.is_some()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
+    /// The live edge of the growing song, if one grows (M3 of
+    /// listen-along): the lanes view spans it.
+    pub fn growing_live(&self) -> Option<u64> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.growing.as_ref().map(|link| link.live())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            None
+        }
+    }
+
+    /// The controls that the shown song turns on: each is off while it
+    /// grows.
+    pub fn allowed(&self) -> listen::Allowed {
+        listen::allowed(self.growing_now())
+    }
+
     pub fn separation_running(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
@@ -3012,6 +3370,12 @@ impl StemApp {
     /// (to the browser console on the web).  This is how the in-browser
     /// engine cost is measured.  `e2e smoke` and `e2e playback` read them.
     fn audio_stats_lines(&mut self, dt: f32) -> Vec<String> {
+        let playing = self.is_playing();
+        let stopped = self.was_playing && !playing;
+        self.was_playing = playing;
+        if stopped {
+            return self.stop_lines();
+        }
         self.stats_timer -= dt;
         if self.stats_timer > 0.0 || !self.is_playing() {
             return Vec::new();
@@ -3055,6 +3419,24 @@ impl StemApp {
         vec![stats]
     }
 
+    /// The lines when playback stops: where it stopped and, on the web, the
+    /// `playback:` line.  So the last seconds of play are in a line (M3 of
+    /// listen-along).
+    fn stop_lines(&self) -> Vec<String> {
+        let Some(p) = &self.params else {
+            return Vec::new();
+        };
+        let stopped = format!("playback: playing stopped at frame {}", p.playhead());
+        #[cfg(target_arch = "wasm32")]
+        {
+            let lanes = self.song.as_ref().map_or(0, |s| s.lanes.len());
+            let held = p.held_frames.load(Relaxed);
+            vec![stopped, playback::line(self.playback.as_ref(), lanes, held)]
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        vec![stopped]
+    }
+
     /// Advances the silent output by the frame time so the playhead moves.
     fn pump_silent(&mut self, dt: f32) {
         let Some(Output::Silent(player)) = &mut self.output else {
@@ -3075,9 +3457,12 @@ impl StemApp {
         if dropped.is_empty() {
             return;
         }
-        // Nothing new is opened or stored while a reset runs.
+        // Nothing new is opened or stored while a reset runs, or while a
+        // song grows.
         #[cfg(target_arch = "wasm32")]
-        if matches!(self.reset, ResetStage::Running | ResetStage::Failed(..)) {
+        if matches!(self.reset, ResetStage::Running | ResetStage::Failed(..))
+            || !self.allowed().open
+        {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3170,6 +3555,8 @@ impl StemApp {
         let (pending, opens) = (self.pending.clone(), self.opens.clone());
 
         let (decoder, memory_limit) = (self.decoder.clone(), self.memory_limit);
+        // The result shows at once, not at the next input event.
+        let repaint = self.ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let Some(r) = restore_stored(&id, &decoder, memory_limit).await else {
                 {
@@ -3200,6 +3587,9 @@ impl StemApp {
                         inbox.put_song(token, Err(e.context("could not open the stored song")));
                     }
                 }
+            }
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint();
             }
             refresh_storage(&pending).await;
         });
@@ -3247,9 +3637,11 @@ impl StemApp {
 
     fn transport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            let open = self.allowed().open;
             #[cfg(target_arch = "wasm32")]
             if ui
-                .button("Open song…")
+                .add_enabled(open, egui::Button::new("Open song…"))
+                .on_disabled_hover_text(listen::GROWING_HOVER)
                 .on_hover_text(
                     "Choose an M4A, MP3, WAV, FLAC or AIFF file, or several stems of one song",
                 )
@@ -3258,7 +3650,11 @@ impl StemApp {
                 let ctx = ui.ctx().clone();
                 self.pick_song(&ctx);
             }
-            if ui.button("Demo song").clicked() {
+            if ui
+                .add_enabled(open, egui::Button::new("Demo song"))
+                .on_disabled_hover_text(listen::GROWING_HOVER)
+                .clicked()
+            {
                 self.load_demo();
             }
             #[cfg(target_arch = "wasm32")]
@@ -3269,12 +3665,20 @@ impl StemApp {
             about_menu(ui);
             #[cfg(target_arch = "wasm32")]
             self.streamtest_controls(ui);
+            #[cfg(target_arch = "wasm32")]
+            self.listen_button(ui);
             let Some(params) = self.params.clone() else {
                 return;
             };
             let playing = params.playing.load(Relaxed);
             if ui.button(if playing { "Pause" } else { "Play" }).clicked() {
                 params.playing.store(!playing, Relaxed);
+                // A press before the automatic start of a growing song
+                // cancels it (M3 of listen-along).
+                #[cfg(target_arch = "wasm32")]
+                if let Some(link) = &self.growing {
+                    link.growth.cancel_start();
+                }
             }
             if ui.button("Rewind").clicked() {
                 params.request_seek(0);
@@ -3294,7 +3698,18 @@ impl StemApp {
             if params.loop_region().is_some() && ui.button("Clear loop").clicked() {
                 params.clear_loop();
             }
-            ui.toggle_value(&mut self.show_spectrograms, "Spectrograms");
+            // The widget of `toggle_value`, with no child `Ui`: a child in a
+            // wrapped row gets only the rest of the row, and wraps its label.
+            let spectrograms = self.allowed().spectrograms;
+            if ui
+                .add_enabled(
+                    spectrograms,
+                    egui::Button::selectable(self.show_spectrograms, "Spectrograms"),
+                )
+                .clicked()
+            {
+                self.show_spectrograms = !self.show_spectrograms;
+            }
             let has_classic = self
                 .song
                 .as_ref()
@@ -3302,7 +3717,9 @@ impl StemApp {
             if !has_classic
                 && ui
                     .add_enabled(
-                        !self.classic_running() && !self.separation_running(),
+                        !self.classic_running()
+                            && !self.separation_running()
+                            && self.allowed().classic_drums,
                         egui::Button::new("Classic drums"),
                     )
                     .clicked()
@@ -3311,8 +3728,13 @@ impl StemApp {
             }
             ui.separator();
             if let Some(song) = &self.song {
-                let t = params.playhead() as f64 / song.sample_rate as f64;
-                ui.monospace(format!("{:>5.1} s / {:.1} s", t, song.duration_s()));
+                let rate = song.sample_rate as f64;
+                let t = params.playhead() as f64 / rate;
+                // A growing song's length is the live edge (M3).
+                let length = self
+                    .growing_live()
+                    .map_or(song.duration_s(), |live| live as f64 / rate);
+                ui.monospace(format!("{t:>5.1} s / {length:.1} s"));
             }
         });
         if self.params.is_some() {
@@ -3402,11 +3824,12 @@ impl StemApp {
         if self.song.is_none() {
             return;
         }
-        if !separate_enabled(self.separating.is_some(), self.reading_stems)
-            || self.shown_session_decoding()
-            || self.classic_running()
-        {
-            let why = if self.classic_running() {
+        if !self.separate_offered() {
+            let why = if self.listening() {
+                listen::SEPARATE_LISTENING_HOVER
+            } else if !self.allowed().separate {
+                listen::GROWING_HOVER
+            } else if self.classic_running() {
                 "Making classic drums…"
             } else if self.reading_stems {
                 "Reading the separated stems from browser storage…"
@@ -3428,6 +3851,21 @@ impl StemApp {
         }
     }
 
+    /// Whether the page offers "Separate 6 stems" for the shown song now.
+    /// Not while a separation starts, its stems are read, the page listens,
+    /// the shown session decodes, classic drums runs or the song grows.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn separate_offered(&self) -> bool {
+        separate_enabled(
+            self.separating.is_some(),
+            self.reading_stems,
+            self.listening(),
+        ) && !self.shown_session_decoding()
+            && !self.classic_running()
+            && self.allowed().separate
+    }
+
     /// Separate was pressed: records the start (D10 of M3), then asks the
     /// browser for its free storage and the session for its usable mix
     /// file, which choose the path when they arrive
@@ -3435,10 +3873,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn start_separation(&mut self, ctx: &egui::Context) {
-        if !separate_enabled(self.separating.is_some(), self.reading_stems)
-            || self.shown_session_decoding()
-            || self.classic_running()
-        {
+        if !self.separate_offered() {
             return;
         }
         let Some(song) = &self.song else {
@@ -3802,6 +4237,16 @@ impl StemApp {
         let Some(job) = self.separating.take() else {
             return;
         };
+        // M2 of listen-along: the capture goes on, and keeps its mix file
+        // after the stop.  The user can press "Separate 6 stems" later.
+        if job.is_capture() {
+            if self.listening() {
+                self.capture_unstored = Some(text);
+            } else {
+                self.status = listen::unstored_text(&text, false);
+            }
+            return;
+        }
         if let Some(id) = job.session.clone() {
             // D6 of M4: the next start writes the mix again.  The removal
             // counts as a save from here, so the next start waits for it.
@@ -3873,6 +4318,16 @@ impl StemApp {
             self.status = "Separated, but the stems were stored for no song".into();
             return;
         };
+        // M3: the stems of a growing song move with its reader paused, and
+        // no song opens here.
+        if let Some(link) = self
+            .growing
+            .clone()
+            .filter(|link| link.session().as_deref() == Some(id.as_str()))
+        {
+            self.keep_growing_stems(link, job, id, names, len, secs, ctx);
+            return;
+        }
         let destination = job.destination(self.song_serial, self.session.as_deref());
         let being_opened = self.opening.as_ref().is_some_and(|(_, o)| *o == id);
         let read = destination == StemsGo::Show || being_opened;
@@ -3918,6 +4373,51 @@ impl StemApp {
                 _guard: guard,
             });
             ctx.request_repaint();
+            refresh_storage(&pending).await;
+        });
+    }
+
+    /// `done` of a growing song's job: the stems move into place with the
+    /// reader paused for the moves, then their overviews are made.  The
+    /// end opens the kept song when the stop's decode has ended too.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    #[expect(clippy::too_many_arguments, reason = "the parts of one `done`")]
+    fn keep_growing_stems(
+        &mut self,
+        link: std::rc::Rc<listen::growing::Link>,
+        job: SeparationJob,
+        id: String,
+        names: Vec<String>,
+        len: usize,
+        secs: f64,
+        ctx: &egui::Context,
+    ) {
+        self.reading_stems = false;
+        self.status = format!("Separated in {secs:.0} s; putting the stems in place…");
+        let (decoder, pending, ctx) = (self.decoder.clone(), self.pending.clone(), ctx.clone());
+        let (opens, memory_limit) = (self.opens.clone(), self.memory_limit);
+        wasm_bindgen_futures::spawn_local(async move {
+            let stored = store::keep_stored_stems_paused(&id, &names, &link.growth).await;
+            let not_kept = stored
+                .kept
+                .err()
+                .map(|e| format!("Stems not kept in browser storage: {e:#}"));
+            if not_kept.is_none() {
+                store::stem_overviews(&id, len, &decoder).await;
+            }
+            link.set_kept();
+            pending.borrow_mut().stored = Some(StoredSeparation {
+                job,
+                stems: None,
+                mix: None,
+                secs,
+                count: names.len(),
+                not_kept,
+                _guard: None,
+            });
+            ctx.request_repaint();
+            end_growing_if_due(&link, &decoder, &pending, &ctx, &opens, memory_limit);
             refresh_storage(&pending).await;
         });
     }
@@ -3968,7 +4468,10 @@ impl StemApp {
             if self.sessions.is_empty() {
                 ui.label("No songs kept yet: open or drop one.");
             }
-            for (id, meta) in &self.sessions {
+            // The session that a capture writes now cannot be opened or
+            // forgotten while it grows.
+            let capturing = self.listen.session();
+            for (id, meta) in listen::listed(&self.sessions, capturing.as_deref()) {
                 ui.horizontal(|ui| {
                     let current = self.session.as_deref() == Some(id.as_str());
                     let stems = if meta.stems.is_empty() { "" } else { ", separated" };
@@ -3980,7 +4483,10 @@ impl StemApp {
                     }
                     if !current
                         && ui
-                            .add_enabled(self.opening.is_none(), egui::Button::new("Open").small())
+                            .add_enabled(
+                                self.opening.is_none() && self.allowed().open,
+                                egui::Button::new("Open").small(),
+                            )
                             .clicked()
                     {
                         open = Some(id.clone());
@@ -4048,6 +4554,446 @@ impl StemApp {
                 refresh_storage(&pending).await;
             });
         }
+    }
+
+    /// "Listen…" (M1 of listen-along), before Play, so the buttons before
+    /// it stay where they are.  Only when the browser has a route to
+    /// capture; disabled while a capture or a reset runs.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_button(&mut self, ui: &mut egui::Ui) {
+        if !listen::listen_offered(listen::web::has_display_media()) {
+            return;
+        }
+        let capturing = !matches!(self.listen, ListenStage::Closed);
+        let resetting = self.reset != ResetStage::Closed;
+        let separating = self.separating.is_some();
+        let model_ready = self.separator.as_ref().is_some_and(|s| s.model_ready);
+        let waits =
+            listen::listen_waits(model_ready, self.opening.is_some(), self.saving.is_some());
+        let enabled = listen::listen_enabled(capturing, resetting, separating)
+            && !waits
+            && !self.growing_now();
+        let disabled_hover = if separating && !capturing {
+            listen::LISTEN_BUSY_HOVER
+        } else {
+            listen::LISTEN_HOVER
+        };
+        if ui
+            .add_enabled(enabled, egui::Button::new(listen::LISTEN_BUTTON))
+            .on_hover_text(listen::LISTEN_HOVER)
+            .on_disabled_hover_text(disabled_hover)
+            .clicked()
+        {
+            self.listen = ListenStage::Asking;
+        }
+    }
+
+    /// The status row of a running capture, under the top bar, also with
+    /// no song open.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_status(&mut self, ui: &mut egui::Ui) {
+        let running = match &self.listen {
+            ListenStage::Running(running) => Some(running),
+            _ => None,
+        };
+        let listening = running.map(|running| {
+            status_row(
+                running.listening(),
+                self.separating.as_ref(),
+                self.capture_unstored.as_deref(),
+            )
+        });
+        // A growing song keeps its row after the stop, until its end (M3).
+        let growing = self.growing_row();
+        if listening.is_none() && growing.is_none() {
+            return;
+        }
+        match listen::status(ui, listening.as_ref(), growing.as_ref()) {
+            Some(listen::Press::Stop) => {
+                if let Some(running) = running {
+                    running.stop();
+                }
+            }
+            Some(listen::Press::GoLive) => self.go_live(),
+            None => {}
+        }
+    }
+
+    /// The demixer's step in frames, from the separator's settings.
+    #[cfg(target_arch = "wasm32")]
+    fn step_frames(&self) -> usize {
+        self.separator
+            .as_ref()
+            .map_or(listen::step_frames(None, None), |sep| sep.step_frames())
+    }
+
+    /// What the status row says of the growing song, if one grows.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn growing_row(&self) -> Option<listen::GrowingRow> {
+        let (link, params, song) = (
+            self.growing.as_ref()?,
+            self.params.as_ref()?,
+            self.song.as_ref()?,
+        );
+        Some(listen::GrowingRow {
+            live: link.live(),
+            music: link.music_frames(),
+            edge: params.playable_edge(song.frames as u64),
+            head: params.playhead(),
+            armed: link.growth.start() == playback::Start::Armed,
+            playing: params.playing.load(Relaxed),
+            failed: link.failed(),
+            growing: params.growing(),
+            step: self.step_frames() as u64,
+        })
+    }
+
+    /// "Go live": a seek to [`listen::go_live_target`], as a seek while
+    /// playing.  It does nothing if the target is not past the head.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn go_live(&self) {
+        let (Some(link), Some(params), Some(song)) = (&self.growing, &self.params, &self.song)
+        else {
+            return;
+        };
+        let Some(since) = link.secs_since_stored() else {
+            return;
+        };
+        let edge = params.playable_edge(song.frames as u64);
+        let head = params.playhead();
+        let step_secs = self.step_frames() as f64 / f64::from(listen::CAPTURE_RATE);
+        let target =
+            listen::go_live_target(edge, head, since, step_secs, listen::GO_LIVE_GUARD_SECS);
+        // `e2e capture-play` reads this line.
+        match target {
+            Some(target) => {
+                params.request_seek(target);
+                log::info!(
+                    "listen: go live to frame {target} from {head}, edge {edge}, {since:.2} s after the last stored, {:.1} s behind the music",
+                    listen::lag_secs(link.music_frames(), target)
+                );
+            }
+            None => {
+                log::info!("listen: go live does nothing: the head at {head} is past its target")
+            }
+        }
+    }
+
+    /// The source dialog, and the end of a capture: its open.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_dialog(&mut self, ctx: &egui::Context) {
+        self.follow_growing(ctx);
+        match &self.listen {
+            ListenStage::Asking => {
+                let offer = listen::Offer {
+                    no_tab_audio_before: listen::web::no_tab_audio_before(),
+                };
+                match listen::dialog(ctx, offer) {
+                    listen::DialogOutcome::Open => {}
+                    listen::DialogOutcome::Cancelled => self.listen = ListenStage::Closed,
+                    listen::DialogOutcome::Tab => self.start_listening(ctx),
+                }
+            }
+            ListenStage::Running(running) => {
+                if let Some(finished) = running.finished() {
+                    self.listen = ListenStage::Closed;
+                    match (self.growing.clone(), finished.session.clone()) {
+                        // A capture that keeps nothing shows the earlier
+                        // song again (M3).
+                        (Some(link), None) => self.show_earlier(&link),
+                        // M3: the stop decodes, opens nothing, and the
+                        // same player plays on.
+                        (Some(link), Some(id)) if !link.failed() => {
+                            link.stop();
+                            self.decode_at_the_stop(&link, id, ctx);
+                            return;
+                        }
+                        // A failure before the stop: M2's open.
+                        (Some(_), Some(_)) => self.growing = None,
+                        (None, _) => {}
+                    }
+                    let note = self
+                        .capture_unstored
+                        .as_deref()
+                        .map(|why| listen::unstored_text(why, false));
+                    let opening = open_finished_capture(
+                        finished,
+                        note,
+                        &self.decoder,
+                        &self.pending,
+                        ctx,
+                        &self.opens,
+                        self.memory_limit,
+                    );
+                    if opening.is_some() {
+                        self.opening = opening;
+                    }
+                }
+            }
+            ListenStage::Closed | ListenStage::Starting => {}
+        }
+    }
+
+    /// "A browser tab": the capture context is made here, in the click's
+    /// frame, before the await of the pick, so it may start.  Then the
+    /// browser's picker, the check of the stream, and the capture.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn start_listening(&mut self, ctx: &egui::Context) {
+        self.listen = ListenStage::Starting;
+        let audio = listen::web::context();
+        let name = listen::web::name_now();
+        // In the click's frame, while the app's tab is in front.  A pick
+        // that fails drops the feed, which cancels the separation.
+        let feed = self.begin_capture_separation(&name);
+        // A growing song: the monitor plays to a gain node at 0 (M3).
+        let link = self.growing.clone();
+        let monitor = link.as_ref().map(|link| link.monitor(&audio));
+        let (pending, ctx) = (self.pending.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let started = match listen::web::pick_tab().await {
+                Err(e) => {
+                    listen::web::close_context(&audio);
+                    Err(format!("Listening did not start: {e}"))
+                }
+                Ok((_, checked)) if checked.tab == listen::TabCheck::NoAudio => {
+                    listen::web::close_context(&audio);
+                    Err(listen::NO_AUDIO_TEXT.to_string())
+                }
+                Ok((stream, checked)) => {
+                    let repaint = {
+                        let ctx = ctx.clone();
+                        std::rc::Rc::new(move || ctx.request_repaint()) as std::rc::Rc<dyn Fn()>
+                    };
+                    let options = listen::web::Options {
+                        feed,
+                        monitor,
+                        link,
+                        ..listen::web::Options::page(name, repaint)
+                    };
+                    match listen::web::start(audio, stream, options).await {
+                        Ok(running) => {
+                            running.set_checked(checked);
+                            Ok(running)
+                        }
+                        Err(e) => {
+                            log::warn!("listen: the capture could not start: {e}");
+                            Err(format!("Listening could not start: {e}"))
+                        }
+                    }
+                }
+            };
+            pending.borrow_mut().listen_started = Some(started);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Posts the separation of the capture named `name`, at the click of "A
+    /// browser tab" (M2 of listen-along).  It needs the model ready, no
+    /// separation in the job slot, and the room in browser storage for
+    /// [`listen::CAPTURE_ROOM_FRAMES`] of capture and its stems, from the
+    /// usage that the page last read.  The job takes the job slot until its
+    /// `done`, `error` or `unstored`.  `None` if it does not post.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn begin_capture_separation(&mut self, name: &str) -> Option<separator::Feed> {
+        self.capture_unstored = None;
+        let sep = self.separator.as_ref()?;
+        if !sep.model_ready
+            || sep.model_loading
+            || sep.running
+            || sep.stopped.is_some()
+            || self.separating.is_some()
+        {
+            return None;
+        }
+        let (used, quota) = self.usage;
+        if quota - used < capture_room_needs(listen::CAPTURE_ROOM_FRAMES) {
+            log::info!(
+                "listen: no separation while listening: {:.0} MB of browser storage is free",
+                (quota - used) / 1e6
+            );
+            self.status = listen::NO_ROOM_TEXT.into();
+            return None;
+        }
+        let store = self.lane_store.clone()?;
+        // M3: the capture is the open song from the click, through the same
+        // open as any song, so the swap of the player uses the output's
+        // health check and the click's user activation.
+        let earlier = self.song.clone();
+        let earlier_session = self.session.clone();
+        let growth = playback::Growth::new();
+        // `e2e capture-play` checks the bytes of each block that plays.
+        growth.set_check_reads(separator::has_param("checkreads"));
+        self.session = None;
+        self.song_serial += 1;
+        self.drop_save_sources();
+        self.load_song_with(
+            listen::growing::shown(&store),
+            Some(std::rc::Rc::clone(&growth)),
+        );
+        let params = self.params.clone()?;
+        let link = std::rc::Rc::new(listen::growing::Link::new(
+            params,
+            growth,
+            earlier,
+            earlier_session,
+        ));
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let posted = self
+            .separator
+            .as_mut()
+            .and_then(|sep| sep.separate_capture(cell.clone(), Some(std::rc::Rc::clone(&link))));
+        let Some(feed) = posted else {
+            self.show_earlier(&link);
+            return None;
+        };
+        self.growing = Some(link);
+        self.separating = Some(SeparationJob::capture(name.to_string(), cell));
+        log::info!("listen: the capture separates while it grows");
+        Some(feed)
+    }
+
+    /// The frame after the first sound of a growing song: the page names
+    /// its session, so Forget is off for it (`store::protected`).
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn follow_growing(&mut self, ctx: &egui::Context) {
+        // A failure after the stop comes from `onmessage`: the end may be
+        // due in a frame.
+        if let Some(link) = &self.growing {
+            end_growing_if_due(
+                link,
+                &self.decoder,
+                &self.pending,
+                ctx,
+                &self.opens,
+                self.memory_limit,
+            );
+        }
+        let Some(id) = self.growing.as_ref().and_then(|link| link.session()) else {
+            return;
+        };
+        if self.session.as_deref() != Some(id.as_str()) {
+            store::set_playing(Some(id.clone()));
+            self.session = Some(id);
+        }
+    }
+
+    /// The stop of a growing song: M2's decode of the capture writes
+    /// `mix.f32`, its overviews and the `decoded` line, with no open.  The
+    /// original lane goes on reading the capture file, whose samples are
+    /// the same bit for bit.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn decode_at_the_stop(
+        &mut self,
+        link: &std::rc::Rc<listen::growing::Link>,
+        id: String,
+        ctx: &egui::Context,
+    ) {
+        let (decoder, pending, ctx) = (self.decoder.clone(), self.pending.clone(), ctx.clone());
+        let (opens, memory_limit) = (self.opens.clone(), self.memory_limit);
+        let link = std::rc::Rc::clone(link);
+        wasm_bindgen_futures::spawn_local(async move {
+            match decode_capture(&id, &decoder).await {
+                Ok(()) => log::info!("listen: the stop decoded session {id}"),
+                Err(e) => log::warn!("listen: the stop could not decode session {id}: {e}"),
+            }
+            link.set_decoded();
+            end_growing_if_due(&link, &decoder, &pending, &ctx, &opens, memory_limit);
+            refresh_storage(&pending).await;
+        });
+    }
+
+    /// Whether the open of `song` is the end of the growing song with the
+    /// same player: its lane names are those of the click's song, and its
+    /// stems were not lost.  An open of the growing session ends the
+    /// growing song either way.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn take_growing_end(&mut self, song: &Shown) -> bool {
+        let Some(link) = &self.growing else {
+            return false;
+        };
+        if link.session() != self.session {
+            return false;
+        }
+        let same = !link.failed() && song.names() == listen::growing::LANES;
+        self.growing = None;
+        same
+    }
+
+    /// The end of a growing song (M3 of listen-along): the kept song's
+    /// lanes, with their waveforms, go on the same player, `SharedParams`
+    /// and reader.  Only the lanes part of `load_song` runs.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn keep_growing(&mut self, song: Shown) {
+        let mut song = song;
+        if let Some(store) = &self.lane_store {
+            song.set_store(store);
+        }
+        self.lanes_generation += 1;
+        let mix_shown = self.make_lanes(&song);
+        if let Some(params) = &self.params {
+            self.mix_follower = Some(if mix_shown {
+                MixFollower::new(MixRecipe::as_heard(params))
+            } else {
+                MixFollower::unshown()
+            });
+        }
+        self.status = format!(
+            "{} stems, {:.1} s at {} Hz",
+            song.lanes.len(),
+            song.duration_s(),
+            song.sample_rate
+        );
+        log::info!(
+            "listen: the capture is kept with the same player, {} lanes",
+            song.lanes.len()
+        );
+        self.song = Some(std::rc::Rc::new(song));
+    }
+
+    /// A growing song whose capture keeps nothing: the song shown before
+    /// the click comes back with its session, paused at 0:00.  With none,
+    /// no song shows.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn show_earlier(&mut self, link: &listen::growing::Link) {
+        self.growing = None;
+        match &link.earlier {
+            Some(earlier) => {
+                // Before the open, so `store::set_playing` protects it.
+                self.session = link.earlier_session.clone();
+                self.open_song(Shown::clone(earlier));
+            }
+            None => self.close_song(),
+        }
+    }
+
+    /// Closes the shown song: no lanes, no player and no reader.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn close_song(&mut self) {
+        self.song_serial += 1;
+        self.drop_save_sources();
+        self.mix_follower = None;
+        self.spectrograms = spectrogram::Spectrograms::default();
+        self.stop_output();
+        self.playback = None;
+        self.lanes_generation += 1;
+        self.lanes.clear();
+        self.song = None;
+        self.params = None;
+        self.session = None;
+        store::set_playing(None);
     }
 
     /// The Reset dialog, then its progress until the page reloads, or what
@@ -4142,8 +5088,14 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn start_reset(&mut self, ctx: &egui::Context, choice: reset::Reset) {
         self.prepare_reset();
+        // A capture stops first, so `store::close` does not wait for it.
+        let capture = match std::mem::take(&mut self.listen) {
+            ListenStage::Running(running) => Some(running),
+            _ => None,
+        };
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
+            end_capture_for_reset(capture, choice).await;
             if let Err(failure) = reset::run(choice).await {
                 log::warn!("reset: {failure}");
                 pending.borrow_mut().reset_failed = Some((choice, failure));
@@ -4175,6 +5127,16 @@ impl StemApp {
                 Ok(opened) => Ok(opened),
                 Err(e) => Err(Some(e)),
             };
+            // M3: the end's open of a growing song that fails, or that a
+            // newer open replaced, ends the growth too.
+            if self
+                .growing
+                .as_ref()
+                .is_some_and(|link| link.ends_with(token))
+                && r.is_err()
+            {
+                self.growing = None;
+            }
             match r {
                 Err(None) => {}
                 Ok(opened) => {
@@ -4205,7 +5167,11 @@ impl StemApp {
                     };
                     self.session = session;
                     self.song_name = name;
-                    self.open_song(song);
+                    if self.take_growing_end(&song) {
+                        self.keep_growing(song);
+                    } else {
+                        self.open_song(song);
+                    }
                     // The song plays from its session now (D10 of M6).
                     drop(guard);
                     // D12 of the M7 plan: only here does a session become
@@ -4260,6 +5226,27 @@ impl StemApp {
         if let Some((choice, failure)) = inbox.reset_failed {
             self.reset = ResetStage::Failed(choice, failure);
         }
+        match inbox.listen_started {
+            // A capture that started during a reset ends at once.  It is
+            // kept: a refresh keeps it, and a deletion removes it all the same.
+            Some(Ok(running)) if self.reset != ResetStage::Closed => {
+                self.listen = ListenStage::Closed;
+                wasm_bindgen_futures::spawn_local(end_capture_for_reset(
+                    Some(running),
+                    reset::Reset::RefreshFiles,
+                ));
+            }
+            Some(Ok(running)) => self.listen = ListenStage::Running(running),
+            Some(Err(text)) => {
+                self.listen = ListenStage::Closed;
+                // A pick that is cancelled or fails keeps nothing (M3).
+                if let Some(link) = self.growing.take() {
+                    self.show_earlier(&link);
+                }
+                self.status = text;
+            }
+            None => {}
+        }
         if let Some((serial, free, mix)) = inbox.separation_start {
             self.separation_ready(serial, free, mix, ctx);
         }
@@ -4283,6 +5270,11 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn poll_separator(&mut self, ctx: &egui::Context) {
         use separator::Event;
+        // M2 of listen-along: the capture sets its session outside egui
+        // frames, so its job reads it here, before any reply of this frame.
+        if let Some(job) = &mut self.separating {
+            job.take_capture_session();
+        }
         let Some(sep) = &mut self.separator else {
             return;
         };
@@ -4327,7 +5319,6 @@ impl StemApp {
                         self.status = "Self-test running (results in the browser console)…".into();
                     }
                 }
-                Event::Log(text) => log::info!("separator: {text}"),
                 Event::Mp3 { name, file }
                 | Event::Flac { name, file }
                 | Event::Alac { name, file }
@@ -4367,8 +5358,16 @@ impl StemApp {
                     }
                     self.status = text;
                 }
-                Event::Progress { done, total, secs } => {
+                Event::Progress {
+                    done,
+                    total,
+                    secs,
+                    behind,
+                } => {
                     sep.progress = (done, total, secs);
+                    if let Some(job) = self.separating.as_mut().filter(|j| j.is_capture()) {
+                        job.behind = behind;
+                    }
                     log::info!("separator: chunk {done}/{total} after {secs:.1} s");
                 }
                 Event::Stem { name, left, right } => sep.stems.push((name, left, right)),
@@ -4391,6 +5390,14 @@ impl StemApp {
                 Event::Error { of, text } => {
                     log::error!("separator: {of}: {text}");
                     let what = match of.as_str() {
+                        // M1's text of a capture that kept nothing stays.
+                        stem_protocol::kind::SEPARATE
+                            if text == stem_protocol::CAPTURE_KEPT_NOTHING =>
+                        {
+                            sep.running = false;
+                            self.separating = None;
+                            continue;
+                        }
                         stem_protocol::kind::SEPARATE => {
                             sep.running = false;
                             self.separating = None;
@@ -4532,7 +5539,9 @@ impl StemApp {
         stem: Option<usize>,
     ) -> Option<export::Format> {
         let heard = MixRecipe::as_heard(params);
-        let why_not = if self.saving.is_some() {
+        let why_not = if !self.allowed().save {
+            Some(listen::GROWING_HOVER)
+        } else if self.saving.is_some() {
             Some("Wait for the save in progress")
         } else if stem.is_none() && heard.is_silent() {
             Some("Unmute a stem to save a mix")
@@ -5143,7 +6152,14 @@ impl StemApp {
             });
             return;
         };
-        let frames = song.frames.max(1) as f64;
+        // A growing song spans its live edge (M3 of listen-along).
+        let live = self.growing_live();
+        let frames = live.map_or(song.frames.max(1) as u64, listen::view_frames) as f64;
+        // While it grows, a seek clamps to the playable edge, and a loop ends
+        // a crossfade before it.
+        let edge = params.playable_edge(song.frames as u64);
+        let growing = params.growing();
+        let crossfade = PlayerConfig::default().crossfade as u64;
         let ctrl_w = 210.0;
         let wave_w = (ui.available_width() - ctrl_w).max(100.0);
         let x_of = |rect: Rect, f: u64| rect.left() + (f as f64 / frames) as f32 * rect.width();
@@ -5178,7 +6194,8 @@ impl StemApp {
                 && let (Some(a), Some(p)) = (self.loop_drag_anchor, resp.interact_pointer_pos())
             {
                 let b = frame_of(rect, p.x);
-                params.set_loop(a.min(b), a.max(b));
+                let (start, end) = listen::clamp_loop(a.min(b), a.max(b), edge, crossfade, growing);
+                params.set_loop(start, end);
             }
             if resp.drag_stopped() {
                 self.loop_drag_anchor = None;
@@ -5227,7 +6244,10 @@ impl StemApp {
                             Color32::from_rgba_unmultiplied(255, 210, 0, 40),
                         );
                     }
-                    if self.show_spectrograms {
+                    if let Some(live) = live {
+                        let span = listen::lane_span(l.name == "original", live, edge);
+                        listen::paint_growing_lane(&painter, rect, frames as u64, &span, color);
+                    } else if self.show_spectrograms {
                         if let Some(tex) = &l.spectrogram {
                             painter.image(
                                 tex.id(),
@@ -5256,7 +6276,7 @@ impl StemApp {
         }
         self.lane_rects = rects;
         if let Some(f) = seek_to {
-            params.request_seek(f);
+            params.request_seek(listen::clamp_seek(f, edge, growing));
         }
     }
 }
@@ -5321,11 +6341,15 @@ impl eframe::App for StemApp {
         egui::Panel::top("transport").show(ui, |ui| {
             ui.add_space(4.0);
             self.transport(ui);
+            #[cfg(target_arch = "wasm32")]
+            self.listen_status(ui);
             ui.add_space(4.0);
         });
         egui::CentralPanel::default().show(ui, |ui| self.lanes_view(ui));
         #[cfg(target_arch = "wasm32")]
         self.reset_dialog(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.listen_dialog(&ctx);
         if self.is_playing() {
             ctx.request_repaint();
         }
@@ -5551,6 +6575,28 @@ mod tests {
             lines[0].starts_with("audio stats: 5 callbacks of 2048 frames (46.44 ms budget), engine mean 3.000 ms (6.5%)"),
             "the mean is of the new callbacks only: {lines:?}"
         );
+    }
+
+    /// M3 of listen-along: a stop logs where it stopped at once, also before
+    /// the 2 s, and the lines every 2 s stop.
+    #[test]
+    fn a_stop_logs_where_playback_stopped() {
+        let mut app = StemApp {
+            want_device: false,
+            ..StemApp::default()
+        };
+        app.load_demo();
+        let p = Arc::clone(app.params.as_ref().unwrap());
+        p.playing.store(true, Relaxed);
+        p.callbacks.store(10, Relaxed);
+        assert_eq!(app.audio_stats_lines(2.5).len(), 1, "a line while playing");
+        p.request_seek(12_345);
+        p.playing.store(false, Relaxed);
+        assert_eq!(
+            app.audio_stats_lines(0.1),
+            ["playback: playing stopped at frame 12345"]
+        );
+        assert!(app.audio_stats_lines(2.5).is_empty(), "once");
     }
 
     /// Finding 1-40 of review round 1 of M6: the native app's folder
@@ -6826,6 +7872,8 @@ mod tests {
             stage: JobStage::Starting,
             keeps_stems: true,
             lanes: LANE_BUDGET,
+            capture_session: None,
+            behind: false,
         }
     }
 
@@ -7060,15 +8108,113 @@ mod tests {
         assert!(!kept.contains("not kept"), "{kept}");
     }
 
+    /// Finding 3-11 of review round 3 of M2: the room of a capture counts its
+    /// file, its stems and the mix file of the stop's open.
     #[test]
-    fn separate_waits_for_a_start_and_for_stored_stems() {
-        assert!(separate_enabled(false, false));
-        assert!(!separate_enabled(true, false), "a separation is starting");
+    fn the_room_of_a_capture_counts_its_file_its_stems_and_its_mix() {
+        let frames = listen::CAPTURE_ROOM_FRAMES;
+        assert_eq!(
+            capture_room_needs(frames),
+            storage_path_needs(frames, false) + 8.0 * frames as f64
+        );
+        assert_eq!(capture_room_needs(frames), 1_074_400_264.0, "about 1.1 GB");
+    }
+
+    #[test]
+    fn separate_waits_for_a_start_for_stored_stems_and_for_the_end_of_listening() {
+        assert!(separate_enabled(false, false, false));
         assert!(
-            !separate_enabled(false, true),
+            !separate_enabled(true, false, false),
+            "a separation is starting"
+        );
+        assert!(
+            !separate_enabled(false, true, false),
             "stored stems are being read"
         );
-        assert!(!separate_enabled(true, true));
+        assert!(!separate_enabled(true, true, false));
+        assert!(
+            !separate_enabled(false, false, true),
+            "the page listens (M2 of listen-along)"
+        );
+    }
+
+    /// M2 of listen-along: a capture's job has no session until its cell is
+    /// set and copied.  Then its stems go to its session, and show once the
+    /// shown session is the capture's.  Forget is off for its session.
+    #[test]
+    fn a_capture_job_takes_its_session_from_its_cell() {
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut job = SeparationJob::capture("Tab capture 2026-11-29 10-00".into(), cell.clone());
+        assert!(job.is_capture() && !job.behind());
+        job.take_capture_session();
+        assert_eq!(
+            job.destination(0, Some("1")),
+            StemsGo::Discarded,
+            "no session yet"
+        );
+        *cell.borrow_mut() = Some("1792640000000".to_string());
+        assert_eq!(
+            job.destination(0, None),
+            StemsGo::Discarded,
+            "not copied yet"
+        );
+        job.take_capture_session();
+        assert_eq!(job.destination(0, Some("1")), StemsGo::Kept);
+        assert_eq!(job.destination(0, None), StemsGo::Kept);
+        assert_eq!(job.destination(0, Some("1792640000000")), StemsGo::Show);
+        assert_eq!(
+            job.destination(u64::MAX - 1, Some("1")),
+            StemsGo::Kept,
+            "no song has its serial"
+        );
+        assert!(!forget_enabled("1792640000000", Some(&job), false));
+        assert!(forget_enabled("1", Some(&job), false));
+        assert!(!job_of_a_song_is_a_capture());
+    }
+
+    /// Finding 2-2 of review round 2 of M2: the status row shows the
+    /// `behind` of the capture's job and the refusal of its stems.
+    #[test]
+    fn the_status_row_shows_the_capture_job_behind_and_unstored() {
+        let base = listen::Listening {
+            frames: 44_100,
+            ..listen::Listening::default()
+        };
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut capture = SeparationJob::capture("Tab capture 2026-11-29 10-00".into(), cell);
+        assert_eq!(status_row(base.clone(), Some(&capture), None), base);
+        capture.behind = true;
+        let behind = listen::Listening {
+            behind: true,
+            ..base.clone()
+        };
+        assert_eq!(status_row(base.clone(), Some(&capture), None), behind);
+        let why = "QuotaExceededError: full";
+        assert_eq!(
+            status_row(base.clone(), Some(&capture), Some(why)),
+            listen::Listening {
+                unstored: Some(why.into()),
+                ..behind
+            }
+        );
+        assert_eq!(
+            status_row(base.clone(), None, Some(why)),
+            listen::Listening {
+                unstored: Some(why.into()),
+                ..base.clone()
+            }
+        );
+        let mut song = job(1, Some("1"));
+        song.behind = true;
+        assert_eq!(
+            status_row(base.clone(), Some(&song), None),
+            base,
+            "only a capture's job falls behind the music"
+        );
+    }
+
+    fn job_of_a_song_is_a_capture() -> bool {
+        job(1, Some("1")).is_capture()
     }
 
     #[test]
@@ -8049,7 +9195,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let stage = app.separating.as_ref().map(|j| j.stage);
         deliver_stored_and_done(&mut app);
         let reading = app.reading_stems;
-        let enabled = separate_enabled(app.separating.is_some(), app.reading_stems);
+        let enabled =
+            separate_enabled(app.separating.is_some(), app.reading_stems, app.listening());
         settle(&mut app).await;
         let read = app.reading_stems;
         let mut files = Vec::new();
@@ -8292,7 +9439,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         settle(&mut app).await;
         let writing = app.separating.as_ref().map(|j| j.stage);
         let writing_forget = forget_enabled(&id, app.separating.as_ref(), false);
-        let writing_separate = separate_enabled(app.separating.is_some(), app.reading_stems);
+        let writing_separate =
+            separate_enabled(app.separating.is_some(), app.reading_stems, app.listening());
         let writing_posts = posts.length();
         settle(&mut app).await;
         let sent = sessions(&posts);

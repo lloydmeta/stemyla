@@ -1460,7 +1460,8 @@ pub(super) fn restore_check(
 }
 
 /// The page's WebAssembly memory, in bytes.
-const WASM_MEMORY: &str = "return (await window.wasmBindings.default()).memory.buffer.byteLength;";
+pub(super) const WASM_MEMORY: &str =
+    "return (await window.wasmBindings.default()).memory.buffer.byteLength;";
 
 /// After a save: the page's WebAssembly memory in bytes, and the lengths
 /// of the main thread's long tasks during the save, in milliseconds, or

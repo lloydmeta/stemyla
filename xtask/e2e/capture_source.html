@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- The source tab of the tab route of `xtask e2e capture`: it plays the
+     `synth` mix that the scenario writes at run time, in a loop.  Chrome
+     picks this tab by its title (`--auto-select-tab-capture-source-by-title`). -->
+<html>
+<head><meta charset="utf-8"><title>stemyla-capture-source</title></head>
+<body>
+<audio id="song" src="/source/mix.wav" loop autoplay></audio>
+<script>
+  document.getElementById("song").play().catch((e) => console.log("source: play failed", e));
+</script>
+</body>
+</html>

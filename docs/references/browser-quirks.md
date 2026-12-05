@@ -126,3 +126,59 @@ Seen in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro, on 2026-11-14 (Step 3 o
 * The code: the stem worker writes the model and `matmul_kernels` through a sync access handle (`write_file` in `worker/src/web.rs`), which writes in place.  The decode worker, and the stem worker's stem and encode writes, use sync access handles too.  The page's main thread has no sync access handle.  So the page sends its song-sized files to the write worker (`writer/`, `app::writer`, decision 0032), which writes them through sync access handles.  Its small files (`meta`, `current`) stay on write streams, and still leak, about 0.3 KB for each song open (TD-103).
 * Each WebDriver session also leaves one empty `BlobRegistryFiles-*` folder there.  `NetworkSessionCocoa` makes it for each network session that is not ephemeral ([NetworkSessionCocoa.mm in WebKit's Source/WebKit/NetworkProcess/cocoa, line 1163](https://github.com/WebKit/WebKit/blob/c526785513/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm#L1163)).
 * Rule: none.  Each Safari `e2e` and `web-test` run prints what it left (`references/local-browser-testing.md`).  `the_model_writes_open_no_write_stream` checks that the model writes open no write stream.
+
+## Chrome captures a tab's audio, and mutes the tab; Safari gives no tab audio
+
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (M0 of `plans/active/listen-along.md`).  A probe page called `getDisplayMedia` with `suppressLocalAudioPlayback: true` and `echoCancellation`, `autoGainControl` and `noiseSuppression` false.  The maintainer picked the tab of a web music player.
+
+* The track gives the player's sound, not silence: 16.6 s of sound in a capture of 16.6 s, and the two channels differ.  The maintainer heard the song through the probe page.
+* `getSettings()` gives `sampleRate` 44100, `channelCount` 2, the three kinds of processing false and `suppressLocalAudioPlayback` true.  The captured tab went quiet.
+* Peaks reach +1.5 dBFS, so the samples go above 1.0.
+* Before the song starts, the track gives exact zeros (2.3 s in one run).
+* `getSupportedConstraints()` names `restrictOwnAudio`, and `AudioContext` has `setSinkId`.
+* `getDisplayMedia` needs a video track: a call with `video: false` fails with `TypeError` ([Screen Capture](https://www.w3.org/TR/screen-capture/)).
+* Safari 27.2 shares a screen or a window, with no tab audio ([WebKit bug 186294](https://bugs.webkit.org/show_bug.cgi?id=186294)).
+* Under WebDriver, in headless Chrome 158 on macOS 27.2 (M1, 2026-11-28), `--auto-select-tab-capture-source-by-title` picked a tab with its sound.  The stream had an audio track with `suppressLocalAudioPlayback` true, and the tab's sound.  The page stopped the video track after the pick, and the audio track went on.  The capture also raised the macOS prompt to allow "Google Chrome" "Screen & System Audio Recording", which a person must answer.  So on macOS no automated check runs the tab route (TD-109).  CI's Chrome on Linux runs it with no prompt: CI run 46124534141 passed the whole tab route.
+* Chromium's access check for `getDisplayMedia` on macOS asks for the system permission only for a screen, or a window with no window id.  The check is `NeedsSystemScreenCapturePermission` in [system_media_capture_permissions_mac.mm](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm), called from `OnDisplaySurfaceSelected` in [display_media_access_handler.cc](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/media/webrtc/display_media_access_handler.cc) (read on 2026-11-28).  A tab is not in that list.  Whether the picker's lists of windows and screens raise the prompt for a user who shares a tab was not found.
+* The code: `app/src/listen/web.rs` asks for these settings, stops the video track, and reads the audio track's settings (`check`).  `e2e capture` tries the tab route off macOS, and fails without it under `STEMYLA_REQUIRE=tab-capture`.  On macOS it replaces `getDisplayMedia` with Chrome's fake input device (`xtask/e2e/capture_fake.js`).
+* Rule: none.
+
+## Chrome's audio track between two audio contexts is bit for bit, but not at its start and end
+
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 3 of `plans/completed/listen-along-m1.md`).  A `MediaStreamAudioDestinationNode` of one `AudioContext` at 44,100 Hz fed a `MediaStreamAudioSourceNode` of another at 44,100 Hz.
+
+* The samples arrive bit for bit.
+* In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
+* The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
+* Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).
+* Safari on CI's macOS runner, in runs 46109890366 and 46130399204, at shift 0: 1,584 frames differed, from 2,025 frames before the end of the source.  The last 441 frames of the source matched again.
+* Safari on CI's macOS runner, in run 46141913726, at shift 0: the last 2,025 frames of the source differed.  So each span in Safari started 2,025 frames before the end, and 2,025 is the most frames that differed.
+* The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410 to the last 2,205 frames of the source, through `holding` (`app/src/listen/holding.rs`).  It allows one new alignment after a glitch of at most 882 frames.  The new alignment moves the shift, as each measured glitch did, and uses no frame of the last 2,205 frames.  In the last 2,205 frames, only the length counts: the capture can lack at most 2,025 frames of the source, the most that a run gave.  Each browser changes those frames in its own way, so no frame there or after the source is compared.
+* Rule: VERIFY-1.
+
+## Chrome's fake input device cannot read its file in the sandboxed audio service
+
+Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (Step 5 of `plans/completed/listen-along-m1.md`).  With `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>`, the track gave exact zeros, for a file in the repo's `target/` and in the temporary folder.  With no file, it gave Chrome's beep.  With `--disable-features=AudioServiceOutOfProcess`, it played the file.
+
+* The code: `e2e capture` passes that flag, and writes the device's 16-bit WAV in the temporary folder, which macOS does not guard (`xtask/src/e2e/capture.rs`).
+* Rule: none.
+
+## A worker reads a file that another worker writes through sync access handles
+
+Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 1 of `plans/completed/listen-along-m2.md`).  No source settles whether `getFile()` fails while another worker holds a sync access handle.  MDN and a web-platform test show only that a second handle and a writable stream are refused ([createSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle/createSyncAccessHandle), [WPT lock test](https://chromium.googlesource.com/external/w3c/web-platform-tests/+/refs/tags/merge_pr_40590/fs/FileSystemFileHandle-sync-access-handle-writable-lock.https.tentative.worker.js), read on 2026-11-29).  So a test measured it.
+
+* A second worker, from a Blob URL, wrote a 44-byte header and 100 blocks of 352,800 bytes, one every 20 ms.  For each block, it opened a sync access handle, wrote after the bytes so far, flushed and closed it.  After each block, the first worker got a new `File` with `getFile()`, and read the new span with `FileReaderSync`.
+* In 3 runs in each browser: 0 failed writes, 0 failed `getFile()` calls and 0 failed reads.  Each span read on its first try, with the bytes written.
+* A second case kept one sync access handle open for all 100 blocks, and closed it at the end.  The counts were the same in each browser: `getFile()` and the reads do not wait for the handle, and give the bytes flushed so far.
+* A dedicated worker can start a second worker in both browsers.
+* The reads in these runs seldom met a write in flight, since the second worker waits 20 ms after each block.  Chrome refuses a read of a `File` after a later write (NotReadableError, above).  So a reader of a growing file still tries a span again with a new `File`.
+* The code: `CaptureMix` (`worker/src/web/mix.rs`) reads the capture file as it grows, with at most `CAPTURE_TRIES` (2) tries for each span, each with a new `File` (`worker/src/web/capture.rs`).  `worker/src/web/tests/growing.rs` holds the measure.
+* With no flush (Step 2 of `plans/completed/listen-along-m3.md`, 2026-11-29, Chrome 158.0.8127.88 and Safari 27.2).  `StemWriter` wrote 20 segments of 29,440 frames to six `.part` files, with no flush.  After each segment, a second worker got a new `File` and read the segment's bytes with `Blob.slice().arrayBuffer()`, as the page's reader does.  In 3 runs in each browser, each of the 120 reads gave the bytes written.  So a write through a sync access handle is seen by `getFile()` before a flush.  `StemWriter` flushes only at the end.  The test is `a_part_file_reads_with_its_bytes_after_each_segment_with_no_flush`.
+* Rule: none.
+
+## A folder whose file has an open sync access handle is not removed
+
+Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 4 of `plans/completed/listen-along-m2.md`).  A worker held a sync access handle on each of six files in `sessions/<id>/stems/`.  A recursive `removeEntry` of `sessions/<id>` then failed with NoModificationAllowedError in both browsers.  It removed nothing: the folder, the capture file in `src/` and the six files stayed, and a later write through each handle succeeded.
+
+* The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_removes_nothing` in `worker/src/web/tests/capture.rs` asserts this result.
+* Rule: none.

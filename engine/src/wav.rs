@@ -1,8 +1,9 @@
 //! A 16-bit PCM WAV writer: for stems stored in the browser and for
 //! downloads.  16 bits is CD resolution (about 96 dB of dynamic range),
-//! half the size of the f32 the engine works in.
+//! half the size of the f32 the engine works in.  [`header_f32`] gives the
+//! header of a 32-bit float WAV, the form of a tab capture.
 
-/// The bytes before the samples of a 16-bit stereo WAV file.
+/// The bytes before the samples of each WAV file of this module.
 pub const HEADER_BYTES: usize = 44;
 
 /// The bytes of one 16-bit stereo frame.
@@ -23,6 +24,52 @@ pub fn header(frames: usize, sample_rate: u32) -> [u8; HEADER_BYTES] {
         &(sample_rate * FRAME_BYTES as u32).to_le_bytes(), // bytes per second
         &(FRAME_BYTES as u16).to_le_bytes(),               // bytes per frame
         &16u16.to_le_bytes(),                              // bits per sample
+        b"data",
+        &data_len.to_le_bytes(),
+    ];
+    let mut at = 0;
+    for field in fields {
+        out[at..at + field.len()].copy_from_slice(field);
+        at += field.len();
+    }
+    out
+}
+
+/// The bytes of one 32-bit float stereo frame.
+pub const F32_FRAME_BYTES: usize = 8;
+
+/// The header of a 32-bit float stereo WAV file (`WAVE_FORMAT_IEEE_FLOAT`)
+/// of `frames` frames.  `None` gives a streaming header, whose RIFF size and
+/// data size are `u32::MAX` ("unknown").  Panics when the RIFF size of
+/// `frames` is not below `u32::MAX`.
+pub fn header_f32(frames: Option<usize>, sample_rate: u32) -> [u8; HEADER_BYTES] {
+    let (riff_len, data_len) = match frames {
+        None => (u32::MAX, u32::MAX),
+        Some(frames) => {
+            let riff_len = frames
+                .checked_mul(F32_FRAME_BYTES)
+                .and_then(|data| data.checked_add(36))
+                .and_then(|riff| u32::try_from(riff).ok());
+            // A RIFF size of whole frames is 4 more than a multiple of 8, so it
+            // is never `u32::MAX`, the streaming size.
+            let riff_len = riff_len.unwrap_or_else(|| {
+                panic!("the RIFF size of {frames} float frames must be below u32::MAX")
+            });
+            (riff_len, riff_len - 36)
+        }
+    };
+    let mut out = [0; HEADER_BYTES];
+    let fields: [&[u8]; 12] = [
+        b"RIFF",
+        &riff_len.to_le_bytes(),
+        b"WAVEfmt ",
+        &16u32.to_le_bytes(), // fmt chunk size
+        &3u16.to_le_bytes(),  // WAVE_FORMAT_IEEE_FLOAT
+        &2u16.to_le_bytes(),  // channels
+        &sample_rate.to_le_bytes(),
+        &(sample_rate * F32_FRAME_BYTES as u32).to_le_bytes(), // bytes per second
+        &(F32_FRAME_BYTES as u16).to_le_bytes(),               // bytes per frame
+        &32u16.to_le_bytes(),                                  // bits per sample
         b"data",
         &data_len.to_le_bytes(),
     ];

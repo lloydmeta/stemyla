@@ -38,6 +38,10 @@ syn = { version = "2.0.119", default-features = false, features = ["full", "visi
 
 [dev-dependencies]
 rusty_mp3 = "=1.0.0"
+# A test checks that `e2e capture` knows the words of `STEMYLA_REQUIRE`.
+test-support = { path = "../test-support" }
+# Tests tie the page's default chunk, overlap and stem order to `roformer`'s.
+stem-protocol = { path = "../protocol" }
 
 [lints]
 workspace = true
