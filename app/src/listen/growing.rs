@@ -124,6 +124,9 @@ pub struct Link {
     music_at_stop: Cell<Option<u64>>,
     last_stored_ms: Cell<Option<f64>>,
     failed: Cell<bool>,
+    /// The frames of the kept song after the trim of the zeros at its end
+    /// (M4), from the stop on.  The ready count never passes it.
+    limit: Cell<Option<u64>>,
     /// The reason of an `unstored` of the job, for the status of the end.
     unstored: RefCell<Option<String>>,
     ended: Cell<bool>,
@@ -161,6 +164,7 @@ impl Link {
             music_at_stop: Cell::new(None),
             last_stored_ms: Cell::new(None),
             failed: Cell::new(false),
+            limit: Cell::new(None),
             unstored: RefCell::new(None),
             ended: Cell::new(false),
             stopped: Cell::new(false),
@@ -206,12 +210,35 @@ impl Link {
         self.session.borrow().clone()
     }
 
+    /// The stop trimmed the zeros at the end of the capture: the kept song
+    /// has `frames` frames (M4).  It lowers the ready count to them, and
+    /// each later `stored` and `done` keeps it there.  The capture glue
+    /// calls it before the end of the job, outside egui frames.
+    pub fn trim(&self, frames: usize) {
+        self.limit.set(Some(frames as u64));
+        if !self.failed.get() {
+            self.params
+                .set_ready(self.params.ready().min(frames as u64));
+        }
+    }
+
+    /// The frames of the kept song after the trim, from the stop on.
+    pub fn limit(&self) -> Option<usize> {
+        self.limit.get().map(|frames| frames as usize)
+    }
+
+    /// The ready count of `frames` of the worker: at most the limit.
+    fn ready_of(&self, frames: usize) -> u64 {
+        let frames = frames as u64;
+        self.limit.get().map_or(frames, |limit| frames.min(limit))
+    }
+
     /// A `stored` of the capture's job: the stems hold `frames` frames.
     pub fn stored(&self, frames: usize) {
         if self.failed.get() {
             return;
         }
-        self.params.set_ready(frames as u64);
+        self.params.set_ready(self.ready_of(frames));
         let now = lg_now();
         self.last_stored_ms.set(Some(now));
         // `e2e capture-play` reads it.
@@ -226,7 +253,7 @@ impl Link {
     pub fn done(&self, last: Option<(usize, usize)>) -> bool {
         match last {
             Some((frames, len)) if frames == len && !self.failed.get() => {
-                self.params.set_ready(frames as u64);
+                self.params.set_ready(self.ready_of(frames));
                 self.params.set_growing(false);
                 self.ended.set(true);
                 self.growth.wake();

@@ -264,7 +264,10 @@ async fn each_block_posts_one_grow_and_the_stop_one_end() {
     let all = grows(&posts);
     assert!(all.len() >= 2, "grows and an end: {all:?}");
     let (end, growth) = all.split_last().expect("grows and an end");
-    assert_eq!(end, &(Some(folder.clone()), done.frames, true), "{all:?}");
+    // M4: the end takes each frame written, also the zeros after the sound,
+    // which the kept song leaves out.
+    assert_eq!(end, &(Some(folder.clone()), done.written, true), "{all:?}");
+    assert!(done.frames < done.written, "the zeros after the source");
     assert!(growth.len() >= 5, "a grow for each block: {all:?}");
     let mut last = 0;
     for (named, frames, is_end) in growth {
@@ -276,7 +279,7 @@ async fn each_block_posts_one_grow_and_the_stop_one_end() {
         );
         last = *frames;
     }
-    assert_eq!(last, done.frames, "the last grow holds the whole file");
+    assert_eq!(last, done.written, "the last grow holds the whole file");
     store::test_wipe().await;
 }
 
@@ -309,7 +312,7 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     let end = all.last().cloned();
     assert_eq!(
         end,
-        Some((Some(store::session_folder(&session)), done.frames, true)),
+        Some((Some(store::session_folder(&session)), done.written, true)),
         "{all:?}"
     );
     assert!(done.frames > 0, "blocks before the failure");

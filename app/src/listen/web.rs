@@ -346,8 +346,12 @@ pub struct Finished {
     pub text: Option<&'static str>,
     /// Why it stopped.
     pub stop: Stop,
-    /// The frames that the capture file holds.
+    /// The frames of the kept song: the frames written, less the zeros at
+    /// the end after a final header (M4).
     pub frames: usize,
+    /// The frames that the capture file holds.  The end of the capture's
+    /// separation takes them.
+    pub written: usize,
 }
 
 /// The state of a running capture, shared by the handlers.
@@ -560,6 +564,7 @@ impl Running {
             text: None,
             stop: Stop::User,
             frames: 0,
+            written: 0,
         });
     }
 
@@ -786,18 +791,21 @@ fn on_flushed(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, posts: u32, det
 }
 
 /// Waits for the writes in flight, then ends the capture file: with the
-/// final header, or, after a failed write, with the streaming header.
+/// final header, or, after a failed write, with the streaming header.  The
+/// final header states the frames without the zeros at the end (M4), and
+/// the link of a growing song takes them before the end of its job.
 async fn finish(state: &Rc<RefCell<State>>) -> Finished {
     while !state.borrow().backlog.idle() {
         sleep(20).await;
     }
-    let (stop, file, name, feed) = {
+    let (stop, file, name, feed, link) = {
         let mut s = state.borrow_mut();
         (
             s.stop.unwrap_or(Stop::User),
             s.file.clone(),
             s.name.clone(),
             s.feed.take(),
+            s.link.clone(),
         )
     };
     let Some(file) = file else {
@@ -814,11 +822,12 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
             text: Some(text),
             stop,
             frames: 0,
+            written: 0,
         };
     };
-    let frames = file.frames();
+    let written = file.frames();
     let session = Some(file.id().to_string());
-    let text = match stop {
+    let (text, frames) = match stop {
         Stop::Gone => {
             store::capture_gone(&file);
             if let Some(feed) = feed {
@@ -829,36 +838,53 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
                 name,
                 text: Some(WRITE_FAILED_TEXT),
                 stop,
-                frames,
+                frames: written,
+                written,
             };
         }
         Stop::WriteFailed => {
-            if let Err(e) = store::capture_close(&file, false).await {
+            if let Err(e) = store::capture_close(&file, None).await {
                 log::warn!("listen: {e}");
             }
-            Some(WRITE_FAILED_TEXT)
+            (Some(WRITE_FAILED_TEXT), written)
         }
         Stop::User | Stop::Ended | Stop::Limit | Stop::Backlog => {
-            match store::capture_close(&file, true).await {
-                Ok(()) => match stop {
-                    Stop::Limit => Some(LIMIT_TEXT),
-                    Stop::Backlog => Some(BACKLOG_TEXT),
-                    _ => None,
-                },
+            let trimmed = super::trimmed_frames(&state.borrow().capture, written);
+            match store::capture_close(&file, Some(trimmed)).await {
+                Ok(()) => {
+                    let text = match stop {
+                        Stop::Limit => Some(LIMIT_TEXT),
+                        Stop::Backlog => Some(BACKLOG_TEXT),
+                        _ => None,
+                    };
+                    (text, trimmed)
+                }
                 Err(e) => {
                     log::warn!("listen: {e}");
-                    Some(WRITE_FAILED_TEXT)
+                    (Some(WRITE_FAILED_TEXT), written)
                 }
             }
         }
     };
+    if frames < written {
+        log::info!(
+            "listen: the kept song ends at its last sound: {} frames of zeros trimmed",
+            written - frames
+        );
+    }
+    // Before the end of the job, so its `stored` and `done` keep the limit.
+    if let Some(link) = &link {
+        link.trim(frames);
+    }
     // After the header, so the worker's last reads meet no write.  A
-    // capture that wrote no frame kept nothing, so it cancels.
+    // capture that wrote no frame kept nothing, so it cancels.  The end
+    // takes each frame written: an end with fewer frames than the last
+    // grow cancels the separation.
     if let Some(feed) = feed {
-        if frames == 0 {
+        if written == 0 {
             feed.cancel();
         } else {
-            feed.end(frames);
+            feed.end(written);
         }
     }
     Finished {
@@ -867,6 +893,7 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
         text,
         stop,
         frames,
+        written,
     }
 }
 

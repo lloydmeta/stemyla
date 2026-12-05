@@ -770,21 +770,54 @@ pub async fn keep_stored_stems(id: &str, names: &[String]) -> StoredStems {
     saving(id, keep_stored_now(id, names, None)).await
 }
 
+/// The cut of the stems of a trimmed capture (M4 of listen-along): each
+/// header states `frames`, and each file keeps the bytes of `len` frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StemCut {
+    /// The frames of the kept song.
+    pub frames: usize,
+    /// The frames that the worker wrote.
+    pub len: usize,
+}
+
 /// [`keep_stored_stems`] of a growing song (M3 of listen-along): the
 /// reader of `growth` pauses only for the moves.  Then it reads each stem
-/// from its new path, and the original from the capture file.
+/// from its new path, and the original from the capture file.  With a
+/// `cut`, the page writes the header of each moved stem for the frames of
+/// the kept song, in the same pause (M4).
 pub async fn keep_stored_stems_paused(
     id: &str,
     names: &[String],
     growth: &crate::playback::Growth,
+    cut: Option<StemCut>,
 ) -> StoredStems {
-    saving(id, keep_stored_now(id, names, Some(growth))).await
+    saving(id, keep_stored_now(id, names, Some((growth, cut)))).await
+}
+
+/// Writes the header of the stem `rel` of the session folder `base` for
+/// `cut.frames`: 40 bytes from byte 4, as a whole array (MEM-5).  Then the
+/// write worker checks that the file holds the bytes of `cut.len` frames.
+async fn cut_stem(base: &str, rel: &str, cut: StemCut) -> bool {
+    let header = engine::wav::header(cut.frames, CAPTURE_RATE);
+    let tail = Uint8Array::from(&header[4..]);
+    let size = (engine::wav::HEADER_BYTES + cut.len * engine::wav::FRAME_BYTES) as u64;
+    let (put, _) = write_block(base, rel, 4, &tail).await;
+    if !matches!(put, Ok(Outcome::Written)) {
+        log::warn!("browser storage refused the header of {base}/{rel}: {put:?}");
+        return false;
+    }
+    let ended = write_end(base, rel, Some(size)).await;
+    if !matches!(ended, Ok(Outcome::Written)) {
+        log::warn!("browser storage could not finish {base}/{rel}: {ended:?}");
+        return false;
+    }
+    true
 }
 
 async fn keep_stored_now(
     id: &str,
     names: &[String],
-    growth: Option<&crate::playback::Growth>,
+    growing: Option<(&crate::playback::Growth, Option<StemCut>)>,
 ) -> StoredStems {
     // Held from the first read of `meta` to its last write; the moves are
     // short.
@@ -814,20 +847,29 @@ async fn keep_stored_now(
     }
     let mut paths = Vec::with_capacity(names.len());
     let mut unmoved = Vec::new();
-    if let Some(growth) = growth {
+    if let Some((growth, _)) = growing {
         growth.pause_reads().await;
     }
+    let cut = growing.and_then(|(_, cut)| cut);
+    let mut uncut = Vec::new();
     for name in names {
         let file = stem_file(name);
         let part = format!("{file}.part");
-        if move_file(&folder, &part, &file).await {
-            paths.push(format!("{folder}/{file}"));
-        } else {
+        if !move_file(&folder, &part, &file).await {
             paths.push(format!("{folder}/{part}"));
             unmoved.push(part);
+            continue;
+        }
+        paths.push(format!("{folder}/{file}"));
+        // Chrome refuses a read of a `File` after a later write, so the
+        // header is written while the reader pauses.
+        if let Some(cut) = cut
+            && !cut_stem(&base, &format!("stems/{file}"), cut).await
+        {
+            uncut.push(file);
         }
     }
-    if let Some(growth) = growth {
+    if let Some((growth, _)) = growing {
         // A move that failed keeps its `.part` path.  The reader takes each
         // stem by its name, in its own lane order.
         let part = |name: &str| format!("{folder}/{}.part", stem_file(name));
@@ -835,7 +877,12 @@ async fn keep_stored_now(
         growth.set_paths(crate::listen::kept_lane_paths(names, &paths, part, capture));
         growth.resume_reads();
     }
-    let kept = if unmoved.is_empty() {
+    let kept = if !uncut.is_empty() {
+        Err(anyhow!(
+            "browser storage could not cut {} to the kept song",
+            uncut.join(", ")
+        ))
+    } else if unmoved.is_empty() {
         #[expect(
             clippy::disallowed_methods,
             reason = "MEM-1: the stem names, a few bytes"
@@ -2217,27 +2264,29 @@ pub async fn capture_put(file: &CaptureFile, bytes: &Uint8Array) -> Result<(), C
     }
 }
 
-/// Ends the capture.  With `final_header`, it first writes the 40 bytes of
-/// the final header from byte 4, for the frames written: a write at byte 4
-/// does not cut the file.  Without it, as after a failed write, the
-/// streaming header stays, and the file opens as it is.  Then the write
-/// worker checks the size.  A failure keeps the file and the session: the
+/// Ends the capture.  With `Some(frames)`, it first writes the 40 bytes of
+/// the final header from byte 4, for `frames`: a write at byte 4 does not
+/// cut the file.  `frames` is less than the frames written after the trim
+/// of the zeros at the end (M4), and never more.  With `None`, as after a
+/// failed write, the streaming header stays, and the file opens as it is.
+/// Then the write worker checks the size of the bytes written, so a lost
+/// last block fails.  A failure keeps the file and the session: the
 /// capture is the user's only copy.
 #[cfg_attr(mutants, mutants::skip)]
-pub async fn capture_close(file: &CaptureFile, final_header: bool) -> Result<(), String> {
-    let closed = capture_close_now(file, final_header).await;
+pub async fn capture_close(file: &CaptureFile, header_frames: Option<usize>) -> Result<(), String> {
+    let closed = capture_close_now(file, header_frames).await;
     file.end_count();
     closed
 }
 
-async fn capture_close_now(file: &CaptureFile, final_header: bool) -> Result<(), String> {
+async fn capture_close_now(file: &CaptureFile, header_frames: Option<usize>) -> Result<(), String> {
     if CLOSED.get() {
         return Err(RESETTING.into());
     }
     let base = session_folder(&file.id);
     let size = file.at.get();
-    if final_header {
-        let header = engine::wav::header_f32(Some(file.frames()), CAPTURE_RATE);
+    if let Some(frames) = header_frames {
+        let header = engine::wav::header_f32(Some(frames.min(file.frames())), CAPTURE_RATE);
         let tail = Uint8Array::from(&header[4..]);
         let (put, _) = write_block(&base, CAPTURE_FILE, 4, &tail).await;
         match put {
@@ -2742,7 +2791,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             .map(|name| name.to_string())
             .collect();
         let growth = crate::playback::Growth::new();
-        let stored = keep_stored_stems_paused(id, &names, &growth).await;
+        let stored = keep_stored_stems_paused(id, &names, &growth, None).await;
         stored.kept.expect("kept");
         let expected: Vec<String> = stem_protocol::STEMS
             .iter()
@@ -2752,6 +2801,76 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             )))
             .collect();
         assert_eq!(growth.paths(), expected, "the reader's paths");
+        st_remove(ROOT).await;
+    }
+
+    /// M4: the cut of the stems of a trimmed capture writes each header as
+    /// a whole array (MEM-5), while the reader of the growing song pauses
+    /// and has no read in flight.  Each stem keeps its bytes, and its
+    /// header states the frames of the kept song.
+    #[wasm_bindgen_test]
+    async fn the_cut_writes_each_stem_header_whole_while_the_reader_pauses() {
+        st_remove(ROOT).await;
+        let id = "1792640000003";
+        plant_session(id, &[]).await;
+        let stems = format!("{ROOT}/{id}/stems");
+        let (frames, len) = (1_000, 1_500);
+        let wave: Vec<f32> = (0..len).map(|i| 0.25 * (0.01 * i as f32).sin()).collect();
+        let wav = engine::wav::encode_pcm16(&wave, &wave, 44_100);
+        for name in stem_protocol::STEMS {
+            write(&format!("{stems}/{name}.wav.part"), &wav)
+                .await
+                .expect("written");
+        }
+        let names: Vec<String> = stem_protocol::STEMS.iter().map(|n| n.to_string()).collect();
+        let growth = crate::playback::Growth::new();
+        let held_at_each_header = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let serve = {
+            let (growth, held) = (growth.clone(), held_at_each_header.clone());
+            Closure::<dyn FnMut(JsValue) -> js_sys::Promise>::new(move |data: JsValue| {
+                if let Ok(WriteRequest::Block { at: 4, .. }) = WriteRequest::from_js(&data) {
+                    held.borrow_mut().push(growth.reads_held());
+                }
+                wasm_bindgen_futures::future_to_promise(async move {
+                    Ok(crate::writer::fake::serve(data).await)
+                })
+            })
+        };
+        let serve: js_sys::Function = serve.into_js_value().unchecked_into();
+        let start = move || Ok(crate::writer::fake::port_with(&serve));
+        let guard = crate::writer::use_client(crate::writer::WriteClient::new(start));
+        spy();
+        let stored =
+            keep_stored_stems_paused(id, &names, &growth, Some(StemCut { frames, len })).await;
+        let record = stop_spy();
+        drop(guard);
+        stored.kept.expect("kept");
+        assert_eq!(
+            *held_at_each_header.borrow(),
+            vec![true; stem_protocol::STEMS.len()],
+            "the reader pauses through each header write"
+        );
+        assert!(!growth.reads_held(), "the reads resume");
+        let writes: Vec<&str> = record.split(' ').collect();
+        assert_eq!(
+            writes.len(),
+            stem_protocol::STEMS.len() + 2,
+            "the two meta writes and a header for each stem: {record}"
+        );
+        assert!(writes.iter().all(|w| *w == "whole"), "MEM-5: {record}");
+        for name in stem_protocol::STEMS {
+            let path = format!("{stems}/{name}.wav");
+            let bytes = read(&path).await.unwrap_or_default();
+            assert_eq!(bytes.len(), wav.len(), "{name} keeps its bytes");
+            assert_eq!(bytes[44..], wav[44..], "{name} keeps its samples");
+            let lane = crate::store_meta::stem_lane_file(&path, &bytes, bytes.len() as u64, frames);
+            assert_eq!(lane.map(|l| l.data_frames), Some(frames as u64), "{name}");
+            assert_eq!(
+                bytes[..44],
+                engine::wav::header(frames, 44_100),
+                "the header of {name}"
+            );
+        }
         st_remove(ROOT).await;
     }
 

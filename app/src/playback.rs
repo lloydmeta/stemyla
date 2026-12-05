@@ -192,6 +192,12 @@ impl Growth {
         self.wake();
     }
 
+    /// The reads pause, and no read is in flight, for a test.
+    #[cfg(test)]
+    pub fn reads_held(&self) -> bool {
+        self.paused.get() && !self.reading.get()
+    }
+
     async fn idle(&self) {
         pb_wait(&self.waker, self.idle_ms.get()).await;
     }

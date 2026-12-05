@@ -178,6 +178,29 @@ fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
     assert!(!link(&app).failed());
 }
 
+/// M4: the trim lowers the ready count to the frames of the kept song.  A
+/// later `stored` or `done` with more frames does not raise it.
+#[wasm_bindgen_test]
+fn a_stored_after_the_trim_stays_at_the_limit() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let params = app.params.clone().expect("params");
+    deliver(&app, stored(300_000, usize::MAX));
+    assert_eq!(params.ready(), 300_000);
+    link(&app).trim(500_000);
+    assert_eq!(params.ready(), 300_000, "a limit past the ready count");
+    link(&app).trim(250_000);
+    assert_eq!(params.ready(), 250_000, "the trim lowers the ready count");
+    deliver(&app, stored(350_000, usize::MAX));
+    assert_eq!(params.ready(), 250_000, "a later stored");
+    deliver(&app, stored(400_000, 400_000));
+    deliver(&app, Reply::Done { secs: 2.0 });
+    assert_eq!(params.ready(), 250_000, "done");
+    assert!(!params.growing(), "done ends the growth");
+    assert!(link(&app).ended(), "the stems are kept");
+    assert_eq!(link(&app).limit(), Some(250_000));
+}
+
 /// Step 6 of the M3 plan: the status row reads the link and the song's
 /// controls.
 #[wasm_bindgen_test]
@@ -600,6 +623,8 @@ struct Ended {
     serial: u64,
     decodes: u32,
     frames: usize,
+    /// The frames of the capture file: more than `frames` after a trim.
+    written: usize,
 }
 
 /// A growing capture of 2 s, its stop and its job's `done` in `order`,
@@ -613,18 +638,22 @@ async fn end_in(
     unstored_after: bool,
 ) -> Option<Ended> {
     let failures = (unstored_before, unstored_after);
-    end_with(order, stems, failures, false, None).await
+    end_with(order, stems, failures, false, None, false).await
 }
 
 /// [`end_in`], with a decode worker that fails each decode when
 /// `decodes_fail`.  When `before_end` is given, the test waits with no
-/// frame until the end's open is in the inbox, and calls it.
+/// frame until the end's open is in the inbox, and calls it.  With
+/// `trim`, the capture ends with 5 s of exact zeros, the job's stems hold
+/// each frame written, and the decode worker makes the stem overviews
+/// (M4).
 async fn end_with(
     order: Order,
     stems: usize,
     (unstored_before, unstored_after): (bool, bool),
     decodes_fail: bool,
     before_end: Option<&dyn Fn(&StemApp)>,
+    trim: bool,
 ) -> Option<Ended> {
     if held_back_by_the_browser().await {
         return None;
@@ -632,7 +661,7 @@ async fn end_with(
     store::test_wipe().await;
     let (mut app, _posts) = ready_app();
     let frames_cell = Rc::new(std::cell::Cell::new(0));
-    app.decoder = decode_responder(Rc::clone(&frames_cell), decodes_fail);
+    app.decoder = decode_responder(Rc::clone(&frames_cell), decodes_fail, trim);
     let grown = grow(&mut app, 2 * RATE as usize).await;
     let id = session_within(&grown.running, &grown.source, 5_000).await?;
     let params = app.params.clone().expect("params");
@@ -640,13 +669,17 @@ async fn end_with(
     let decodes = crate::decoder::test_decodes();
     let ended = lt_ended(&grown.source, 10_000).await;
     assert!(ended, "the source ended");
-    lt_sleep(200).await;
+    // The capture lags the source by a few ms, so 5.5 s give 5 s of zeros.
+    lt_sleep(if trim { 5_500 } else { 200 }).await;
     grown.running.stop();
     let done = finished(&grown.running).await;
     lt_close(&grown.source).await;
+    // The decode reads the frames of the final header: the kept song.
     let frames = done.frames;
     frames_cell.set(frames);
-    plant_parts(&id, frames).await;
+    // The worker separates each frame written.
+    let written = if trim { done.written } else { frames };
+    plant_parts(&id, written).await;
     for name in &STEMS[stems..] {
         store::test_remove(&format!("sessions/{id}/stems/{name}.wav.part")).await;
     }
@@ -672,16 +705,16 @@ async fn end_with(
                     },
                 );
             } else {
-                deliver_stored_and_done(&app, frames);
+                deliver_stored_and_done(&app, written);
             }
         }
         Order::DoneThenStop => {
-            deliver_stored_and_done(&app, frames);
+            deliver_stored_and_done(&app, written);
             frame(&mut app);
             stop(&mut app);
         }
         Order::BothBeforeAFrame => {
-            deliver_stored_and_done(&app, frames);
+            deliver_stored_and_done(&app, written);
             stop(&mut app);
         }
     }
@@ -712,19 +745,23 @@ async fn end_with(
         serial,
         decodes,
         frames,
+        written,
     })
 }
 
 /// A decode worker that answers each decode as the decode worker does:
 /// it writes the parts of a decode of `frames` frames, then replies
-/// `decoded`.  When `fails`, it replies `undecodable` to each decode.  It
-/// answers each other request with `unstored`, so the page makes the
-/// overviews itself.
+/// `decoded`.  When `fails`, it replies `undecodable` to each decode.  With
+/// `overviews`, it answers an overviews request as the worker does: it
+/// writes each part file, of the size for the request's frames, then
+/// replies `overviews-made`.  It answers each other request with
+/// `unstored`, so the page makes the overviews itself.
 fn decode_responder(
     frames: Rc<std::cell::Cell<usize>>,
     fails: bool,
+    overviews: bool,
 ) -> crate::decoder::DecodeClient {
-    use stem_protocol::decode::{DecodeReply, DecodeRequest};
+    use stem_protocol::decode::{DecodeReply, DecodeRequest, WorkerRequest};
     let fake = Rc::new(crate::decode_tests::Fake::new());
     let client = fake.client.clone();
     wasm_bindgen_futures::spawn_local(async move {
@@ -748,9 +785,21 @@ fn decode_responder(
                             channels: vec![2],
                         });
                     }
-                    Err(_) => fake.reply(DecodeReply::Unstored {
-                        text: "the test makes no overviews".into(),
-                    }),
+                    Err(_) => match WorkerRequest::from_js(&post) {
+                        Ok(WorkerRequest::Overviews(req)) if overviews => {
+                            let bytes = crate::store_meta::overview_bytes(req.frames as usize);
+                            let zeros = vec![0u8; bytes as usize];
+                            let parts = req.lanes.iter().map(|l| &l.overview).chain(&req.mix);
+                            for part in parts {
+                                let path = format!("{}/{part}", req.session);
+                                store::test_write(&path, &zeros).await.expect("planted");
+                            }
+                            fake.reply(DecodeReply::OverviewsMade);
+                        }
+                        _ => fake.reply(DecodeReply::Unstored {
+                            text: "the test makes no overviews".into(),
+                        }),
+                    },
                 }
             }
             lt_sleep(20).await;
@@ -776,6 +825,7 @@ async fn the_end_keeps_the_same_player_in_each_order() {
             serial,
             decodes,
             frames,
+            ..
         } = end;
         assert_eq!(
             app.song_serial, serial,
@@ -935,11 +985,38 @@ fn a_cancelled_pick_names_the_session_of_a_stored_earlier_song_again() {
 /// error (review round 1 of M3, finding 1-2).
 #[wasm_bindgen_test]
 async fn a_failed_open_at_the_end_ends_the_growth_and_says_why() {
-    let Some(end) = end_with(Order::StopThenDone, 6, (false, false), true, None).await else {
+    let Some(end) = end_with(Order::StopThenDone, 6, (false, false), true, None, false).await
+    else {
         return;
     };
     assert!(end.app.growing.is_none(), "the growth ended");
     assert!(end.app.allowed().open, "the opens are on");
+    assert!(
+        end.app.status.contains("the test fails each decode"),
+        "the status: {}",
+        end.app.status
+    );
+}
+
+/// The end's open can reach the inbox before the frame that applies the
+/// kept stems, as in a hidden tab.  The page then still shows the error
+/// of the open, not the text of the kept stems (Step 1 of the M4 plan).
+#[wasm_bindgen_test]
+async fn a_failed_open_at_the_end_says_why_also_with_no_frame_before_it() {
+    let no_check = |_: &StemApp| {};
+    let Some(end) = end_with(
+        Order::StopThenDone,
+        6,
+        (false, false),
+        true,
+        Some(&no_check),
+        false,
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(end.app.growing.is_none(), "the growth ended");
     assert!(
         end.app.status.contains("the test fails each decode"),
         "the status: {}",
@@ -965,6 +1042,7 @@ async fn separate_stays_off_until_the_end_of_a_growing_song() {
         (false, false),
         false,
         Some(&before_end),
+        false,
     )
     .await
     else {
@@ -972,4 +1050,94 @@ async fn separate_stays_off_until_the_end_of_a_growing_song() {
     };
     assert!(end.app.growing.is_none(), "the end came");
     assert!(end.app.allowed().separate, "Separate after the end");
+}
+
+/// M4: a capture that ends with 5 s of exact zeros is kept without them.
+/// With the model ready, in each order of the stop and `done`, the same
+/// player stops at the trimmed end.  Each kept stem keeps its bytes, and
+/// its header, its lane and the stem overviews state the frames of the
+/// kept song.
+#[wasm_bindgen_test]
+async fn the_trim_cuts_the_stems_in_each_order() {
+    for order in [Order::StopThenDone, Order::DoneThenStop] {
+        let Some(end) = end_with(order, 6, (false, false), false, None, true).await else {
+            return;
+        };
+        let Ended {
+            app,
+            id,
+            params,
+            frames,
+            written,
+            ..
+        } = end;
+        assert!(
+            written >= frames + 5 * RATE as usize,
+            "{order:?}: {written} frames written, {frames} kept"
+        );
+        let now = app.params.clone().expect("params");
+        assert!(
+            Arc::ptr_eq(&now, &params),
+            "{order:?}: the same SharedParams"
+        );
+        assert!(!params.growing(), "{order:?}: growing");
+        assert_eq!(params.ready(), frames as u64, "{order:?}: the ready count");
+        let Some(Output::Silent(player)) = &app.output else {
+            panic!("{order:?}: an output");
+        };
+        assert!(
+            Arc::ptr_eq(player.params(), &params),
+            "{order:?}: the same player"
+        );
+        let edge =
+            engine::source::playable_edge(player.frames() as u64, params.ready(), params.growing());
+        assert_eq!(edge, frames as u64, "{order:?}: the playable edge");
+        let meta = meta_of(&id).await;
+        assert_eq!(
+            meta.decoded.as_ref().map(|d| d.frames),
+            Some(frames),
+            "{order:?}: the decoded line"
+        );
+        assert_eq!(meta.usable_mix(), Some(frames), "{order:?}: the mix line");
+        assert!(
+            meta.stem_overviews_for(frames),
+            "{order:?}: {:?}",
+            meta.stem_overviews
+        );
+        for name in STEMS {
+            let path = format!("sessions/{id}/stems/{name}.wav");
+            let bytes = store::test_read(&path).await.unwrap_or_default();
+            assert_eq!(
+                bytes.len(),
+                engine::wav::HEADER_BYTES + 4 * written,
+                "{order:?}: {name} keeps its bytes"
+            );
+            let lane = crate::store_meta::stem_lane_file(
+                &path,
+                &bytes[..engine::wav::HEADER_BYTES],
+                bytes.len() as u64,
+                frames,
+            );
+            assert_eq!(
+                lane.map(|l| l.data_frames),
+                Some(frames as u64),
+                "{order:?}: the header of {name}"
+            );
+        }
+        let song = app.song.as_ref().expect("the kept song");
+        assert_eq!(song.frames, frames, "{order:?}: the kept song");
+        for lane in &song.lanes[..STEMS.len()] {
+            let crate::lanes::LaneAudio::Stored { file, .. } = &lane.audio else {
+                panic!("{order:?}: {} is not stored", lane.name);
+            };
+            assert_eq!(
+                file.data_frames, frames as u64,
+                "{order:?}: the lane of {}",
+                lane.name
+            );
+        }
+        let playback = app.playback.as_ref().expect("the same reader");
+        assert_eq!(playback.ahead.failed_lanes(), 0, "{order:?}: failed lanes");
+    }
+    store::test_wipe().await;
 }

@@ -500,6 +500,9 @@ struct StoredSeparation {
     not_kept: Option<String>,
     /// Protects the session until the stems are shown (D10 of M6).
     _guard: Option<store::OpenGuard>,
+    /// The stems of a growing song (M3 of listen-along): the end's open
+    /// gives the last status, also when it reaches the inbox first.
+    of_growing: bool,
 }
 
 /// A song to show, with what belongs to it, applied together so the shown
@@ -2677,8 +2680,14 @@ impl StemApp {
             count,
             not_kept,
             _guard,
+            of_growing,
         } = stored;
         match stems {
+            // The end of the growing song came first, as in a hidden tab: its
+            // status stays (Step 1 of the M4 plan).
+            None if of_growing && self.growing.is_none() => {
+                log::info!("listen: the stems are kept; the end already gave the status");
+            }
             None => {
                 self.status = not_kept.unwrap_or_else(|| kept_text(&job, count, secs));
             }
@@ -4371,6 +4380,7 @@ impl StemApp {
                 count: names.len(),
                 not_kept,
                 _guard: guard,
+                of_growing: false,
             });
             ctx.request_repaint();
             refresh_storage(&pending).await;
@@ -4378,8 +4388,9 @@ impl StemApp {
     }
 
     /// `done` of a growing song's job: the stems move into place with the
-    /// reader paused for the moves, then their overviews are made.  The
-    /// end opens the kept song when the stop's decode has ended too.
+    /// reader paused for the moves, then their overviews are made.  After a
+    /// trim, the same pause writes each stem's header for the kept song (M4).
+    /// The end opens the kept song when the stop's decode has ended too.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     #[expect(clippy::too_many_arguments, reason = "the parts of one `done`")]
@@ -4397,14 +4408,18 @@ impl StemApp {
         self.status = format!("Separated in {secs:.0} s; putting the stems in place…");
         let (decoder, pending, ctx) = (self.decoder.clone(), self.pending.clone(), ctx.clone());
         let (opens, memory_limit) = (self.opens.clone(), self.memory_limit);
+        // M4: the stop gave the link the frames of the kept song before the
+        // end of the job.  The stems are cut to them by their headers.
+        let frames = link.limit().map_or(len, |limit| limit.min(len));
+        let cut = (frames < len).then_some(store::StemCut { frames, len });
         wasm_bindgen_futures::spawn_local(async move {
-            let stored = store::keep_stored_stems_paused(&id, &names, &link.growth).await;
+            let stored = store::keep_stored_stems_paused(&id, &names, &link.growth, cut).await;
             let not_kept = stored
                 .kept
                 .err()
                 .map(|e| format!("Stems not kept in browser storage: {e:#}"));
             if not_kept.is_none() {
-                store::stem_overviews(&id, len, &decoder).await;
+                store::stem_overviews(&id, frames, &decoder).await;
             }
             link.set_kept();
             pending.borrow_mut().stored = Some(StoredSeparation {
@@ -4415,6 +4430,7 @@ impl StemApp {
                 count: names.len(),
                 not_kept,
                 _guard: None,
+                of_growing: true,
             });
             ctx.request_repaint();
             end_growing_if_due(&link, &decoder, &pending, &ctx, &opens, memory_limit);

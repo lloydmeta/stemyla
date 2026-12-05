@@ -142,7 +142,11 @@ pub struct Capture {
     silence_frames: usize,
     frames: usize,
     started: bool,
+    /// The frames of exact zeros since the last sound, for the silence
+    /// warning.  It also counts the frames that the capture does not keep.
     silent_run: usize,
+    /// The frames of exact zeros at the end of the kept frames.
+    trailing_zeros: usize,
 }
 
 impl Capture {
@@ -155,6 +159,7 @@ impl Capture {
             frames: 0,
             started: false,
             silent_run: 0,
+            trailing_zeros: 0,
         }
     }
 
@@ -187,6 +192,13 @@ impl Capture {
         let room = self.limit_frames - self.frames;
         let kept = (block_frames - start).min(room);
         self.frames += kept;
+        for pair in block[2 * start..2 * (start + kept)].chunks_exact(2) {
+            if pair[0] == 0.0 && pair[1] == 0.0 {
+                self.trailing_zeros += 1;
+            } else {
+                self.trailing_zeros = 0;
+            }
+        }
         Pushed {
             write: 2 * start..2 * (start + kept),
             at_limit: self.at_limit(),
@@ -196,6 +208,12 @@ impl Capture {
     /// The frames kept.
     pub fn frames(&self) -> usize {
         self.frames
+    }
+
+    /// The frames of exact zeros at the end of the kept frames (M4).  A
+    /// frame after the limit does not count.
+    pub fn trailing_zeros(&self) -> usize {
+        self.trailing_zeros
     }
 
     /// No sound yet.
@@ -211,6 +229,17 @@ impl Capture {
     /// The capture kept its limit of frames.
     pub fn at_limit(&self) -> bool {
         self.frames >= self.limit_frames
+    }
+}
+
+/// The frames of the kept song at the stop (M4): the `written` frames
+/// less the capture's trailing zeros.  It trims only when the file holds
+/// each frame that the capture kept, so a refused block never trims sound.
+pub fn trimmed_frames(capture: &Capture, written: usize) -> usize {
+    if capture.frames() == written {
+        written - capture.trailing_zeros()
+    } else {
+        written
     }
 }
 
@@ -915,6 +944,67 @@ mod tests {
         let pushed = c.push(&b);
         assert_eq!(pushed.write, 4..10);
         assert!(pushed.at_limit);
+    }
+
+    /// M4: the trim counts the exact zeros at the end of the kept frames,
+    /// across blocks.  Sound clears the count.
+    #[test]
+    fn the_trailing_zeros_follow_the_last_sound() {
+        let mut c = Capture::new(1_000, 100);
+        c.push(&zeros(5));
+        assert_eq!(c.trailing_zeros(), 0, "zeros before the first sound");
+        c.push(&block(4, |i| if i < 3 { (0.5, 0.5) } else { (0.0, 0.0) }));
+        assert_eq!(c.trailing_zeros(), 1);
+        c.push(&zeros(6));
+        assert_eq!(c.trailing_zeros(), 7, "zeros after sound, across blocks");
+        assert_eq!(trimmed_frames(&c, c.frames()), 3, "the frames of sound");
+        c.push(&block(3, |i| if i == 1 { (0.0, 0.2) } else { (0.0, 0.0) }));
+        assert_eq!(c.trailing_zeros(), 1, "sound after zeros");
+        assert_eq!(c.frames(), 13);
+        assert_eq!(trimmed_frames(&c, 13), 12);
+    }
+
+    #[test]
+    fn minus_zero_trails_as_zero() {
+        let mut c = Capture::new(1_000, 100);
+        c.push(&block(2, |_| (0.1, 0.1)));
+        c.push(&block(4, |_| (-0.0, -0.0)));
+        assert_eq!(c.trailing_zeros(), 4);
+        c.push(&block(1, |_| (-0.0, 0.0)));
+        assert_eq!(c.trailing_zeros(), 5);
+        assert_eq!(trimmed_frames(&c, c.frames()), 2);
+    }
+
+    /// The frames after the limit are not kept, so their zeros do not trim
+    /// the sound that the capture kept.
+    #[test]
+    fn zeros_after_the_limit_do_not_trim() {
+        let mut c = Capture::new(6, 100);
+        c.push(&block(8, |i| if i < 5 { (0.5, 0.5) } else { (0.0, 0.0) }));
+        assert!(c.at_limit());
+        assert_eq!(c.frames(), 6);
+        assert_eq!(c.trailing_zeros(), 1, "one zero frame before the limit");
+        c.push(&zeros(10));
+        assert_eq!(c.trailing_zeros(), 1, "a block after the limit");
+        assert_eq!(trimmed_frames(&c, 6), 5);
+        let mut sound = Capture::new(4, 100);
+        sound.push(&block(8, |i| if i < 4 { (0.5, 0.5) } else { (0.0, 0.0) }));
+        assert_eq!(sound.trailing_zeros(), 0, "the zeros are past the limit");
+        assert_eq!(trimmed_frames(&sound, 4), 4);
+    }
+
+    /// After a block that the backlog refused, the file holds fewer frames
+    /// than the capture kept: the zeros of the refused block are not at
+    /// the end of the file, so nothing is trimmed.
+    #[test]
+    fn a_capture_whose_last_block_was_refused_does_not_trim() {
+        let mut c = Capture::new(1_000, 100);
+        c.push(&block(4, |_| (0.5, 0.5)));
+        let written = c.frames();
+        c.push(&zeros(6));
+        assert_eq!(c.trailing_zeros(), 6);
+        assert_eq!(trimmed_frames(&c, written), written);
+        assert_eq!(trimmed_frames(&c, c.frames()), written, "all written");
     }
 
     #[test]

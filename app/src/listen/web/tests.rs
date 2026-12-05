@@ -637,6 +637,63 @@ async fn the_limit_stops_the_capture() {
     store::test_wipe().await;
 }
 
+/// M4: a capture of sound, then 5 s of exact zeros, keeps the song to its
+/// last sound.  The capture file keeps each byte written, and its final
+/// header states the kept frames.  The kept frames hold the source.
+#[wasm_bindgen_test]
+async fn the_kept_song_ends_at_its_last_sound() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (tone_left, tone_right) = tone(RATE as usize, 0.25);
+    let tail = 5 * RATE as usize;
+    let left: Vec<f32> = tone_left.iter().copied().chain(vec![0.0; tail]).collect();
+    let right: Vec<f32> = tone_right.iter().copied().chain(vec![0.0; tail]).collect();
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    assert_eq!(done.stop, Stop::User);
+    assert_eq!(done.text, None);
+    let session = kept(&done);
+    let path = format!(
+        "{}/{}",
+        store::session_folder(&session),
+        store::CAPTURE_FILE
+    );
+    let bytes = store::test_read(&path).await.unwrap_or_default();
+    let head = engine::wav::HEADER_BYTES;
+    assert_eq!(bytes.len(), head + 8 * done.written, "each byte written");
+    assert!(
+        done.written >= done.frames + tail,
+        "{} frames written, {} kept",
+        done.written,
+        done.frames
+    );
+    let length = engine::decode::head_length(&bytes[..head], bytes.len() as u64);
+    assert_eq!(
+        length,
+        engine::decode::HeadLength::Frames(done.frames as u64),
+        "the final header"
+    );
+    let sample =
+        |i: usize| f32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    let frame_is_zero = |f: usize| sample(head + 8 * f) == 0.0 && sample(head + 8 * f + 4) == 0.0;
+    assert!(
+        !frame_is_zero(done.frames - 1),
+        "the last kept frame is sound"
+    );
+    let sound_after = (done.frames..done.written).find(|&f| !frame_is_zero(f));
+    assert_eq!(sound_after, None, "each frame after the kept song is zero");
+    let (got_left, got_right) = decoded(&session).await;
+    assert_eq!(
+        got_left.len(),
+        done.frames,
+        "the decode stops at the header"
+    );
+    let held = holding(&got_left, &got_right, &tone_left, &tone_right, 0);
+    assert!(held.is_ok(), "{held:?}");
+    store::test_wipe().await;
+}
+
 /// The end of the track stops the capture, and the song opens.
 #[wasm_bindgen_test]
 async fn the_end_of_the_track_stops_the_capture() {
@@ -760,6 +817,9 @@ enum Script {
     GoneAt(usize),
     /// Holds the reply of block 0 until `release`.
     Hold,
+    /// Says that block `n` and each later block are written, and writes
+    /// none of them: the last blocks are lost.
+    LoseFrom(usize),
 }
 
 /// A write client whose port records each request, then serves it with
@@ -790,6 +850,7 @@ fn scripted(
                                 Some(Outcome::Failed("QuotaExceededError".into()))
                             }
                             Script::GoneAt(at) if n == at => Some(Outcome::Gone),
+                            Script::LoseFrom(at) if n >= at => Some(Outcome::Written),
                             Script::Hold if n == 0 => {
                                 while !release.get() {
                                     lt_sleep(20).await;
@@ -953,6 +1014,43 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
     assert_eq!(seen[seen.len() - 1], Seen::End { size: Some(at) });
     let (got_left, _) = decoded(&kept(&done)).await;
     assert_eq!(got_left.len() as u64, (at - 44) / 8);
+    store::test_wipe().await;
+}
+
+/// M4: the trim keeps the check of the size at the end.  When the last
+/// blocks are lost, the end gives the size of each byte written, and it
+/// fails.  This passed before the trim too: it is a kept regression test.
+#[wasm_bindgen_test]
+async fn lost_last_blocks_still_fail_the_end() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (_guard, seen) = scripted(Script::LoseFrom(8), Rc::new(Cell::new(true)));
+    // Sound for 0.5 s (6 blocks), then zeros: the lost blocks hold zeros.
+    let (tone_left, tone_right) = tone(RATE as usize / 2, 0.25);
+    let tail = RATE as usize;
+    let left: Vec<f32> = tone_left.into_iter().chain(vec![0.0; tail]).collect();
+    let right: Vec<f32> = tone_right.into_iter().chain(vec![0.0; tail]).collect();
+    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    assert_eq!(done.stop, Stop::User);
+    assert_eq!(done.text, Some(WRITE_FAILED_TEXT), "the end failed");
+    let seen = seen.borrow().clone();
+    let sent: u64 = seen
+        .iter()
+        .filter_map(|s| match s {
+            Seen::Block { at, len } if *at != 4 => Some(u64::from(*len)),
+            _ => None,
+        })
+        .sum();
+    assert!(sent > 44 + 8 * 4_096 * 8, "more than 8 blocks: {seen:?}");
+    assert_eq!(
+        seen.last(),
+        Some(&Seen::End { size: Some(sent) }),
+        "the end checks each byte written"
+    );
+    assert_eq!(sent, 44 + 8 * done.written as u64);
+    kept(&done);
     store::test_wipe().await;
 }
 
