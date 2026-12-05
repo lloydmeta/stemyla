@@ -3698,10 +3698,18 @@ impl StemApp {
             if params.loop_region().is_some() && ui.button("Clear loop").clicked() {
                 params.clear_loop();
             }
+            // The widget of `toggle_value`, with no child `Ui`: a child in a
+            // wrapped row gets only the rest of the row, and wraps its label.
             let spectrograms = self.allowed().spectrograms;
-            ui.add_enabled_ui(spectrograms, |ui| {
-                ui.toggle_value(&mut self.show_spectrograms, "Spectrograms")
-            });
+            if ui
+                .add_enabled(
+                    spectrograms,
+                    egui::Button::selectable(self.show_spectrograms, "Spectrograms"),
+                )
+                .clicked()
+            {
+                self.show_spectrograms = !self.show_spectrograms;
+            }
             let has_classic = self
                 .song
                 .as_ref()

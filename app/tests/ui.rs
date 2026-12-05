@@ -642,6 +642,24 @@ fn separated_stems_never_join_another_song() {
     );
 }
 
+/// "Spectrograms" in the top bar is one line high at each window width, as
+/// "Play" is.  A wrapped label makes the top bar taller and moves each
+/// lane down (CI run 47527162685, `e2e playback`).
+#[test]
+fn the_spectrograms_toggle_never_wraps_its_label() {
+    let mut h = harness(true);
+    for width in (500..=1100).step_by(10) {
+        h.set_size(egui::vec2(width as f32, SIZE[1]));
+        h.run();
+        let play = h.get_by_label("Play").rect().height();
+        let toggle = h.get_by_label("Spectrograms").rect().height();
+        assert!(
+            toggle < play * 1.5,
+            "at {width} px, Spectrograms is {toggle} px high, Play {play} px"
+        );
+    }
+}
+
 /// The "Classic drums" button is off while classic drums runs (review
 /// round 1 of M3, the missed mutants of `StemApp::transport`).
 #[test]

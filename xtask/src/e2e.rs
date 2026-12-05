@@ -210,12 +210,13 @@ const ITEM_DY: f64 = 21.0;
 /// dialog, in the middle of the viewport; "Stop listening" is in the
 /// status row under the top bar of a page with a song shown, before the
 /// row's line; "Open" is the first of the Storage menu's list.  "Stop
-/// listening" was measured again on 2026-12-05 (M3 of listen-along).
+/// listening" was measured again on 2026-12-05 (M3 of listen-along), with
+/// the top bar in two rows of one line each.
 const LISTEN_X: f64 = 611.0;
 const TAB_X: f64 = 374.0;
 const TAB_Y: f64 = 362.0;
 const STOP_X: f64 = 52.0;
-const STOP_Y: f64 = 103.0;
+const STOP_Y: f64 = 76.0;
 const STORAGE_X: f64 = 498.0;
 const OPEN_X: f64 = 676.0;
 const OPEN_Y: f64 = 82.0;
@@ -4358,7 +4359,7 @@ mod tests {
                 capture::PLAY_STOP_X,
                 capture::PLAY_ROW_Y
             ),
-            (126.0, 52.0, 103.0)
+            (126.0, 52.0, 76.0)
         );
         assert_eq!(capture::PLAY_MINUTES, 2);
         assert!(
@@ -4403,7 +4404,7 @@ mod tests {
                 capture::MODEL_STOP_X,
                 capture::MODEL_STOP_Y
             ),
-            (322.0, 52.0, 103.0)
+            (322.0, 52.0, 76.0)
         );
     }
 

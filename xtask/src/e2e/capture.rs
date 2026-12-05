@@ -1176,10 +1176,11 @@ pub(super) const PLAY_LANES: [&str; 7] = {
 /// with the model loaded: "Go live" and "Stop listening".  The top bar
 /// wraps into two rows, and the status line comes before the row.
 /// "Listen…" is [`MODEL_LISTEN_X`], since no song shows before the click.
-/// Measured from the screenshot `capture_play_playing` on 2026-12-05.
+/// Measured from the screenshot `capture_play_playing` on 2026-12-05, after
+/// the fix of the label of "Spectrograms", which wrapped in a child `Ui`.
 pub(super) const PLAY_GO_LIVE_X: f64 = 126.0;
 pub(super) const PLAY_STOP_X: f64 = 52.0;
-pub(super) const PLAY_ROW_Y: f64 = 103.0;
+pub(super) const PLAY_ROW_Y: f64 = 76.0;
 
 /// The SHA-256, in hex, of bytes `start..end` of the file at `path` from
 /// the root of browser storage, for each `[path, start, end]` of
