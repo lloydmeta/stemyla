@@ -200,6 +200,17 @@ pub fn no_tab_audio_before() -> bool {
     lc_kept(TAB_AUDIO_KEY).as_deref() == Some(TAB_AUDIO_NONE)
 }
 
+/// The value of `key` in `localStorage`, or `None` (also when the browser
+/// refuses storage).
+pub fn kept(key: &str) -> Option<String> {
+    lc_kept(key)
+}
+
+/// Keeps `value` at `key` in `localStorage`; `None` removes the key.
+pub fn keep(key: &str, value: Option<String>) {
+    lc_keep(key, value);
+}
+
 /// A new capture context at [`CAPTURE_RATE`].  Make it in the click
 /// handler, before an await: after the await, a click no longer counts as
 /// a user gesture, and the context could stay suspended.
@@ -268,7 +279,7 @@ pub async fn pick_tab() -> Result<(JsValue, Checked), String> {
 }
 
 /// The text of a JS error.
-fn js_text(e: &JsValue) -> String {
+pub(crate) fn js_text(e: &JsValue) -> String {
     e.dyn_ref::<js_sys::Error>()
         .map(|e| format!("{}: {}", e.name(), e.message()))
         .unwrap_or_else(|| format!("{e:?}"))

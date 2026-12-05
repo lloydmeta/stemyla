@@ -1479,5 +1479,6 @@ fn the_page_writes_the_capture_layout_that_the_worker_reads() {
     assert_eq!(store::CAPTURE_FILE, stem_protocol::CAPTURE_FILE);
 }
 
+mod devices;
 mod growing;
 mod separate;

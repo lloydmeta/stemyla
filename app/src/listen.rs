@@ -5,12 +5,16 @@
 //! need no browser.  [`Capture`] keeps the frames from the first sound to
 //! the stop, [`TabCheck`] reads the stream after the pick, and [`Backlog`]
 //! holds the blocks that wait for the write worker.  [`dialog`] and
-//! [`status`] are the UI.  The browser glue is in `listen/web.rs`.
+//! [`status`] are the UI.  [`output_check`] and [`pick_input`] choose the
+//! devices of the input route (M4).  The browser glue is in `listen/web.rs`,
+//! and the glue of the devices in `listen/devices.rs`.
 
 use eframe::egui;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+#[cfg(target_arch = "wasm32")]
+pub mod devices;
 #[cfg(target_arch = "wasm32")]
 pub mod growing;
 #[cfg(test)]
@@ -265,6 +269,141 @@ impl TabCheck {
             (true, _) => TabCheck::NotMuted,
         }
     }
+}
+
+/// The `localStorage` key that keeps the `deviceId` of the input chosen
+/// last (M4).
+pub const INPUT_KEY: &str = "stemyla.listen.input";
+/// The `localStorage` key that keeps the `deviceId` of the output chosen
+/// last (M4).
+pub const OUTPUT_KEY: &str = "stemyla.listen.output";
+
+/// One audio device of the browser's list (`enumerateDevices`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Device {
+    /// The `deviceId`: "default" for the entry of the system's default.
+    pub id: String,
+    /// The label: empty before the permission of `getUserMedia`.
+    pub label: String,
+    /// The `groupId`: equal for the endpoints of one physical device.
+    pub group: String,
+}
+
+/// The `deviceId` of the browser's entry of the system's default device.
+pub const DEFAULT_DEVICE: &str = "default";
+
+/// The core name of a device label: no "Default - " or "Communications - "
+/// at its start, no " (Virtual)" at its end, and no word "Input" or
+/// "Output", in lower case, with single spaces.  So the input and the
+/// output of one loopback device have the same core name.
+pub fn core_name(label: &str) -> String {
+    let label = ["Default - ", "Communications - "]
+        .iter()
+        .find_map(|prefix| label.strip_prefix(prefix))
+        .unwrap_or(label);
+    let label = label.strip_suffix(" (Virtual)").unwrap_or(label);
+    label
+        .to_lowercase()
+        .split_whitespace()
+        .filter(|word| *word != "input" && *word != "output")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a label names a known loopback driver: BlackHole, or VB-CABLE
+/// ("CABLE" and "VB-Audio").
+pub fn is_loopback(label: &str) -> bool {
+    let label = label.to_lowercase();
+    label.contains("blackhole") || (label.contains("cable") && label.contains("vb-audio"))
+}
+
+/// What the check of the output of the stems gives (M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputCheck {
+    /// The input is a loopback device, and the output is the same device:
+    /// the page would hear the stems.
+    Refuse,
+    /// The page cannot get the output's label.
+    Unknown,
+    Fine,
+}
+
+/// The check of the output of the stems against the input of the capture.
+/// The same device has an equal core name, or an equal `groupId` that is
+/// not empty.  `None` is a device that the page does not know.
+pub fn output_check(input: Option<&Device>, output: Option<&Device>) -> OutputCheck {
+    let same = |input: &Device, output: &Device| {
+        let named = !input.label.is_empty() && !output.label.is_empty();
+        (named && core_name(&input.label) == core_name(&output.label))
+            || (!input.group.is_empty() && input.group == output.group)
+    };
+    match (input, output) {
+        (Some(input), Some(output)) if is_loopback(&input.label) && same(input, output) => {
+            OutputCheck::Refuse
+        }
+        (_, Some(output)) if !output.label.is_empty() => OutputCheck::Fine,
+        _ => OutputCheck::Unknown,
+    }
+}
+
+/// The input that the setup selects first: the `remembered` one, if
+/// listed; else the first that names a known loopback driver; else the
+/// browser's default entry; else the first.
+pub fn pick_input<'a>(inputs: &'a [Device], remembered: Option<&str>) -> Option<&'a Device> {
+    remembered
+        .and_then(|id| inputs.iter().find(|d| d.id == id))
+        .or_else(|| inputs.iter().find(|d| is_loopback(&d.label)))
+        .or_else(|| inputs.iter().find(|d| d.id == DEFAULT_DEVICE))
+        .or_else(|| inputs.first())
+}
+
+/// The `deviceId` that `setSinkId` takes for the output `chosen` (M4).
+/// For the choice "Default" (`None`), it is the device of the default
+/// entry's `groupId`, so a later change of the system output does not move
+/// the stems.  With no such device, it is "", the default.
+pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
+    if let Some(id) = chosen {
+        return id.to_string();
+    }
+    let Some(default) = outputs.iter().find(|d| d.id == DEFAULT_DEVICE) else {
+        return String::new();
+    };
+    outputs
+        .iter()
+        .find(|d| d.id != DEFAULT_DEVICE && !d.group.is_empty() && d.group == default.group)
+        .map_or_else(String::new, |d| d.id.clone())
+}
+
+/// The platform, for the text of the setup steps only (M4): it never
+/// gates a feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Mac,
+    Windows,
+    Other,
+}
+
+/// The platform from `navigator.userAgentData.platform` (`ua_platform`),
+/// else from `navigator.platform`.
+pub fn platform(ua_platform: Option<&str>, platform: Option<&str>) -> Platform {
+    let name = ua_platform
+        .filter(|name| !name.is_empty())
+        .or(platform)
+        .unwrap_or_default()
+        .to_lowercase();
+    if name.starts_with("mac") {
+        Platform::Mac
+    } else if name.starts_with("win") {
+        Platform::Windows
+    } else {
+        Platform::Other
+    }
+}
+
+/// Whether an input gives one channel, from the `channelCount` of its
+/// settings: the left and the right of each stem are then the same.
+pub fn is_mono(channel_count: Option<u32>) -> bool {
+    channel_count == Some(1)
 }
 
 /// More than the most blocks would wait.
@@ -1107,6 +1246,184 @@ mod tests {
         assert_eq!(BLOCK_FRAMES, 44_100);
         assert_eq!(BLOCK_FRAMES * engine::wav::F32_FRAME_BYTES, 352_800);
         assert_eq!(MAX_WAITING_BLOCKS, 30);
+    }
+
+    fn device(id: &str, label: &str, group: &str) -> Device {
+        Device {
+            id: id.into(),
+            label: label.into(),
+            group: group.into(),
+        }
+    }
+
+    /// M4: the core name drops the browser's prefixes, " (Virtual)" and
+    /// the words "Input" and "Output".
+    #[test]
+    fn the_core_name_of_a_label() {
+        assert_eq!(core_name("BlackHole 2ch (Virtual)"), "blackhole 2ch");
+        assert_eq!(
+            core_name("Default - BlackHole 2ch (Virtual)"),
+            "blackhole 2ch"
+        );
+        assert_eq!(core_name("Communications - BlackHole 2ch"), "blackhole 2ch");
+        assert_eq!(
+            core_name("CABLE Output (VB-Audio Virtual Cable)"),
+            "cable (vb-audio virtual cable)"
+        );
+        assert_eq!(
+            core_name("CABLE Input (VB-Audio Virtual Cable)"),
+            "cable (vb-audio virtual cable)"
+        );
+        assert_eq!(
+            core_name("  MacBook   Pro Speakers "),
+            "macbook pro speakers"
+        );
+    }
+
+    #[test]
+    fn a_loopback_label_names_blackhole_or_vb_cable() {
+        assert!(is_loopback("BlackHole 2ch (Virtual)"));
+        assert!(is_loopback("BlackHole 64ch"));
+        assert!(is_loopback("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(is_loopback("CABLE-A Input (VB-Audio Cable A)"));
+        assert!(!is_loopback("MacBook Pro Microphone"));
+        assert!(
+            !is_loopback("USB Cable Headset"),
+            "a cable that is not VB-Audio's"
+        );
+        assert!(!is_loopback(""));
+    }
+
+    /// M4: the test cases of the parent's M4 section, with the labels of
+    /// the drivers' sites.
+    #[test]
+    fn the_output_check_refuses_only_the_same_loopback_device() {
+        let check = |input: &Device, output: &Device| output_check(Some(input), Some(output));
+        let blackhole = device("bh", "BlackHole 2ch (Virtual)", "g-bh");
+        assert_eq!(
+            check(
+                &blackhole,
+                &device("default", "Default - BlackHole 2ch (Virtual)", "")
+            ),
+            OutputCheck::Refuse
+        );
+        let cable = device("co", "CABLE Output (VB-Audio Virtual Cable)", "");
+        assert_eq!(
+            check(
+                &cable,
+                &device("ci", "CABLE Input (VB-Audio Virtual Cable)", "")
+            ),
+            OutputCheck::Refuse,
+            "the two endpoints of one VB-CABLE"
+        );
+        assert_eq!(
+            check(&blackhole, &device("x", "Speakers of g-bh", "g-bh")),
+            OutputCheck::Refuse,
+            "the same groupId and another label"
+        );
+        assert_eq!(
+            check(
+                &device("bh", "BlackHole 2ch", ""),
+                &device("o", "BlackHole 16ch", "")
+            ),
+            OutputCheck::Fine,
+            "another BlackHole device"
+        );
+        assert_eq!(
+            check(
+                &cable,
+                &device("ca", "CABLE-A Input (VB-Audio Cable A)", "")
+            ),
+            OutputCheck::Fine,
+            "another VB-Audio cable"
+        );
+        let mic = device("mic", "MacBook Pro Microphone", "g-mac");
+        assert_eq!(
+            check(&mic, &device("spk", "MacBook Pro Speakers", "g-mac")),
+            OutputCheck::Fine,
+            "an input that is not a loopback device"
+        );
+        assert_eq!(
+            check(&blackhole, &device("o", "", "g-other")),
+            OutputCheck::Unknown,
+            "no output label"
+        );
+        assert_eq!(output_check(Some(&blackhole), None), OutputCheck::Unknown);
+        assert_eq!(
+            check(
+                &device("bh", "BlackHole 2ch", ""),
+                &device("o", "MacBook Pro Speakers", "")
+            ),
+            OutputCheck::Fine,
+            "empty groupIds and other core names"
+        );
+        assert_eq!(
+            check(&device("bh", "BlackHole 2ch", ""), &device("o", "", "")),
+            OutputCheck::Unknown,
+            "empty groupIds and no output label"
+        );
+    }
+
+    #[test]
+    fn the_input_is_the_remembered_one_then_a_loopback_then_the_default() {
+        let inputs = [
+            device("default", "Default - MacBook Pro Microphone", "g1"),
+            device("mic", "MacBook Pro Microphone", "g1"),
+            device("bh", "BlackHole 2ch (Virtual)", "g2"),
+        ];
+        let id = |remembered| pick_input(&inputs, remembered).map(|d| d.id.as_str());
+        assert_eq!(id(Some("mic")), Some("mic"), "remembered");
+        assert_eq!(id(Some("gone")), Some("bh"), "a remembered one not listed");
+        assert_eq!(id(None), Some("bh"), "the loopback device");
+        let no_loopback = &inputs[..2];
+        assert_eq!(
+            pick_input(no_loopback, None).map(|d| d.id.as_str()),
+            Some("default")
+        );
+        assert_eq!(
+            pick_input(&inputs[1..2], None).map(|d| d.id.as_str()),
+            Some("mic"),
+            "no default entry"
+        );
+        assert_eq!(pick_input(&[], Some("mic")), None);
+    }
+
+    #[test]
+    fn the_sink_of_default_is_the_device_of_its_group() {
+        let outputs = [
+            device("default", "Default - MacBook Pro Speakers", "g-mac"),
+            device("bh", "BlackHole 2ch (Virtual)", "g-bh"),
+            device("spk", "MacBook Pro Speakers", "g-mac"),
+        ];
+        assert_eq!(sink_id(None, &outputs), "spk");
+        assert_eq!(sink_id(Some("bh"), &outputs), "bh");
+        assert_eq!(sink_id(None, &outputs[1..]), "", "no default entry");
+        let no_group = [
+            device("default", "Default - Speakers", ""),
+            device("spk", "Speakers", ""),
+        ];
+        assert_eq!(sink_id(None, &no_group), "", "no groupId to match");
+        assert_eq!(sink_id(None, &[]), "");
+    }
+
+    #[test]
+    fn the_platform_picks_the_text_of_the_steps() {
+        assert_eq!(platform(Some("macOS"), Some("MacIntel")), Platform::Mac);
+        assert_eq!(platform(Some("Windows"), Some("Win32")), Platform::Windows);
+        assert_eq!(platform(None, Some("MacIntel")), Platform::Mac);
+        assert_eq!(platform(None, Some("Win32")), Platform::Windows);
+        assert_eq!(platform(Some(""), Some("Win32")), Platform::Windows);
+        assert_eq!(platform(Some("Linux"), Some("MacIntel")), Platform::Other);
+        assert_eq!(platform(None, None), Platform::Other);
+    }
+
+    #[test]
+    fn one_channel_is_mono() {
+        assert!(is_mono(Some(1)));
+        assert!(!is_mono(Some(2)));
+        assert!(!is_mono(None));
+        assert_eq!(INPUT_KEY, "stemyla.listen.input");
+        assert_eq!(OUTPUT_KEY, "stemyla.listen.output");
     }
 
     #[test]
