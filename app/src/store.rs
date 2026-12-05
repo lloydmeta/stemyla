@@ -828,10 +828,11 @@ async fn keep_stored_now(
         }
     }
     if let Some(growth) = growth {
-        // A move that failed keeps its `.part` path.
-        let mut lanes = paths.clone();
-        lanes.push(stem_protocol::capture_path(&base));
-        growth.set_paths(lanes);
+        // A move that failed keeps its `.part` path.  The reader takes each
+        // stem by its name, in its own lane order.
+        let part = |name: &str| format!("{folder}/{}.part", stem_file(name));
+        let capture = stem_protocol::capture_path(&base);
+        growth.set_paths(crate::listen::kept_lane_paths(names, &paths, part, capture));
         growth.resume_reads();
     }
     let kept = if unmoved.is_empty() {

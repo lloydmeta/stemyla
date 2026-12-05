@@ -4632,6 +4632,7 @@ impl StemApp {
         );
         Some(listen::GrowingRow {
             live: link.live(),
+            music: link.music_frames(),
             edge: params.playable_edge(song.frames as u64),
             head: params.playhead(),
             armed: link.growth.start() == playback::Start::Armed,
@@ -4665,7 +4666,7 @@ impl StemApp {
                 params.request_seek(target);
                 log::info!(
                     "listen: go live to frame {target} from {head}, edge {edge}, {since:.2} s after the last stored, {:.1} s behind the music",
-                    link.live().saturating_sub(target) as f64 / f64::from(listen::CAPTURE_RATE)
+                    listen::lag_secs(link.music_frames(), target)
                 );
             }
             None => {

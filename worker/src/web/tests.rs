@@ -2542,6 +2542,11 @@ async fn stems_are_written_as_16_bit_wavs() {
     plant_folder(SESSION).await;
     write_two_stems().await.expect("written");
     let [bass, drums] = two_stems_as_16_bits();
+    assert_eq!(
+        wav_header(0).len(),
+        stem_protocol::STEM_HEAD_BYTES,
+        "the header that the page skips"
+    );
     assert_eq!(read_at(&part_path("bass")).await, Some(wav_file(&bass)));
     assert_eq!(read_at(&part_path("drums")).await, Some(wav_file(&drums)));
     assert_eq!(

@@ -4,7 +4,7 @@
 
 use super::*;
 use playback::{Growth, Playback, Start};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const B: u64 = BLOCK_FRAMES;
@@ -70,6 +70,33 @@ export function gr_spy_checks() {
 }
 export function gr_check_count() { return checks.length; }
 export function gr_check_lines() { console.info = real_info; return checks; }
+// Holds the next read of a slice of the file `name` until `gr_release`,
+// and counts each read of a slice of a lane file (*.part or *.wav).
+let hold = null;
+export function gr_hold_next(name) {
+  const slice = Blob.prototype.slice;
+  const read = Blob.prototype.arrayBuffer;
+  hold = { holding: false, release: null, reads: 0 };
+  Blob.prototype.slice = function () {
+    const b = slice.apply(this, arguments);
+    if (/\.(part|wav)$/.test(this.name || "")) b.__lane = this.name;
+    return b;
+  };
+  Blob.prototype.arrayBuffer = function () {
+    if (!this.__lane) return read.call(this);
+    hold.reads += 1;
+    if (this.__lane !== name || hold.release) return read.call(this);
+    hold.holding = true;
+    return new Promise((r) => {
+      hold.release = () => { hold.holding = false; r(read.call(this)); };
+    });
+  };
+  hold.restore = () => { Blob.prototype.slice = slice; Blob.prototype.arrayBuffer = read; };
+}
+export function gr_holding() { return hold.holding; }
+export function gr_lane_reads() { return hold.reads; }
+export function gr_release() { if (hold.release) hold.release(); }
+export function gr_unhold() { gr_release(); hold.restore(); }
 // The SHA-256, in hex, of bytes `start..end` of the file at `path`.
 export async function gr_digest(path, start, end) {
   let d = await navigator.storage.getDirectory();
@@ -88,6 +115,11 @@ extern "C" {
     fn gr_spy_checks();
     fn gr_check_count() -> u32;
     fn gr_check_lines() -> js_sys::Array;
+    fn gr_hold_next(name: &str);
+    fn gr_holding() -> bool;
+    fn gr_lane_reads() -> u32;
+    fn gr_release();
+    fn gr_unhold();
     async fn gr_digest(path: &str, start: f64, end: f64) -> JsValue;
 }
 
@@ -417,6 +449,48 @@ async fn the_reader_pauses_for_the_move_of_the_stem_files() {
     let held = song.until(3_000.0, |s| s.holds(1) && s.holds(2)).await;
     assert!(held, "blocks 1 and 2 after the move");
     song.assert_blocks(1..3, 1);
+    song.assert_no_failure();
+    fresh().await;
+}
+
+/// The pause for the move waits for a read in flight, and no read starts
+/// while it holds, even when the ready count grows (review round 2 of M3,
+/// finding 2-1).
+#[wasm_bindgen_test]
+async fn the_pause_waits_for_a_read_in_flight_and_starts_no_read() {
+    fresh().await;
+    plant(3 * B as usize, 0).await;
+    gr_hold_next("bass.wav.part");
+    let song = Grown::start(0, true, 10);
+    song.params.set_ready(B);
+    song.growth.wake();
+    let in_flight = song.until(3_000.0, |_| gr_holding()).await;
+    let paused = Rc::new(Cell::new(false));
+    let (growth, done) = (Rc::clone(&song.growth), Rc::clone(&paused));
+    wasm_bindgen_futures::spawn_local(async move {
+        growth.pause_reads().await;
+        done.set(true);
+    });
+    pb_test_sleep(200).await;
+    let paused_in_flight = paused.get();
+    gr_release();
+    let paused_after = song.until(2_000.0, |_| paused.get()).await;
+    let reads = gr_lane_reads();
+    song.params.set_ready(3 * B);
+    song.growth.wake();
+    pb_test_sleep(200).await;
+    let reads_in_pause = gr_lane_reads() - reads;
+    let block_1_in_pause = song.holds(1);
+    song.growth.resume_reads();
+    let held = song.until(3_000.0, |s| s.holds(1) && s.holds(2)).await;
+    gr_unhold();
+    assert!(in_flight, "no read of the stem was held");
+    assert!(!paused_in_flight, "the pause ended with a read in flight");
+    assert!(paused_after, "the pause did not end after the read");
+    assert_eq!(reads_in_pause, 0, "reads in the pause");
+    assert!(!block_1_in_pause, "block 1 was read in the pause");
+    assert!(held, "blocks 1 and 2 after the pause");
+    song.assert_blocks(0..3, 0);
     song.assert_no_failure();
     fresh().await;
 }

@@ -1156,10 +1156,12 @@ pub(super) const MOST_START_SECS: f64 = 25.0;
 /// The step of the default chunk and overlap, in seconds.
 pub(super) const PLAY_STEP_SECS: f64 =
     (roformer::CHUNK / roformer::OVERLAP) as f64 / roformer::SAMPLE_RATE as f64;
-/// The lanes of a growing song, in the order of the page.
-pub(super) const PLAY_LANES: [&str; 7] = [
-    "bass", "drums", "other", "vocals", "guitar", "piano", "original",
-];
+/// The lanes of a growing song, in the order of the page: the stems in
+/// the model's order, then the original.
+pub(super) const PLAY_LANES: [&str; 7] = {
+    let s = roformer::STEMS;
+    [s[0], s[1], s[2], s[3], s[4], s[5], "original"]
+};
 /// The clicks of `capture-play` in the status row of the growing song,
 /// with the model loaded: "Go live" and "Stop listening".  The top bar
 /// wraps into two rows, and the status line comes before the row.
@@ -1798,6 +1800,19 @@ mod tests {
         assert_eq!(PLAY_STEP_SECS, 294_400.0 / 44_100.0, "6.68 s");
     }
 
+    /// The page's stem order is the model's, and the lanes of
+    /// `capture-play` follow it (review round 2 of M3, finding 2-3).
+    #[test]
+    fn the_page_takes_the_stem_order_of_the_model() {
+        assert_eq!(stem_protocol::STEMS, roformer::STEMS);
+        assert_eq!(
+            PLAY_LANES,
+            [
+                "bass", "drums", "other", "vocals", "guitar", "piano", "original"
+            ]
+        );
+    }
+
     /// The measure of the guard needs two `stored` lines with a time
     /// (review round 1 of M3, finding 1-7).
     #[test]
@@ -1868,6 +1883,10 @@ mod tests {
             blocks_that_differ(&reads, &same[..1]),
             ["1 hashes for 2 reads"]
         );
+        // More hashes than reads fails too (review round 2 of M3, finding
+        // 2-11).
+        let three = [json!("ab"), json!("ab"), json!("ab")];
+        assert_eq!(blocks_that_differ(&reads, &three), ["3 hashes for 2 reads"]);
     }
 
     /// The source WAV is the 16-bit mix, and goes with its folder when

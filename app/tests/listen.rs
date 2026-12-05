@@ -150,6 +150,7 @@ fn growing_harness(
 fn playing_row() -> GrowingRow {
     GrowingRow {
         live: 161 * 44_100,
+        music: 161 * 44_100,
         edge: 147 * 44_100,
         head: 143 * 44_100,
         armed: false,

@@ -395,6 +395,15 @@ pub const DEFAULT_CHUNK: usize = 588_800;
 /// `roformer::OVERLAP`.
 pub const DEFAULT_OVERLAP: usize = 2;
 
+/// The stems that the worker writes, in its order: `roformer::STEMS`.  A
+/// test of `xtask` checks it, since this crate cannot take `roformer`
+/// (LAYER-1).
+pub const STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+
+/// The bytes of a stem file before its first frame: its 16-bit WAV header.
+/// The worker writes it, and the page reads the stems after it.
+pub const STEM_HEAD_BYTES: usize = 44;
+
 /// The capture file in its session folder (M1 of listen-along): a 32-bit
 /// float stereo WAV.  The page writes it, and the worker reads it while it
 /// grows.
@@ -1372,6 +1381,13 @@ mod tests {
     fn the_capture_file_is_src_0_wav_after_a_wav_header() {
         assert_eq!(capture_path("sessions/1"), "sessions/1/src/0.wav");
         assert_eq!(CAPTURE_HEAD_BYTES, 44);
+    }
+
+    /// The stem files' layout, for both sides (review round 2 of M3 of
+    /// listen-along, finding 2-3).
+    #[test]
+    fn a_stem_file_has_a_44_byte_header() {
+        assert_eq!(STEM_HEAD_BYTES, 44);
     }
 
     #[test]

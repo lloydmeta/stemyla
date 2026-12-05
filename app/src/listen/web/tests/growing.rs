@@ -52,6 +52,12 @@ struct Grown {
 }
 
 async fn grow(app: &mut StemApp, frames: usize) -> Grown {
+    grow_with(app, frames, options(usize::MAX, usize::MAX), false).await
+}
+
+/// [`grow`] with the options `opts`.  With `play_first`, the source plays
+/// before the capture starts, so its first block holds sound throughout.
+async fn grow_with(app: &mut StemApp, frames: usize, mut opts: Options, play_first: bool) -> Grown {
     let feed = app.begin_capture_separation(NAME);
     assert!(feed.is_some(), "the click posts the capture's separation");
     let link = link(app);
@@ -59,17 +65,21 @@ async fn grow(app: &mut StemApp, frames: usize) -> Grown {
     let gain = link.monitor(&ctx);
     let analyser = lt_analyser_in(&ctx);
     gt_connect(&gain, &analyser);
-    let mut opts = options(usize::MAX, usize::MAX);
     opts.feed = feed;
     opts.link = Some(link);
     opts.monitor = Some(gain);
     let (left, right) = tone(frames, 0.25);
     let source = running_source(&left, &right).await;
+    if play_first {
+        lt_play(&source);
+    }
     let begun = start(ctx, lt_stream(&source), opts).await;
     assert!(begun.is_ok(), "{:?}", begun.err());
     let running = begun.unwrap();
     started(&running);
-    lt_play(&source);
+    if !play_first {
+        lt_play(&source);
+    }
     Grown {
         running,
         source,
@@ -217,26 +227,80 @@ fn go_live_seeks_one_step_and_the_guard_behind_the_edge() {
     assert_eq!(params.playhead(), edge - 10_000, "a target behind the head");
 }
 
+/// The live edge counts each frame that the capture accepted, also while
+/// blocks wait in the backlog for the write worker (review round 2 of M3,
+/// finding 2-5).
 #[wasm_bindgen_test]
 async fn the_link_follows_the_frames_that_the_capture_accepts() {
     if held_back_by_the_browser().await {
         return;
     }
     store::test_wipe().await;
+    let release = Rc::new(Cell::new(false));
+    let (_guard, _seen) = scripted(Script::Hold, release.clone());
     let (mut app, _posts) = ready_app();
     let grown = grow(&mut app, 3 * RATE as usize).await;
     if session_within(&grown.running, &grown.source, 5_000)
         .await
         .is_none()
     {
+        release.set(true);
         return;
     }
     let link = link(&app);
     let running = grown.running.clone();
+    // The write of the first block is held, so the blocks after it wait.
+    let waited = wait_until(|| running.listening().frames >= 3 * 4_096, 3_000).await;
+    let accepted = running.listening().frames as u64;
+    let live = link.live();
+    let written = running
+        .state
+        .borrow()
+        .file
+        .as_ref()
+        .map_or(0, |file| file.frames() as u64);
+    release.set(true);
     grown.end().await;
+    assert!(waited, "3 blocks within 3 s: {accepted} frames");
+    assert_eq!(live, accepted, "the live edge while blocks wait");
+    assert!(
+        written < accepted,
+        "the file holds {written} of {accepted} frames"
+    );
     let frames = running.listening().frames as u64;
-    assert!(frames > 0, "a capture");
-    assert_eq!(link.live(), frames, "the live edge");
+    assert_eq!(link.live(), frames, "the live edge after the end");
+}
+
+/// The link's first sound is the arrival of the first block less its kept
+/// frames, not the open of the capture file (review round 2 of M3,
+/// finding 2-6).  The source plays before the capture starts, so the
+/// first block of 1 s holds sound throughout.
+#[wasm_bindgen_test]
+async fn the_link_takes_the_first_sound_before_the_arrival_of_its_block() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let mut opts = options(usize::MAX, usize::MAX);
+    opts.block_frames = RATE as usize;
+    let grown = grow_with(&mut app, 4 * RATE as usize, opts, true).await;
+    if session_within(&grown.running, &grown.source, 5_000)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    // The session comes after the first block arrived and the file opened.
+    let named = crate::listen::growing::now_ms();
+    let first = link(&app).first_sound_ms();
+    grown.end().await;
+    let first = first.expect("a first sound");
+    assert!(
+        named - first >= 500.0,
+        "the first sound {:.0} ms before the session: its block holds 1 s",
+        named - first
+    );
 }
 
 #[wasm_bindgen_test]

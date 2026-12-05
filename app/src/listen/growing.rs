@@ -17,6 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use stem_protocol::STEMS;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
@@ -40,16 +41,15 @@ extern "C" {
     fn lg_gain_value(node: &JsValue) -> f64;
 }
 
-/// The stems that the worker writes, in its order (`roformer::STEMS`).
-pub const STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+/// The name of the original lane, as `with_original_files` gives it.
+const ORIGINAL: &str = "original";
 /// The lane names of a growing song, in the order of
-/// `with_original_files`: the stems, then the original.
-pub const LANES: [&str; 7] = [
-    "bass", "drums", "other", "vocals", "guitar", "piano", "original",
-];
-/// The bytes before the first frame of a stem file: its 16-bit WAV
-/// header.
-const STEM_HEAD_BYTES: u64 = 44;
+/// `with_original_files`: the stems in the worker's order
+/// (`stem_protocol::STEMS`), then the original.
+pub const LANES: [&str; 7] = {
+    let s = STEMS;
+    [s[0], s[1], s[2], s[3], s[4], s[5], ORIGINAL]
+};
 
 /// The path of each lane file of session `id`, in the order of
 /// [`LANES`]: each stem's `.part` file, then the capture file.
@@ -68,10 +68,10 @@ pub fn lane_paths(id: &str) -> Vec<String> {
 pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     let frames = super::LIMIT_FRAMES;
     let lane = |name: &str| {
-        let (format, data_offset) = if name == "original" {
+        let (format, data_offset) = if name == ORIGINAL {
             (LaneFormat::F32, stem_protocol::CAPTURE_HEAD_BYTES as u64)
         } else {
-            (LaneFormat::Pcm16, STEM_HEAD_BYTES)
+            (LaneFormat::Pcm16, stem_protocol::STEM_HEAD_BYTES as u64)
         };
         ShownLane {
             name: name.to_string(),
@@ -320,6 +320,14 @@ impl Link {
     /// The time of the first sound, `performance.now()` in ms.
     pub fn first_sound_ms(&self) -> Option<f64> {
         self.first_sound_ms.get()
+    }
+
+    /// The frames of the music since the first sound
+    /// ([`super::music_frames`]), or the live edge before it.
+    pub fn music_frames(&self) -> u64 {
+        self.first_sound_ms
+            .get()
+            .map_or(self.live(), |at| super::music_frames(lg_now() - at))
     }
 
     /// The seconds since the last `stored`, or `None` before the first.

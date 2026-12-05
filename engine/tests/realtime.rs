@@ -490,6 +490,40 @@ fn stored_phases(rig: &mut Rig) {
             );
         }
     });
+    rig.phase("held after the end", |r| {
+        // After `done` of a growing song, the ready count stays finite.  A
+        // reader that lags then makes the player hold, with no underrun
+        // (review round 2 of M3, finding 2-4).
+        r.params.set_tempo(1.0);
+        r.params.request_seek(r.seconds(1.0));
+        r.play(0.3);
+        let before = r.params.held_frames.load(Relaxed);
+        let underruns = r.ahead().underruns();
+        r.params.set_ready(r.frames as u64);
+        r.params.set_growing(false);
+        r.set_reading(false);
+        let most = r.seconds(5.0) as usize / (r.data.len() / 2);
+        let mut callbacks = 0;
+        while r.params.held_frames.load(Relaxed) == before && callbacks < most {
+            r.callback();
+            callbacks += 1;
+        }
+        r.play(0.5);
+        let held = r.params.held_frames.load(Relaxed);
+        let missed = r.ahead().underruns() - underruns;
+        r.set_reading(true);
+        r.play(0.5);
+        r.params.set_ready(u64::MAX);
+        if held == before {
+            r.fail("held after the end", "held at no edge".into());
+        }
+        if missed > 0 {
+            r.fail(
+                "held after the end",
+                format!("counted {missed} underruns, not a hold"),
+            );
+        }
+    });
     rig.phase("reader stalls", |r| {
         // From 1 s at tempo 1, so the stall and the phases after it fit in
         // the song.

@@ -592,8 +592,11 @@ pub fn paint_growing_lane(
 /// What the status row says of a growing song.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GrowingRow {
-    /// The live edge: the frames of the capture file.
+    /// The live edge: the frames that the capture accepted.
     pub live: u64,
+    /// The frames of the music since the first sound ([`music_frames`]).
+    /// The lag counts from it, as the start does.
+    pub music: u64,
     /// The playable edge.
     pub edge: u64,
     /// The player's head.
@@ -625,8 +628,7 @@ impl GrowingRow {
         }
         let ready = format!("Stems ready to {}.", clock(self.edge));
         if self.playing {
-            let behind = (self.live.saturating_sub(self.head) as f64 / f64::from(CAPTURE_RATE))
-                .round() as u64;
+            let behind = lag_secs(self.music, self.head).round() as u64;
             format!(
                 "{captured}  {ready}  Playing {}, {behind} s behind the music.",
                 clock(self.head)
@@ -643,11 +645,25 @@ impl GrowingRow {
 }
 
 /// The seconds until the first stems, after `live` frames of capture:
-/// `2 * step + 2 * CHUNK_SECS - captured`, rounded, and at least 1.
+/// `2 * step + 2 * CHUNK_SECS + block - captured`, rounded, and at least 1.
+/// The block is the wait of the page's post of a block ([`BLOCK_FRAMES`]).
 pub fn first_part_secs(step: u64, live: u64) -> u64 {
     let rate = f64::from(CAPTURE_RATE);
-    let left = 2.0 * step as f64 / rate + 2.0 * CHUNK_SECS - live as f64 / rate;
+    let block = BLOCK_FRAMES as f64 / rate;
+    let left = 2.0 * step as f64 / rate + 2.0 * CHUNK_SECS + block - live as f64 / rate;
     left.round().max(1.0) as u64
+}
+
+/// The frames of the music `since_ms` ms after the first sound, at
+/// [`CAPTURE_RATE`].  The start counts from the same first sound.
+pub fn music_frames(since_ms: f64) -> u64 {
+    (since_ms.max(0.0) * f64::from(CAPTURE_RATE) / 1000.0).round() as u64
+}
+
+/// The lag of frame `at` behind the music, in seconds: the `music` frames
+/// since the first sound ([`music_frames`]), less `at`.
+pub fn lag_secs(music: u64, at: u64) -> f64 {
+    music.saturating_sub(at) as f64 / f64::from(CAPTURE_RATE)
 }
 
 /// The first line of the status row: the wait for sound, else the line
@@ -666,6 +682,29 @@ pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) 
 /// sound on, at [`CAPTURE_RATE`].
 pub fn first_sound_ms(arrival_ms: f64, kept: usize) -> f64 {
     arrival_ms - kept as f64 * 1000.0 / f64::from(CAPTURE_RATE)
+}
+
+/// The reader's lane paths of a growing song after the move of its stems.
+/// They follow the reader's lane order: each stem of `stem_protocol::STEMS`,
+/// then `capture`.  A stem takes the path at its name's index in `names`,
+/// else its path from `unmoved`.
+pub fn kept_lane_paths(
+    names: &[String],
+    paths: &[String],
+    unmoved: impl Fn(&str) -> String,
+    capture: String,
+) -> Vec<String> {
+    stem_protocol::STEMS
+        .iter()
+        .map(|stem| {
+            names
+                .iter()
+                .position(|name| name == stem)
+                .and_then(|i| paths.get(i).cloned())
+                .unwrap_or_else(|| unmoved(stem))
+        })
+        .chain(std::iter::once(capture))
+        .collect()
 }
 
 /// The log line of a `stored` of a growing song's job, with its time after
@@ -737,6 +776,40 @@ pub fn status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page reads a stem after the header that the worker writes: the
+    /// 16-bit WAV header of `engine::wav` (review round 2 of M3, finding
+    /// 2-3).
+    #[test]
+    fn a_stem_file_starts_after_the_header_of_engine_wav() {
+        assert_eq!(engine::wav::HEADER_BYTES, stem_protocol::STEM_HEAD_BYTES);
+    }
+
+    /// The reader takes each kept stem by its name, in its own lane order
+    /// (review round 2 of M3, finding 2-3).
+    #[test]
+    fn the_reader_takes_each_kept_stem_by_its_name() {
+        let names: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .rev()
+            .map(|name| name.to_string())
+            .collect();
+        let paths: Vec<String> = names.iter().map(|n| format!("s/stems/{n}.wav")).collect();
+        let part = |name: &str| format!("s/stems/{name}.wav.part");
+        let want: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .map(|n| format!("s/stems/{n}.wav"))
+            .chain(["s/src/0.wav".to_string()])
+            .collect();
+        assert_eq!(
+            kept_lane_paths(&names, &paths, part, "s/src/0.wav".into()),
+            want
+        );
+        // "piano", first in `names`, is left out: it keeps its `.part` path.
+        let kept = kept_lane_paths(&names[1..], &paths[1..], part, "s/src/0.wav".into());
+        assert_eq!(kept[5], "s/stems/piano.wav.part");
+        assert_eq!(kept[..5], want[..5]);
+    }
 
     /// A block of `frames` frames whose frame `i` is `(f(i), g(i))`.
     fn block(frames: usize, f: impl Fn(usize) -> (f32, f32)) -> Vec<f32> {
@@ -1244,15 +1317,28 @@ mod tests {
 
     #[test]
     fn the_first_stems_come_two_steps_and_two_chunks_after_the_first_sound() {
-        assert_eq!(first_part_secs(S, 0), 20, "13.35 s + 6.86 s");
-        assert_eq!(first_part_secs(S, 12 * 44_100), 8);
+        assert_eq!(first_part_secs(S, 0), 21, "13.35 s + 6.86 s + 1 s");
+        assert_eq!(first_part_secs(S, 12 * 44_100), 9);
         assert_eq!(first_part_secs(S, 25 * 44_100), 1, "at least 1 s");
+    }
+
+    /// The lag counts from the first sound, as the start does (review
+    /// round 2 of M3, finding 2-7).
+    #[test]
+    fn the_lag_counts_the_time_since_the_first_sound() {
+        assert_eq!(music_frames(1_000.0), 44_100);
+        assert_eq!(music_frames(20_500.0), 904_050);
+        assert_eq!(music_frames(-5.0), 0, "a clock before the first sound");
+        assert_eq!(lag_secs(music_frames(21_000.0), 2 * 44_100), 19.0);
+        assert_eq!(lag_secs(music_frames(500.0), 44_100), 0.0, "never below 0");
     }
 
     #[test]
     fn the_line_of_a_growing_song_says_what_plays() {
         let playing = GrowingRow {
             live: (2 * 60 + 41) * 44_100,
+            // The block in the worklet: the music is 1 s past the live edge.
+            music: (2 * 60 + 42) * 44_100,
             edge: (2 * 60 + 27) * 44_100 + 100,
             head: (2 * 60 + 23) * 44_100 - 300,
             armed: false,
@@ -1263,7 +1349,7 @@ mod tests {
         };
         assert_eq!(
             playing.line(),
-            "Captured 2:41.  Stems ready to 2:27.  Playing 2:22, 18 s behind the music."
+            "Captured 2:41.  Stems ready to 2:27.  Playing 2:22, 19 s behind the music."
         );
         assert!(playing.go_live_on());
         let first = GrowingRow {
@@ -1276,7 +1362,7 @@ mod tests {
         };
         assert_eq!(
             first.line(),
-            "Captured 0:12.  Separating the first part.  The stems start in about 8 s."
+            "Captured 0:12.  Separating the first part.  The stems start in about 9 s."
         );
         assert!(!first.go_live_on());
         let paused = GrowingRow {

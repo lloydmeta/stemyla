@@ -26,7 +26,7 @@ extern "C" {
 
 pub(super) const NAME: &str = "Tab capture 2026-11-29 10-00";
 /// The stems that the worker writes, in its order.
-pub(super) const STEMS: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+pub(super) use stem_protocol::STEMS;
 
 /// An app with the model ready, room in browser storage, and a spy on its
 /// posts to the separation worker.

@@ -20,8 +20,9 @@ log = "0.4.34"
 # The app only needs the default stretcher; the others stay in the bench.
 engine = { path = "../engine", default-features = false, features = ["stretch-wsola"] }
 synth = { path = "../synth" }
-# The messages of the workers.  Native code takes its default chunk and
-# overlap too (`listen::step_frames`).
+# The messages of the workers.  `listen` compiles natively for its tests and
+# names constants of this crate, such as `DEFAULT_CHUNK` and `STEMS`.  So the
+# native app builds it too, with wasm-bindgen, js-sys and web-sys.
 stem-protocol = { path = "../protocol" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

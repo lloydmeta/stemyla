@@ -95,7 +95,7 @@ extern "C" {
     async fn stems_abandon(w: &JsValue);
 }
 
-const HEADER_BYTES: usize = 44;
+const HEADER_BYTES: usize = stem_protocol::STEM_HEAD_BYTES;
 const FRAME_BYTES: usize = 4;
 
 /// The most frames a WAV file holds: its RIFF size, `36 + 4 x frames`, is

@@ -474,3 +474,53 @@ fn a_long_loop_loops_while_the_song_grows() {
         song.assert_clean(kind);
     }
 }
+
+/// While the song grows, the callback's read past the edge is a miss: the
+/// read reaches the song's frames, not the edge (review round 2 of M3,
+/// finding 2-2).
+#[test]
+fn a_read_past_the_edge_while_the_song_grows_counts_an_underrun() {
+    let song = Growing::new(StretcherKind::Varispeed, WEB, 10 * B as usize, 3 * B);
+    keep_up(&song.ahead, &song.files);
+    let source = &song.ahead.sources()[0];
+    let (mut left, mut right) = (vec![1.0; 200], vec![1.0; 200]);
+    source.read(3 * B - 100, &mut left, &mut right);
+    assert_eq!(song.ahead.underruns(), 1, "a read past the edge");
+    assert!(
+        left[100..].iter().chain(&right[100..]).all(|&s| s == 0.0),
+        "the frames past the edge play as silence"
+    );
+}
+
+/// While the song grows, a seek past the edge waits as a held seek: the
+/// old position plays, and the player reads nothing past the edge.  When
+/// the ready count passes the target, the seek jumps there (review round
+/// 2 of M3, finding 2-2).
+#[test]
+fn a_seek_past_the_edge_while_the_song_grows_waits_as_a_held_seek() {
+    for kind in SHIPPED {
+        let mut song = Growing::new(kind, WEB, 30 * B as usize, 10 * B);
+        let label = song.label(kind);
+        assert!(
+            song.play_until(400, |s| s.player.read_position() > B),
+            "{label}: did not play"
+        );
+        let at = song.player.read_position();
+        song.params.request_seek(20 * B);
+        for _ in 0..10 {
+            song.step();
+        }
+        let held_seeks = song.params.held_seeks.load(Relaxed);
+        assert_eq!(held_seeks, 1, "{label}: held seeks");
+        let now = song.player.read_position();
+        assert!(now > at, "{label}: the old position did not play");
+        assert!(now < 10 * B, "{label}: read at {now}, past the edge");
+        song.params.set_ready(25 * B);
+        assert!(
+            song.play_until(400, |s| s.player.read_position() >= 20 * B),
+            "{label}: the seek did not jump"
+        );
+        assert_eq!(song.held(), 0, "{label}: held");
+        song.assert_clean(kind);
+    }
+}
