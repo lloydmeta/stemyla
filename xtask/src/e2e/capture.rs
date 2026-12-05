@@ -591,7 +591,7 @@ pub(super) const SEPARATE_QUERY: &str = "chunk=16384&overlap=2&mm=s64&attn=split
 /// tab" is where [`Opts::tab_x`] has it.  Measured from the screenshots of
 /// the scenario on 2026-11-29.
 pub(super) const MODEL_LISTEN_X: f64 = 322.0;
-pub(super) const MODEL_STOP_X: f64 = 249.0;
+pub(super) const MODEL_STOP_X: f64 = 52.0;
 pub(super) const MODEL_STOP_Y: f64 = 36.0;
 
 /// The seconds that the capture runs, while the source still plays: the

@@ -668,6 +668,12 @@ impl Separator {
             .clone()
     }
 
+    /// The demixer's step in frames, from the settings in force (M3 of
+    /// listen-along).
+    pub fn step_frames(&self) -> usize {
+        crate::listen::step_frames(self.settings.chunk, self.settings.overlap)
+    }
+
     /// Starts the separation of a capture that grows, by a new number, on
     /// the storage path (M2 of `plans/active/listen-along.md`).  `session`
     /// is the cell that the capture sets to its session id at its first

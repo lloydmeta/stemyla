@@ -4,9 +4,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use app::listen::{
-    BEHIND_TEXT, DialogOutcome, Listening, NO_TAB_AUDIO_BEFORE, NOT_MUTED_TEXT, NOTICE, Offer,
-    SILENT_TEXT, STOP_BUTTON, TAB_OPTION, VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, status,
-    unstored_text,
+    BEHIND_TEXT, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, Listening, NO_TAB_AUDIO_BEFORE,
+    NOT_MUTED_TEXT, NOTICE, Offer, Press, SILENT_TEXT, STOP_BUTTON, TAB_OPTION,
+    VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, lane_span, paint_growing_lane, status,
+    unstored_text, view_frames,
 };
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
@@ -82,7 +83,7 @@ fn status_harness(listening: Listening) -> Harness<'static, bool> {
                 // the snapshot the app's background.
                 eframe::egui::Frame::central_panel(ui.style()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    if status(ui, &listening) {
+                    if status(ui, Some(&listening), None) == Some(Press::Stop) {
                         *stopped = true;
                     }
                 });
@@ -91,6 +92,131 @@ fn status_harness(listening: Listening) -> Harness<'static, bool> {
         );
     h.run();
     h
+}
+
+/// The lane names of a growing song, in the order of the app.
+const GROWING_LANES: [&str; 7] = [
+    "bass", "drums", "other", "vocals", "guitar", "piano", "original",
+];
+
+/// The status row and the lanes of a growing song (M3 of listen-along),
+/// with the status row of the capture while it runs.  The state is the
+/// last press.
+fn growing_harness(
+    listening: Option<Listening>,
+    row: GrowingRow,
+) -> Harness<'static, Option<Press>> {
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            move |ui, pressed: &mut Option<Press>| {
+                eframe::egui::Frame::central_panel(ui.style()).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    if let Some(press) = status(ui, listening.as_ref(), Some(&row)) {
+                        *pressed = Some(press);
+                    }
+                    ui.add_space(8.0);
+                    let view = view_frames(row.live);
+                    for name in GROWING_LANES {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([200.0, 60.0], eframe::egui::Label::new(name));
+                            let (resp, painter) = ui.allocate_painter(
+                                eframe::egui::vec2(860.0, 60.0),
+                                eframe::egui::Sense::hover(),
+                            );
+                            painter.rect_filled(resp.rect, 2.0, ui.visuals().extreme_bg_color);
+                            let span = lane_span(name == "original", row.live, row.edge);
+                            paint_growing_lane(
+                                &painter,
+                                resp.rect,
+                                view,
+                                &span,
+                                eframe::egui::Color32::from_rgb(90, 160, 230),
+                            );
+                        });
+                    }
+                });
+            },
+            None,
+        );
+    h.run();
+    h
+}
+
+/// A growing song 2:41 into its capture, whose stems play 18 s behind.
+fn playing_row() -> GrowingRow {
+    GrowingRow {
+        live: 161 * 44_100,
+        edge: 147 * 44_100,
+        head: 143 * 44_100,
+        armed: false,
+        playing: true,
+        failed: false,
+        growing: true,
+        step: 294_400,
+    }
+}
+
+/// A growing song 12 s into its capture, before its first `stored`.
+fn first_part_row() -> GrowingRow {
+    GrowingRow {
+        live: 12 * 44_100,
+        edge: 0,
+        head: 0,
+        armed: true,
+        playing: false,
+        ..playing_row()
+    }
+}
+
+fn sound(frames: u64) -> Listening {
+    Listening {
+        frames: frames as usize,
+        ..Listening::default()
+    }
+}
+
+#[test]
+fn a_growing_song_says_what_plays_and_go_live_gives_its_press() {
+    let row = playing_row();
+    let mut h = growing_harness(Some(sound(row.live)), row.clone());
+    assert!(h.query_by_label(&row.line()).is_some(), "{}", row.line());
+    assert!(h.query_by_label(STOP_BUTTON).is_some());
+    h.get_by_label(GO_LIVE_BUTTON).click();
+    h.run();
+    assert_eq!(*h.state(), Some(Press::GoLive));
+}
+
+#[test]
+fn go_live_is_off_before_the_stems_play_and_stays_after_the_stop() {
+    let first = first_part_row();
+    let h = growing_harness(Some(sound(first.live)), first.clone());
+    assert!(
+        h.query_by_label(&first.line()).is_some(),
+        "{}",
+        first.line()
+    );
+    assert!(h.query_by_label(GO_LIVE_BUTTON).is_none());
+    let row = playing_row();
+    let stopped = growing_harness(None, row.clone());
+    assert!(stopped.query_by_label(&row.line()).is_some());
+    assert!(
+        stopped.query_by_label(STOP_BUTTON).is_none(),
+        "after the stop"
+    );
+    assert!(stopped.query_by_label(GO_LIVE_BUTTON).is_some());
+}
+
+#[test]
+fn growing_snapshots() {
+    let mut results = SnapshotResults::new();
+    let first = first_part_row();
+    let mut h = growing_harness(Some(sound(first.live)), first);
+    results.add(h.try_snapshot("growing_first_part"));
+    let row = playing_row();
+    let mut h = growing_harness(Some(sound(row.live)), row);
+    results.add(h.try_snapshot("growing_playing"));
 }
 
 #[test]

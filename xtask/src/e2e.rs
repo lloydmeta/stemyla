@@ -203,13 +203,14 @@ const ITEM_DY: f64 = 21.0;
 /// `capture`'s clicks, with no model loaded (see [`Opts`]).  "Listen…" and the
 /// Storage menu are in the top bar; "A browser tab" is in the source
 /// dialog, in the middle of the viewport; "Stop listening" is in the
-/// status row under the top bar of a page with a song shown; "Open" is the
-/// first of the Storage menu's list.
+/// status row under the top bar of a page with a song shown, before the
+/// row's line; "Open" is the first of the Storage menu's list.  "Stop
+/// listening" was measured again on 2026-12-05 (M3 of listen-along).
 const LISTEN_X: f64 = 611.0;
 const TAB_X: f64 = 374.0;
 const TAB_Y: f64 = 362.0;
-const STOP_X: f64 = 249.0;
-const STOP_Y: f64 = 76.0;
+const STOP_X: f64 = 52.0;
+const STOP_Y: f64 = 103.0;
 const STORAGE_X: f64 = 498.0;
 const OPEN_X: f64 = 676.0;
 const OPEN_Y: f64 = 82.0;
@@ -4355,7 +4356,7 @@ mod tests {
                 capture::MODEL_STOP_X,
                 capture::MODEL_STOP_Y
             ),
-            (322.0, 249.0, 36.0)
+            (322.0, 52.0, 36.0)
         );
     }
 

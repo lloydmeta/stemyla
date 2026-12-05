@@ -709,8 +709,12 @@ async fn write_chain(state: Rc<RefCell<State>>, handles: Rc<Handles>, first: Uin
             // A post, with no reply: the block loop does not wait for the
             // worker.
             Ok(()) => {
-                if let Some(feed) = &state.borrow().feed {
+                let s = state.borrow();
+                if let Some(feed) = &s.feed {
                     feed.grow(file.frames());
+                }
+                if let Some(link) = &s.link {
+                    link.grow(file.frames());
                 }
             }
             Err(CaptureError::Gone) => {

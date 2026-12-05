@@ -110,6 +110,8 @@ pub struct Link {
     session: RefCell<Option<String>>,
     gain: RefCell<JsValue>,
     first_sound_ms: Cell<Option<f64>>,
+    /// The live edge: the frames of the capture file.
+    live: Cell<u64>,
     last_stored_ms: Cell<Option<f64>>,
     failed: Cell<bool>,
     /// The reason of an `unstored` of the job, for the status of the end.
@@ -136,6 +138,7 @@ impl Link {
             session: RefCell::new(None),
             gain: RefCell::new(JsValue::NULL),
             first_sound_ms: Cell::new(None),
+            live: Cell::new(0),
             last_stored_ms: Cell::new(None),
             failed: Cell::new(false),
             unstored: RefCell::new(None),
@@ -163,6 +166,16 @@ impl Link {
         self.first_sound_ms.set(Some(now));
         self.growth.set_first_sound(now);
         self.growth.set_paths(lane_paths(id));
+    }
+
+    /// A write of the capture: the capture file holds `frames` frames.
+    pub fn grow(&self, frames: usize) {
+        self.live.set(frames as u64);
+    }
+
+    /// The live edge: the frames of the capture file.
+    pub fn live(&self) -> u64 {
+        self.live.get()
     }
 
     /// The session of the capture, from its first sound.
@@ -273,6 +286,11 @@ impl Link {
     /// The time of the first sound, `performance.now()` in ms.
     pub fn first_sound_ms(&self) -> Option<f64> {
         self.first_sound_ms.get()
+    }
+
+    /// The seconds since the last `stored`, or `None` before the first.
+    pub fn secs_since_stored(&self) -> Option<f64> {
+        self.last_stored_ms.get().map(|at| (lg_now() - at) / 1000.0)
     }
 
     /// The time of the last `stored`, `performance.now()` in ms.

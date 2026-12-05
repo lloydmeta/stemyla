@@ -168,6 +168,76 @@ fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
     assert!(!link(&app).failed());
 }
 
+/// Step 6 of the M3 plan: the status row reads the link and the song's
+/// controls.
+#[wasm_bindgen_test]
+fn the_status_row_of_a_growing_song_follows_its_edges() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    link(&app).grow(441_000);
+    let row = app.growing_row().expect("a row");
+    assert_eq!(row.live, 441_000);
+    assert_eq!(row.edge, 0);
+    assert!(row.armed && row.growing && !row.playing && !row.failed);
+    assert_eq!(row.step, 294_400, "the default chunk and overlap");
+    assert_eq!(app.growing_live(), Some(441_000), "the lanes view spans it");
+    deliver(&app, stored(300_000, usize::MAX));
+    let row = app.growing_row().expect("a row");
+    assert_eq!(row.edge, 294_912, "the ready count in whole blocks");
+    assert_eq!(
+        app.status, "",
+        "the status row says the state, not the limit"
+    );
+    link(&app).fail();
+    assert!(app.growing_row().expect("a row").failed);
+}
+
+/// "Go live" seeks one step and the guard behind the playable edge, less
+/// the time since the last `stored`.
+#[wasm_bindgen_test]
+fn go_live_seeks_one_step_and_the_guard_behind_the_edge() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let params = app.params.clone().expect("params");
+    link(&app).grow(2_500_000);
+    deliver(&app, stored(2_000_000, usize::MAX));
+    params.playing.store(true, Relaxed);
+    app.go_live();
+    let edge = 2_000_000 / 32_768 * 32_768;
+    let at_once = edge - 294_400 - 44_100;
+    let head = params.playhead();
+    assert!(
+        (at_once..at_once + 44_100).contains(&head),
+        "the head at {head} for {at_once}"
+    );
+    // A second press at the target does nothing.
+    params.request_seek(edge - 10_000);
+    app.go_live();
+    assert_eq!(params.playhead(), edge - 10_000, "a target behind the head");
+}
+
+#[wasm_bindgen_test]
+async fn the_link_follows_the_frames_of_the_capture_file() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let grown = grow(&mut app, 3 * RATE as usize).await;
+    if session_within(&grown.running, &grown.source, 5_000)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    let link = link(&app);
+    let running = grown.running.clone();
+    grown.end().await;
+    let frames = running.listening().frames as u64;
+    assert!(frames > 0, "a capture");
+    assert_eq!(link.live(), frames, "the live edge");
+}
+
 #[wasm_bindgen_test]
 async fn a_pause_leaves_the_capture_and_the_ready_count_growing() {
     if held_back_by_the_browser().await {

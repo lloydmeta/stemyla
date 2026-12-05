@@ -2799,6 +2799,18 @@ impl StemApp {
         {
             self.saving = None;
         }
+        // A growing song says its state in the status row, not its length
+        // of the capture's limit (M3).
+        self.status = if growth.is_some() {
+            String::new()
+        } else {
+            format!(
+                "{} stems, {:.1} s at {} Hz",
+                song.lanes.len(),
+                song.duration_s(),
+                song.sample_rate
+            )
+        };
         let sources = self.lane_sources(&song, &params, growth);
         let player = Player::with_sources(
             song.sample_rate,
@@ -2807,12 +2819,6 @@ impl StemApp {
             self.stretcher.build(song.sample_rate),
             PlayerConfig::default(),
             sources,
-        );
-        self.status = format!(
-            "{} stems, {:.1} s at {} Hz",
-            song.lanes.len(),
-            song.duration_s(),
-            song.sample_rate
         );
         self.song = Some(song);
         // D2 of the M7 plan: with no read-ahead buffer, a stored lane plays
@@ -3138,6 +3144,19 @@ impl StemApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             false
+        }
+    }
+
+    /// The live edge of the growing song, if one grows (M3 of
+    /// listen-along): the lanes view spans it.
+    pub fn growing_live(&self) -> Option<u64> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.growing.as_ref().map(|link| link.live())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            None
         }
     }
 
@@ -3673,11 +3692,17 @@ impl StemApp {
             }
             ui.separator();
             if let Some(song) = &self.song {
-                let t = params.playhead() as f64 / song.sample_rate as f64;
-                ui.monospace(format!("{:>5.1} s / {:.1} s", t, song.duration_s()));
+                let rate = song.sample_rate as f64;
+                let t = params.playhead() as f64 / rate;
+                // A growing song's length is the live edge (M3).
+                let length = self
+                    .growing_live()
+                    .map_or(song.duration_s(), |live| live as f64 / rate);
+                ui.monospace(format!("{t:>5.1} s / {length:.1} s"));
             }
         });
-        if self.params.is_some() {
+        // A growing song says its state in the status row (M3).
+        if self.params.is_some() && !self.status.is_empty() {
             ui.label(&self.status);
         }
     }
@@ -4529,14 +4554,90 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_status(&mut self, ui: &mut egui::Ui) {
-        if let ListenStage::Running(running) = &self.listen {
-            let listening = status_row(
+        let running = match &self.listen {
+            ListenStage::Running(running) => Some(running),
+            _ => None,
+        };
+        let listening = running.map(|running| {
+            status_row(
                 running.listening(),
                 self.separating.as_ref(),
                 self.capture_unstored.as_deref(),
-            );
-            if listen::status(ui, &listening) {
-                running.stop();
+            )
+        });
+        // A growing song keeps its row after the stop, until its end (M3).
+        let growing = self.growing_row();
+        if listening.is_none() && growing.is_none() {
+            return;
+        }
+        match listen::status(ui, listening.as_ref(), growing.as_ref()) {
+            Some(listen::Press::Stop) => {
+                if let Some(running) = running {
+                    running.stop();
+                }
+            }
+            Some(listen::Press::GoLive) => self.go_live(),
+            None => {}
+        }
+    }
+
+    /// The demixer's step in frames, from the separator's settings.
+    #[cfg(target_arch = "wasm32")]
+    fn step_frames(&self) -> usize {
+        self.separator
+            .as_ref()
+            .map_or(listen::step_frames(None, None), |sep| sep.step_frames())
+    }
+
+    /// What the status row says of the growing song, if one grows.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn growing_row(&self) -> Option<listen::GrowingRow> {
+        let (link, params, song) = (
+            self.growing.as_ref()?,
+            self.params.as_ref()?,
+            self.song.as_ref()?,
+        );
+        Some(listen::GrowingRow {
+            live: link.live(),
+            edge: params.playable_edge(song.frames as u64),
+            head: params.playhead(),
+            armed: link.growth.start() == playback::Start::Armed,
+            playing: params.playing.load(Relaxed),
+            failed: link.failed(),
+            growing: params.growing(),
+            step: self.step_frames() as u64,
+        })
+    }
+
+    /// "Go live": a seek to [`listen::go_live_target`], as a seek while
+    /// playing.  It does nothing if the target is not past the head.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn go_live(&self) {
+        let (Some(link), Some(params), Some(song)) = (&self.growing, &self.params, &self.song)
+        else {
+            return;
+        };
+        let Some(since) = link.secs_since_stored() else {
+            return;
+        };
+        let edge = params.playable_edge(song.frames as u64);
+        let head = params.playhead();
+        let step_secs = self.step_frames() as f64 / f64::from(listen::CAPTURE_RATE);
+        let target =
+            listen::go_live_target(edge, head, since, step_secs, listen::GO_LIVE_GUARD_SECS);
+        // `e2e capture-play` reads this line.
+        match target {
+            Some(target) => {
+                params.request_seek(target);
+                log::info!(
+                    "listen: go live to frame {target} from {head}, edge {edge}, {since:.2} s after the last stored, {:.1} s behind the music",
+                    link.live().saturating_sub(target) as f64 / f64::from(listen::CAPTURE_RATE)
+                );
+            }
+            None => {
+                log::info!("listen: go live does nothing: the head at {head} is past its target")
             }
         }
     }
@@ -5987,7 +6088,14 @@ impl StemApp {
             });
             return;
         };
-        let frames = song.frames.max(1) as f64;
+        // A growing song spans its live edge (M3 of listen-along).
+        let live = self.growing_live();
+        let frames = live.map_or(song.frames.max(1) as u64, listen::view_frames) as f64;
+        // While it grows, a seek clamps to the playable edge, and a loop ends
+        // a crossfade before it.
+        let edge = params.playable_edge(song.frames as u64);
+        let growing = params.growing();
+        let crossfade = PlayerConfig::default().crossfade as u64;
         let ctrl_w = 210.0;
         let wave_w = (ui.available_width() - ctrl_w).max(100.0);
         let x_of = |rect: Rect, f: u64| rect.left() + (f as f64 / frames) as f32 * rect.width();
@@ -6022,7 +6130,8 @@ impl StemApp {
                 && let (Some(a), Some(p)) = (self.loop_drag_anchor, resp.interact_pointer_pos())
             {
                 let b = frame_of(rect, p.x);
-                params.set_loop(a.min(b), a.max(b));
+                let (start, end) = listen::clamp_loop(a.min(b), a.max(b), edge, crossfade, growing);
+                params.set_loop(start, end);
             }
             if resp.drag_stopped() {
                 self.loop_drag_anchor = None;
@@ -6071,7 +6180,10 @@ impl StemApp {
                             Color32::from_rgba_unmultiplied(255, 210, 0, 40),
                         );
                     }
-                    if self.show_spectrograms {
+                    if let Some(live) = live {
+                        let span = listen::lane_span(l.name == "original", live, edge);
+                        listen::paint_growing_lane(&painter, rect, frames as u64, &span, color);
+                    } else if self.show_spectrograms {
                         if let Some(tex) = &l.spectrogram {
                             painter.image(
                                 tex.id(),
@@ -6100,7 +6212,7 @@ impl StemApp {
         }
         self.lane_rects = rects;
         if let Some(f) = seek_to {
-            params.request_seek(f);
+            params.request_seek(listen::clamp_seek(f, edge, growing));
         }
     }
 }

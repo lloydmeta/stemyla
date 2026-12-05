@@ -462,19 +462,229 @@ impl Listening {
     }
 }
 
-/// The status row of a capture: its line, its warnings and "Stop
-/// listening".  True when "Stop listening" is pressed.
+/// The button of the status row that brings a growing song's head near
+/// the music (M3 of listen-along).
+pub const GO_LIVE_BUTTON: &str = "Go live";
+/// The label of the band of a stem lane between the playable edge and the
+/// live edge.
+pub const SEPARATING_LABEL: &str = "separating";
+/// The text of a growing song after its stems failed.
+pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
+
+/// The chunk and the overlap of the worker when the page's query names
+/// none (`roformer::CHUNK` and `roformer::OVERLAP`; `app` cannot take
+/// `roformer`, LAYER-1).
+pub const DEFAULT_CHUNK: usize = 588_800;
+pub const DEFAULT_OVERLAP: usize = 2;
+/// The time of one chunk on this Mac, in seconds: the lower quartile that
+/// `e2e perf` gates.  The estimate of the first stems uses it.
+pub const CHUNK_SECS: f64 = 3.43;
+/// The guard of "Go live", in seconds (M3, Step 7 measures it).
+pub const GO_LIVE_GUARD_SECS: f64 = 1.0;
+
+/// The step of the demixer in frames, `chunk / overlap`, as the worker
+/// takes the settings: a value that the query does not name is the
+/// default.
+pub fn step_frames(chunk: Option<usize>, overlap: Option<usize>) -> usize {
+    chunk.unwrap_or(DEFAULT_CHUNK) / overlap.unwrap_or(DEFAULT_OVERLAP).max(1)
+}
+
+/// The target of "Go live", in frames: `edge - (step - since) - guard`,
+/// with `since` (the seconds since the last `stored`) clamped to
+/// `0..step`.  `None` if the target is not past `head`.
+pub fn go_live_target(
+    edge: u64,
+    head: u64,
+    since_secs: f64,
+    step_secs: f64,
+    guard_secs: f64,
+) -> Option<u64> {
+    let since = since_secs.clamp(0.0, step_secs);
+    let back = ((step_secs - since + guard_secs) * f64::from(CAPTURE_RATE)).round() as u64;
+    edge.checked_sub(back).filter(|&target| target > head)
+}
+
+/// A seek of a growing song clamps to its playable edge.  Else the player
+/// clamps it.
+pub fn clamp_seek(frame: u64, edge: u64, growing: bool) -> u64 {
+    if growing { frame.min(edge) } else { frame }
+}
+
+/// The loop of a growing song ends at most `crossfade` frames before the
+/// playable edge, since each wrap reads `crossfade` frames after the end.
+pub fn clamp_loop(start: u64, end: u64, edge: u64, crossfade: u64, growing: bool) -> (u64, u64) {
+    if !growing {
+        return (start, end);
+    }
+    let last = edge.saturating_sub(crossfade);
+    (start.min(last), end.min(last))
+}
+
+/// The frames that the lanes view of a growing song spans: the live edge.
+pub fn view_frames(live: u64) -> u64 {
+    live.max(1)
+}
+
+/// What one lane of a growing song shows: a fill from 0 to `filled`, and
+/// the band "separating" over `band`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneSpan {
+    pub filled: u64,
+    pub band: Option<Range<u64>>,
+}
+
+/// The original lane fills to the live edge.  Each other lane fills to
+/// the playable edge, with the band from there to the live edge.
+pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
+    let filled = if original { live } else { edge.min(live) };
+    LaneSpan {
+        filled,
+        band: (filled < live).then_some(filled..live),
+    }
+}
+
+/// Paints one lane of a growing song: no waveform, a fill and the band.
 #[cfg_attr(mutants, mutants::skip)]
-pub fn status(ui: &mut egui::Ui, listening: &Listening) -> bool {
-    let mut stop = false;
+pub fn paint_growing_lane(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: u64,
+    span: &LaneSpan,
+    color: egui::Color32,
+) {
+    let x_of = |f: u64| rect.left() + (f as f64 / view as f64) as f32 * rect.width();
+    let filled = egui::Rect::from_x_y_ranges(rect.left()..=x_of(span.filled), rect.y_range());
+    painter.rect_filled(filled, 2.0, color.gamma_multiply(0.35));
+    let Some(band) = &span.band else {
+        return;
+    };
+    let band = egui::Rect::from_x_y_ranges(x_of(band.start)..=x_of(band.end), rect.y_range());
+    let clipped = painter.with_clip_rect(band.intersect(painter.clip_rect()));
+    let stroke = egui::Stroke::new(1.0, color.gamma_multiply(0.6));
+    let mut x = band.left() - rect.height();
+    while x < band.right() {
+        clipped.line_segment(
+            [
+                egui::pos2(x, rect.bottom()),
+                egui::pos2(x + rect.height(), rect.top()),
+            ],
+            stroke,
+        );
+        x += 8.0;
+    }
+    clipped.text(
+        band.left_center() + egui::vec2(4.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        SEPARATING_LABEL,
+        egui::FontId::proportional(11.0),
+        color,
+    );
+}
+
+/// What the status row says of a growing song.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrowingRow {
+    /// The live edge: the frames of the capture file.
+    pub live: u64,
+    /// The playable edge.
+    pub edge: u64,
+    /// The player's head.
+    pub head: u64,
+    /// The automatic start waits: no start and no press yet.
+    pub armed: bool,
+    pub playing: bool,
+    /// The stems failed.
+    pub failed: bool,
+    /// The song still grows (`SharedParams::growing`).
+    pub growing: bool,
+    /// The demixer's step, in frames.
+    pub step: u64,
+}
+
+impl GrowingRow {
+    /// The line of the status row, after the first sound.
+    pub fn line(&self) -> String {
+        let clock = |frames: u64| crate::clock(frames as usize);
+        let captured = format!("Captured {}.", clock(self.live));
+        if self.failed {
+            return format!("{captured}  {STEMS_FAILED_TEXT}");
+        }
+        if self.armed {
+            return format!(
+                "{captured}  Separating the first part.  The stems start in about {} s.",
+                first_part_secs(self.step, self.live)
+            );
+        }
+        let ready = format!("Stems ready to {}.", clock(self.edge));
+        if self.playing {
+            let behind = (self.live.saturating_sub(self.head) as f64 / f64::from(CAPTURE_RATE))
+                .round() as u64;
+            format!(
+                "{captured}  {ready}  Playing {}, {behind} s behind the music.",
+                clock(self.head)
+            )
+        } else {
+            format!("{captured}  {ready}  Paused at {}.", clock(self.head))
+        }
+    }
+
+    /// "Go live" is on while the song grows and its stems play.
+    pub fn go_live_on(&self) -> bool {
+        self.growing && self.playing && !self.failed
+    }
+}
+
+/// The seconds until the first stems, after `live` frames of capture:
+/// `2 * step + 2 * CHUNK_SECS - captured`, rounded, and at least 1.
+pub fn first_part_secs(step: u64, live: u64) -> u64 {
+    let rate = f64::from(CAPTURE_RATE);
+    let left = 2.0 * step as f64 / rate + 2.0 * CHUNK_SECS - live as f64 / rate;
+    left.round().max(1.0) as u64
+}
+
+/// The first line of the status row: the wait for sound, else the line
+/// of a growing song, else the time captured.
+pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) -> String {
+    match (listening, growing) {
+        (Some(listening), _) if listening.waiting => listening.line(),
+        (_, Some(growing)) => growing.line(),
+        (Some(listening), None) => listening.line(),
+        (None, None) => String::new(),
+    }
+}
+
+/// A press in the status row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Stop,
+    GoLive,
+}
+
+/// The status row: "Stop listening" while the capture runs, "Go live"
+/// while a growing song's stems play, its line, and the capture's
+/// warnings.  After the stop, a growing song keeps its row with no "Stop
+/// listening" until its end.
+#[cfg_attr(mutants, mutants::skip)]
+pub fn status(
+    ui: &mut egui::Ui,
+    listening: Option<&Listening>,
+    growing: Option<&GrowingRow>,
+) -> Option<Press> {
+    let mut press = None;
+    // The buttons come first, so they stay in place while the line changes.
     ui.horizontal_wrapped(|ui| {
-        ui.label(listening.line());
-        stop = ui.button(STOP_BUTTON).clicked();
+        if listening.is_some() && ui.button(STOP_BUTTON).clicked() {
+            press = Some(Press::Stop);
+        }
+        if growing.is_some_and(GrowingRow::go_live_on) && ui.button(GO_LIVE_BUTTON).clicked() {
+            press = Some(Press::GoLive);
+        }
+        ui.label(status_line(listening, growing));
     });
-    for warning in listening.warnings() {
+    for warning in listening.map(Listening::warnings).unwrap_or_default() {
         ui.colored_label(ui.visuals().warn_fg_color, warning);
     }
-    stop
+    press
 }
 
 #[cfg(test)]
@@ -829,6 +1039,247 @@ mod tests {
         assert_eq!(CAPTURE_ROOM_FRAMES, 26_460_000, "10 minutes");
         assert_eq!(TAB_AUDIO_KEY, "stemyla.listen.tab-audio");
         assert_eq!(TAB_AUDIO_NONE, "none");
+    }
+
+    const S: u64 = 294_400;
+
+    #[test]
+    fn the_step_is_chunk_over_overlap_with_the_defaults_of_the_worker() {
+        assert_eq!(step_frames(None, None), S as usize, "6.68 s");
+        assert_eq!(step_frames(Some(16_384), None), 8_192);
+        assert_eq!(step_frames(None, Some(1)), 588_800);
+        assert_eq!(step_frames(Some(16_384), Some(4)), 4_096);
+        assert_eq!(DEFAULT_CHUNK, 588_800);
+        assert_eq!(DEFAULT_OVERLAP, 2);
+    }
+
+    #[test]
+    fn go_live_aims_one_step_and_the_guard_behind_the_edge_right_after_a_stored() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        let target = go_live_target(edge, 0, 0.0, step_s, 1.0);
+        assert_eq!(target, Some(edge - S - 44_100));
+    }
+
+    #[test]
+    fn go_live_aims_the_guard_behind_the_edge_one_step_after_a_stored() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        assert_eq!(
+            go_live_target(edge, 10, step_s, step_s, 1.0),
+            Some(edge - 44_100)
+        );
+        assert_eq!(
+            go_live_target(edge, 10, 2.0, step_s, 0.5),
+            Some(edge - (S - 2 * 44_100) - 22_050)
+        );
+    }
+
+    #[test]
+    fn go_live_clamps_the_time_since_the_last_stored_to_one_step() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        assert_eq!(
+            go_live_target(edge, 10, step_s + 5.0, step_s, 1.0),
+            Some(edge - 44_100),
+            "a late stored"
+        );
+        assert_eq!(
+            go_live_target(edge, 10, -1.0, step_s, 1.0),
+            Some(edge - S - 44_100),
+            "a clock that went back"
+        );
+    }
+
+    #[test]
+    fn go_live_does_nothing_when_its_target_is_not_past_the_head() {
+        let step_s = S as f64 / 44_100.0;
+        let edge = 30 * 32_768;
+        let target = edge - S - 44_100;
+        assert_eq!(go_live_target(edge, target, 0.0, step_s, 1.0), None);
+        assert_eq!(go_live_target(edge, target + 1, 0.0, step_s, 1.0), None);
+        assert_eq!(
+            go_live_target(edge, target - 1, 0.0, step_s, 1.0),
+            Some(target)
+        );
+        assert_eq!(
+            go_live_target(100_000, 0, 0.0, step_s, 1.0),
+            None,
+            "an edge less than a step"
+        );
+    }
+
+    #[test]
+    fn a_seek_of_a_growing_song_clamps_to_the_edge_and_after_the_end_does_not() {
+        assert_eq!(clamp_seek(500_000, 294_912, true), 294_912);
+        assert_eq!(clamp_seek(100_000, 294_912, true), 100_000);
+        assert_eq!(clamp_seek(500_000, 294_912, false), 500_000);
+    }
+
+    #[test]
+    fn a_loop_of_a_growing_song_ends_a_crossfade_before_the_edge_and_after_the_end_does_not() {
+        let edge = 294_912;
+        assert_eq!(
+            clamp_loop(100_000, 400_000, edge, 256, true),
+            (100_000, edge - 256)
+        );
+        assert_eq!(
+            clamp_loop(100_000, 200_000, edge, 256, true),
+            (100_000, 200_000)
+        );
+        assert_eq!(
+            clamp_loop(300_000, 400_000, edge, 256, true),
+            (edge - 256, edge - 256),
+            "a loop past the edge is empty, so `set_loop` turns it off"
+        );
+        assert_eq!(
+            clamp_loop(100_000, 400_000, edge, 256, false),
+            (100_000, 400_000)
+        );
+    }
+
+    #[test]
+    fn the_drawn_edges_follow_the_capture_and_the_playable_edge() {
+        let (live, edge) = (441_000, 294_912);
+        assert_eq!(view_frames(live), live, "the view spans the capture");
+        assert_eq!(view_frames(0), 1, "before the first sound");
+        assert_eq!(
+            lane_span(true, live, edge),
+            LaneSpan {
+                filled: live,
+                band: None
+            },
+            "the original fills to the live edge"
+        );
+        assert_eq!(
+            lane_span(false, live, edge),
+            LaneSpan {
+                filled: edge,
+                band: Some(edge..live)
+            },
+            "a stem fills to the playable edge, then the band"
+        );
+        assert_eq!(
+            lane_span(false, live, 0),
+            LaneSpan {
+                filled: 0,
+                band: Some(0..live)
+            }
+        );
+        assert_eq!(
+            lane_span(false, edge, edge),
+            LaneSpan {
+                filled: edge,
+                band: None
+            },
+            "no band when the stems hold the whole capture"
+        );
+        assert_eq!(
+            lane_span(false, 100, 200),
+            LaneSpan {
+                filled: 100,
+                band: None
+            },
+            "never past the live edge"
+        );
+    }
+
+    #[test]
+    fn the_first_stems_come_two_steps_and_two_chunks_after_the_first_sound() {
+        assert_eq!(first_part_secs(S, 0), 20, "13.35 s + 6.86 s");
+        assert_eq!(first_part_secs(S, 12 * 44_100), 8);
+        assert_eq!(first_part_secs(S, 25 * 44_100), 1, "at least 1 s");
+    }
+
+    #[test]
+    fn the_line_of_a_growing_song_says_what_plays() {
+        let playing = GrowingRow {
+            live: (2 * 60 + 41) * 44_100,
+            edge: (2 * 60 + 27) * 44_100 + 100,
+            head: (2 * 60 + 23) * 44_100 - 300,
+            armed: false,
+            playing: true,
+            failed: false,
+            growing: true,
+            step: S,
+        };
+        assert_eq!(
+            playing.line(),
+            "Captured 2:41.  Stems ready to 2:27.  Playing 2:22, 18 s behind the music."
+        );
+        assert!(playing.go_live_on());
+        let first = GrowingRow {
+            live: 12 * 44_100,
+            edge: 0,
+            head: 0,
+            armed: true,
+            playing: false,
+            ..playing.clone()
+        };
+        assert_eq!(
+            first.line(),
+            "Captured 0:12.  Separating the first part.  The stems start in about 8 s."
+        );
+        assert!(!first.go_live_on());
+        let paused = GrowingRow {
+            playing: false,
+            ..playing.clone()
+        };
+        assert_eq!(
+            paused.line(),
+            "Captured 2:41.  Stems ready to 2:27.  Paused at 2:22."
+        );
+        assert!(!paused.go_live_on());
+        let failed = GrowingRow {
+            failed: true,
+            playing: false,
+            ..playing.clone()
+        };
+        assert_eq!(
+            failed.line(),
+            format!("Captured 2:41.  {STEMS_FAILED_TEXT}")
+        );
+        assert!(!failed.go_live_on());
+        let ended = GrowingRow {
+            growing: false,
+            ..playing.clone()
+        };
+        assert!(!ended.go_live_on(), "after done the song does not grow");
+    }
+
+    #[test]
+    fn the_status_line_waits_for_sound_then_follows_the_growing_song() {
+        let waiting = Listening {
+            waiting: true,
+            ..Listening::default()
+        };
+        let row = GrowingRow {
+            live: 44_100,
+            armed: true,
+            growing: true,
+            step: S,
+            ..GrowingRow::default()
+        };
+        assert_eq!(status_line(Some(&waiting), Some(&row)), WAITING_TEXT);
+        let sound = Listening {
+            frames: 44_100,
+            ..Listening::default()
+        };
+        assert_eq!(status_line(Some(&sound), Some(&row)), row.line());
+        assert_eq!(status_line(None, Some(&row)), row.line(), "after the stop");
+        assert_eq!(status_line(Some(&sound), None), sound.line());
+    }
+
+    #[test]
+    fn the_growing_texts() {
+        assert_eq!(GO_LIVE_BUTTON, "Go live");
+        assert_eq!(SEPARATING_LABEL, "separating");
+        assert_eq!(
+            STEMS_FAILED_TEXT,
+            "The separation stopped, so this capture keeps no stems."
+        );
+        assert_eq!(GO_LIVE_GUARD_SECS, 1.0);
+        assert_eq!(CHUNK_SECS, 3.43);
     }
 
     #[test]
