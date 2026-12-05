@@ -33,8 +33,8 @@
 //! * `capture-play`: with the model loaded (`--weights`) and the default
 //!   chunk, a capture on the fake route plays its stems while it grows,
 //!   with the app's tab hidden at the start.  "Go live" brings the lag
-//!   down, and the frames that played equal the kept files (M3 of
-//!   listen-along, `e2e/capture.rs`).
+//!   to 15 s to 22 s, and the frames that played equal the kept files (M3
+//!   of listen-along, `e2e/capture.rs`).
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).

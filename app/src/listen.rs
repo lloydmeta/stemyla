@@ -594,8 +594,9 @@ pub fn paint_growing_lane(
 pub struct GrowingRow {
     /// The live edge: the frames that the capture accepted.
     pub live: u64,
-    /// The frames of the music since the first sound ([`music_frames`]).
-    /// The lag counts from it, as the start does.
+    /// The frames of the music since the first sound ([`music_frames`]),
+    /// and after the stop, the frames at the stop.  The lag counts from it,
+    /// as the start does.
     pub music: u64,
     /// The playable edge.
     pub edge: u64,

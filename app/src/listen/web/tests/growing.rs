@@ -203,6 +203,82 @@ fn the_status_row_of_a_growing_song_follows_its_edges() {
     assert!(app.growing_row().expect("a row").failed);
 }
 
+/// The session of the first sound in the tests of the music.
+const MUSIC_SESSION: &str = "1792640000999";
+
+/// The status row counts the music from the first sound, at 44,100 frames
+/// a second.  Before the first sound, it counts the live edge (review
+/// round 3 of M3, finding 3-2).
+#[wasm_bindgen_test]
+fn the_status_row_counts_the_music_from_the_first_sound() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let link = link(&app);
+    link.grow(441_000);
+    let row = app.growing_row().expect("a row");
+    assert_eq!(row.music, 441_000, "the live edge before the first sound");
+    let at = crate::listen::growing::now_ms() - 20_000.0;
+    link.first_sound(MUSIC_SESSION, Some(at));
+    let least = listen::music_frames(crate::listen::growing::now_ms() - at);
+    let row = app.growing_row().expect("a row");
+    let most = listen::music_frames(crate::listen::growing::now_ms() - at);
+    assert!(
+        (least..=most).contains(&row.music),
+        "the music: {} frames for {least} to {most}",
+        row.music
+    );
+    assert!(
+        row.music > row.live,
+        "the music ({}) is ahead of the live edge ({})",
+        row.music,
+        row.live
+    );
+}
+
+/// After the stop, the music stops at its value at the stop, and never
+/// passes the captured part (review round 3 of M3, finding 3-3).
+#[wasm_bindgen_test]
+async fn the_music_stops_at_the_stop_of_the_capture() {
+    // The frame of the stop comes 10 s late, as in a hidden tab.
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let late = link(&app);
+    late.grow(441_000);
+    late.first_sound(
+        MUSIC_SESSION,
+        Some(crate::listen::growing::now_ms() - 20_000.0),
+    );
+    late.stop();
+    assert_eq!(
+        app.growing_row().expect("a row").music,
+        441_000,
+        "the music after a late stop: the captured part"
+    );
+
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let link = link(&app);
+    link.grow(441_000);
+    link.first_sound(
+        MUSIC_SESSION,
+        Some(crate::listen::growing::now_ms() - 5_000.0),
+    );
+    link.stop();
+    let at_stop = app.growing_row().expect("a row").music;
+    assert!(
+        (220_000..441_000).contains(&at_stop),
+        "the music at the stop: {at_stop}"
+    );
+    let stopped = crate::listen::growing::now_ms();
+    let passed = wait_until(|| crate::listen::growing::now_ms() - stopped >= 50.0, 1_000).await;
+    assert!(passed, "50 ms passed");
+    assert_eq!(
+        app.growing_row().expect("a row").music,
+        at_stop,
+        "the music 50 ms after the stop"
+    );
+}
+
 /// "Go live" seeks one step and the guard behind the playable edge, less
 /// the time since the last `stored`.
 #[wasm_bindgen_test]

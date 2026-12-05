@@ -2721,6 +2721,40 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         st_remove(ROOT).await;
     }
 
+    /// After the moves, the reader of a growing song reads each stem by its
+    /// name, in its own lane order, then the capture file.  The worker
+    /// names the stems in another order here (review round 3 of M3,
+    /// finding 3-5).
+    #[wasm_bindgen_test]
+    async fn the_paused_keep_gives_the_reader_each_stem_by_its_name() {
+        st_remove(ROOT).await;
+        let id = "1792640000002";
+        plant_session(id, &[]).await;
+        let stems = format!("{ROOT}/{id}/stems");
+        for (k, name) in stem_protocol::STEMS.iter().enumerate() {
+            write(&format!("{stems}/{name}.wav.part"), &[k as u8])
+                .await
+                .expect("written");
+        }
+        let names: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .rev()
+            .map(|name| name.to_string())
+            .collect();
+        let growth = crate::playback::Growth::new();
+        let stored = keep_stored_stems_paused(id, &names, &growth).await;
+        stored.kept.expect("kept");
+        let expected: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .map(|name| format!("{stems}/{name}.wav"))
+            .chain(std::iter::once(stem_protocol::capture_path(
+                &session_folder(id),
+            )))
+            .collect();
+        assert_eq!(growth.paths(), expected, "the reader's paths");
+        st_remove(ROOT).await;
+    }
+
     /// D5 of M3: when a file cannot move, `meta` names no stems, so a
     /// restore never mixes the stems of two separations.  The page reads
     /// that stem from its `.part` file.

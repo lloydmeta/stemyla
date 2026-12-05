@@ -1067,6 +1067,12 @@ pub(super) fn ends_the_keep(line: &str) -> bool {
     line.contains("listen: the capture is kept with the same player") || super::is_page_error(line)
 }
 
+/// Whether "Go live" left a lag from [`LEAST_GO_LIVE_LAG_SECS`] to
+/// [`MOST_GO_LIVE_LAG_SECS`].
+pub(super) fn lag_in_band(lag: Option<f64>) -> bool {
+    lag.is_some_and(|l| (LEAST_GO_LIVE_LAG_SECS..=MOST_GO_LIVE_LAG_SECS).contains(&l))
+}
+
 /// Whether playback stopped at the song's end: the capture kept `frames`
 /// frames, and playback stopped at `end_frame`, at or past them.
 pub(super) fn plays_to_the_end(frames: f64, end_frame: f64) -> bool {
@@ -1153,6 +1159,10 @@ pub(super) const PLAY_HIDDEN_SECS: f64 = 50.0;
 pub(super) const PLAY_AFTER_GO_LIVE_SECS: f64 = 25.0;
 /// The most seconds from the first sound to the start of the stems.
 pub(super) const MOST_START_SECS: f64 = 25.0;
+/// The band of the lag after "Go live", in seconds.  `capture-play`
+/// measured 18.8 s on the M2 Pro (review round 3 of M3).
+pub(super) const LEAST_GO_LIVE_LAG_SECS: f64 = 15.0;
+pub(super) const MOST_GO_LIVE_LAG_SECS: f64 = 22.0;
 /// The step of the default chunk and overlap, in seconds.
 pub(super) const PLAY_STEP_SECS: f64 =
     (roformer::CHUNK / roformer::OVERLAP) as f64 / roformer::SAMPLE_RATE as f64;
@@ -1195,9 +1205,9 @@ const SLICE_HASHES: &str = "const [slices] = args;
 /// model loaded and the default chunk, a capture on the fake route is the
 /// open song from the click.  The app's tab is hidden from the click.  The
 /// stems start by themselves within [`MOST_START_SECS`] of the first
-/// sound.  "Go live" brings the lag down.  The frames that played equal
-/// the kept files at the same places, with no underrun, no held frame and
-/// no failed lane.  The same player plays to the end, and the kept song
+/// sound.  "Go live" brings the lag to 15 s to 22 s.  The frames that
+/// played equal the kept files at the same places, with no underrun, no
+/// held frame and no failed lane.  The same player plays to the end, and the kept song
 /// opens complete after a reload.
 pub(super) fn run_play(o: &Opts) -> Result<()> {
     let source = SourceWav::long(PLAY_MINUTES)?;
@@ -1280,8 +1290,10 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
     p.note(&format!("capture-play: {went:?}"));
     let lag = went.as_deref().and_then(go_live_lag);
     p.check(
-        lag.is_some(),
-        &format!("Go live seeks, to a lag of {lag:?} s"),
+        lag_in_band(lag),
+        &format!(
+            "Go live seeks, to a lag of {LEAST_GO_LIVE_LAG_SECS} s to {MOST_GO_LIVE_LAG_SECS} s: {lag:?}"
+        ),
     );
 
     // 4. The stop, the end with the same player, and the end of playback.
@@ -1835,6 +1847,13 @@ mod tests {
         assert!(starts_in_time(Some(MOST_START_SECS)));
         assert!(!starts_in_time(Some(MOST_START_SECS + 0.1)));
         assert!(!starts_in_time(None));
+
+        assert!(lag_in_band(Some(18.8)));
+        assert!(lag_in_band(Some(LEAST_GO_LIVE_LAG_SECS)));
+        assert!(lag_in_band(Some(MOST_GO_LIVE_LAG_SECS)));
+        assert!(!lag_in_band(Some(LEAST_GO_LIVE_LAG_SECS - 0.1)));
+        assert!(!lag_in_band(Some(MOST_GO_LIVE_LAG_SECS + 0.1)));
+        assert!(!lag_in_band(None));
 
         assert!(ends_the_keep(
             "listen: the capture is kept with the same player, 7 lanes"

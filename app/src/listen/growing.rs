@@ -120,6 +120,8 @@ pub struct Link {
     first_sound_ms: Cell<Option<f64>>,
     /// The live edge: the frames that the capture accepted.
     live: Cell<u64>,
+    /// The frames of the music at the stop, from the stop on.
+    music_at_stop: Cell<Option<u64>>,
     last_stored_ms: Cell<Option<f64>>,
     failed: Cell<bool>,
     /// The reason of an `unstored` of the job, for the status of the end.
@@ -156,6 +158,7 @@ impl Link {
             gain: RefCell::new(JsValue::NULL),
             first_sound_ms: Cell::new(None),
             live: Cell::new(0),
+            music_at_stop: Cell::new(None),
             last_stored_ms: Cell::new(None),
             failed: Cell::new(false),
             unstored: RefCell::new(None),
@@ -274,9 +277,13 @@ impl Link {
         Some(lg_gain_value(&self.gain.borrow())).filter(|v| !v.is_nan())
     }
 
-    /// The capture stopped, with a session.
+    /// The capture stopped, with a session.  The music stops at its frames
+    /// now, and at most at the live edge, since a hidden tab can give the
+    /// frame of the stop late.
     pub fn stop(&self) {
         self.stopped.set(true);
+        let music = self.music_frames().min(self.live());
+        self.music_at_stop.set(Some(music));
     }
 
     pub fn stopped(&self) -> bool {
@@ -323,8 +330,12 @@ impl Link {
     }
 
     /// The frames of the music since the first sound
-    /// ([`super::music_frames`]), or the live edge before it.
+    /// ([`super::music_frames`]), or the live edge before it.  After the
+    /// stop, the frames at the stop.
     pub fn music_frames(&self) -> u64 {
+        if let Some(music) = self.music_at_stop.get() {
+            return music;
+        }
         self.first_sound_ms
             .get()
             .map_or(self.live(), |at| super::music_frames(lg_now() - at))
