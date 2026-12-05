@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A musician wants to practise a part of a song that they have only from a streaming source, with no file.  Today Stemyla separates only a file.  This plan lets the page capture the audio of a browser tab, or of a loopback input device.  The page keeps the capture as a song in browser storage.  It separates the song while the capture continues.  The stems play about 21 s behind the music at the start, and about 18 s behind after "Go live".  When the user stops, the capture is a normal kept song, with loop, tempo and saves.
+A musician wants to practise a part of a song that they have only from a streaming source, with no file.  Today Stemyla separates only a file.  This plan lets the page capture the audio of a browser tab, or of a loopback input device.  The page keeps the capture as a song in browser storage.  It separates the song while the capture continues.  The stems play about 20 s behind the music at the start, and about 18 s behind after "Go live".  When the user stops, the capture is a normal kept song, with loop, tempo and saves.
 
 The delay comes from the model's window, not from the GPU, so a faster GPU does not remove it (see "The delay").  The user does not hear the original, so a fixed delay is acceptable for practice.
 
@@ -51,7 +51,7 @@ No crate uses `getUserMedia`, `getDisplayMedia`, `MediaStream`, `AudioWorklet` o
 
 ### The delay
 
-A chunk is 13.35 s (588,800 frames), and a new chunk starts every 6.68 s (`docs/ARCHITECTURE.md`).  With the left reflect pad, chunk k needs the input up to (k + 1) x 6.68 s.  Chunk 0 is the exception: it reads a whole chunk (13.35 s), because `Demixer::whole` widens each read to a chunk.  So the first stems come later than the steady lag (the M3 section).  When chunk k ends, the stems are final up to k x 6.68 s.  A block is about 1 s.  So a sample after the first 6.68 s is final at most 13.35 s after it arrives, plus one block and one chunk's time.  At 3.43 s for each chunk (Chrome on this Mac, `plans/completed/gpu-speed.md`), playback can start about 21 s after the first sound.  At 100 % tempo it then stays 21 s behind.  The ready edge lags the music by at most about 18 s, so "Go live" can bring the lag to about 18 s (the M3 section).  Separation keeps up while one chunk takes less than 6.68 s.
+A chunk is 13.35 s (588,800 frames), and a new chunk starts every 6.68 s (`docs/ARCHITECTURE.md`).  With the left reflect pad, chunk k needs the input up to (k + 1) x 6.68 s.  Chunk 0 is the exception: it reads a whole chunk (13.35 s), because `Demixer::whole` widens each read to a chunk.  So the first stems come later than the steady lag (the M3 section).  When chunk k ends, the stems are final up to k x 6.68 s.  A block is about 1 s.  So a sample after the first 6.68 s is final at most 13.35 s after it arrives, plus one block and one chunk's time.  At 3.43 s for each chunk (Chrome on this Mac, `plans/completed/gpu-speed.md`), playback can start about 20 s after the first sound.  At 100 % tempo it then stays 20 s behind.  `e2e capture-play` of M3 measured a start 19.9 s to 20.0 s after the first sound.  The ready edge lags the music by at most about 18 s, so "Go live" can bring the lag to about 18 s (the M3 section).  M3 measured 18.4 s to 18.5 s.  Separation keeps up while one chunk takes less than 6.68 s.  The stems play with no wait while one chunk takes less than about 5.7 s (Surprises of `plans/active/listen-along-m3.md`, Step 7).
 
 ### M0: what the probe found (2026-11-28)
 
@@ -110,14 +110,14 @@ The separation starts when the capture has enough input for the first chunk, and
 
 ### M3: play the stems while the song grows
 
-The stems play about 21 s behind the music at the start, and about 18 s behind after "Go live".  They play with no gaps while the capture and the separation continue.
+The stems play about 20 s behind the music at the start, and about 18 s behind after "Go live".  They play with no gaps while the capture and the separation continue.
 
 * The player gets the length of the capture's limit and a "ready" frame count that grows.  A block past the ready count is not ready, so the player must not play past it.  Today the player holds only after a jump.  In play, a frame that no slot holds plays as silence and counts an underrun (`engine/src/readahead.rs`).  `ReadAhead` and `Playback` read the stem files up to the ready count.  Today a read that gives fewer bytes than its range fails (`Reader::read` in `app/src/playback.rs`).  The reader gets the file again and reads once more.  If that read is short too, the lane fails for good and plays silence from then on.  `ReadAhead::failed_lanes` counts it, and the page shows a status line.  So a read past the written end of a `.part` file loses the whole lane, not one block.  A step is not a whole number of blocks, so the ready edge usually cuts a block.  The page reads a file that grows with a new `getFile()` for each block.  M2 measured it in Chrome 158 and Safari 27.2: 0 failed reads (the Surprises of M2's milestone plan, Step 1).  The stems grow in `<session>/stems/<name>.part`: 16-bit stereo, after a 44-byte header whose sizes stay 0 until `done`.  At `done`, the page moves each file to its `.wav` name (`keep_stored_stems`).  So a `File` or a handle of a `.part` file goes away while playback runs.  M2 measured reads of a file whose writer holds one sync access handle and flushes after each block.  `StemWriter` flushes only at the end (`stems_finish`).  So M3 first adds a flush after each segment, or measures reads with no flush in Chrome and Safari.
 * Goal: playback starts by itself, then plays with no gaps.  M3's plan designs the start rule, the margin and "Go live".  Facts from M2:
   * Chunk 0 reads a whole chunk (13.35 s), because `Demixer::whole` widens a read to a chunk.  M2's worker waits for more than `2 * border` frames (`Demixer::can_grow`), one frame more than chunk 0 needs.
   * The page posts the frames after each block of about 1 s.  So chunks 0 and 1 both run after about 14 s.  Chunk 0 gives no stems.
   * The ready count grows by one step (294,400 frames, 6.68 s) at each chunk's `stored`, not smoothly.
-  * The first `stored` comes about 21 s after the first sound, at 3.43 s for each chunk.  After that, the ready edge lags the live edge by at most 2 x step, plus one block, plus one chunk time: about 18 s.
+  * The first `stored` comes about 20 s after the first sound, at 3.43 s for each chunk (19.9 s to 20.0 s in M3's `e2e capture-play`).  After that, the ready edge lags the live edge by at most 2 x step, plus one block, plus one chunk time: about 18 s.
   * The page gets no chunk time today.  `progress.secs` is the time since the separation started.  The time of each chunk is only in the worker's log line.  A new field of `progress` needs one encoder and one decoder (PROTO-1).
   * `e2e perf` gates the lower quartile of the chunk times: 3.43 s, with a bound of 3.77 s.  So many chunks, not only the first, can take longer than 3.43 s.  `e2e perf` runs the default chunk, and its log gives the time of each chunk.
   * `e2e capture-separate` runs `chunk=16384` (`SEPARATE_QUERY` in `xtask/src/e2e/capture.rs`) for 8 s.  So its chunk times and its start say nothing of the default chunk.
@@ -133,7 +133,7 @@ The stems play about 21 s behind the music at the start, and about 18 s behind a
 * Goal: the capture is the open song while it grows.  Today the earlier song stays open, and `listen::listed` hides the capture's session.  The stop opens the capture again with a full decode.  It does so through `open_finished_capture` and `open_capture` in `app/src/lib.rs`, which use `restore_stored` since M2.  M3's plan designs the change.  Test cases:
   * At its first sound, the capture is the open song, and its lanes grow.
   * The Storage menu does not list the capture until the stop, so the user cannot forget a file being written.
-  * The stop does not decode the song again while playback runs.
+  * The stop does not open the song again, and the same player plays on.  The decode of the stop runs in its own worker.
 * RT-1: the callback never waits and never allocates.  The ready count is an atomic in `SharedParams`.  The allocation test covers a growing song.
 * Fact from M1 and M2: the app's tab can be hidden for the whole capture.  Then egui frames do not run, and timers are slow.  So the ready count goes into `SharedParams` from the separator's `onmessage`, at each `stored`, not from `poll_separator`.  `Playback`'s reader also runs on the page's main thread.  When no block is due, it waits with `setTimeout` (`pb_sleep` in `app/src/playback.rs`).  A hidden tab can slow that wait, so M3 measures the reads with the app's tab hidden, or wakes the reader at each `stored`.  A test of M3 runs with the app's tab hidden, as `e2e capture-separate` does.
 * The UI: the original lane grows to a "live" edge; the stems grow to the "ready" edge; a hatched band shows "separating" between them.  The status line says: "Captured 2:41.  Stems ready to 2:27.  Playing 2:23, 18 s behind the music."
@@ -214,7 +214,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 
 1. The first route.  Options: a browser tab; a loopback input device.  Recommendation: the tab, if M0 finds sound.  Answer (2026-11-28): the tab first; M0 found sound.
 2. Keep the capture?  Options: keep it as a song with a rights notice; keep it for the session only; keep only the stems.  Recommendation: keep it, with the notice, because loop and tempo need it.  Answer (2026-11-28): keep it, with the notice.
-3. The delay of about 17 s.  Recommendation: accept it; a shorter window is research with a quality cost.  Answer (2026-11-28): accepted.  Since then: about 21 s at the start, and about 18 s after "Go live" (Decision log, intent review of M2, round 1).
+3. The delay of about 17 s.  Recommendation: accept it; a shorter window is research with a quality cost.  Answer (2026-11-28): accepted.  Since then: about 20 s at the start, and about 18 s after "Go live" (Decision log, intent review of M2, round 1, and the measure of M3).
 4. A native app with Core Audio taps.  Answer (2026-11-28): no native app.
 5. The mode.  Answer (2026-11-28): orchestrated.
 6. Which browsers.  Options: Chrome and Edge only; the input route in other browsers too.  Answer (2026-11-28): find what each browser can do by probes, never by the browser's name.
@@ -251,6 +251,8 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-11-29, agent (intent review of M2, round 2): the green CI run of the two Safari fixes is named in M2's Progress line here, not in M2's completed plan.  Reason: that plan's "Not achieved" already names the failed run and the fixes, and a pass in Safari can come from a skip (TD-96).
 * 2026-11-29, agent (intent review of M2, round 3): M3's start test runs the default chunk and checks underruns and held frames, since the player never waits in play.  Reason: `capture-separate` runs a small chunk, and a missing block plays as silence.
 * 2026-11-29, agent (intent review of M2, round 4): M3's start test compares the played frames with the kept stems.  Reason: no counter checks the sound itself.  A read past the ready edge fails the lane for good (intent review of M2, round 5).
+* 2026-11-29, agent (M3's plan review): the test case "The stop does not decode the song again while playback runs" becomes "The stop does not open the song again, and the same player plays on".  Reason: a stop with no decode only moves the decode.  The next open decodes the whole capture, and "Separate 6 stems" first writes `mix.f32` while the song plays (`write_mix_first`).  The original lane has no overview until then (`plans/active/listen-along-m3.md`, "The end").
+* 2026-12-05, agent (M3, Step 7): the delay is about 20 s at the start, not 21 s, and about 18 s after "Go live".  Reason: `e2e capture-play` measured 19.9 s to 20.0 s, and 18.4 s to 18.5 s, in 3 runs on this Mac.
 
 ## Outcomes and retrospective
 
