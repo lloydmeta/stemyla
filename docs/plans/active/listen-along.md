@@ -147,7 +147,7 @@ The user can capture any app through a loopback input device: BlackHole on macOS
 * `getUserMedia` with `echoCancellation`, `autoGainControl` and `noiseSuppression` false and `channelCount` 2.  The page checks `getSettings()`, and warns about a mono device (L and R stay equal).  The device list needs the permission first.  The page selects a device whose label names a known loopback driver.
 * The stems' output: `engine::live` gets an accessor to cpal's `AudioContext`, and the page calls `setSinkId` when the browser has it.  Without `setSinkId`, the setup steps say that the stems play on the system output.  The sink applies to the output that the click of a growing song opens or reuses (`plans/completed/listen-along-m3.md`, "What M4 needs to know").
 * Goal: the stems never play into the loopback input.  M4's plan designs the check.  An output that includes the loopback device also feeds it.  Some browsers may not give the output's name.  Test cases:
-  * A loopback input, and an output with the label of the same device, make the page refuse to start.
+  * A loopback input, and an output to the same loopback device, make the page refuse to start.  On Windows, the input and output labels of one VB-CABLE device are different.
   * An output of a different loopback device does not make the page refuse.
   * Where the page cannot get the output's name, the setup steps tell the user to pick an output that is not the loopback device.
 * The setup steps for macOS and for Windows, from the mocks of 2026-11-28 (the canvas "Stemyla listen-along mocks").  The page shows the steps for the platform first, from `navigator.userAgentData` or `navigator.platform`.  This picks text only; it gates no feature.
@@ -276,6 +276,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-12-05, agent (intent review of M3, round 3): the refusal of a loopback output gets a fallback in the setup steps and a test case.  Reason: a browser may not give the output's name.
 * 2026-12-05, agent (intent review of M3, round 4): the trim test has two orders of the stop and `done`, and the refusal test uses the same device as input and output.  Reason: one order misses the risk, and a label check alone refuses too much.
 * 2026-12-05, agent (intent review of M3, round 5): the refusal of a loopback output is now a goal with three test cases, and M4's plan designs the check.  Reason: rounds 3 to 5 each found a new case in it.
+* 2026-12-05, agent (intent review of M3, round 6): the first refusal test case says "the same loopback device", not "the same label".  Reason: one VB-CABLE device has different input and output labels.
 
 ## Outcomes and retrospective
 
