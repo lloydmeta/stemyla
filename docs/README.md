@@ -18,6 +18,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `plans/PLANS.md`: how to write and keep an execution plan.  Plans in progress are in `plans/active/`, finished ones in `plans/completed/`.
 * `plans/active/harness-engineering.md`: the phased adoption of harness engineering in this repo.
 * `plans/active/listen-along.md`: capture the audio of a tab or a loopback input, separate it while it plays, and play the stems about 21 s behind, or about 19 s after "Go live".
+* `plans/active/listen-along-m4.md`: M4 of `plans/active/listen-along.md`: capture any app through a loopback input, with setup steps, the output of the stems, the zero trim and slower chunks.
 * `plans/completed/listen-along-m3.md`: M3 of `plans/active/listen-along.md`, done on 2026-12-05: play the stems while the capture grows, about 21 s behind, and keep the same player at the end.
 * `plans/completed/listen-along-m2.md`: M2 of `plans/active/listen-along.md`, done on 2026-11-29: separate a capture while it grows, and keep its stems with it.
 * `plans/completed/listen-along-m1.md`: M1 of `plans/active/listen-along.md`, done on 2026-11-29: capture a tab, keep the capture as a song, then separate it.
