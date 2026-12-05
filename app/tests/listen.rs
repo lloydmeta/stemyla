@@ -158,6 +158,7 @@ fn playing_row() -> GrowingRow {
         failed: false,
         growing: true,
         step: 294_400,
+        first_part: None,
     }
 }
 

@@ -362,12 +362,19 @@ impl Separator {
                     total,
                     secs,
                     behind,
-                } => Some(Event::Progress {
-                    done,
-                    total,
-                    secs,
-                    behind,
-                }),
+                } => {
+                    // At once, with its time: the queue keeps only the last
+                    // `progress`, and a hidden tab runs no egui frame (M4).
+                    if let Some(link) = posted.borrow().front().and_then(Posted::link) {
+                        link.progress(done, crate::listen::growing::now_ms());
+                    }
+                    Some(Event::Progress {
+                        done,
+                        total,
+                        secs,
+                        behind,
+                    })
+                }
                 Reply::Segment { start, len, stems } => {
                     let placed = asm
                         .borrow_mut()

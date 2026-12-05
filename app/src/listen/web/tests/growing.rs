@@ -178,6 +178,31 @@ fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
     assert!(!link(&app).failed());
 }
 
+/// M4: two `progress` replies with no egui frame between them, as in a
+/// hidden tab, reach the link at once, with their times.  A later
+/// `progress` does not move them.
+#[wasm_bindgen_test]
+async fn two_progress_replies_with_no_frame_reach_the_link_with_their_times() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME);
+    let progress = |done| Reply::Progress {
+        done,
+        total: 9,
+        secs: 0.0,
+        behind: false,
+    };
+    assert_eq!(link(&app).first_part_secs(), None, "before done 1");
+    deliver(&app, progress(0));
+    lt_sleep(300).await;
+    deliver(&app, progress(1));
+    let c = link(&app).chunk_secs();
+    assert!(c.is_some_and(|c| (0.29..1.0).contains(&c)), "{c:?}");
+    deliver(&app, progress(2));
+    deliver(&app, progress(0));
+    assert_eq!(link(&app).chunk_secs(), c, "the first times stay");
+    assert!(link(&app).first_part_secs().is_some(), "the estimate");
+}
+
 /// M4: the trim lowers the ready count to the frames of the kept song.  A
 /// later `stored` or `done` with more frames does not raise it.
 #[wasm_bindgen_test]

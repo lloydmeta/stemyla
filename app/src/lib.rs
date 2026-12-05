@@ -4664,6 +4664,7 @@ impl StemApp {
             failed: link.failed(),
             growing: params.growing(),
             step: self.step_frames() as u64,
+            first_part: link.first_part_secs().map(listen::starts_in_secs),
         })
     }
 
@@ -4859,6 +4860,7 @@ impl StemApp {
             growth,
             earlier,
             earlier_session,
+            self.step_frames() as u64,
         ));
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let posted = self

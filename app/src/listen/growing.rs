@@ -123,6 +123,11 @@ pub struct Link {
     /// The frames of the music at the stop, from the stop on.
     music_at_stop: Cell<Option<u64>>,
     last_stored_ms: Cell<Option<f64>>,
+    /// The demixer's step, in frames.
+    step: u64,
+    /// The times of the `progress` of `done` 0 and of `done` 1 of the job,
+    /// `performance.now()` in ms (M4).  Their difference is chunk 0's time.
+    chunk_0: Cell<(Option<f64>, Option<f64>)>,
     failed: Cell<bool>,
     /// The frames of the kept song after the trim of the zeros at its end
     /// (M4), from the stop on.  The ready count never passes it.
@@ -143,12 +148,14 @@ pub struct Link {
 impl Link {
     /// The link of the song whose controls are `params`, and whose reader
     /// shares `growth`.  `earlier` is the song shown before the click, with
-    /// its session.  It sets the ready count to 0 and `growing`.
+    /// its session.  `step` is the demixer's step in frames.  It sets the
+    /// ready count to 0 and `growing`.
     pub fn new(
         params: Arc<SharedParams>,
         growth: Rc<Growth>,
         earlier: Option<Rc<Shown>>,
         earlier_session: Option<String>,
+        step: u64,
     ) -> Self {
         params.set_ready(0);
         params.set_growing(true);
@@ -163,6 +170,8 @@ impl Link {
             live: Cell::new(0),
             music_at_stop: Cell::new(None),
             last_stored_ms: Cell::new(None),
+            step,
+            chunk_0: Cell::new((None, None)),
             failed: Cell::new(false),
             limit: Cell::new(None),
             unstored: RefCell::new(None),
@@ -233,13 +242,55 @@ impl Link {
         self.limit.get().map_or(frames, |limit| frames.min(limit))
     }
 
+    /// A `progress` of the capture's job, with `done` chunks, at `at`
+    /// (`performance.now()` in ms).  The separator's `onmessage` calls it
+    /// at once, also in a hidden tab.  The link keeps the first times of
+    /// `done` 0 and `done` 1 (M4).
+    pub fn progress(&self, done: u32, at: f64) {
+        let (t0, t1) = self.chunk_0.get();
+        match done {
+            0 if t0.is_none() => self.chunk_0.set((Some(at), t1)),
+            1 if t1.is_none() => self.chunk_0.set((t0, Some(at))),
+            _ => {}
+        }
+    }
+
+    /// The time of chunk 0, in seconds ([`super::chunk_secs`]).
+    pub fn chunk_secs(&self) -> Option<f64> {
+        let (t0, t1) = self.chunk_0.get();
+        super::chunk_secs(t0, t1)
+    }
+
+    /// The seconds until the stems start, from chunk 0's time (M4).  After
+    /// the first `stored`, the time that the start waits for.  `None`
+    /// before `done` 1: the status row then keeps M3's estimate.
+    pub fn first_part_secs(&self) -> Option<f64> {
+        let now = lg_now();
+        if let Some(at) = self.growth.start_at() {
+            return Some((at - now) / 1_000.0);
+        }
+        let c = self.chunk_secs()?;
+        let since_t1 = self.chunk_0.get().1.map_or(0.0, |t1| (now - t1) / 1_000.0);
+        let delay = super::start_delay(Some(c), self.step, super::first_edge(self.step));
+        Some(super::first_part_estimate(c, since_t1, delay))
+    }
+
     /// A `stored` of the capture's job: the stems hold `frames` frames.
+    /// The first sets the time of the automatic start: now, plus the start
+    /// delay of chunk 0's time (M4).
     pub fn stored(&self, frames: usize) {
         if self.failed.get() {
             return;
         }
         self.params.set_ready(self.ready_of(frames));
         let now = lg_now();
+        if self.growth.start_at().is_none() {
+            let edge = engine::source::playable_edge(u64::MAX, frames as u64, true);
+            let c = self.chunk_secs();
+            let delay = super::start_delay(c, self.step, edge);
+            log::info!("{}", super::start_delay_line(c, delay));
+            self.growth.set_start_at(now + 1_000.0 * delay);
+        }
         self.last_stored_ms.set(Some(now));
         // `e2e capture-play` reads it.
         let after = self.first_sound_ms.get().map(|at| now - at);

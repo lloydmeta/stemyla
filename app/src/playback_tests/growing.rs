@@ -411,6 +411,35 @@ async fn the_automatic_start_comes_once_after_the_run_from_zero_is_held() {
     fresh().await;
 }
 
+/// M4: the automatic start waits for the time that the link sets at the
+/// first `stored`.  The reader holds each ready block before that time,
+/// then idles, as no later `stored` comes.  So it checks the start while
+/// it idles too.
+#[wasm_bindgen_test]
+async fn the_automatic_start_waits_for_its_time_while_the_reader_idles() {
+    fresh().await;
+    plant(3 * B as usize, 0).await;
+    let song = Grown::start(0, true, 10);
+    pb_test_sleep(100).await;
+    let at = pb_test_now() + 1_000.0;
+    song.growth.set_start_at(at);
+    song.params.set_ready(2 * B);
+    song.growth.wake();
+    let held = song.until(800.0, |s| s.holds(0) && s.holds(1)).await;
+    assert!(held, "the ready blocks before the start's time");
+    while pb_test_now() < at - 50.0 {
+        assert!(!song.playing(), "a start before its time");
+        pb_test_sleep(10).await;
+    }
+    let started = song
+        .until(at + 1_000.0 - pb_test_now(), Grown::playing)
+        .await;
+    assert!(started, "no start within 1 s after its time");
+    assert_eq!(song.growth.start(), Start::Started);
+    song.assert_no_failure();
+    fresh().await;
+}
+
 #[wasm_bindgen_test]
 async fn a_press_before_the_automatic_start_cancels_it() {
     fresh().await;

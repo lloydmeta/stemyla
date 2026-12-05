@@ -595,7 +595,9 @@ It breaks no rule.  It concerns `no_tracked_file_holds_a_machine_path` in `xtask
 
 It concerns VERIFY-1 and M3 of `plans/active/listen-along.md`.  "Go live" seeks one step and a guard behind the playable edge (`listen::go_live_target`).  The guard is `listen::GO_LIVE_GUARD_SECS`.  `e2e capture-play` measured how late each `stored` came on the M2 Pro only, in Chrome 158.  A slower GPU makes each chunk later, so the head can reach the edge after "Go live".  The player then holds at the edge and plays on, with silence, and `held_frames` grows.
 
-* What guards it: the runs of `e2e capture-play` on the M2 Pro, which check that `held_frames` stays 0 after "Go live".  The engine's hold at the edge (Step 1 of the M3 plan) keeps a late chunk from an underrun.
+Since M4, the start waits a delay after the first `stored`, from the time of chunk 0 (`listen::start_delay_secs`).  The delay comes from a model of the schedule (`start_model` in the tests of `app/src/listen.rs`), not from a measure of the player.  It covers one chunk up to 25 % slower than chunk 0.  The model gave a hold of 0.06 s with chunks 2 and 3 both 25 % slower (plan review round 1 of M4).  The page takes `c` from chunk 0 only.  A chunk 0 faster than the next chunks makes the start too early.
+
+* What guards it: the runs of `e2e capture-play` on the M2 Pro, which check that `held_frames` stays 0 after "Go live".  `a_slower_chunk_2_makes_no_hold` checks the delay against the model.  The engine's hold at the edge (Step 1 of the M3 plan) keeps a late chunk from an underrun.
 * Fix: measure the guard on other GPUs, or set it from the chunk times that the page sees.
 
 ### TD-115: the e2e flags of Chrome hide the user activation at the click and the timers of a hidden tab

@@ -21,7 +21,9 @@
 //! `File` keeps the size that it had at `getFile()`.  It clamps each range
 //! at the playable edge.  It waits 50 ms before a second try.  Its idle
 //! wait ends early at a wake.  It pauses for the move of the stem files.
-//! It starts playback once, when it holds the run from frame 0.
+//! It starts playback once, when it holds the run from frame 0 and the
+//! start delay of the link has passed (M4).  It checks the start after
+//! each fill and in each idle wait.
 
 use crate::Inbox;
 use crate::store_meta::LaneFile;
@@ -114,6 +116,9 @@ pub struct Growth {
     first_failed: Cell<u64>,
     /// `performance.now()` of the first sound, for the start's log line.
     first_sound: Cell<Option<f64>>,
+    /// `performance.now()` before which the automatic start waits (M4).
+    /// The link sets it at the first `stored`.
+    start_at: Cell<Option<f64>>,
     /// `?checkreads=1`: log each lane of each block that the reader fills.
     check_reads: Cell<bool>,
 }
@@ -129,6 +134,7 @@ impl Growth {
             start: Cell::new(Start::Armed),
             first_failed: Cell::new(0),
             first_sound: Cell::new(None),
+            start_at: Cell::new(None),
             check_reads: Cell::new(false),
         })
     }
@@ -169,6 +175,18 @@ impl Growth {
 
     pub fn set_first_sound(&self, at_ms: f64) {
         self.first_sound.set(Some(at_ms));
+    }
+
+    /// The automatic start waits until `performance.now()` reaches
+    /// `at_ms` (M4).  It wakes the reader, which checks the start in its
+    /// idle wait too.
+    pub fn set_start_at(&self, at_ms: f64) {
+        self.start_at.set(Some(at_ms));
+        self.wake();
+    }
+
+    pub fn start_at(&self) -> Option<f64> {
+        self.start_at.get()
     }
 
     /// With `on`, the reader logs each lane of each block that it fills,
@@ -451,7 +469,14 @@ impl Reader {
             let growing = self.params.growing();
             let Some(read) = next else {
                 match &self.growth {
-                    Some(growth) => growth.idle().await,
+                    // M4: the start can wait after the last fill, so the
+                    // reader checks it while it idles too.
+                    Some(growth) => {
+                        if let Some(ahead) = self.ahead.upgrade() {
+                            self.start_if_due(growth, &ahead);
+                        }
+                        growth.idle().await;
+                    }
                     None => pb_sleep(IDLE_MS).await,
                 }
                 continue;
@@ -567,9 +592,11 @@ impl Reader {
     }
 
     /// The automatic start: once, when the buffer holds the run from frame
-    /// 0 after the first `stored`, unless Play or Pause came first.
+    /// 0 after the first `stored`, and the start delay has passed (M4),
+    /// unless Play or Pause came first.
     fn start_if_due(&self, growth: &Growth, ahead: &ReadAhead) {
         let due = growth.start() == Start::Armed
+            && growth.start_at.get().is_none_or(|at| pb_now() >= at)
             && ahead.edge() >= BLOCK_FRAMES
             && ahead.holds(0)
             && !self

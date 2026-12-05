@@ -640,6 +640,10 @@ pub struct GrowingRow {
     pub growing: bool,
     /// The demixer's step, in frames.
     pub step: u64,
+    /// The whole seconds until the stems start, from the time of chunk 0
+    /// (M4, [`starts_in_secs`]).  `None` before it is known: the line then
+    /// takes [`first_part_secs`].
+    pub first_part: Option<u64>,
 }
 
 impl GrowingRow {
@@ -653,7 +657,7 @@ impl GrowingRow {
         if self.armed {
             return format!(
                 "{captured}  Separating the first part.  The stems start in about {} s.",
-                first_part_secs(self.step, self.live)
+                self.starts_in()
             );
         }
         let ready = format!("Stems ready to {}.", clock(self.edge));
@@ -666,6 +670,12 @@ impl GrowingRow {
         } else {
             format!("{captured}  {ready}  Paused at {}.", clock(self.head))
         }
+    }
+
+    /// The whole seconds until the stems start, at least 1.
+    pub fn starts_in(&self) -> u64 {
+        self.first_part
+            .unwrap_or_else(|| first_part_secs(self.step, self.live))
     }
 
     /// "Go live" is on while the song grows and its stems play.
@@ -682,6 +692,75 @@ pub fn first_part_secs(step: u64, live: u64) -> u64 {
     let block = BLOCK_FRAMES as f64 / rate;
     let left = 2.0 * step as f64 / rate + 2.0 * CHUNK_SECS + block - live as f64 / rate;
     left.round().max(1.0) as u64
+}
+
+/// The seconds that the player stays behind the playable edge while it
+/// plays: the bound of a hold (M3).  The start delay keeps it.
+pub const START_BOUND_SECS: f64 = 0.25;
+
+/// The most that one chunk takes, as a multiple of chunk 0, that the start
+/// delay covers (M4).
+pub const SLOWER_CHUNK: f64 = 1.25;
+
+/// The time of chunk 0, in seconds, from the times in ms of the `progress`
+/// of `done` 0 (`t0`) and of `done` 1 (`t1`).  `None` when one is missing,
+/// or `t1` is not after `t0`: the estimate and the start then keep M3's
+/// rules.
+pub fn chunk_secs(t0: Option<f64>, t1: Option<f64>) -> Option<f64> {
+    match (t0, t1) {
+        (Some(t0), Some(t1)) if t1 > t0 => Some((t1 - t0) / 1_000.0),
+        _ => None,
+    }
+}
+
+/// The start delay after the first `stored`, in seconds, for chunks of
+/// `c` s, a step of `step` s, a playable edge of `edge` s at the first
+/// `stored`, and the bound `bound` s.  The next `stored` comes by
+/// `max(1.25 c, step - 0.75 c)` after the first, so the head starts late
+/// enough to stay `bound` behind `edge` until then:
+/// `max(0, max(1.25 c, step - 0.75 c) - edge + bound)`.
+pub fn start_delay_secs(c: f64, step: f64, edge: f64, bound: f64) -> f64 {
+    let next = (SLOWER_CHUNK * c).max(step - (2.0 - SLOWER_CHUNK) * c);
+    (next - edge + bound).max(0.0)
+}
+
+/// The start delay of a song whose chunk 0 took `chunk` s, or 0 with no
+/// time of chunk 0 (M3's start).  The step and the edge are in frames.
+pub fn start_delay(chunk: Option<f64>, step: u64, edge: u64) -> f64 {
+    let rate = f64::from(CAPTURE_RATE);
+    chunk.map_or(0.0, |c| {
+        start_delay_secs(c, step as f64 / rate, edge as f64 / rate, START_BOUND_SECS)
+    })
+}
+
+/// The playable edge at the first `stored`, in frames: one step of stems,
+/// rounded down to a whole block, as `engine::source::playable_edge`
+/// rounds it while the song grows.
+pub fn first_edge(step: u64) -> u64 {
+    engine::source::playable_edge(u64::MAX, step, true)
+}
+
+/// The seconds until the stems start, `since_t1` s after the `progress` of
+/// `done` 1: chunk 1 runs at once and takes `c` s, as chunk 0 did, then
+/// the start waits `delay` s.
+pub fn first_part_estimate(c: f64, since_t1: f64, delay: f64) -> f64 {
+    c - since_t1 + delay
+}
+
+/// The whole seconds of `left` s for the status row, at least 1.
+pub fn starts_in_secs(left: f64) -> u64 {
+    left.round().max(1.0) as u64
+}
+
+/// The log line of the start delay at the first `stored`, with chunk 0's
+/// time `chunk` in seconds, if known.  `e2e capture-play` can read it.
+pub fn start_delay_line(chunk: Option<f64>, delay: f64) -> String {
+    match chunk {
+        Some(c) => format!(
+            "listen: chunk 0 took {c:.2} s, so the stems start {delay:.2} s after the first stored"
+        ),
+        None => "listen: no time of chunk 0, so the stems start at the first stored".into(),
+    }
 }
 
 /// The frames of the music `since_ms` ms after the first sound, at
@@ -1437,6 +1516,7 @@ mod tests {
             failed: false,
             growing: true,
             step: S,
+            first_part: None,
         };
         assert_eq!(
             playing.line(),
@@ -1532,6 +1612,239 @@ mod tests {
         );
         assert_eq!(GO_LIVE_GUARD_SECS, 1.0);
         assert_eq!(CHUNK_SECS, 3.43);
+    }
+
+    /// The model of the start with slower chunks (M4): the times of the
+    /// replies of the capture's job, as `capture_chunks` runs its chunks,
+    /// and the head at 100 % tempo from the start.  It calls the product's
+    /// functions and constants.
+    mod start_model {
+        use super::*;
+
+        pub const RATE: f64 = CAPTURE_RATE as f64;
+
+        /// The replies of one run, in seconds after the first sound.
+        pub struct Run {
+            /// The `progress` of `done` 0 and of `done` 1.
+            pub t0: f64,
+            pub t1: f64,
+            /// The time and the frames of each `stored`.
+            pub stored: Vec<(f64, u64)>,
+        }
+
+        /// The run of chunks of `chunks` s each.  Chunks 0 and 1 wait for
+        /// `2 S + b`, and chunk `k` waits for its input `(k + 1) S + b` and
+        /// for chunk `k - 1`.  Chunk `k` from 1 on ends with a `stored` of
+        /// `k S` frames.
+        pub fn run(chunks: &[f64], step: u64) -> Run {
+            let s = step as f64 / RATE;
+            let b = BLOCK_FRAMES as f64 / RATE;
+            let (mut end, mut t0, mut t1) = (0.0f64, 0.0, 0.0);
+            let mut stored = Vec::new();
+            for (k, c) in chunks.iter().enumerate() {
+                let input = (k.max(1) + 1) as f64 * s + b;
+                let begin = input.max(end);
+                end = begin + c;
+                if k == 0 {
+                    (t0, t1) = (begin, end);
+                } else {
+                    stored.push((end, k as u64 * step));
+                }
+            }
+            Run { t0, t1, stored }
+        }
+
+        /// The time of chunk 0, as the page measures it.
+        pub fn chunk(run: &Run) -> Option<f64> {
+            chunk_secs(Some(run.t0 * 1_000.0), Some(run.t1 * 1_000.0))
+        }
+
+        /// The playable edge of a `stored` of `frames`.
+        pub fn edge(frames: u64) -> u64 {
+            engine::source::playable_edge(u64::MAX, frames, true)
+        }
+
+        /// The start: the first `stored`, then the product's delay.
+        pub fn start(run: &Run, step: u64) -> f64 {
+            let (first, frames) = run.stored[0];
+            first + start_delay(chunk(run), step, edge(frames))
+        }
+
+        /// The frames that the head holds, from `start` to the last
+        /// `stored`, in steps of 1 ms, with "Go live" at each time of
+        /// `go_live`, in order.  It also gives the smallest margin, in seconds, of
+        /// the head behind the edge less [`START_BOUND_SECS`].
+        pub fn held(run: &Run, start: f64, go_live: &[f64], step: u64) -> (u64, f64) {
+            let bound = START_BOUND_SECS * RATE;
+            let per_ms = RATE / 1_000.0;
+            let step_secs = step as f64 / RATE;
+            let end_ms = (run.stored.last().map_or(0.0, |s| s.0) * 1_000.0).round() as u64;
+            let mut lives = go_live.iter().peekable();
+            let (mut head, mut held, mut margin) = (0.0f64, 0.0f64, f64::MAX);
+            for ms in (start * 1_000.0).round() as u64..end_ms {
+                let t = ms as f64 / 1_000.0;
+                let Some(&(at, frames)) = run.stored.iter().rev().find(|s| s.0 <= t) else {
+                    continue;
+                };
+                let edge = edge(frames) as f64;
+                if lives.next_if(|&&g| g <= t).is_some() {
+                    let target = go_live_target(
+                        edge as u64,
+                        head as u64,
+                        t - at,
+                        step_secs,
+                        GO_LIVE_GUARD_SECS,
+                    );
+                    if let Some(target) = target {
+                        head = target as f64;
+                    }
+                }
+                let room = (edge - bound - head).max(0.0);
+                margin = margin.min(room / RATE);
+                head += per_ms.min(room);
+                held += (per_ms - room).max(0.0);
+            }
+            (held.round() as u64, margin)
+        }
+
+        /// The times of each `stored` from the third on.
+        pub fn third_on(run: &Run) -> Vec<f64> {
+            run.stored.iter().skip(2).map(|s| s.0).collect()
+        }
+    }
+
+    /// The seconds from the `progress` of `done` 1 to the start, and what
+    /// the status row says then.
+    fn estimate_and_start(chunks: &[f64]) -> (u64, f64) {
+        let run = start_model::run(chunks, S);
+        let c = start_model::chunk(&run).expect("chunk 0's time");
+        let delay = start_delay(Some(c), S, first_edge(S));
+        let row = GrowingRow {
+            live: (run.t1 * start_model::RATE) as u64,
+            armed: true,
+            growing: true,
+            step: S,
+            first_part: Some(starts_in_secs(first_part_estimate(c, 0.0, delay))),
+            ..GrowingRow::default()
+        };
+        (row.starts_in(), start_model::start(&run, S) - run.t1)
+    }
+
+    /// M4: the chunks take 5.4 s.  From the `progress` of `done` 1, the
+    /// estimate is within 2 s of the start.
+    #[test]
+    fn the_estimate_after_chunk_0_is_within_2_s_of_the_start() {
+        let (said, left) = estimate_and_start(&[5.4; 12]);
+        assert!(
+            (said as f64 - left).abs() <= 2.0,
+            "the row says {said} s, the start comes in {left:.2} s"
+        );
+    }
+
+    /// M4: the chunks take 5.4 s, and chunk 2 takes 6.2 s.  The head holds
+    /// no frame to the stop, also after "Go live" at each `stored` from the
+    /// third on.
+    #[test]
+    fn a_slower_chunk_2_makes_no_hold() {
+        let mut chunks = [5.4; 12];
+        chunks[2] = 6.2;
+        let run = start_model::run(&chunks, S);
+        let start = start_model::start(&run, S);
+        let (held, margin) = start_model::held(&run, start, &[], S);
+        assert_eq!(held, 0, "held frames, smallest margin {margin:.2} s");
+        let lives = start_model::third_on(&run);
+        let (held, margin) = start_model::held(&run, start, &lives, S);
+        assert_eq!(
+            held, 0,
+            "held frames with Go live, smallest margin {margin:.2} s"
+        );
+    }
+
+    /// At 3.43 s for each chunk (Chrome on the M2 Pro), the delay is 0, so
+    /// the start is M3's, and the head holds no frame.
+    #[test]
+    fn at_the_chunks_of_the_m2_pro_the_start_does_not_wait() {
+        let run = start_model::run(&[3.43; 12], S);
+        let c = start_model::chunk(&run).expect("chunk 0's time");
+        assert!((c - 3.43).abs() < 1e-9, "{c}");
+        assert_eq!(start_delay(Some(c), S, first_edge(S)), 0.0);
+        let start = start_model::start(&run, S);
+        assert_eq!(start, run.stored[0].0, "the start at the first stored");
+        let lives = start_model::third_on(&run);
+        let (held, margin) = start_model::held(&run, start, &lives, S);
+        assert_eq!(held, 0, "held frames, smallest margin {margin:.2} s");
+    }
+
+    /// A chunk 0 slower than the rest makes the estimate and the start
+    /// later, never a hold.
+    #[test]
+    fn a_slow_chunk_0_keeps_the_estimate_and_holds_no_frame() {
+        let mut chunks = [5.4; 12];
+        chunks[0] = 7.0;
+        let (said, left) = estimate_and_start(&chunks);
+        assert!(
+            (said as f64 - left).abs() <= 2.0,
+            "the row says {said} s, the start comes in {left:.2} s"
+        );
+        let run = start_model::run(&chunks, S);
+        let start = start_model::start(&run, S);
+        let lives = start_model::third_on(&run);
+        let (held, margin) = start_model::held(&run, start, &lives, S);
+        assert_eq!(held, 0, "held frames, smallest margin {margin:.2} s");
+    }
+
+    /// With no time of chunk 0, the estimate and the start keep M3's rules.
+    #[test]
+    fn with_no_time_of_chunk_0_the_m3_rules_stay() {
+        assert_eq!(
+            chunk_secs(Some(5_000.0), Some(3_000.0)),
+            None,
+            "done 1 first"
+        );
+        assert_eq!(chunk_secs(Some(5_000.0), Some(5_000.0)), None);
+        assert_eq!(chunk_secs(None, Some(3_000.0)), None);
+        assert_eq!(chunk_secs(Some(3_000.0), None), None);
+        assert_eq!(chunk_secs(Some(1_000.0), Some(6_400.0)), Some(5.4));
+        assert_eq!(start_delay(None, S, first_edge(S)), 0.0, "M3's start");
+        let row = GrowingRow {
+            live: 12 * 44_100,
+            armed: true,
+            step: S,
+            ..GrowingRow::default()
+        };
+        assert_eq!(row.starts_in(), first_part_secs(S, 12 * 44_100));
+        assert_eq!(row.starts_in(), 9);
+    }
+
+    /// The delay at the chunk times of the plan: about 1.06 s at 5.4 s, 0
+    /// at 3.43 s.  The first `stored` holds one step, rounded down to whole
+    /// blocks: 8 blocks, 5.94 s.
+    #[test]
+    fn the_start_delay_at_known_chunk_times() {
+        assert_eq!(first_edge(S), 262_144);
+        let at = |c: f64| start_delay(Some(c), S, first_edge(S));
+        assert!((at(5.4) - 1.0556).abs() < 1e-3, "{}", at(5.4));
+        assert_eq!(at(3.43), 0.0);
+        assert!(
+            (start_delay_secs(2.0, 6.0, 3.0, 0.25) - 1.75).abs() < 1e-9,
+            "step - 0.75 c"
+        );
+        assert!(
+            (start_delay_secs(4.0, 6.0, 5.0, 0.25) - 0.25).abs() < 1e-9,
+            "1.25 c"
+        );
+        assert_eq!(start_delay_secs(1.0, 1.0, 5.0, 0.25), 0.0, "never below 0");
+        assert!((first_part_estimate(5.4, 2.0, 1.0) - 4.4).abs() < 1e-9);
+        assert_eq!(starts_in_secs(-3.0), 1, "at least 1 s");
+        assert_eq!(starts_in_secs(6.46), 6);
+        assert_eq!(
+            start_delay_line(Some(5.4), 1.0556),
+            "listen: chunk 0 took 5.40 s, so the stems start 1.06 s after the first stored"
+        );
+        assert_eq!(
+            start_delay_line(None, 0.0),
+            "listen: no time of chunk 0, so the stems start at the first stored"
+        );
     }
 
     #[test]
