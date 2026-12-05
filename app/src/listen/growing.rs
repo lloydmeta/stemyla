@@ -189,7 +189,11 @@ impl Link {
             return;
         }
         self.params.set_ready(frames as u64);
-        self.last_stored_ms.set(Some(lg_now()));
+        let now = lg_now();
+        self.last_stored_ms.set(Some(now));
+        // `e2e capture-play` reads it.
+        let after = self.first_sound_ms.get().map(|at| now - at);
+        log::info!("{}", super::stored_line(frames, after));
         self.growth.wake();
     }
 

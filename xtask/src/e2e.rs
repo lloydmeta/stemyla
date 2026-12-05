@@ -30,6 +30,11 @@
 //!   the fake route separates while it grows, and opens with its stems.
 //!   "Separate 6 stems" of the opened capture gives the same stem files
 //!   (M2 of listen-along, `e2e/capture.rs`).
+//! * `capture-play`: with the model loaded (`--weights`) and the default
+//!   chunk, a capture on the fake route plays its stems while it grows,
+//!   with the app's tab hidden at the start.  "Go live" brings the lag
+//!   down, and the frames that played equal the kept files (M3 of
+//!   listen-along, `e2e/capture.rs`).
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).
@@ -220,7 +225,7 @@ const OPEN_Y: f64 = 82.0;
 const MODEL_RUN_SECS: u64 = 4 * 3600;
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 18] = [
+const SCENARIOS: [&str; 19] = [
     "smoke",
     "decode",
     "playback",
@@ -228,6 +233,7 @@ const SCENARIOS: [&str; 18] = [
     "audio-resume",
     "capture",
     "capture-separate",
+    "capture-play",
     "storage",
     "flac",
     "save",
@@ -255,8 +261,9 @@ const STORAGE_LIMIT_S: u64 = 30 * 60;
 /// on the M2 Pro.
 const PERF_RUN_LIMIT_S: u64 = 10 * 60;
 /// The time limit of `bench`, `selftest`, `separate`, `worker-check`,
-/// `stored-stems`, `memory-budget` and `capture-separate`, in seconds.  No
-/// whole run of the first six was measured, so the limit is generous.
+/// `stored-stems`, `memory-budget`, `capture-separate` and `capture-play`,
+/// in seconds.  No whole run of the first six was measured, so the limit
+/// is generous.
 /// `capture-separate` took about 25 s on the M2 Pro (M2 of listen-along).
 const GPU_LIMIT_S: u64 = 60 * 60;
 /// The time limit of `weights`, in seconds.  No whole run was measured, so
@@ -284,7 +291,7 @@ fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
         "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
-        | "capture-separate" => model_run(GPU_LIMIT_S),
+        | "capture-separate" | "capture-play" => model_run(GPU_LIMIT_S),
         "weights" => model_run(WEIGHTS_LIMIT_S),
         "perf" => model_run(PERF_RUN_LIMIT_S),
         _ => return None,
@@ -561,6 +568,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "audio-resume" => audio_resume(&o),
         "capture" => capture::run(&o),
         "capture-separate" => capture::run_separate(&o),
+        "capture-play" => capture::run_play(&o),
         "storage" => storage(&o),
         "flac" => flac(&o),
         "save" => save::run(&o),
@@ -4321,6 +4329,45 @@ mod tests {
         assert_eq!(scenario_limit_secs("weights", true), Some(MODEL_RUN_SECS));
     }
 
+    /// `capture-play` needs the model: it has the limit of the GPU
+    /// scenarios, its query with no chunk or overlap, and its clicks with
+    /// the growing song shown (M3 of listen-along).
+    #[test]
+    fn capture_play_has_the_model_limit_its_query_and_its_clicks() {
+        assert!(SCENARIOS.contains(&"capture-play"));
+        assert_eq!(
+            scenario_limit_secs("capture-play", false),
+            Some(GPU_LIMIT_S)
+        );
+        assert_eq!(
+            scenario_limit_secs("capture-play", true),
+            Some(MODEL_RUN_SECS)
+        );
+        let plain = Opts::parse(&args("capture-play"));
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        let plain = plain.unwrap_or_else(|_| unreachable!());
+        let q = query(&plain, capture::PLAY_QUERY);
+        assert_eq!(q, "checkreads=1");
+        assert!(
+            !q.contains("chunk") && !q.contains("overlap"),
+            "the default chunk"
+        );
+        assert_eq!(
+            (
+                capture::PLAY_GO_LIVE_X,
+                capture::PLAY_STOP_X,
+                capture::PLAY_ROW_Y
+            ),
+            (126.0, 52.0, 103.0)
+        );
+        assert_eq!(capture::PLAY_MINUTES, 2);
+        assert!(
+            capture::PLAY_HIDDEN_SECS + capture::PLAY_AFTER_GO_LIVE_SECS + 10.0
+                < f64::from(capture::PLAY_MINUTES) * 60.0,
+            "the capture stops before the file ends"
+        );
+    }
+
     /// `capture-separate` needs the model: it has the limit of the GPU
     /// scenarios, its query, and its clicks with the model loaded (M2 of
     /// listen-along).
@@ -4356,7 +4403,7 @@ mod tests {
                 capture::MODEL_STOP_X,
                 capture::MODEL_STOP_Y
             ),
-            (322.0, 52.0, 36.0)
+            (322.0, 52.0, 103.0)
         );
     }
 

@@ -56,12 +56,39 @@ export function gr_fail_once(name) {
   fail.restore = () => { Blob.prototype.slice = slice; Blob.prototype.arrayBuffer = read; };
 }
 export function gr_fail_result() { fail.restore(); return [fail.failed_at, fail.next_at, fail.same]; }
+// Keeps the `checkreads:` lines of `console.info` until `gr_check_lines`.
+let real_info = null;
+let checks = null;
+export function gr_spy_checks() {
+  real_info = console.info;
+  checks = [];
+  console.info = (...a) => {
+    const line = a.join(" ");
+    if (line.startsWith("checkreads:")) checks.push(line);
+    real_info(...a);
+  };
+}
+export function gr_check_count() { return checks.length; }
+export function gr_check_lines() { console.info = real_info; return checks; }
+// The SHA-256, in hex, of bytes `start..end` of the file at `path`.
+export async function gr_digest(path, start, end) {
+  let d = await navigator.storage.getDirectory();
+  const parts = path.split("/");
+  for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p);
+  const f = await (await d.getFileHandle(parts[parts.length - 1])).getFile();
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", await f.slice(start, end).arrayBuffer()));
+  return Array.from(h, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 "#)]
 extern "C" {
     fn gr_spy_ranges();
     fn gr_ranges() -> js_sys::Array;
     fn gr_fail_once(name: &str);
     fn gr_fail_result() -> js_sys::Array;
+    fn gr_spy_checks();
+    fn gr_check_count() -> u32;
+    fn gr_check_lines() -> js_sys::Array;
+    async fn gr_digest(path: &str, start: f64, end: f64) -> JsValue;
 }
 
 fn part_path() -> String {
@@ -407,4 +434,45 @@ async fn an_empty_path_list_reads_nothing_and_fails_no_lane() {
     assert_eq!(song.playback.ahead.failed_lanes(), 0, "failed lanes");
     assert_eq!(song.growth.paths(), Vec::<String>::new());
     fresh().await;
+}
+
+/// `?checkreads=1` of `e2e capture-play` (Step 7 of the M3 plan): each
+/// lane of each block that the reader fills logs its range, the edge and
+/// the SHA-256 of the bytes that it read.
+#[wasm_bindgen_test]
+async fn the_check_of_reads_logs_the_hash_of_each_lane_of_each_block() {
+    fresh().await;
+    plant(3 * B as usize, 0).await;
+    gr_spy_checks();
+    let song = Grown::start(2 * B + 500, true, 10);
+    song.growth.set_check_reads(true);
+    let held = song.until(3_000.0, |s| s.holds(0) && s.holds(1)).await;
+    let since = pb_test_now();
+    while gr_check_count() < 4 && pb_test_now() - since < 3_000.0 {
+        pb_test_sleep(10).await;
+    }
+    let lines: Vec<String> = gr_check_lines()
+        .iter()
+        .filter_map(|l| l.as_string())
+        .collect();
+    assert!(held, "the reader read blocks 0 and 1");
+    assert_eq!(lines.len(), 4, "2 blocks of 2 lanes: {lines:?}");
+    for block in 0..2 {
+        for (lane, path, per_frame) in [("bass", part_path(), 4), ("original", original_path(), 8)]
+        {
+            let bytes = 44 + per_frame * block * B..44 + per_frame * (block + 1) * B;
+            let prefix = crate::listen::check_read_line(block, lane, bytes.clone(), 2 * B, true, 0);
+            let line = lines.iter().find(|l| l.starts_with(&prefix));
+            let want = gr_digest(&path, bytes.start as f64, bytes.end as f64)
+                .await
+                .as_string()
+                .unwrap_or_default();
+            assert_eq!(
+                line.map(|l| &l[prefix.len()..]),
+                Some(want.as_str()),
+                "{prefix}: {lines:?}"
+            );
+        }
+    }
+    song.assert_no_failure();
 }

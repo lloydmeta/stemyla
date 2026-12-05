@@ -48,6 +48,12 @@ export async function pb_read(files, ranges) {
 }
 export function pb_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 export function pb_now() { return performance.now(); }
+// Logs `prefix` and the SHA-256 of `bytes` in hex, for `?checkreads=1`.
+// WebCrypto copies the bytes at the call, so the caller may reuse them.
+export function pb_log_digest(bytes, prefix) {
+  crypto.subtle.digest("SHA-256", bytes).then((d) =>
+    console.info(prefix + Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("")));
+}
 // A waker of the reader of a growing song: `pb_wait` ends at the earlier
 // of its timer and `pb_wake`.  A wake with no wait in flight ends the next
 // wait at once.  A hidden tab can slow the timer, not the wake.
@@ -66,6 +72,7 @@ extern "C" {
     async fn pb_read(files: &Array, ranges: &[f64]) -> JsValue;
     async fn pb_sleep(ms: u32);
     fn pb_now() -> f64;
+    fn pb_log_digest(bytes: &Uint8Array, prefix: &str);
     fn pb_waker() -> JsValue;
     fn pb_wake(waker: &JsValue);
     async fn pb_wait(waker: &JsValue, ms: u32);
@@ -107,6 +114,8 @@ pub struct Growth {
     first_failed: Cell<u64>,
     /// `performance.now()` of the first sound, for the start's log line.
     first_sound: Cell<Option<f64>>,
+    /// `?checkreads=1`: log each lane of each block that the reader fills.
+    check_reads: Cell<bool>,
 }
 
 impl Growth {
@@ -120,6 +129,7 @@ impl Growth {
             start: Cell::new(Start::Armed),
             first_failed: Cell::new(0),
             first_sound: Cell::new(None),
+            check_reads: Cell::new(false),
         })
     }
 
@@ -159,6 +169,12 @@ impl Growth {
 
     pub fn set_first_sound(&self, at_ms: f64) {
         self.first_sound.set(Some(at_ms));
+    }
+
+    /// With `on`, the reader logs each lane of each block that it fills,
+    /// with the SHA-256 of its bytes ([`crate::listen::check_read_line`]).
+    pub fn set_check_reads(&self, on: bool) {
+        self.check_reads.set(on);
     }
 
     /// Stops new reads, and waits until no read is in flight (at most
@@ -426,6 +442,7 @@ impl Reader {
                 let failed: Vec<bool> = (0..self.files.len()).map(|l| ahead.is_failed(l)).collect();
                 (ahead.next_read(), failed, ahead.edge())
             };
+            let growing = self.params.growing();
             let Some(read) = next else {
                 match &self.growth {
                     Some(growth) => growth.idle().await,
@@ -438,6 +455,7 @@ impl Reader {
                 growth.reading.set(true);
                 handles = self.growing_files(growth).await;
             }
+            let block_first = read.first_frame();
             // A block is never read past the playable edge.
             let frames = BLOCK_FRAMES.min(edge.saturating_sub(read.first_frame()));
             let ranges: Vec<(u64, u64)> = self
@@ -495,8 +513,38 @@ impl Reader {
                 }
             });
             if let Some(growth) = &growth {
+                if growth.check_reads.get() {
+                    self.log_reads(growth, block_first, &ranges, &got, (edge, growing));
+                }
                 growth.reading.set(false);
                 self.start_if_due(growth, &ahead);
+            }
+        }
+    }
+
+    /// `?checkreads=1`: logs each lane of the block at `first_frame` that
+    /// the reader filled with bytes, with the playable edge of the read and
+    /// whether the song grew then.
+    fn log_reads(
+        &self,
+        growth: &Growth,
+        first_frame: u64,
+        ranges: &[(u64, u64)],
+        got: &[Got],
+        (edge, growing): (u64, bool),
+    ) {
+        let block = first_frame / BLOCK_FRAMES;
+        for (lane, lane_got) in got.iter().enumerate() {
+            if let (Got::Bytes(bytes), Some(&(start, end))) = (lane_got, ranges.get(lane)) {
+                let line = crate::listen::check_read_line(
+                    block,
+                    &self.names[lane],
+                    start..end,
+                    edge,
+                    growing,
+                    growth.first_failed(),
+                );
+                pb_log_digest(bytes, &line);
             }
         }
     }

@@ -182,6 +182,24 @@ fn capture_separate_with_no_driver_fails_before_a_browser_starts() {
     );
 }
 
+/// M3 of listen-along: a `capture-play` that does nothing fails this test.
+/// So does one that runs the body of `capture-separate`: only `run_play`
+/// says its page query.
+#[test]
+fn capture_play_with_no_driver_fails_before_a_browser_starts() {
+    let dir = test_dir("capture-play");
+    let weights = dir.join("model.safetensors");
+    std::fs::write(&weights, b"not a model").unwrap();
+    let weights = weights.to_str().unwrap().to_string();
+    let out = run_without_a_driver(&dir, "capture-play", &["--weights", &weights]);
+    assert_fails_on_the_driver("capture-play", &out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("capture-play: the page query is checkreads=1"),
+        "the body of capture-play runs: {stderr}"
+    );
+}
+
 /// Review round 1 of the catch-up plan: a `bench` that does nothing fails
 /// this test.
 #[test]

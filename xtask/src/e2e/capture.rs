@@ -39,6 +39,7 @@
 use super::save::WASM_MEMORY;
 use super::{Opts, Page, in_page, number_after, start_server};
 use anyhow::{Context, Result};
+use engine::source::BLOCK_FRAMES;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -235,6 +236,20 @@ impl SourceWav {
         let bytes = engine::wav::encode_pcm16(&mix.left, &mix.right, crate::synth::SAMPLE_RATE);
         let wav = source.wav();
         std::fs::write(&wav, bytes).with_context(|| format!("writing {}", wav.display()))?;
+        Ok(source)
+    }
+
+    /// The `synth` mix repeated for `minutes` (`long_song`), as `mix.wav`.
+    pub(super) fn long(minutes: u32) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!(
+            "stemyla-capture-{minutes}-min-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        let source = Self(dir);
+        let song = super::long_song(source.dir(), minutes)?;
+        std::fs::rename(song.join("song.wav"), source.wav())?;
+        std::fs::remove_dir(&song)?;
         Ok(source)
     }
 
@@ -584,15 +599,14 @@ fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs, route: Route) -> Result<(
 /// stored-stems`).  `--query` replaces it.
 pub(super) const SEPARATE_QUERY: &str = "chunk=16384&overlap=2&mm=s64&attn=split";
 
-/// The clicks of `capture-separate`, with the model loaded and no song
-/// shown: "Listen…" in the top bar, and "Stop listening" in the status row,
-/// which is higher than M1's, since no song shows.  The model buttons go,
-/// so "Listen…" moves left, and the top bar does not wrap.  "A browser
-/// tab" is where [`Opts::tab_x`] has it.  Measured from the screenshots of
-/// the scenario on 2026-11-29.
+/// The clicks of `capture-separate`, with the model loaded: "Listen…" in
+/// the top bar, with no song shown, so the model buttons go and "Listen…"
+/// moves left (measured on 2026-11-29).  "A browser tab" is where
+/// [`Opts::tab_x`] has it.  Since M3, the click shows the growing song, so
+/// "Stop listening" is where `capture-play` has it.
 pub(super) const MODEL_LISTEN_X: f64 = 322.0;
 pub(super) const MODEL_STOP_X: f64 = 52.0;
-pub(super) const MODEL_STOP_Y: f64 = 36.0;
+pub(super) const MODEL_STOP_Y: f64 = PLAY_ROW_Y;
 
 /// The seconds that the capture runs, while the source still plays: the
 /// fake device plays the 30 s `synth` mix, so the capture has no zeros at
@@ -669,9 +683,15 @@ pub(super) fn six_stem_hashes(stems: &Value) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-/// Whether a `song: N lanes shown` line shows the original and six stems.
+/// Whether a `song: N lanes shown` line, or the kept line of a growing
+/// song (M3), shows the original and six stems.
 pub(super) fn shows_six_stems(line: &str) -> bool {
-    line.contains("lanes shown") && number_after(line, "song: ").is_some_and(|lanes| lanes >= 7.0)
+    let lanes = if line.contains("lanes shown") {
+        number_after(line, "song: ")
+    } else {
+        number_after(line, "kept with the same player, ")
+    };
+    lanes.is_some_and(|lanes| lanes >= 7.0)
 }
 
 /// Whether `line` ends the wait for the model: it loaded, it could not
@@ -931,6 +951,383 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
     p.finish()
 }
 
+/// The seconds of a `listen: the stems start N s after the first sound`
+/// line.
+pub(super) fn start_secs(line: &str) -> Option<f64> {
+    number_after(line, "listen: the stems start ")
+}
+
+/// Whether a `playback:` line has no underrun, no held frame and no failed
+/// lane.
+pub(super) fn playback_clean(line: &str) -> bool {
+    [" underruns ", " held ", " failed lanes "]
+        .iter()
+        .all(|key| number_after(line, key) == Some(0.0))
+}
+
+/// One `checkreads:` line of the reader: a lane of a block that it filled
+/// (`app::listen::check_read_line`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BlockRead {
+    pub block: u64,
+    pub lane: String,
+    pub bytes: (u64, u64),
+    pub edge: u64,
+    pub growing: bool,
+    pub sha256: String,
+}
+
+/// The [`BlockRead`] of a `checkreads:` line.
+pub(super) fn block_read(line: &str) -> Option<BlockRead> {
+    let rest = &line[line.find("checkreads: ")? + "checkreads: ".len()..];
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let value = |key: &str| {
+        let at = words.iter().position(|w| *w == key)?;
+        words.get(at + 1).copied()
+    };
+    let (start, end) = value("bytes")?.split_once("..")?;
+    Some(BlockRead {
+        block: value("block")?.parse().ok()?,
+        lane: value("lane")?.to_string(),
+        bytes: (start.parse().ok()?, end.parse().ok()?),
+        edge: value("edge")?.parse().ok()?,
+        growing: value("growing")? == "true",
+        sha256: value("sha256")?.to_string(),
+    })
+}
+
+/// The kept file of `lane` in session `session`, from the root of browser
+/// storage: a stem's `.wav` file, or the capture file.
+pub(super) fn kept_file(session: &str, lane: &str) -> String {
+    if lane == "original" {
+        format!("sessions/{session}/src/0.wav")
+    } else {
+        format!("sessions/{session}/stems/{lane}.wav")
+    }
+}
+
+/// Each block from 0 to `last` of each lane of `lanes` that no read
+/// covers, as `lane block`.
+pub(super) fn missing_blocks(reads: &[BlockRead], lanes: &[&str], last: u64) -> Vec<String> {
+    lanes
+        .iter()
+        .flat_map(|lane| (0..=last).map(move |block| (*lane, block)))
+        .filter(|(lane, block)| !reads.iter().any(|r| r.lane == *lane && r.block == *block))
+        .map(|(lane, block)| format!("{lane} {block}"))
+        .collect()
+}
+
+/// The reads of a growing song whose block ends past the playable edge of
+/// the read.
+pub(super) fn past_the_edge(reads: &[BlockRead]) -> Vec<&BlockRead> {
+    reads
+        .iter()
+        .filter(|r| r.growing && (r.block + 1) * BLOCK_FRAMES > r.edge)
+        .collect()
+}
+
+/// The seconds after the first sound of a `listen: stored N frames T s
+/// after the first sound` line (`app::listen::stored_line`).
+pub(super) fn stored_secs(line: &str) -> Option<f64> {
+    let rest = &line[line.find("listen: stored ")?..];
+    number_after(rest, " frames ")
+}
+
+/// How late each `stored` came after the one before it plus one step, in
+/// seconds: the latest of them, or `None` with fewer than two.
+pub(super) fn latest_lateness(times: &[f64], step_secs: f64) -> Option<f64> {
+    times
+        .windows(2)
+        .map(|pair| pair[1] - pair[0] - step_secs)
+        .reduce(f64::max)
+}
+
+/// The guard of "Go live": the larger of 1 s and twice the latest
+/// lateness.
+pub(super) fn go_live_guard(lateness: f64) -> f64 {
+    (2.0 * lateness).max(1.0)
+}
+
+/// The lag of a `listen: go live ...` line, in seconds.
+pub(super) fn go_live_lag(line: &str) -> Option<f64> {
+    let before =
+        &line[line.find("listen: go live to frame ")?..line.find(" s behind the music")?];
+    before.rsplit(' ').next()?.parse().ok()
+}
+
+/// The frame of a `playback: playing stopped at frame N` line.
+pub(super) fn stopped_at(line: &str) -> Option<f64> {
+    number_after(line, "playback: playing stopped at frame ")
+}
+
+/// The query of `capture-play`: the worker's default chunk and overlap,
+/// and the reader's log of each block that it fills.  `--query` replaces
+/// it.
+pub(super) const PLAY_QUERY: &str = "checkreads=1";
+/// The minutes of the `long_song` WAV that the fake device plays.  The
+/// capture stops before the file ends.
+pub(super) const PLAY_MINUTES: u32 = 2;
+/// The seconds that the app's tab stays hidden from the click.
+pub(super) const PLAY_HIDDEN_SECS: f64 = 50.0;
+/// The seconds from "Go live" to "Stop listening".
+pub(super) const PLAY_AFTER_GO_LIVE_SECS: f64 = 25.0;
+/// The most seconds from the first sound to the start of the stems.
+pub(super) const MOST_START_SECS: f64 = 25.0;
+/// The step of the default chunk and overlap, in seconds.
+pub(super) const PLAY_STEP_SECS: f64 = 294_400.0 / 44_100.0;
+/// The lanes of a growing song, in the order of the page.
+pub(super) const PLAY_LANES: [&str; 7] = [
+    "bass", "drums", "other", "vocals", "guitar", "piano", "original",
+];
+/// The clicks of `capture-play` in the status row of the growing song,
+/// with the model loaded: "Go live" and "Stop listening".  The top bar
+/// wraps into two rows, and the status line comes before the row.
+/// "Listen…" is [`MODEL_LISTEN_X`], since no song shows before the click.
+/// Measured from the screenshot `capture_play_playing` on 2026-12-05.
+pub(super) const PLAY_GO_LIVE_X: f64 = 126.0;
+pub(super) const PLAY_STOP_X: f64 = 52.0;
+pub(super) const PLAY_ROW_Y: f64 = 103.0;
+
+/// The SHA-256, in hex, of bytes `start..end` of the file at `path` from
+/// the root of browser storage, for each `[path, start, end]` of
+/// `args[0]`.
+const SLICE_HASHES: &str = "const [slices] = args;
+    const root = await navigator.storage.getDirectory();
+    const files = new Map();
+    const out = [];
+    for (const [path, start, end] of slices) {
+      if (!files.has(path)) {
+        let d = root;
+        const parts = path.split('/');
+        for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p);
+        files.set(path, await (await d.getFileHandle(parts[parts.length - 1])).getFile());
+      }
+      const bytes = await files.get(path).slice(start, end).arrayBuffer();
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      out.push(Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join(''));
+    }
+    return out;";
+
+/// `e2e capture-play` (M3 of `plans/active/listen-along.md`): with the
+/// model loaded and the default chunk, a capture on the fake route is the
+/// open song from the click.  The app's tab is hidden from the click.  The
+/// stems start by themselves within [`MOST_START_SECS`] of the first
+/// sound.  "Go live" brings the lag down.  The frames that played equal
+/// the kept files at the same places, with no underrun, no held frame and
+/// no failed lane.  The same player plays to the end, and the kept song
+/// opens complete after a reload.
+pub(super) fn run_play(o: &Opts) -> Result<()> {
+    let source = SourceWav::long(PLAY_MINUTES)?;
+    let mut mounts = Vec::new();
+    let model = super::weights_mount(o, &mut mounts)?;
+    let base = start_server(
+        &o.dist,
+        mounts,
+        &["console.js", "visibility.js", "capture_fake.js"],
+    )?;
+    let q = super::query(o, PLAY_QUERY);
+    let mut args = fake_device_args(&source.wav());
+    args.push("--enable-unsafe-webgpu".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Only this scenario says this, before its driver starts
+    // (`capture_play_with_no_driver_fails_before_a_browser_starts`).
+    eprintln!("capture-play: the page query is {q}");
+    let mut p = Page::open(o, base.clone(), &args, &format!("index.html?{q}"))?;
+    p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
+    let from = p.mark();
+    super::drop_model(&mut p, &model)?;
+    let loaded = p.wait_for(from, 1200, "the model to load", ends_the_model_load)?;
+    p.check(
+        model_loaded(loaded.as_deref()),
+        &format!("the model loads: {loaded:?}"),
+    );
+    p.idle(1.0)?;
+    let app = p.session.window()?;
+    let other = p.session.new_tab()?;
+    p.session.switch_to(&other)?;
+    p.session.goto(&format!("{base}/__e2e/blank.html"))?;
+    p.session.switch_to(&app)?;
+
+    // 1. The click, then the app's tab hidden at once.
+    p.click(MODEL_LISTEN_X, "Listen…, with the model loaded")?;
+    p.idle(0.5)?;
+    let clicked = p.mark();
+    p.click_at(o.tab_x, o.tab_y, "A browser tab")?;
+    let state = p
+        .session
+        .execute("return document.visibilityState;", json!([]))?;
+    p.session.switch_to(&other)?;
+    std::thread::sleep(Duration::from_secs_f64(PLAY_HIDDEN_SECS));
+    p.session.switch_to(&app)?;
+    p.poll()?;
+    p.check(
+        hidden_in_window(state.as_str(), &p.log[clicked..]),
+        "the app's tab is hidden while the page listens",
+    );
+    let session = p.log[clicked..]
+        .iter()
+        .find(|l| l.contains("listen: capture file of session"))
+        .and_then(|l| session_of(l));
+    p.check(
+        session.is_some(),
+        "the capture keeps a session at its first sound",
+    );
+    p.check(
+        p.log[clicked..]
+            .iter()
+            .any(|l| l.contains("song: 7 lanes shown")),
+        "the click opens the growing song of 7 lanes",
+    );
+
+    // 2. The start, while the app's tab was hidden.
+    let start = p.log[clicked..].iter().find_map(|l| start_secs(l));
+    p.check(
+        start.is_some_and(|s| s <= MOST_START_SECS),
+        &format!("the stems start within {MOST_START_SECS} s of the first sound: {start:?}"),
+    );
+    p.idle(3.0)?;
+    p.screenshot("capture_play_playing")?;
+
+    // 3. Go live.
+    let before = p.mark();
+    p.click_at(PLAY_GO_LIVE_X, PLAY_ROW_Y, "Go live")?;
+    let went = p.wait_for(before, 10, "the line of Go live", |l| {
+        l.contains("listen: go live")
+    })?;
+    p.note(&format!("capture-play: {went:?}"));
+    let lag = went.as_deref().and_then(go_live_lag);
+    p.check(
+        lag.is_some(),
+        &format!("Go live seeks, to a lag of {lag:?} s"),
+    );
+
+    // 4. The stop, the end with the same player, and the end of playback.
+    p.idle(PLAY_AFTER_GO_LIVE_SECS)?;
+    p.screenshot("capture_play_live")?;
+    let stop = p.mark();
+    p.click_at(PLAY_STOP_X, PLAY_ROW_Y, "Stop listening")?;
+    let stopped = p.wait_for(stop, 30, "the capture to stop", |l| {
+        l.contains("listen: capture stopped (User)")
+    })?;
+    p.check(stopped.is_some(), "the capture stops");
+    let frames = stopped.as_deref().and_then(stopped_frames).unwrap_or(0.0);
+    let kept = p.wait_for(
+        stop,
+        MODEL_RUN_SECS_OF_A_CAPTURE,
+        "the end with the same player",
+        |l| {
+            l.contains("listen: the capture is kept with the same player")
+                || super::is_page_error(l)
+        },
+    )?;
+    p.check(
+        kept.as_deref()
+            .is_some_and(|l| l.contains("the same player, 7 lanes")),
+        &format!("the capture is kept with the same player: {kept:?}"),
+    );
+    let ended = p.wait_for(stop, 120, "the end of playback", |l| {
+        stopped_at(l).is_some()
+    })?;
+    let end_frame = ended.as_deref().and_then(stopped_at).unwrap_or(0.0);
+    p.check(
+        frames > 0.0 && end_frame >= frames,
+        &format!("playback ends at the song's end, {frames} frames: {end_frame}"),
+    );
+    p.screenshot("capture_play_kept")?;
+    let decoded = p.log[stop..]
+        .iter()
+        .any(|l| l.contains("listen: the stop decoded session"));
+    p.check(decoded, "the stop decodes the capture");
+
+    // 5. The checks of the log.
+    let log: Vec<String> = p.log[clicked..].to_vec();
+    let playback: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains("playback: lanes from storage"))
+        .collect();
+    let unclean: Vec<&&String> = playback.iter().filter(|l| !playback_clean(l)).collect();
+    p.check(
+        !playback.is_empty() && unclean.is_empty(),
+        &format!(
+            "each of {} playback lines has no underrun, no held frame and no failed lane: {unclean:?}",
+            playback.len()
+        ),
+    );
+    let shows = log.iter().filter(|l| l.contains("lanes shown")).count();
+    p.check(
+        shows == 1,
+        &format!("the click's player plays to the end: {shows} lines of lanes shown"),
+    );
+    let reads: Vec<BlockRead> = log.iter().filter_map(|l| block_read(l)).collect();
+    let last = (end_frame as u64).saturating_sub(1) / BLOCK_FRAMES;
+    let missing = missing_blocks(&reads, &PLAY_LANES, last);
+    p.check(
+        missing.is_empty(),
+        &format!(
+            "the {} reads cover each block of each lane to block {last}: missing {missing:?}",
+            reads.len()
+        ),
+    );
+    let past = past_the_edge(&reads);
+    p.check(
+        past.is_empty(),
+        &format!("no block is read past the playable edge: {past:?}"),
+    );
+    if let Some(session) = &session {
+        let slices: Vec<Value> = reads
+            .iter()
+            .map(|r| json!([kept_file(session, &r.lane), r.bytes.0, r.bytes.1]))
+            .collect();
+        let hashes = in_page(&mut p, SLICE_HASHES, json!([slices]), 300)?;
+        let hashes = hashes.as_array().cloned().unwrap_or_default();
+        let differ: Vec<String> = reads
+            .iter()
+            .zip(&hashes)
+            .filter(|(r, h)| h.as_str() != Some(r.sha256.as_str()))
+            .map(|(r, _)| format!("{} {}", r.lane, r.block))
+            .collect();
+        p.check(
+            hashes.len() == reads.len() && differ.is_empty(),
+            &format!(
+                "each block that played equals the kept file at its place: {} of {} differ: {differ:?}",
+                differ.len(),
+                reads.len()
+            ),
+        );
+    }
+    let times: Vec<f64> = log.iter().filter_map(|l| stored_secs(l)).collect();
+    let lateness = latest_lateness(&times, PLAY_STEP_SECS);
+    p.note(&format!(
+        "capture-play: stored at {times:?} s after the first sound; the latest came {lateness:?} s late; guard {:?} s",
+        lateness.map(go_live_guard)
+    ));
+
+    // 6. After a reload, the kept song opens complete.
+    p.reload()?;
+    let again = p.mark();
+    let shown = p.wait_for(again, 120, "the kept song to open", |l| {
+        l.contains("lanes shown")
+    })?;
+    p.check(
+        p.log[again..]
+            .iter()
+            .any(|l| l.contains("a complete session opens as stored lanes")),
+        "the kept song opens complete after a reload",
+    );
+    p.check(
+        shown
+            .as_deref()
+            .is_some_and(|l| l.contains("song: 7 lanes shown")),
+        &format!("the kept song has 7 lanes: {shown:?}"),
+    );
+    let errors = p.errors();
+    p.check(
+        errors.is_empty(),
+        &format!("no page errors ({})", errors.len()),
+    );
+    p.finish()
+}
+
 /// The longest wait for the end of a separation of a capture of about
 /// 8 s, in seconds.
 const MODEL_RUN_SECS_OF_A_CAPTURE: u64 = 600;
@@ -1168,6 +1565,12 @@ mod tests {
         ));
         assert!(!a_memory_line_of_a_separation("at the separation's end"));
         assert!(shows_six_stems("song: 7 lanes shown"));
+        assert!(shows_six_stems(
+            "console.info: listen: the capture is kept with the same player, 7 lanes"
+        ));
+        assert!(!shows_six_stems(
+            "listen: the capture is kept with the same player, 1 lanes"
+        ));
         assert!(!shows_six_stems("song: 7 frames"), "not a lanes line");
         assert!(newer_stems(&json!({"generation": 2}), 1.0));
         assert!(!newer_stems(&json!({"generation": 1}), 1.0));
@@ -1208,6 +1611,113 @@ mod tests {
         ));
         assert_eq!(listen_waits(), [4.0, 2.0, 2.0]);
         assert_eq!(listen_waits().iter().sum::<f64>(), SEPARATE_LISTEN_SECS);
+    }
+
+    /// The lines of `capture-play`, as the page logs them (M3 of
+    /// listen-along).
+    #[test]
+    fn the_lines_of_capture_play_are_read() {
+        let start = "[61.2s] console.info: [app::playback] app/src/playback.rs:540: listen: the stems start 21.4 s after the first sound";
+        assert_eq!(start_secs(start), Some(21.4));
+        assert_eq!(
+            start_secs("listen: the stems start after the first sound"),
+            None
+        );
+        let clean = "playback: lanes from storage 7 of 7, read-ahead 10.5 MiB, underruns 0 (callbacks), missed lane frames 0, held 0 frames, failed lanes 0, lanes read 7, reads 40, read p50 1.0 ms, p99 3.0 ms";
+        assert!(playback_clean(clean));
+        for (from, to) in [
+            ("underruns 0", "underruns 2"),
+            ("held 0", "held 512"),
+            ("failed lanes 0", "failed lanes 1"),
+        ] {
+            assert!(!playback_clean(&clean.replace(from, to)), "{to}");
+        }
+        assert!(
+            !playback_clean("playback: lanes from storage 7 of 7"),
+            "no counts"
+        );
+        let stored = "[30.0s] console.info: [app::listen::growing] x: listen: stored 294400 frames 21.03 s after the first sound";
+        assert_eq!(stored_secs(stored), Some(21.03));
+        assert_eq!(stored_secs("playback: 294400 frames 21.03 s"), None);
+        let live = "console.info: listen: go live to frame 1660348 from 1600000, edge 2000000, 0.52 s after the last stored, 18.3 s behind the music";
+        assert_eq!(go_live_lag(live), Some(18.3));
+        assert_eq!(go_live_lag("listen: go live does nothing"), None);
+        assert_eq!(
+            stopped_at("console.info: playback: playing stopped at frame 3528000"),
+            Some(3_528_000.0)
+        );
+        assert_eq!(stopped_at("playback: lanes from storage 7 of 7"), None);
+    }
+
+    fn read(block: u64, lane: &str, edge: u64, growing: bool) -> BlockRead {
+        BlockRead {
+            block,
+            lane: lane.into(),
+            bytes: (44, 44 + 4 * 32_768),
+            edge,
+            growing,
+            sha256: "ab".into(),
+        }
+    }
+
+    #[test]
+    fn the_reads_of_capture_play_are_read_and_checked() {
+        let line = "[70.1s] console.info: checkreads: block 3 lane original bytes 786476..1048620 edge 294912 growing true first-failed 0 sha256 00ff";
+        assert_eq!(
+            block_read(line),
+            Some(BlockRead {
+                block: 3,
+                lane: "original".into(),
+                bytes: (786_476, 1_048_620),
+                edge: 294_912,
+                growing: true,
+                sha256: "00ff".into(),
+            })
+        );
+        assert_eq!(
+            block_read(&line.replace("growing true", "growing false")).map(|r| r.growing),
+            Some(false)
+        );
+        assert_eq!(
+            block_read("checkreads: block 3 lane bass"),
+            None,
+            "cut short"
+        );
+        assert_eq!(block_read("playback: block 3"), None);
+        assert_eq!(kept_file("17", "bass"), "sessions/17/stems/bass.wav");
+        assert_eq!(kept_file("17", "original"), "sessions/17/src/0.wav");
+        let reads = vec![
+            read(0, "bass", 65_536, true),
+            read(1, "bass", 65_536, true),
+            read(0, "original", 65_536, true),
+        ];
+        assert_eq!(
+            missing_blocks(&reads, &["bass", "original"], 1),
+            ["original 1"]
+        );
+        assert!(missing_blocks(&reads, &["bass"], 1).is_empty());
+        let past = vec![
+            read(1, "bass", 65_536, true),
+            read(2, "bass", 65_536, true),
+            read(2, "bass", 70_000, false),
+        ];
+        assert_eq!(
+            past_the_edge(&past),
+            [&past[1]],
+            "block 2 ends at 98,304, past 65,536, while the song grew"
+        );
+    }
+
+    #[test]
+    fn the_guard_of_go_live_is_twice_the_latest_lateness_and_at_least_1_s() {
+        let step = 294_400.0 / 44_100.0;
+        let times = [21.0, 21.0 + step + 0.4, 21.0 + 2.0 * step + 0.3];
+        let late = latest_lateness(&times, step);
+        assert!(late.is_some_and(|l| (l - 0.4).abs() < 1e-9), "{late:?}");
+        assert_eq!(latest_lateness(&[21.0], step), None);
+        assert_eq!(go_live_guard(0.3), 1.0);
+        assert_eq!(go_live_guard(0.8), 1.6);
+        assert_eq!(go_live_guard(-2.0), 1.0);
     }
 
     /// The source WAV is the 16-bit mix, and goes with its folder when

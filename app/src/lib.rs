@@ -1563,6 +1563,8 @@ pub struct StemApp {
     stats_timer: f32,
     /// (callbacks, total ns) at the previous log line.
     stats_prev: (u64, u64),
+    /// Whether the song played at the last frame, so a stop logs its line.
+    was_playing: bool,
     /// A classic-drums job running on another thread (native only).
     #[cfg(not(target_arch = "wasm32"))]
     classic_job: Option<ClassicJob>,
@@ -2332,6 +2334,7 @@ impl Default for StemApp {
             silent_scratch: (vec![0.0; 8192], vec![0.0; 8192]),
             stats_timer: 2.0,
             stats_prev: (0, 0),
+            was_playing: false,
             #[cfg(not(target_arch = "wasm32"))]
             classic_job: None,
             #[cfg(target_arch = "wasm32")]
@@ -3366,6 +3369,12 @@ impl StemApp {
     /// (to the browser console on the web).  This is how the in-browser
     /// engine cost is measured.  `e2e smoke` and `e2e playback` read them.
     fn audio_stats_lines(&mut self, dt: f32) -> Vec<String> {
+        let playing = self.is_playing();
+        let stopped = self.was_playing && !playing;
+        self.was_playing = playing;
+        if stopped {
+            return self.stop_lines();
+        }
         self.stats_timer -= dt;
         if self.stats_timer > 0.0 || !self.is_playing() {
             return Vec::new();
@@ -3407,6 +3416,24 @@ impl StemApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         vec![stats]
+    }
+
+    /// The lines when playback stops: where it stopped and, on the web, the
+    /// `playback:` line.  So the last seconds of play are in a line (M3 of
+    /// listen-along).
+    fn stop_lines(&self) -> Vec<String> {
+        let Some(p) = &self.params else {
+            return Vec::new();
+        };
+        let stopped = format!("playback: playing stopped at frame {}", p.playhead());
+        #[cfg(target_arch = "wasm32")]
+        {
+            let lanes = self.song.as_ref().map_or(0, |s| s.lanes.len());
+            let held = p.held_frames.load(Relaxed);
+            vec![stopped, playback::line(self.playback.as_ref(), lanes, held)]
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        vec![stopped]
     }
 
     /// Advances the silent output by the frame time so the playhead moves.
@@ -4785,6 +4812,8 @@ impl StemApp {
         // health check and the click's user activation.
         let earlier = self.song.clone();
         let growth = playback::Growth::new();
+        // `e2e capture-play` checks the bytes of each block that plays.
+        growth.set_check_reads(separator::has_param("checkreads"));
         self.session = None;
         self.song_serial += 1;
         self.drop_save_sources();
@@ -6510,6 +6539,28 @@ mod tests {
             lines[0].starts_with("audio stats: 5 callbacks of 2048 frames (46.44 ms budget), engine mean 3.000 ms (6.5%)"),
             "the mean is of the new callbacks only: {lines:?}"
         );
+    }
+
+    /// M3 of listen-along: a stop logs where it stopped at once, also before
+    /// the 2 s, and the lines every 2 s stop.
+    #[test]
+    fn a_stop_logs_where_playback_stopped() {
+        let mut app = StemApp {
+            want_device: false,
+            ..StemApp::default()
+        };
+        app.load_demo();
+        let p = Arc::clone(app.params.as_ref().unwrap());
+        p.playing.store(true, Relaxed);
+        p.callbacks.store(10, Relaxed);
+        assert_eq!(app.audio_stats_lines(2.5).len(), 1, "a line while playing");
+        p.request_seek(12_345);
+        p.playing.store(false, Relaxed);
+        assert_eq!(
+            app.audio_stats_lines(0.1),
+            ["playback: playing stopped at frame 12345"]
+        );
+        assert!(app.audio_stats_lines(2.5).is_empty(), "once");
     }
 
     /// Finding 1-40 of review round 1 of M6: the native app's folder

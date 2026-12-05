@@ -57,7 +57,7 @@ Everything is built and served with Rust tools.  What each task needs, beyond a 
 | The browser tests | `wasm-bindgen-cli` at the `wasm-bindgen` version in `Cargo.lock` (`xtask setup` installs it), and a browser's WebDriver (see "Browser tests").  CI runs them anyway; locally they are optional. |
 | `?bench`, and the `bench` scenario | A browser with WebGPU; no model. |
 | `?streamtest` | A browser with OPFS; no model.  With the defaults it writes about 2.9 GB of scratch files, and removes them at the end. |
-| `?selftest`, and the `selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `weights` and `perf` scenarios | A GPU, the model file, and for `selftest` the reference files made from it (see "Checks"). |
+| `?selftest`, and the `selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play`, `weights` and `perf` scenarios | A GPU, the model file, and for `selftest` the reference files made from it (see "Checks"). |
 | The comparisons with PyTorch (`roformer`, `roformer-gpu`, `worker-check --reference`) | Fixtures from `tools/roformer_export.py`: Python 3 with `torch`, `numpy`, `pyyaml`, `ml_collections`, `safetensors` and [bs-roformer-infer](https://github.com/openmirlab/bs-roformer-infer) (module `bs_roformer`), plus the PyTorch checkpoint.  Without them those tests skip.  This is the only Python in the project, and it never builds or serves the app. |
 | MP3 files from `xtask gen-song` | `ffmpeg` on `PATH` (optional; WAV files are always written). |
 | `xtask publish` | Push access to the repository's `gh-pages` branch (see "Publishing"). |
@@ -110,7 +110,7 @@ cargo run -p xtask -- e2e smoke                 # the built page over WebDriver
 cargo run -p xtask -- e2e selftest --weights bs_roformer_sw.f16.safetensors
 ```
 
-The scenarios `smoke`, `decode`, `playback`, `old-session`, `audio-resume`, `capture`, `storage`, `flac` and `save` need no model, and CI runs them.  `bench` needs WebGPU only.  `selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `weights` and `perf` need a GPU and the model (`--weights`).  The module docs of `xtask/src/e2e.rs` give what each scenario checks and its options.  `scenario_limit_secs` there gives its time limit.  Those of `xtask/src/web_test.rs` do the same for `web-test`.
+The scenarios `smoke`, `decode`, `playback`, `old-session`, `audio-resume`, `capture`, `storage`, `flac` and `save` need no model, and CI runs them.  `bench` needs WebGPU only.  `selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play`, `weights` and `perf` need a GPU and the model (`--weights`).  The module docs of `xtask/src/e2e.rs` give what each scenario checks and its options.  `scenario_limit_secs` there gives its time limit.  Those of `xtask/src/web_test.rs` do the same for `web-test`.
 
 Logs and screenshots go to `target/e2e/<scenario>`.  `cargo run -p xtask -- clean` lists what runs leave, and `clean --yes` removes what it can prove safe.  `--swiftshader` runs WebGPU in software on a machine without a GPU: it is slow, and a compile check, not a verdict on the kernels.
 

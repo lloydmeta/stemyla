@@ -28,7 +28,9 @@
 //! a kernel name from `roformer_gpu::TILES`, to compare kernels end to end)
 //! and `attn` (`auto`, `split`, `fused`, `time` / `freq` for fused
 //! attention on that axis only, or `vfused` for the vec4 fused kernel on
-//! the time axis; by default each GPU's measured choice).
+//! the time axis; by default each GPU's measured choice).  `checkreads=1`
+//! makes the reader of a growing song log each lane of each block that it
+//! fills, with the SHA-256 of its bytes, for `e2e capture-play`.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -176,7 +178,8 @@ pub struct Separator {
     captures: u32,
 }
 
-fn has_param(name: &str) -> bool {
+/// Whether the page's query has the key `name`.
+pub(crate) fn has_param(name: &str) -> bool {
     web_sys::window()
         .and_then(|w| w.location().search().ok())
         .is_some_and(|s| {

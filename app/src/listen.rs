@@ -482,7 +482,9 @@ pub const DEFAULT_OVERLAP: usize = 2;
 /// The time of one chunk on this Mac, in seconds: the lower quartile that
 /// `e2e perf` gates.  The estimate of the first stems uses it.
 pub const CHUNK_SECS: f64 = 3.43;
-/// The guard of "Go live", in seconds (M3, Step 7 measures it).
+/// The guard of "Go live", in seconds: the larger of 1 s and twice the
+/// latest lateness of a `stored`.  `e2e capture-play` measured at most
+/// 0.36 s on the M2 Pro (Step 7 of the M3 plan, TD-114).
 pub const GO_LIVE_GUARD_SECS: f64 = 1.0;
 
 /// The step of the demixer in frames, `chunk / overlap`, as the worker
@@ -654,6 +656,38 @@ pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) 
         (Some(listening), None) => listening.line(),
         (None, None) => String::new(),
     }
+}
+
+/// The log line of a `stored` of a growing song's job, with its time after
+/// the first sound.  `e2e capture-play` reads it to measure the guard of
+/// "Go live".
+pub fn stored_line(frames: usize, after_first_sound_ms: Option<f64>) -> String {
+    match after_first_sound_ms {
+        Some(ms) => format!(
+            "listen: stored {frames} frames {:.2} s after the first sound",
+            ms / 1000.0
+        ),
+        None => format!("listen: stored {frames} frames before the first sound"),
+    }
+}
+
+/// The start of the log line of one lane of one block that the reader of
+/// a growing song filled, with `?checkreads=1`: the block, the lane, the
+/// byte range read, the playable edge, whether the song grows, and the
+/// count of failed first reads.  The page adds the SHA-256 of the bytes,
+/// in hex.  `e2e capture-play` reads it.
+pub fn check_read_line(
+    block: u64,
+    lane: &str,
+    bytes: Range<u64>,
+    edge: u64,
+    growing: bool,
+    first_failed: u64,
+) -> String {
+    format!(
+        "checkreads: block {block} lane {lane} bytes {}..{} edge {edge} growing {growing} first-failed {first_failed} sha256 ",
+        bytes.start, bytes.end
+    )
 }
 
 /// A press in the status row.
@@ -1271,6 +1305,22 @@ mod tests {
         assert_eq!(status_line(Some(&sound), Some(&row)), row.line());
         assert_eq!(status_line(None, Some(&row)), row.line(), "after the stop");
         assert_eq!(status_line(Some(&sound), None), sound.line());
+    }
+
+    #[test]
+    fn the_log_lines_of_capture_play() {
+        assert_eq!(
+            stored_line(294_400, Some(21_034.0)),
+            "listen: stored 294400 frames 21.03 s after the first sound"
+        );
+        assert_eq!(
+            stored_line(10, None),
+            "listen: stored 10 frames before the first sound"
+        );
+        assert_eq!(
+            check_read_line(3, "bass", 393_260..524_332, 294_912, true, 1),
+            "checkreads: block 3 lane bass bytes 393260..524332 edge 294912 growing true first-failed 1 sha256 "
+        );
     }
 
     #[test]
