@@ -270,3 +270,29 @@ fn a_cancelled_pick_gives_back_the_new_name_of_a_renamed_earlier_song() {
     assert_eq!(app.session.as_deref(), Some("s1"), "the earlier session");
     assert_eq!(app.song_name.as_deref(), Some("lloyd"), "the new name");
 }
+
+/// Review round 2 of M5, nit 2-7: the offer shows only while the capture's
+/// session is the open song.
+#[wasm_bindgen_test]
+fn the_offer_needs_the_capture_to_be_the_open_song() {
+    let (mut app, _posts) = ready_app();
+    app.name_offer = Some("s1".into());
+    app.session = Some("s1".into());
+    let open = app.name_offered();
+    app.session = None;
+    let closed = app.name_offered();
+    assert!(open, "the offer shows with the capture's song");
+    assert!(!closed, "no offer with another song");
+    assert_eq!(app.name_offer.as_deref(), Some("s1"), "the offer is kept");
+}
+
+/// Review round 2 of M5, nit 2-7: the offer does not show while a capture
+/// starts.
+#[wasm_bindgen_test]
+fn the_offer_waits_while_a_capture_starts() {
+    let (mut app, _posts) = ready_app();
+    app.name_offer = Some("s1".into());
+    app.session = Some("s1".into());
+    app.listen = ListenStage::Starting(crate::listen::Source::Tab);
+    assert!(!app.name_offered(), "no offer while a capture starts");
+}

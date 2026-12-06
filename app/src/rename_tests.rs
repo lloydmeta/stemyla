@@ -354,7 +354,7 @@ async fn a_rename_in_another_tab_shows_when_the_list_opens_again() {
 }
 
 /// Review round 1 of M5, finding 1-7: "Rename…" is on while a song
-/// separates, and off while a reset runs.
+/// separates, and off while the reset dialog shows or a reset runs.
 #[wasm_bindgen_test]
 async fn rename_is_on_while_a_song_separates_and_off_during_a_reset() {
     let (mut app, _posts, id) = app_with_a_stored_song().await;
@@ -365,5 +365,63 @@ async fn rename_is_on_while_a_song_separates_and_off_during_a_reset() {
     app.reset = ResetStage::Closed;
     finish(app, &id).await;
     assert_eq!(separating, (true, true), "on while the song separates");
-    assert!(!resetting, "off while a reset runs");
+    assert!(!resetting, "off while the reset dialog shows");
+}
+
+/// Review round 2 of M5, nit 2-2: the Storage entry of a song whose stems a
+/// separation writes has "Rename…" on and "Forget" off.  During a reset,
+/// "Rename…" is off.  The open song's entry has no "Open".
+#[wasm_bindgen_test]
+async fn the_storage_entry_follows_the_separation_the_reset_and_the_open_song() {
+    let (mut app, _posts, id) = app_with_a_stored_song().await;
+    press_separate(&mut app).await;
+    let meta = meta_of(&id).await;
+    let separating = app.storage_row_of(&id, &meta);
+    let while_separating = (
+        separating.can_rename,
+        separating.can_forget,
+        separating.current,
+    );
+    app.reset = ResetStage::Asking;
+    let resetting = app.storage_row_of(&id, &meta).can_rename;
+    app.reset = ResetStage::Closed;
+    finish(app, &id).await;
+    assert_eq!(
+        while_separating,
+        (true, false, true),
+        "Rename on, Forget off, and the open song's entry has no Open"
+    );
+    assert!(!resetting, "Rename is off during a reset");
+}
+
+/// Review round 2 of M5, nit 2-6: stems held for an open of their song,
+/// then a rename of the song, then a failed open.  The status line says
+/// where the stems are kept, with the new name.
+#[wasm_bindgen_test]
+async fn held_stems_of_a_failed_open_name_the_new_name() {
+    let (mut app, _posts, id) = app_with_a_stored_song().await;
+    plant_parts(&id, &NAMES).await;
+    press_separate(&mut app).await;
+    show_another_song(&mut app);
+    let token = app.next_open();
+    app.opening = Some((token, id.clone()));
+    deliver_stored_and_done(&mut app);
+    let came = inbox_holds(&app, |inbox| inbox.stored.is_some()).await;
+    app.apply_inbox(&egui::Context::default());
+    let held = app.stems_for_opening.is_some();
+    app.rename_song(&id, "lloyd");
+    apply_renames(&mut app, 1).await;
+    {
+        let mut pending = app.pending.borrow_mut();
+        pending.put_song(token, Err(anyhow::anyhow!("the test fails the open")));
+        pending.open_done = Some(token);
+    }
+    app.apply_inbox(&egui::Context::default());
+    let status = app.status.clone();
+    finish(app, &id).await;
+    assert!(came && held, "the stems are held for the open");
+    assert!(
+        status.starts_with("Separated \"lloyd\" into 6 stems"),
+        "{status}"
+    );
 }

@@ -539,7 +539,8 @@ async fn a_restored_session_plays_its_lanes_from_storage() {
         session: id.clone(),
         stems: memory_lanes(held),
         mix_overview: Some(held_mix.clone()),
-        kept: "kept".into(),
+        name: Some("acme".into()),
+        secs: 2.0,
         not_kept: None,
     });
     app.pending.borrow_mut().song = Some((app.opens.get(), Ok(again)));

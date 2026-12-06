@@ -130,8 +130,12 @@ pub struct HeldStems {
     pub stems: Vec<ShownLane>,
     /// The overview of the stems' mix (D7 of the M7 plan).
     pub mix_overview: Option<std::rc::Rc<lanes::Overview>>,
-    /// What to say if the open does not show them.
-    pub kept: String,
+    /// The name of the separation's click.  If the open does not show the
+    /// stems, the status line says where they are kept, with the name of a
+    /// rename meanwhile (`StemApp::held_text`).
+    pub name: Option<String>,
+    /// The seconds of the separation, for that status line.
+    pub secs: f64,
     /// Why storage does not keep them, if it does not: the status line says
     /// so when the open shows them (finding 4-2 of review round 4 of M3).
     pub not_kept: Option<String>,
@@ -2739,12 +2743,12 @@ impl StemApp {
         {
             // The open may have read the session before these stems.  If
             // they are not kept, a failed open says so (finding 3-9).
-            let kept = note.clone().unwrap_or_else(|| kept_text(&name, n, secs));
             self.stems_for_opening = Some(HeldStems {
                 session: id,
                 stems,
                 mix_overview,
-                kept,
+                name: job.name.clone(),
+                secs,
                 not_kept: note,
             });
             self.status = kept_status;
@@ -3771,10 +3775,33 @@ impl StemApp {
 
     /// Whether "Rename…" is on in the Storage list
     /// ([`rename::rename_enabled`]): on also while a separation writes the
-    /// stems, off while a reset runs.
+    /// stems, off while the reset dialog shows or a reset runs (each
+    /// [`ResetStage`] but `Closed`).
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
     pub fn rename_on(&self) -> bool {
         rename::rename_enabled(self.reset != ResetStage::Closed)
+    }
+
+    /// The entry of the Storage list for the kept song of session `id`,
+    /// whose `meta` is `meta`: its name and which buttons are on.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    pub fn storage_row_of<'a>(&self, id: &str, meta: &'a store_meta::Meta) -> rename::Row<'a> {
+        let protected = store::protected(id);
+        rename::Row {
+            name: &meta.name,
+            separated: !meta.stems.is_empty(),
+            current: self.session.as_deref() == Some(id),
+            can_open: self.opening.is_none() && self.allowed().open,
+            can_rename: self.rename_on(),
+            can_forget: forget_enabled(id, self.separating.as_ref(), protected),
+            forget_off: if protected {
+                "This song plays from browser storage; open another song first"
+            } else {
+                "A separation is writing this song's stems; forget it once the separation ends"
+            },
+        }
     }
 
     /// Whether the status line offers "Name it…": the capture of
@@ -3886,6 +3913,22 @@ impl StemApp {
             *entry = (name.clone(), token);
         }
         name
+    }
+
+    /// What the status line says of `held` stems that the open of their
+    /// song did not show: why storage does not keep them, or where they
+    /// are kept, with the name of a rename since they arrived (review
+    /// round 2 of M5).
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn held_text(&self, held: &HeldStems) -> String {
+        match &held.not_kept {
+            Some(not_kept) => not_kept.clone(),
+            None => {
+                let name = self.name_for(Some(&held.session), held.name.clone());
+                kept_text(&name, held.stems.len(), held.secs)
+            }
+        }
     }
 
     /// The save of a memory-path separation's stems ended: the status line
@@ -4826,20 +4869,7 @@ impl StemApp {
             // forgotten while it grows.
             let capturing = self.listen.session();
             for (id, meta) in listen::listed(&self.sessions, capturing.as_deref()) {
-                let protected = store::protected(id);
-                let row = rename::Row {
-                    name: &meta.name,
-                    separated: !meta.stems.is_empty(),
-                    current: self.session.as_deref() == Some(id.as_str()),
-                    can_open: self.opening.is_none() && self.allowed().open,
-                    can_rename: self.rename_on(),
-                    can_forget: forget_enabled(id, self.separating.as_ref(), protected),
-                    forget_off: if protected {
-                        "This song plays from browser storage; open another song first"
-                    } else {
-                        "A separation is writing this song's stems; forget it once the separation ends"
-                    },
-                };
+                let row = self.storage_row_of(id, meta);
                 let pressed = rename::storage_row(ui, &row);
                 match pressed {
                     Some(rename::RowPress::Open) => open = Some(id.clone()),
@@ -5789,7 +5819,7 @@ impl StemApp {
             // Held stems that this open did not show (it failed): say
             // whether storage keeps them.
             if let Some(held) = self.stems_for_opening.take() {
-                self.status = held.kept;
+                self.status = self.held_text(&held);
             }
         }
         if let Some(u) = inbox.usage {
@@ -9964,7 +9994,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let held = app
             .stems_for_opening
             .as_ref()
-            .map(|held| (held.session.clone(), held.stems.len(), held.kept.clone()));
+            .map(|held| (held.session.clone(), held.stems.len(), app.held_text(held)));
         finish(app, &id).await;
         let (held, count, text) = held.expect("stems held for the open");
         assert_eq!((held, count), (id, 6));

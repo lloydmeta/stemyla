@@ -195,7 +195,7 @@ fn the_open_song_has_no_open_and_a_separating_song_cannot_be_forgotten() {
 }
 
 /// Review round 1 of M5, finding 1-7: an entry with `can_rename` false,
-/// as while a reset runs, has "Rename…" off.
+/// as while the reset dialog shows or a reset runs, has "Rename…" off.
 #[test]
 fn rename_is_off_in_an_entry_that_cannot_rename() {
     let mut h = Harness::builder()

@@ -18,27 +18,18 @@ pub const NAME_IT_BUTTON: &str = "Name it…";
 pub const EMPTY_NAME_TEXT: &str = "A name needs at least one character that is not a space.";
 /// The hover text of "Rename…".
 pub const RENAME_HOVER: &str = "Give this song a new name in this browser";
-/// The hover text of "Rename…" while a reset runs.
+/// The hover text of "Rename…" while the reset dialog shows or a reset
+/// runs.
 pub const RESETTING_HOVER: &str = "Wait for the reset to end";
 /// The hover text of "Name it…".
 pub const NAME_IT_HOVER: &str = "Give the kept song a name of your own";
 
-/// Whether "Rename…" is on: always but while a reset runs.  A separation
-/// does not turn it off: `store::rename` writes only the `name` line,
-/// under the lock of `meta`, so the stems and the separation stay.
+/// Whether "Rename…" is on: always but while the reset dialog shows or a
+/// reset runs (`resetting`).  A separation does not turn it off:
+/// `store::rename` writes only the `name` line, under the lock of `meta`,
+/// so the stems and the separation stay.
 pub fn rename_enabled(resetting: bool) -> bool {
     !resetting
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rename_is_off_only_while_a_reset_runs() {
-        assert!(rename_enabled(false), "on, also while a song separates");
-        assert!(!rename_enabled(true), "off while a reset runs");
-    }
 }
 
 /// The state of the dialog: the session, its name now, and the text of the
@@ -119,7 +110,7 @@ pub struct Row<'a> {
     /// The song is the open song.
     pub current: bool,
     pub can_open: bool,
-    /// Off only while a reset runs.
+    /// Off only while the reset dialog shows or a reset runs.
     pub can_rename: bool,
     pub can_forget: bool,
     /// Why "Forget" is off, when it is.
@@ -190,4 +181,18 @@ pub fn status_row(ui: &mut egui::Ui, status: &str, offer: bool) -> bool {
             .clicked()
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_is_off_only_while_a_reset_runs() {
+        assert!(rename_enabled(false), "on, also while a song separates");
+        assert!(
+            !rename_enabled(true),
+            "off while the reset dialog shows or a reset runs"
+        );
+    }
 }

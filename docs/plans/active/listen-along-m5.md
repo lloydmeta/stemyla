@@ -59,7 +59,7 @@ Each fact below was read at `41c63f3`.
 * An open that lands: when `renamed` has its session, with a token not less than the open's token, the open's name is the map's name, not `Opened::name`.  Reason: an open reads `meta` with no lock, so it can read the old name, then land after the rename.  An open with a later token read `meta` after the rename, so it takes `Opened::name`, which can hold a rename of another tab.  It also writes `(Opened::name, its token)` into the entry, so `job_name` never gives an older name than the open song's.
 * The end texts of a separation take the name through one function, `StemApp::job_name(&job)`: the name of `renamed` for `job.session`, else `job.name`.  This covers `stored_stems_arrived`, `show_separated` and the kept text of the memory path.  The memory path's task gives its outcome to the inbox, and `apply_inbox` makes the text.  Reason: the job leaves `self.separating` at `done`, before its end text shows.
 * On a failure, the status line says "Not renamed: <error>.", and nothing else changes.
-* The rename is on for each entry of the Storage list, also while a separation writes that song's stems.  It is off only while a reset runs.  The capture whose writes run is not listed (`listen::listed`), so a growing capture gets no rename control until its writes end.
+* The rename is on for each entry of the Storage list, also while a separation writes that song's stems.  It is off only while the reset dialog shows or a reset runs (each `ResetStage` but `Closed`).  The capture whose writes run is not listed (`listen::listed`), so a growing capture gets no rename control until its writes end.
 
 #### The capture's click
 
@@ -206,7 +206,14 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * Finding 1-7: `rename::rename_enabled` that gives `resetting`: `rename_is_off_only_while_a_reset_runs` ("on, also while a song separates").  A Storage row whose "Rename…" is always on: `rename_is_off_in_an_entry_that_cannot_rename` ("Rename… is off").  A `StemApp::rename_on` that gives true: `rename_is_on_while_a_song_separates_and_off_during_a_reset` ("off while a reset runs").  No snapshot changed.
   * Nit 1-2: `store::rename` with no `saving`: `a_forget_waits_for_a_rename_in_flight` ("the forget waits while the rename runs").
   * Findings 1-4, 1-5 and 1-6 and nits 1-3 and 1-9 change docs and the harness: `docs/ARCHITECTURE.md`, `README.md`, TD-123, and MEM-5 in `docs/invariants.md`.  `app/src/rename_tests.rs` goes in `exclude_globs` of `.cargo/mutants.toml`, and `renamed_text` gets `mutants::skip`.
-  * Then `web-test rename` passes in Chrome and in Safari (23 tests), and `cargo test -p app --test rename` and `rename::tests` pass.
+  * Then `web-test rename` passes in Chrome and in Safari (23 tests), and `cargo test -p app --test rename` and `rename::tests` pass.  In Safari, 5 of the 7 tests of `listen::web::tests::rename` skip, since they run a capture and Safari holds the audio context back (TD-96).  Those 5 run in Chrome only.
+* [x] Review round 2 fixes (2026-12-07).  First failures, each on an assert, in one run with the stubs:
+  * Nit 2-2: `StemApp::storage_row_of` builds each Storage entry, and `storage_menu` calls it.  With a row of `can_rename: true`: `the_storage_entry_follows_the_separation_the_reset_and_the_open_song` ("Rename is off during a reset").
+  * Nit 2-6: `held_stems_of_a_failed_open_name_the_new_name` at the code of round 1 (the status named "acme").  Now `HeldStems` keeps the name of the click and the seconds, and `StemApp::held_text` makes the text when the open fails, through `name_for`.
+  * Nit 2-7: with a `name_offered` that reads only `name_offer`: `the_offer_needs_the_capture_to_be_the_open_song` ("no offer with another song") and `the_offer_waits_while_a_capture_starts` ("no offer while a capture starts").  Both run with no capture, so they run in Safari too.
+  * Finding 2-1: `rename_on`, `storage_row_of` and `held_text` have `mutants::skip`.  The other wasm32-only functions that M5 added to `app/src/lib.rs` had it already.  `name_offered`, `job_name` and `name_for` have a native variant, so they stay in.
+  * Nit 2-3: the texts say that "Rename…" is off while the reset dialog shows or a reset runs.  Nit 2-8: the unit tests of `app/src/rename.rs` are at its end.
+  * Then `web-test rename` passes in Chrome and in Safari (27 tests; in Safari the 5 capture tests of `listen::web::tests::rename` skip, TD-96).  `separation_tests` passes in Chrome.  `stems_not_kept_for_a_song_being_opened_say_so` passes in Safari, and `a_restored_session_plays_its_lanes_from_storage` passes in both browsers.  `cargo test -p app --test rename` and `rename::tests` pass.
 
 ## Surprises and discoveries
 
@@ -224,6 +231,7 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
 * 2026-12-07, agent (Step 2): the memory path's text and `job_name` use one lookup, `StemApp::name_for`.  Reason: one stub then covers both, and the two cannot drift.
 * 2026-12-07, agent (Step 2): the capture test of a rename between the stop and `done` runs through `end_around` in `growing.rs`, which is `end_with` with a hook after the capture's stop.  The hook waits for the saves into the session (`store::test_settled`).  Reason: the end of a growing song has one harness, and the hook keeps it.
 * 2026-12-07, agent (review round 1, finding 1-7): the rule of "Rename…" is `rename::rename_enabled(resetting)`, a pure function with a native test.  `StemApp::rename_on` gives it the app's state, and a browser test checks it with a separation and with a reset.  Reason: the rule has one input, and the native test runs in CI's `test` job.
+* 2026-12-07, agent (review round 2, nit 2-6): held stems keep the parts of their text, not the text, and the page makes it when the open fails.  Reason: one place makes the text, through `name_for`, so a rename at any time before it shows.  A rebuild in `rename_arrived` would be a second place.
 * 2026-12-07, agent: the controls are a modal dialog, opened from a "Rename…" button in each Storage row and from "Name it…" in the status row.  Reason: the other dialogs of the page are modals in pure functions, which the native snapshots draw.
 
 ## Outcomes and retrospective
