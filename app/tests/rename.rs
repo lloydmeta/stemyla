@@ -301,6 +301,35 @@ fn rename_is_off_in_an_entry_that_cannot_rename() {
     assert_eq!(*h.state(), None, "a click gives no press");
 }
 
+/// A name of 60 characters.
+const LONG_NAME: &str = "lloyd at acme, a long take of beachape, kept in this browser";
+
+/// Intent review of M5, round 2, finding I2-1: on a screen 390 points
+/// wide, as a phone's, each button of a separated entry with a long name
+/// stays on the screen.  The name wraps on its own line.
+#[test]
+fn an_entry_with_a_long_name_fits_a_phone() {
+    assert_eq!(LONG_NAME.chars().count(), 60);
+    let h = Harness::builder()
+        .with_size([390.0, 200.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(|ui| {
+            let row = Row {
+                name: LONG_NAME,
+                ..row_of(Entry::Kept)
+            };
+            let row = Row {
+                separated: true,
+                ..row
+            };
+            storage_row(ui, &row);
+        });
+    for label in ["Open", RENAME_ENTRY, "Forget"] {
+        let right = h.get_by_label(label).rect().max.x;
+        assert!(right <= 390.0, "{label} ends at {right}, past 390");
+    }
+}
+
 /// The status row; the state is true after a click of "Name it…".
 fn status_harness(offer: bool) -> Harness<'static, bool> {
     let mut h = Harness::builder()

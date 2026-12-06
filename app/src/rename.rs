@@ -147,43 +147,45 @@ pub enum RowPress {
     Forget,
 }
 
-/// An entry of the Storage list: the name, ", separated", "Open" (not for
-/// the open song), "Rename…" and "Forget".
+/// An entry of the Storage list: the name and ", separated" on a line of
+/// their own, which wraps, then "Open" (not for the open song), "Rename…"
+/// and "Forget" on the line under it.  So each button stays on a screen of
+/// a phone, whatever the name (intent review of M5, round 2).
 #[cfg_attr(mutants, mutants::skip)]
 pub fn storage_row(ui: &mut egui::Ui, row: &Row) -> Option<RowPress> {
-    ui.horizontal(|ui| {
-        let mut press = None;
+    ui.vertical(|ui| {
         let stems = if row.separated { ", separated" } else { "" };
-        let label = format!("{}{stems}", row.name);
-        if row.current {
-            ui.strong(label);
-        } else {
-            ui.label(label);
-        }
-        if !row.current
-            && ui
-                .add_enabled(row.can_open, egui::Button::new("Open").small())
+        let text = egui::RichText::new(format!("{}{stems}", row.name));
+        let text = if row.current { text.strong() } else { text };
+        ui.add(egui::Label::new(text).wrap());
+        ui.horizontal(|ui| {
+            let mut press = None;
+            if !row.current
+                && ui
+                    .add_enabled(row.can_open, egui::Button::new("Open").small())
+                    .clicked()
+            {
+                press = Some(RowPress::Open);
+            }
+            if ui
+                .add_enabled(row.can_rename, egui::Button::new(RENAME_ENTRY).small())
+                .on_hover_text(RENAME_HOVER)
+                .on_disabled_hover_text(RESETTING_HOVER)
                 .clicked()
-        {
-            press = Some(RowPress::Open);
-        }
-        if ui
-            .add_enabled(row.can_rename, egui::Button::new(RENAME_ENTRY).small())
-            .on_hover_text(RENAME_HOVER)
-            .on_disabled_hover_text(RESETTING_HOVER)
-            .clicked()
-        {
-            press = Some(RowPress::Rename);
-        }
-        if ui
-            .add_enabled(row.can_forget, egui::Button::new("Forget").small())
-            .on_hover_text("Delete this song and its stems from the browser")
-            .on_disabled_hover_text(row.forget_off)
-            .clicked()
-        {
-            press = Some(RowPress::Forget);
-        }
-        press
+            {
+                press = Some(RowPress::Rename);
+            }
+            if ui
+                .add_enabled(row.can_forget, egui::Button::new("Forget").small())
+                .on_hover_text("Delete this song and its stems from the browser")
+                .on_disabled_hover_text(row.forget_off)
+                .clicked()
+            {
+                press = Some(RowPress::Forget);
+            }
+            press
+        })
+        .inner
     })
     .inner
 }

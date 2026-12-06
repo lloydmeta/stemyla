@@ -220,15 +220,18 @@ const ITEM_DY: f64 = 21.0;
 /// listening" was measured again on 2026-12-05 (M3 of listen-along), with
 /// the top bar in two rows of one line each.  "A browser tab" was measured
 /// again on 2026-12-06 (M4 of listen-along): the dialog's second option
-/// moves it up, and it spans rows 349 to 366.
+/// moves it up, and it spans rows 349 to 366.  "Open" was measured again
+/// on 2026-12-07 (intent review of M5, round 2): each Storage entry shows
+/// its name on one line and its buttons on the line under it, and "Open"
+/// spans rows 93 to 107 and columns 480 to 512.
 const LISTEN_X: f64 = 611.0;
 const TAB_X: f64 = 374.0;
 const TAB_Y: f64 = 358.0;
 const STOP_X: f64 = 52.0;
 const STOP_Y: f64 = 76.0;
 const STORAGE_X: f64 = 498.0;
-const OPEN_X: f64 = 676.0;
-const OPEN_Y: f64 = 82.0;
+const OPEN_X: f64 = 496.0;
+const OPEN_Y: f64 = 100.0;
 /// `capture-input`'s clicks: "An input device" in the source dialog, under
 /// "A browser tab", and "Start listening" of the setup steps, at the
 /// bottom right of the modal.  Measured on 2026-12-06 (M4 of
