@@ -73,6 +73,9 @@
 | 2026-12-07 | 4 | 1125650 | 4-3 | docs-reviewer | nit | - | doc | none | docs/plans/active/listen-along.md:328 | the Decision log says the field selects the whole default name; it selects the whole old name. | unvalidated | none | reported, not fixed |
 | 2026-12-07 | 4 | 1125650 | 4-4 | docs-reviewer | nit | - | rule | none | docs/plans/active/listen-along.md:273 | three new descriptions are longer than 25 words (parent Progress of M5, the I1 reason, a retrospective line). | unvalidated | none | reported, not fixed |
 | 2026-12-07 | 5 | f72577f | 5-1 | reviewer | nit | - | doc | none | app/src/rename.rs:44 | the comment of `selected` says a keyboard-opened dialog gets the focus one frame later; from the Storage menu it gets it later still. | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 6 | 9a58112 | 6-1 | reviewer, memory-reviewer, wire-reviewer | should-fix | no | weak-test | VERIFY-1 | app/tests/rename.rs:307 | the phone-width test checks only the buttons, so a Storage name that does not wrap and runs past 390 points still passes. | confirmed | none | 1205f30 review round 6 fixes |
+| 2026-12-07 | 6 | 9a58112 | 6-2 | reviewer, wire-reviewer | nit | - | other | none | app/src/rename.rs:155 | with two lines per entry and no space between entries, a button line sits as close to the next name as to its own. | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 6 | 9a58112 | 6-3 | reviewer | nit | - | doc | none | docs/plans/completed/listen-along-m5.md:163 | the parent plan's Validation lists a rename on a phone, and M5's own Validation does not. | unvalidated | none | reported, not fixed |
 
 ## Rounds
 
@@ -83,3 +86,5 @@
 | 3 | 2 | 185223 | 7.8 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 1 (caught 1, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 4 | 4 | 197649 | 7.2 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 1 (caught 1, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 5 | 2 | 82125 | 3.6 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 6 | 4 | 195247 | 7.5 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 7 | 1 | 30059 | 3.1 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
