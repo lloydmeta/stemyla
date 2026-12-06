@@ -1,0 +1,199 @@
+# Listen-along, M5: rename a kept song
+
+## Purpose
+
+This is the milestone plan for M5 of `plans/active/listen-along.md`.  The parent's M5 section stays the criteria.  A capture gets a name from its route and its time, such as "Input capture 2026-12-06 16-51".  After M5, the user can rename each kept song from the Storage menu.  After the stop of a capture, the status line offers to name it.  The new name is the `name` line of the song's `meta`, so the Storage list, a reload and the file names of "Save" use it.
+
+Readers: the implementer, the review agents of M5's rounds, the orchestrator, and the person who reads the PR.
+
+## Context and orientation
+
+The state at the start, on 2026-12-07, at commit `41c63f3` on branch `listen-along/capture-2026-11-28`.  The review base of M5 is `41c63f3`.  `plans/completed/listen-along-m1.md` to `plans/completed/listen-along-m4.md` give what M1 to M4 built.  This section adds only what M5 needs.
+
+### The decisions that M5 follows
+
+* The maintainer's answers 1 to 8, 10 and 11 in the parent's "Decisions for the maintainer".  Decision 9 is open, with the default: `app/src/listen/holding.rs` does not change (TD-111).
+* Decision 0035 (accepted): a capture is kept as a song, with the rights notice.
+* The agent decisions of M1 to M4 in the parent's Decision log.  A growing capture gets no rename control (the parent's M5 section).
+* Wording, in each text that M5 writes (code, UI, docs, commits, the PR): for the source of the music, write "a streaming source", "a web player" or "the app that plays the music".  The UI says "any app".  Name no music app, music site or music service.  BlackHole and VB-CABLE may be named.  Say nothing about how a source handles or guards its audio.
+
+### The code that M5 uses
+
+Each fact below was read at `41c63f3`.
+
+* `meta` (`app/src/store_meta.rs`).  `Meta::name` is the `name` line.  `Meta::to_text` writes it through `clean`, which turns each tab, newline and carriage return into a space.  `Meta::parse` reads it back.  `store::save_sources` sets it from the first file's title (`store_meta::file_title`).  `store::capture_open` sets it to the capture's name, with the `file` line `<name>.wav`.
+* The `file` line keeps the original file name.  `store_meta::planned_sources` takes each lane's name from it, through `engine::song::stem_name`.  So a file named `drums.wav` is the drums lane.  `take_growing_end` (`app/src/lib.rs`) compares the lane names with `listen::growing::LANES`.
+* The `meta` writers.  Only the page writes `meta`.  Each read-modify-write holds `store::lock_meta(id)` and reads `meta` again under it (`meta_now`): for example `keep_stored_now`, `keep_decoded`, `write_mix_now`, `keep_stem_overviews` and `clear_decoded`.  The lock is `META_HELD`, a `thread_local` set, so it holds for this page only.  `write_bytes(&session_folder(id), "meta", …)` writes only into a folder that exists ("gone" otherwise), so a write never makes a forgotten session again.  `saving(id, …)` marks a save, and `store::forget` waits for it (`settled`).  `meta` is a small file on a write stream, which a `close()` replaces in one step (`docs/ARCHITECTURE.md`, browser storage).
+* Readers of the name.  `store::list` reads each `meta`.  `restore_stored` (`app/src/lib.rs`) gives `Opened::name` from `meta.name`, and the `meta` that it read.  From that `meta`, `open_from_storage` makes the status text "Opened \"…\" from this browser." (near line 3625), and `StemApp::new` makes "Restored \"…\"…" (near line 2513).  `apply_inbox` sets `StemApp::song_name` from `Opened::name` (near line 5453).  The start-up of the page restores `store::current()` through `restore_stored` (`StemApp::new`).
+* `StemApp::song_name` is the base of the file names of "Save" (`start_save`, near line 5921): "<base> - <stem>" and `export::mix_file_name`.  The save file in browser storage has its own path (`store::new_save_path`), so the name goes only into the download's name.
+* The Storage menu.  `StemApp::storage_menu` (`app/src/lib.rs`, near line 4542, wasm only) draws each entry of `listen::listed(&self.sessions, capturing)`: the name, ", separated", "Open" and "Forget".  `self.sessions` changes only through `refresh_storage`, after this page's own events.  A forget clears `self.session` and the job's `session` when they name the forgotten id.
+* The end texts of a separation.  At `done` of a storage-path separation, `separation_stored` takes the job out of `self.separating` (near line 4391) and moves it into a task.  `stored_stems_arrived` makes the end text later, with `kept_text(&job, …)`, after `keep_stored_now` and the stem overviews.  `apply_inbox` applies `stored` last.  On the memory path, `apply_separated` makes the kept text before `store::save_stems` runs, and a task shows it after the save (near line 2600).
+* The jobs.  `SeparationJob::name` is the name of its click (`separation_job` takes `self.song_name`; `SeparationJob::capture(name, cell)` takes the capture's name).  `song_name(&job)` and `kept_text(&job, …)` put it in the status line.  A capture's job gets its session from `take_capture_session`.
+* A capture's click.  `begin_capture_separation` (near line 5083) sets `self.session` to `None`, opens the growing song, and keeps the earlier song and session in the `Link` (`earlier`, `earlier_session`).  It does not change `song_name`.  `show_earlier` sets `self.session` back, and opens the earlier song.  `follow_growing` sets `self.session` to the capture's id at the first sound.  After a failed end's open, the growing song stays, and `song_name` is still the earlier song's.
+* The end of a capture.  `open_finished_capture` (near line 612) opens a capture with no separation through `open_capture`, which is `restore_stored`.  A growing song ends through `decode_at_the_stop`, then `keep_growing_stems` at `done`, then `end_growing_if_due`, which opens it through `open_capture`.  Each open reads `meta` with no lock.  `listen::listed` hides the capture only while its writes run.
+* The status line.  `ui.label(&self.status)` under the transport (near line 3819), or `ui.heading(&self.status)` with no song (`lanes_view`).  The page shows no other title of the open song.
+* Dialogs.  `listen::dialog`, `listen::setup` and `reset::dialog` are `egui::Modal`s in pure functions, which the native snapshot tests draw (`app/tests/listen.rs`, `app/tests/reset.rs`).  Only `app/tests/listen.rs` takes a render lock (`one_render_at_a_time`, TD-110).
+* Browser test harnesses: `separation_tests` in `app/src/lib.rs` (a `Separator` whose posts are kept, with replies delivered by hand), `app/src/listen/web/tests/separate.rs` (`deliver`, `deliver_stored_and_done`, and `frame`, which runs only `poll_separator`, `apply_inbox` and `listen_dialog`), `app/src/save_tests.rs` (`page`, `FakeWorker`), and `app/src/decode_tests.rs` (the fake decode client, and each test that calls `restore_stored`).  `storage_menu` runs only in a real egui pass, which no browser test runs.
+
+### Terms
+
+* Rename: a change of the `name` line of a kept song's `meta`, and of each place on the page that shows it.
+* The name rule: `store_meta::new_name(text)`.  It cleans the text as `Meta::to_text` does, and trims the spaces at each end.  An empty result is refused.
+
+### The design, simplest first
+
+#### The name and `meta`
+
+* `store_meta::new_name(text: &str) -> Option<String>`: `clean`, then `trim`.  `None` when the result is empty.  So an empty name, a name of only spaces, and a name of only tabs or newlines are refused.  No length limit: names of dropped files have none today.
+* `store::rename(id, name) -> Result<()>`, inside `saving(id, …)` and under `lock_meta(id)`: `meta_now(id)`, set `name`, then `write_bytes(&session_folder(id), "meta", …)`.  So a rename keeps each other line, and never makes a forgotten session again.  A forget of the same page waits for it.
+* A rename does not change the `file` line.  Reason: the lanes take their names from it (`planned_sources`), and the `file` line names the original file, as for a dropped file.  Renaming a capture to "drums" must not make its lane a drums stem.
+
+#### The page
+
+* `StemApp::rename_song(id, text)` takes `new_name(text)`.  It does nothing for `None`: the old name stays.  Else it spawns `store::rename`.  Its result goes to the inbox, in a `Vec` of `(id, Result<name, error>)`, so two results between frames both apply.  Then `refresh_storage` runs.
+* `apply_inbox`, on each rename that succeeded:
+  * `song_name` becomes the new name when `self.session` is the id.
+  * The running job's `name` becomes the new name when its `session` is the id (after `take_capture_session`).
+  * `StemApp::renamed`, a map of id to `(name, token)`, keeps it.  `token` is `opens.get()` when the result applies.
+  * The status line says `renamed_text(old, new)`: "Renamed \"<old>\" to \"<new>\"."  `apply_inbox` sets it after it joins the status of an open, so the open's text does not replace it.  Earlier status lines are not changed.  A job of another session keeps its name.
+* An open that lands: when `renamed` has its session, with a token not less than the open's token, the open's name is the map's name, not `Opened::name`.  Reason: an open reads `meta` with no lock, so it can read the old name, then land after the rename.  An open with a later token read `meta` after the rename, so it takes `Opened::name`, which can hold a rename of another tab.  It also writes `(Opened::name, its token)` into the entry, so `job_name` never gives an older name than the open song's.
+* The end texts of a separation take the name through one function, `StemApp::job_name(&job)`: the name of `renamed` for `job.session`, else `job.name`.  This covers `stored_stems_arrived`, `show_separated` and the kept text of the memory path.  The memory path's task gives its outcome to the inbox, and `apply_inbox` makes the text.  Reason: the job leaves `self.separating` at `done`, before its end text shows.
+* On a failure, the status line says "Not renamed: <error>.", and nothing else changes.
+* The rename is on for each entry of the Storage list, also while a separation writes that song's stems.  It is off only while a reset runs.  The capture whose writes run is not listed (`listen::listed`), so a growing capture gets no rename control until its writes end.
+
+#### The capture's click
+
+* `begin_capture_separation` sets `song_name` to the capture's name when it opens the growing song.  The `Link` keeps the earlier song's name with its session (`earlier_name`).  `show_earlier` sets `song_name` back to it.  So after a failed end's open, "Save" gives the capture's name, never the earlier song's.
+* A capture with no separation does not open a song at the click (`begin_capture_separation` gives `None`).  The earlier song stays open with its name, so `song_name` stays.  The end's open sets the capture's name.  This is the "or clears it" reading of the parent's test case: `song_name` always names the song that shows.
+
+#### The second tab
+
+* `StemApp::storage_shown(open_now: bool)` keeps whether the Storage menu showed in the last frame.  When it shows now and did not before, it spawns `refresh_storage`.  `storage_menu` calls it with whether `menu_button` drew the menu.  The browser test calls the same function.  So a rename in another tab shows when the user opens the list again.  The first frame shows the old list, and the next frame the new one.
+* A rename in a second tab can race a read-modify-write of `meta` in the first tab, since `lock_meta` holds for one page only.  The loser's write wins: the rename is lost, or the other tab's line goes back to its old value, which the next open or separation writes again.  The window is the time between one read of `meta` and its write.  M5 takes no cross-tab lock.  A new TD entry records it, with the fix and its cost: `lock_meta` also takes a Web Lock (`navigator.locks.request`) named for the session, as the stem worker's `storage_lock` does (`worker/src/web.rs`).  That changes the lock of each `meta` writer, so it needs its own tests in each browser.
+
+#### The controls
+
+* A new module, `app/src/rename.rs`, with pure UI functions that a native snapshot can draw, as `listen::dialog` does:
+  * `Rename { id, old, text }`, the state of the dialog.  `text` starts as the old name.
+  * `dialog(ctx, &mut Rename) -> Option<RenameOutcome>`: a modal with the title `RENAME_TITLE` ("Rename the song"), a one-line text field, `RENAME_BUTTON` ("Rename") and "Cancel".  Enter in the field is the same as the button.  Escape is "Cancel".  While `new_name(text)` is `None`, the button is off, its hover says `EMPTY_NAME_TEXT` ("A name needs at least one character that is not a space."), and Enter does nothing.
+  * `storage_row(ui, &Row) -> Option<RowPress>`: one entry of the Storage list, moved out of `storage_menu`: the name, ", separated", "Open", `RENAME_ENTRY` ("Rename…") and "Forget", with today's enabled rules and hover texts.
+  * `status_row(ui, status, offer) -> bool`: the status label, and `NAME_IT_BUTTON` ("Name it…") when `offer` is true.  It gives true at the click.
+* `StemApp::name_offer: Option<String>`: the session of a capture after its stop.  It is set when the app takes the stop of a capture that kept a session, of each route, with or without a separation.  The button shows while `name_offer` is `self.session` and no capture starts or runs.  It opens the dialog for that session.  A rename of it, or a forget of it, clears `name_offer`.  When another song opens, `self.session` changes, and the button goes.
+* The name from the route and the time stays the default: the user need not press "Name it…".
+* The status row with the button can be taller than a label.  It is under the transport, not in the top bar.  Step 4 runs the e2e scenarios that click by position.
+
+## Plan of work
+
+Each step is one signed commit, after `cargo run -p xtask -- check --tier commit` (GIT-2).  Each new test fails first on an assert, then passes.  A stub that gives a wrong value makes the first run fail on an assert, not on `todo!()`.  Record each first failure in the Progress line of its step.  Stage each new file by name with `git add <path>`.  Never run `git add -A`.
+
+The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/active/listen-along.md`.  It gives each change there to the team leader as text.
+
+Run one browser at a time across all agents (TD-105), and filter each `web-test` run (TD-104).  Never quit Safari, close a person's window, or delete Safari's swap files (TD-103).  Never run `Safari --version`.  Run one cargo build or test at a time in the main tree.  For each e2e and web-test run, set `STEMYLA_PERF_WEIGHTS` to `third_party/models/bs_roformer_sw.f16.safetensors` and `CHROMEDRIVER` to the driver of Chrome for Testing 158.  Check the exit code of each run.  `xtask e2e` serves `app/dist` and does not build it: run `(cd app && trunk build --release)` before each e2e run that must see a change.  A polling loop must not match its own command line, and each wait has a timeout.  Run each new or changed browser test in Chrome and in Safari before the commit, one browser run at a time.  A browser test must not depend on the browser that runs it, and never skips to get past a browser (TD-96).
+
+### Step 1: the name rule and `store::rename`
+
+`app/src/store_meta.rs`, `app/src/store.rs`.
+
+* `store_meta::new_name` and `store::rename`, as "The name and `meta`" says.
+* Unit tests of `new_name` (native): "  lloyd  " gives "lloyd"; "" , "   ", "\t\n" and "\r" give `None`; "beachape\tacme" gives "beachape acme"; a name with inner spaces keeps them.  A round trip through `Meta::to_text` and `Meta::parse` keeps the name.
+* Browser tests in the tests of `app/src/store.rs` (filter `store::`):
+  * A rename of a session with `file`, `stem`, `mix`, `decoded`, `stems-generation` and `stem-overviews` lines keeps each of them, and changes only the name.
+  * After a rename, `store::list` gives the new name.
+  * A rename of a forgotten session fails, and makes no folder.
+  * A rename waits while this page holds `lock_meta` of the session, and the holder's write does not lose it: the holder writes a `stem` line, then the rename runs, and `meta` has both.
+* A browser test in `app/src/decode_tests.rs` (filter `decode_tests`): after a rename, `restore_stored` gives the new name in `Opened::name` and its `meta`.  `store::list` and `restore_stored` are the reads of the page's start-up, so the rename stays after a reload.
+* Acceptance: `cargo test -p app --lib store_meta`, `cargo run -p xtask -- web-test --browser chrome store::` and `cargo run -p xtask -- web-test --browser chrome decode_tests` pass, with the new tests, which failed first on an assert.  Stubs: a `new_name` that gives `Some` of the text as it is; a `rename` that writes a `Meta` with only the name; a `rename` with no `lock_meta`, with a sleep between its read and its write.  The same filters pass in Safari.
+
+### Step 2: the rename on the page
+
+`app/src/lib.rs`.
+
+* `StemApp::rename_song`, the inbox's `renamed`, `StemApp::renamed`, and the changes of `apply_inbox` and of the forget, as "The page" says.  `renamed_text` is a pure function.
+* Browser tests in a new file, `app/src/rename_tests.rs`, declared in `app/src/lib.rs` as `#[cfg(all(test, target_arch = "wasm32"))] mod rename_tests;` (filter `rename_tests`):
+  * A rename of the open song: the Storage list's entry has the new name, `song_name` is the new name, and the file name of a save that starts after it starts with the new name.  The status line says `renamed_text`.
+  * `rename_song` with "" and with "   ": `meta` keeps the old name, `song_name` and the job do not change, and no write runs.
+  * A rename of a song whose storage-path separation runs (replies delivered by hand): at `done`, `meta` has the new name and the stems.  The end status names the new name.  Also with the rename delivered after `Done` and before the stems arrive.  A rename of another session leaves the job's name.
+  * The same on the memory path, with the rename delivered while `save_stems` runs.
+  * An open of the session that read `meta` before the rename and lands after it: `song_name` is the new name.  An open that starts after the rename and reads a later name in `meta` (as from another tab): `song_name` is that later name.
+  * A failed rename (the session forgotten first): the status line says "Not renamed: …", and `song_name` does not change.
+  * This page renames a song to "lloyd", then `meta` gets "acme" (as from another tab), then the page opens the song and separates it: `song_name` and the end text name "acme".
+  * Two rename results in one inbox both apply.
+* The memory path's task gives the session, the name, the count of stems and the seconds to the inbox, not the job: `SeparationJob` is not `Clone`.
+* Browser tests in a new file, `app/src/listen/web/tests/rename.rs` (filter `listen::web::tests::rename`), with the helpers of `separate.rs` and `growing.rs`:
+  * A rename between the stop and `done` of a growing capture: `keep_growing_stems` keeps the new name in `meta`, the Storage list shows it, and the end's `song_name` is the new name.  Run it in both orders of the stop's decode and `done`, as M4's trim test does.
+  * The end's status of that separation names the new name, or names no song.
+* Acceptance: `cargo run -p xtask -- web-test --browser chrome rename_tests` and `cargo run -p xtask -- web-test --browser chrome listen::web::tests::rename` pass, with the new tests, which failed first on an assert.  Stubs: an `apply_inbox` that ignores the renames; a `rename_song` that skips `new_name`; a job's name that does not change; a `job_name` that gives `job.name`; an open that takes `Opened::name`; an open that leaves the entry; an inbox that keeps one result.  The same filters pass in Safari, or each skip is named in Progress with its TD (TD-96, TD-116).
+
+### Step 3: the name of a capture's click
+
+`app/src/lib.rs`, `app/src/listen/growing.rs`.
+
+* `song_name` at the click and `Link::earlier_name`, as "The capture's click" says.
+* Browser tests in `app/src/listen/web/tests/rename.rs` (filter `listen::web::tests::rename`):
+  * With the model ready, the click of a capture sets `song_name` to the capture's name.  A cancelled pick (`listen_started` with an error, which calls `show_earlier`, as `a_cancelled_pick_shows_the_earlier_song_again_or_none` in `growing.rs` does) gives the earlier song's name back.
+  * After a failed end's open, `song_name` is the capture's name, not the earlier song's.
+  * With no model, the click leaves the earlier song and its `song_name`.  After the end's open, `song_name` is the capture's name.
+* Acceptance: `cargo run -p xtask -- web-test --browser chrome listen::web::tests` passes, with the new tests, which failed first on an assert.  Stubs: no change of `song_name` at the click; a `show_earlier` that keeps the capture's name.  The new tests pass in Safari, or each skip is named in Progress with its TD (TD-96, TD-116).
+
+### Step 4: the controls
+
+`app/src/rename.rs` (new), `app/src/lib.rs`, `app/tests/rename.rs` (new), `app/tests/snapshots/`.
+
+* The dialog, the Storage row and the status row, as "The controls" says.  `storage_menu` draws each row through `rename::storage_row`, and opens the dialog at "Rename…".  The status label goes through `rename::status_row`.  `name_offer`, set at the stop of a capture that kept a session.
+* `StemApp::storage_shown`, called from `storage_menu` ("The second tab").
+* UI snapshot tests (native, `app/tests/rename.rs`, with a copy of the render lock of `app/tests/listen.rs`):
+  * The dialog with the old name, and with an empty field.  With an empty field, "Rename" is off, and Enter gives no outcome.
+  * "Rename" and Enter give the outcome with the text.  "Cancel" and Escape give `Cancelled`.
+  * A Storage row of a song that is not open, of the open song, and of a song whose stems a separation writes.  Each press gives its `RowPress`.
+  * The status row with and without "Name it…".
+* Browser tests:
+  * The second tab, in `app/src/rename_tests.rs`: `store::rename` of a listed session (as another tab writes it), then `storage_shown(true)` after `storage_shown(false)`: `self.sessions` has the new name after the inbox applies.  A second `storage_shown(true)` asks for no refresh.
+  * In `app/src/listen/web/tests/rename.rs`: after the stop of a capture with no separation, and after the stop of a growing capture, `name_offer` is the capture's session.  A rename through the offer clears it.  An open of another song hides the button.
+* Acceptance: `cargo test -p app --test rename` passes, with snapshots that a person can read in the PR.  `cargo test -p app --lib` passes.  `web-test --browser chrome rename_tests` and `web-test --browser chrome listen::web::tests::rename` pass, and the same in Safari.  Each new test failed first on an assert.  Stubs: a dialog whose button is always on; a menu that never asks for the refresh; a `name_offer` that is never set.  Then, after `(cd app && trunk build --release)`: `e2e playback --browser chrome`, `e2e capture --browser chrome`, `e2e capture-input --browser chrome` and `e2e capture-play --browser chrome --weights $STEMYLA_PERF_WEIGHTS` pass, each with exit code 0.
+
+### Step 5: the docs and the debt
+
+* `README.md`: the Storage menu renames a song, and the status line offers to name a capture after its stop.  The wording rule applies.
+* `docs/ARCHITECTURE.md`, browser storage: a rename changes only the `name` line of `meta`, under `lock_meta`.  The `file` line keeps the original name, since the lanes take their names from it.
+* `docs/tech-debt.md`: a new TD entry under "Known breaches" for the race of a rename in a second tab, with the fix of "The second tab" and its cost.  It breaks no rule.
+* `docs/invariants.md`: no rule changes.  If a new test enforces a rule, name it in the rule's "Enforced by".
+* The doc changes go in the commit of the step that makes the old text wrong (DOC-1).  Step 5 holds only what no earlier step held.
+* Acceptance: `cargo run -p xtask -- docs-check` passes.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push` passes.
+* `cargo test -p app --lib`, `cargo test -p app --test rename` and `cargo test -p app --test listen` pass.
+* `cargo run -p xtask -- web-test --browser chrome <filter>` runs each new browser test, and each passes.  The same runs pass in Safari, or each skip is named with its TD.
+* `e2e playback`, `e2e capture`, `e2e capture-input` and `e2e capture-play` (the last with `--weights $STEMYLA_PERF_WEIGHTS`) pass in Chrome.
+* By hand, once, in the PR: rename a kept song in Chrome and in Safari, reload, and see the new name in the Storage list.  If no person did it, the PR lists it under "Not verified".
+
+## Idempotence and recovery
+
+Each step is one commit on the branch.  A step can stop after any commit, and the next session reads Progress.  A rename writes `meta` in one step (a write stream's `close()`), so a stop of the page keeps the old name or the new one.  Nothing in M5 changes the layout of a session, so a revert of M5 keeps each kept song.
+
+## Progress
+
+* [x] 2026-12-07: the plan written (team leader), and reviewed in 2 rounds by Plan agents: round 1 gave 4 should-fix findings and 6 nits, round 2 gave 3 should-fix findings.  Each one is fixed in this text.
+* [ ] Step 1: the name rule and `store::rename`.
+* [ ] Step 2: the rename on the page.
+* [ ] Step 3: the name of a capture's click.
+* [ ] Step 4: the controls.
+* [ ] Step 5: the docs and the debt.
+
+## Surprises and discoveries
+
+None yet.
+
+## Decision log
+
+* 2026-12-07, agent: a rename does not change the `file` line.  Reason: the lanes take their names from it, so a capture renamed to "drums" would become a drums stem.
+* 2026-12-07, agent: M5 takes no cross-tab lock of `meta`, and a TD entry records the race with its fix.  Reason: the parent's test case needs only a refresh of the list when it opens.  A Web Lock in `lock_meta` changes each writer of `meta`.
+* 2026-12-07, agent: the page applies a rename to `song_name` and to the job only after the write succeeds.  An open that started before the result applied takes the renamed name.  The end texts of a separation take the name through `job_name`.  Reason: an open reads `meta` with no lock, and a job leaves `self.separating` at `done`, before its end text shows (plan review round 1).
+* 2026-12-07, agent (plan review round 2): an open that lands after the rename's entry writes its own name into the entry.  A forget does not touch `renamed`.  Reason: `job_name` must not give an older name than the open song's; and no reader uses the entry of a forgotten id, since ids are never used again (`store::new_id`).
+* 2026-12-07, agent: a capture with no separation leaves the earlier song and its `song_name` at the click.  Reason: `song_name` names the song that shows, and the earlier song shows until the end's open (plan review round 1).
+* 2026-12-07, agent: the controls are a modal dialog, opened from a "Rename…" button in each Storage row and from "Name it…" in the status row.  Reason: the other dialogs of the page are modals in pure functions, which the native snapshots draw.
+
+## Outcomes and retrospective
+
+Not started.
