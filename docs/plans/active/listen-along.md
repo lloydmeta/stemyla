@@ -145,7 +145,7 @@ In Chrome on this Mac, the stems start about 21 s after the first sound.  "Go li
 The user can capture any app through a loopback input device: BlackHole on macOS, VB-CABLE on Windows.
 
 * `getUserMedia` with `echoCancellation`, `autoGainControl` and `noiseSuppression` false and `channelCount` 2.  The page checks `getSettings()`, and warns about a mono device (L and R stay equal).  The device list needs the permission first.  The page selects a device whose label names a known loopback driver.
-* The stems' output: `engine::live` gets an accessor to cpal's `AudioContext`, and the page calls `setSinkId` when the browser has it.  Without `setSinkId`, the setup steps say that the stems play on the system output.  The sink applies to the output that the click of a growing song opens or reuses (`plans/completed/listen-along-m3.md`, "What M4 needs to know").
+* The stems' output: `engine::live` gets an accessor to cpal's `AudioContext`, and the page calls `setSinkId` when the browser has it.  Without `setSinkId`, a loopback input never makes the page refuse to start.  The stems of that capture do not play live: no automatic start, and no "Go live".  The status line says why, and names no browser.  The separation still runs while the capture grows.  At the stop, the song opens with its stems, paused.  The setup steps say: set the system output to the loopback device, and set it back after the stop (maintainer, 2026-12-06).  The sink applies to the output that the click of a growing song opens or reuses (`plans/completed/listen-along-m3.md`, "What M4 needs to know").
 * Goal: the stems never play into the loopback input.  M4's plan designs the check.  An output that includes the loopback device also feeds it.  Some browsers may not give the output's name.  Test cases:
   * A loopback input, and an output to the same loopback device, make the page refuse to start.  On Windows, the input and output labels of one VB-CABLE device are different.
   * An output of a different loopback device does not make the page refuse.
@@ -162,7 +162,21 @@ The user can capture any app through a loopback input device: BlackHole on macOS
   * The chunks take 5.4 s, and chunk 2 takes 6.2 s.  `held_frames` stays 0 to the stop, also after "Go live".  Or the status line names each hold.  M4's plan picks one, and the test fails first against today's start rule.
 * With a loopback input, the monitor stays off, or plays only to an output that is not the loopback device.  The monitor plays in the capture's own audio context, so that context also calls `setSinkId`.  M3 turns the monitor on at a failure of the stems (`Link::fail` in `app/src/listen/growing.rs`).  Test case: after a failure of the stems of a loopback capture, the monitor's gain stays 0, or its output is not the loopback device.  The test fails first against M3's `fail`.
 * The text for a tab with no sound also covers a browser whose picker cannot share a tab's sound.  It names no browser.
+* The page offers "A browser tab" only where a probe says that the browser can share a tab's sound: `getDisplayMedia` and the supported constraint `suppressLocalAudioPlayback`.  No check of the browser's name (decision 6; maintainer, 2026-12-06).
 * Acceptance: `xtask e2e` with Chrome's fake input device and a `synth` WAV; a browser test of the sink choice and the refusal; UI snapshots of the setup steps.
+
+### M5: rename a kept song
+
+A capture gets a name from its route and its time, such as "Input capture 2026-12-06 16-51".  The user cannot change it, so a list of kept songs says little.  M5 lets the user rename a kept song (maintainer, 2026-12-06).
+
+* Goal: the user can rename each kept song.  The new name is the song's `meta` name in browser storage, written under the `meta` lock.  M5's plan designs the controls.  Test cases:
+  * A rename in the Storage list stays after a reload.
+  * A rename of the open song shows in its title, and in the names of the files that "Save" gives after it.
+  * An empty name, or a name of only spaces, is refused, and the old name stays.
+  * A rename while the song separates, or while a capture grows, keeps the stems and the separation.
+  * A rename in a second tab of the same browser shows in the first tab's Storage list after it opens again.
+* After the stop of a capture, the status line offers to name it.  The name from the route and the time stays the default.
+* Acceptance: browser tests of the rename and its refusal; UI snapshots of the controls.
 
 ## Validation and acceptance
 
@@ -178,7 +192,7 @@ Each milestone is commits on one branch.  A milestone can stop after any commit,
 
 #### Mode
 
-Orchestrated mode (decision 0023), with the `orchestrate` skill: a plan of 4 milestones after M0, with decision points in more than one.  One team leader for each milestone.  The maintainer chose the mode on 2026-11-28.
+Orchestrated mode (decision 0023), with the `orchestrate` skill: a plan of 5 milestones after M0, with decision points in more than one.  The maintainer added M5 on 2026-12-06.  One team leader for each milestone.  The maintainer chose the mode on 2026-11-28.
 
 #### Branch and PR
 
@@ -229,6 +243,8 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 7. The loopback input in this plan?  Recommendation: yes, as the last milestone.  Answer (2026-11-28): yes, last.
 8. May the run push the branch and keep a draft PR into `main`?  Recommendation: yes, as in earlier plans.  Answer (2026-11-28): yes, the branch and a draft PR into `main`.
 9. Keep `app/src/listen/holding.rs`, the compare of the demo test?  It is a module that M1 added to make a test pass, and CLAUDE.md ("Proportion") asks for the maintainer's choice first.  Option 1: keep it.  Its rule held from round 9 to round 13, and CI passed in Chrome and Safari.  Option 2: use a smaller check.  The longest run of equal frames at one shift covers most of the source, and the length holds.  This check lets more of a broken capture pass.  Option 3: keep it until a browser breaks it again, then use the smaller check.  Recommendation and default: option 1, with TD-111.  Open.
+10. A browser with no `setSinkId` and a loopback input.  Answer (2026-12-06): never refuse; the stems play only after the stop (M4).
+11. Rename a kept song.  Answer (2026-12-06): yes, as M5 after M4.
 
 ## Progress
 
@@ -277,6 +293,11 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-12-05, agent (intent review of M3, round 4): the trim test has two orders of the stop and `done`, and the refusal test uses the same device as input and output.  Reason: one order misses the risk, and a label check alone refuses too much.
 * 2026-12-05, agent (intent review of M3, round 5): the refusal of a loopback output is now a goal with three test cases, and M4's plan designs the check.  Reason: rounds 3 to 5 each found a new case in it.
 * 2026-12-05, agent (intent review of M3, round 6): the first refusal test case says "the same loopback device", not "the same label".  Reason: one VB-CABLE device has different input and output labels.
+
+* 2026-12-06, maintainer (hand check of M4): in a browser with no `setSinkId`, a loopback input never refuses.  The stems of that capture play only after the stop.  Reason: the usual setup there puts the system output on the loopback device, and the system output can change during a capture.
+* 2026-12-06, maintainer (hand check of M4): the tab route shows only where a probe finds tab sound; Safari offered a route that can only fail.  Reason: decision 6.
+* 2026-12-06, maintainer: M5, the rename of a kept song, joins this plan.  Reason: a capture's name from its route and time says little.  The orchestrator put it after M4, so that M5 gets its own review rounds.
+* 2026-12-06, agent: the maintainer's Safari run with BlackHole 2ch opened the input after the audio-session fix of M4, and the capture opened as a kept song.
 
 ## Outcomes and retrospective
 
