@@ -679,11 +679,12 @@ It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  While a s
 * What guards it: `a_removal_of_the_session_while_the_stems_are_written_removes_nothing`, which asserts that result in each browser that runs it.  No test runs a forget in a second tab during a capture.
 * Fix: the stem worker closes its handles between segments, as the write worker does for each block.  Or the other tab says that the song is in use.
 
-### TD-110: `roformer-gpu --lib` stops with SIGSEGV at times on CI
+### TD-110: GPU tests stop with SIGSEGV at times on lavapipe in CI
 
 It breaks VERIFY-1: a failed `test` job hides the result of each later step.  It concerns the step `cargo test --locked -p roformer-gpu --lib` of CI's `test` job, on Linux.  The job installs Mesa's software Vulkan (lavapipe) and sets `WGPU_BACKEND=vulkan`, and `Gpu::open` accepts that adapter.  So the tests of the queue (`queue_gpu`, 6 tests in `src/lib.rs`) and `time_rec_counts_the_steps_of_a_round` (`bench_gpu`, `src/bench.rs`) open devices on it, in parallel.  The test process stopped with signal 11 (SIGSEGV: invalid memory reference) after some tests passed.
 
 * Evidence: CI runs 46130399204 and 46141913726, on a branch that does not change `roformer-gpu`.  In both, the last test that passed was `tests::a_rejection_names_the_newer_step_only_when_one_is_in_flight`.  The tests run in parallel, so that test is not shown to cause it.  The first suspects are the tests that open a device on lavapipe.  CI run 46134788670 passed that step.
+* The app's UI tests on lavapipe also hit it.  In CI run 47661663037 on 07cc731, the step `cargo test --locked --workspace --exclude roformer-gpu` stopped in `app/tests/listen.rs`.  That binary draws the UI with `egui_kittest` through wgpu on lavapipe.  26 of its 29 tests passed, then the process stopped with signal 11 (SIGSEGV).  The same step passed on 460103f and 29e4544, and 07cc731 changes no code of that binary.
 * What guards it: a rerun of the job.  The step stops with a failure, so it never passes silently.
 * Fix: run the step with `--test-threads=1` and `RUST_BACKTRACE=1` until it fails again, to find the test and the frame.  Not planned.
 
