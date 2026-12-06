@@ -336,6 +336,55 @@ fn clean(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
+/// The name that a rename of a kept song writes, from the text that the
+/// user gave (M5 of `plans/active/listen-along.md`).  It is cleaned as the
+/// `name` line is, and trimmed at each end.  `None` refuses an empty name.
+pub fn new_name(text: &str) -> Option<String> {
+    let name = clean(text).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_name_is_cleaned_and_trimmed() {
+        assert_eq!(new_name("  lloyd  ").as_deref(), Some("lloyd"));
+        assert_eq!(new_name("beachape\tacme").as_deref(), Some("beachape acme"));
+        assert_eq!(
+            new_name("lloyd at  acme").as_deref(),
+            Some("lloyd at  acme"),
+            "inner spaces stay"
+        );
+        assert_eq!(
+            new_name("\nlloyd\r\n").as_deref(),
+            Some("lloyd"),
+            "a newline at an end goes"
+        );
+    }
+
+    #[test]
+    fn an_empty_new_name_is_refused() {
+        for text in ["", "   ", "\t\n", "\r"] {
+            assert_eq!(new_name(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_name_stays_through_meta() {
+        let name = new_name(" beachape\tacme\n").expect("a name");
+        let meta = Meta {
+            name: name.clone(),
+            rate: 44_100,
+            files: vec![("acme.wav".into(), "0.wav".into())],
+            ..Meta::default()
+        };
+        assert_eq!(Meta::parse(&meta.to_text()), meta);
+        assert_eq!(Meta::parse(&meta.to_text()).name, "beachape acme");
+    }
+}
+
 /// The last session asked to be current, for the writes of
 /// `sessions/current` (`store::make_current`).  Each request is a task of
 /// its own, so two writes of one page could end out of order: a restore of

@@ -1652,6 +1652,28 @@ async fn rebuild_shows_complete_stems_as_stored_lanes() {
     );
 }
 
+/// M5 of listen-along: a renamed song opens with its new name.  The page's
+/// start-up reads `store::list` and `restore_stored`, so a rename stays
+/// after a reload.
+#[wasm_bindgen_test]
+async fn a_renamed_song_opens_and_lists_with_its_new_name() {
+    store::test_wipe().await;
+    let id = saved(&vec![wav_file("acme.wav", 3_000, 0)]).await;
+    store::rename(&id, "lloyd").await.expect("renamed");
+    let failing = decoder::DecodeClient::new("./no-such-decode-worker.js");
+    let restored = restore_stored(&id, &failing, MEMORY_PATH_MAX_FRAMES).await;
+    let listed = store::list().await;
+    store::test_wipe().await;
+    let opened = restored.and_then(Result::ok);
+    assert!(opened.is_some(), "the renamed song opens");
+    let (opened, meta, _) = opened.expect("opened");
+    assert_eq!(opened.name.as_deref(), Some("lloyd"));
+    assert_eq!(meta.name, "lloyd");
+    assert_eq!(meta.files[0].0, "acme.wav", "the file line stays");
+    let names: Vec<&str> = listed.iter().map(|(_, m)| m.name.as_str()).collect();
+    assert_eq!(names, ["lloyd"]);
+}
+
 /// D2 of the M7 plan: a song whose lanes do not fit the read-ahead buffer
 /// at its minimum slots (21 sources, no stems) opens on the memory path,
 /// decoded on the page, and the note says why.

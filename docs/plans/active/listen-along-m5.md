@@ -175,7 +175,13 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
 ## Progress
 
 * [x] 2026-12-07: the plan written (team leader), and reviewed in 2 rounds by Plan agents: round 1 gave 4 should-fix findings and 6 nits, round 2 gave 3 should-fix findings.  Each one is fixed in this text.
-* [ ] Step 1: the name rule and `store::rename`.
+* [x] Step 1: the name rule and `store::rename` (2026-12-07).  First failures, each on an assert:
+  * `new_name` that gives `Some` of the text: `a_new_name_is_cleaned_and_trimmed` (`Some("  lloyd  ")` against `Some("lloyd")`), `an_empty_new_name_is_refused` (`Some("")` against `None`) and `a_new_name_stays_through_meta` (the round trip gave " beachape acme ").
+  * `rename` that writes a `Meta` with only the name: `a_rename_keeps_each_other_line_of_meta` ("only the name changes") and `a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line` ("the holder's line stays").
+  * `rename` with no `lock_meta`, a sleep between its read and its write, and a write through `write` (which makes the folder): `a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line` ("the rename waits for the lock") and `a_rename_of_a_forgotten_session_fails_and_makes_no_folder` ("the rename fails").
+  * `rename` that writes nothing: `the_list_gives_the_new_name_after_a_rename` (the list gave "acme").
+  * `a_renamed_song_opens_and_lists_with_its_new_name` failed first on an `expect` with the first stub (the `meta` lost its `file` line), and then had an assert put before it.  It failed on that assert ("the renamed song opens") with the same stub; it passed with the second stub.
+  * Then `cargo test -p app --lib store_meta`, and `web-test` with `store::` and with `decode_tests`, pass in Chrome and in Safari.
 * [ ] Step 2: the rename on the page.
 * [ ] Step 3: the name of a capture's click.
 * [ ] Step 4: the controls.

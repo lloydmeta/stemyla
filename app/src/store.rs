@@ -1647,6 +1647,22 @@ pub async fn clear_decoded(id: &str) -> Result<()> {
     .await
 }
 
+/// Writes `name` into the `name` line of the `meta` of session `id` (M5 of
+/// `plans/active/listen-along.md`).  Each other line stays, also the
+/// `file` line, since the lanes take their names from it.  It holds the
+/// session as a save, so [`forget`] waits for it.  It never makes a
+/// forgotten session again.  The caller gives a name of
+/// [`crate::store_meta::new_name`].
+pub async fn rename(id: &str, name: &str) -> Result<()> {
+    saving(id, async {
+        let _meta = lock_meta(id).await;
+        let mut meta = meta_now(id).await?;
+        meta.name = name.to_string();
+        write_bytes(&session_folder(id), "meta", meta.to_text().as_bytes()).await
+    })
+    .await
+}
+
 /// Whether a mix write ([`write_mix`]) into session `id` runs now.
 pub fn mix_writing(id: &str) -> bool {
     MIX_WRITING.with_borrow(|w| w.contains_key(id))
@@ -3903,6 +3919,114 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
                 "delay {delay}: the decoded line stays"
             );
         }
+    }
+
+    /// A `meta` with each kind of line, named "acme".
+    fn full_meta() -> Meta {
+        Meta {
+            name: "acme".into(),
+            rate: 44_100,
+            files: vec![("acme.wav".into(), "0.wav".into())],
+            stems: vec!["bass".into(), "drums".into()],
+            mix: Some((2_000, MIX_FORMAT.into())),
+            decoded: Some(Decoded {
+                frames: 2_000,
+                format: MIX_FORMAT.into(),
+                channels: vec![(0, 2)],
+            }),
+            stems_generation: 3,
+            stem_overviews: Some(crate::store_meta::StemOverviews {
+                frames: 2_000,
+                format: MIX_FORMAT.into(),
+                generation: 3,
+            }),
+        }
+    }
+
+    /// M5 of listen-along: a rename changes only the `name` line.  The
+    /// `file` line keeps the original name, since the lanes take their
+    /// names from it.
+    #[wasm_bindgen_test]
+    async fn a_rename_keeps_each_other_line_of_meta() {
+        st_remove(ROOT).await;
+        let id = "1792640000080";
+        let before = full_meta();
+        write(&format!("{ROOT}/{id}/meta"), before.to_text().as_bytes())
+            .await
+            .expect("planted");
+        let renamed = rename(id, "lloyd").await;
+        let meta = meta_now(id).await;
+        st_remove(ROOT).await;
+        renamed.expect("renamed");
+        let want = Meta {
+            name: "lloyd".into(),
+            ..before
+        };
+        assert_eq!(meta.expect("meta"), want, "only the name changes");
+    }
+
+    /// M5 of listen-along: the Storage list reads the new name.
+    #[wasm_bindgen_test]
+    async fn the_list_gives_the_new_name_after_a_rename() {
+        st_remove(ROOT).await;
+        let (id, other) = ("1792640000081", "1792640000082");
+        plant_session(id, &[]).await;
+        plant_session(other, &[]).await;
+        let renamed = rename(id, "beachape").await;
+        let listed = list().await;
+        st_remove(ROOT).await;
+        renamed.expect("renamed");
+        let names: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|(id, meta)| (id.as_str(), meta.name.as_str()))
+            .collect();
+        assert_eq!(names, [(other, "acme"), (id, "beachape")]);
+    }
+
+    /// M5 of listen-along: a rename of a forgotten session fails, and does
+    /// not make its folder again.
+    #[wasm_bindgen_test]
+    async fn a_rename_of_a_forgotten_session_fails_and_makes_no_folder() {
+        st_remove(ROOT).await;
+        let id = "1792640000083";
+        plant_session(id, &[]).await;
+        assert!(forget(id).await, "forgotten");
+        let renamed = rename(id, "lloyd").await;
+        let folder = st_exists(&format!("{ROOT}/{id}")).await.as_bool();
+        st_remove(ROOT).await;
+        assert!(renamed.is_err(), "the rename fails");
+        assert_eq!(folder, Some(false), "no folder");
+    }
+
+    /// M5 of listen-along: a rename waits while this page holds the lock
+    /// of the session's `meta`.  The holder writes a `stem` line, and the
+    /// rename keeps it.
+    #[wasm_bindgen_test]
+    async fn a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line() {
+        st_remove(ROOT).await;
+        let id = "1792640000084";
+        plant_session(id, &[]).await;
+        let held = lock_meta(id).await;
+        let mut meta = meta_now(id).await.expect("meta");
+        let done = std::rc::Rc::new(Cell::new(false));
+        let flag = done.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            flag.set(rename("1792640000084", "lloyd").await.is_ok());
+        });
+        store_sleep(200).await;
+        let waited = !done.get();
+        meta.stems.push("bass".into());
+        write_bytes(&session_folder(id), "meta", meta.to_text().as_bytes())
+            .await
+            .expect("written");
+        drop(held);
+        let ended = set_within(3_000, &done).await;
+        let meta = meta_now(id).await.expect("meta");
+        st_remove(ROOT).await;
+        assert!(waited, "the rename waits for the lock");
+        assert!(ended, "the rename ends after the lock");
+        assert_eq!(meta.name, "lloyd", "the new name");
+        assert_eq!(meta.stems, ["bass"], "the holder's line stays");
     }
 
     /// Finding 1-22 of review round 1: a `mix` line whose file has the
