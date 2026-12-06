@@ -175,11 +175,14 @@ A capture gets a name from its route and its time, such as "Input capture 2026-1
   * An empty name, or a name of only spaces, is refused, and the old name stays.
   * A rename while the song separates keeps the stems and the separation.  The end status of that separation names the new name, or names no song.
   * A rename in a second tab of the same browser shows in the first tab's Storage list when the user opens that list again.
+  * A rename between the stop and `done` stays through `keep_growing_stems` and the end's open, and the end's `song_name` is the new name.
+  * The click of a capture sets `song_name` to the capture's name, or clears it.  After a failed end's open, "Save" never gives the earlier song's name.
 * A growing capture gets no rename control.  The rename comes after the stop (orchestrator, intent review of M4, round 1).
 * After the stop of a capture, the status line offers to name it.  The name from the route and the time stays the default.
 * Facts for M5's plan (intent review of M4, round 1):
   * The page shows no title of the open song.  The status line is the heading (`app/src/lib.rs`, the central panel).  The name is `StemApp::song_name`, which is the base of the "Save" file names, and the `meta` name, which only the Storage list shows.
-  * A growing capture has no `song_name` until the end's open sets it from `meta`.  `listen::listed` hides the capture from Storage until the stop.
+  * A growing capture keeps the earlier song's `song_name` until the end's open sets it from `meta`.  After a failed end's open, it keeps that name, and Save is on (a gap from M3).
+  * `listen::listed` hides the capture from Storage only until its writes end.  From then to the end's open, the capture is listed in Storage and is still the growing song.  At `done`, `keep_growing_stems` rewrites `meta`, and the end's open reads the name from it.
   * A separation keeps the name of its click (`SeparationJob::capture(name)`, and `SeparationJob` for a song).
   * `lock_meta` (`app/src/store.rs`) holds a lock for this page only (`META_HELD` is `thread_local`).  A rename in a second tab can race a read-modify-write of `meta` in the first tab (`keep_growing_stems`, `keep_decoded`).  TD-112 is a near case.
   * `refresh_storage` fills the Storage list only after this page's own events, not when the menu opens.
@@ -318,6 +321,8 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 
 * 2026-12-06, agent (intent review of M4, round 1): with no `setSinkId`, the page plays nothing during an input capture, with or without a separation (8ca992e).  Reason: decision 10 keeps sound out of the capture, and Play of an earlier song would also feed it.
 * 2026-12-06, agent (intent review of M4, round 2): "The delay" ties the stems after the stop to an input capture with no `setSinkId`, and M5's test case names the places that show the name.  Reason: `live_stems` is false only for an input capture with no `setSinkId`, and the page has no title of the open song.
+
+* 2026-12-06, agent (intent review of M4, round 3): M5 gets the window from the stop to the end's open, and the old `song_name` of a growing capture, as facts and test cases.  Reason: a rename in that window races `keep_growing_stems`, and Save after a failed end's open uses the earlier song's name.
 
 ## Outcomes and retrospective
 
