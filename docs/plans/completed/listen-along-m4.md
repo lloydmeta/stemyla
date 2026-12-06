@@ -300,6 +300,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-12-06: review round 9 fixes.  9-1: the "What guards it" line of TD-122 names the unit test by its name since the intent review.  It also names the two browser tests that read `StemApp::play_enabled` and `StemApp::play_off_text`.  No code change.  `check --tier commit` exit 0.
 * [x] 2026-12-06: review round 10: 2 reviewers and 1 validator.  10-1 is pre-existing, with Significant no: the body of TD-122 gives only the growing-song case of the gate.  It is reported, not fixed.  10-2 is a nit.  No mutants in the diff.  No blocker, no confirmed should-fix with yes, no finding on a strict rule, and no fix, so the stop rule of decision 0024 holds.
 * [x] 2026-12-06: review rounds 7 to 10, after the intent review: 21 agents, 845,462 tokens, 19.7 wall minutes, 0 interventions.  All 10 rounds: 76 agents, 4,217,303 tokens, 91.6 wall minutes, 7 interventions.
+* [x] 2026-12-06: intent review of M4, round 2.  I1: TD-117 says that, with `setSinkId` and no live output at the click, a song that the user opens during an input capture plays into the capture.  The fix sets the kept sink on each output that opens while an input capture runs.  The orchestrator keeps it as debt.  No code change.
 
 ## Surprises and discoveries
 

@@ -661,8 +661,9 @@ It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  At "Start
 * An output that opens later, for example after `Unusable::Behind`, plays on the default device, with no notice.
 * If the input does not open after the sink is set, the earlier song comes back on the new sink.
 * A capture with no separation may have no live output.  Then no sink is set, and the kept capture opens on the default device.
+* With no live output at the click, a song that the user opens during an input capture also plays on the default device.  The setup puts the system output on the loopback device, so that song plays into the capture.  Play is on (`with_set_sink_id_an_input_capture_keeps_play_on`).
 * What guards it: `the_click_sets_the_sink_of_the_live_output_before_the_input_opens`, `a_reused_output_gets_the_new_sink_only_when_it_differs` and `a_rejected_sink_undoes_the_start` (`app/src/listen/web/tests/devices.rs`).
-* Fix: keep the chosen sink in the app, and set it on each output that opens.  Or give each song a choice of output.
+* Fix: keep the chosen sink in the app, and set it on each output that opens while an input capture runs.  Or give each song a choice of output.
 
 ### TD-113: a capture longer than 10 minutes can fill browser storage
 
