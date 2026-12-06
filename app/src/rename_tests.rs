@@ -352,3 +352,18 @@ async fn a_rename_in_another_tab_shows_when_the_list_opens_again() {
     assert_eq!(listed.as_deref(), Some("lloyd"));
     assert!(!again, "a list that stays open asks for no refresh");
 }
+
+/// Review round 1 of M5, finding 1-7: "Rename…" is on while a song
+/// separates, and off while a reset runs.
+#[wasm_bindgen_test]
+async fn rename_is_on_while_a_song_separates_and_off_during_a_reset() {
+    let (mut app, _posts, id) = app_with_a_stored_song().await;
+    press_separate(&mut app).await;
+    let separating = (app.separating.is_some(), app.rename_on());
+    app.reset = ResetStage::Asking;
+    let resetting = app.rename_on();
+    app.reset = ResetStage::Closed;
+    finish(app, &id).await;
+    assert_eq!(separating, (true, true), "on while the song separates");
+    assert!(!resetting, "off while a reset runs");
+}

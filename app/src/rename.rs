@@ -23,6 +23,24 @@ pub const RESETTING_HOVER: &str = "Wait for the reset to end";
 /// The hover text of "Name it…".
 pub const NAME_IT_HOVER: &str = "Give the kept song a name of your own";
 
+/// Whether "Rename…" is on: always but while a reset runs.  A separation
+/// does not turn it off: `store::rename` writes only the `name` line,
+/// under the lock of `meta`, so the stems and the separation stay.
+pub fn rename_enabled(resetting: bool) -> bool {
+    !resetting
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_is_off_only_while_a_reset_runs() {
+        assert!(rename_enabled(false), "on, also while a song separates");
+        assert!(!rename_enabled(true), "off while a reset runs");
+    }
+}
+
 /// The state of the dialog: the session, its name now, and the text of the
 /// field, which starts as the name now.
 #[derive(Clone, Debug, PartialEq, Eq)]

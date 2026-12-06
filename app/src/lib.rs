@@ -3769,6 +3769,14 @@ impl StemApp {
             .unwrap_or_default()
     }
 
+    /// Whether "Rename…" is on in the Storage list
+    /// ([`rename::rename_enabled`]): on also while a separation writes the
+    /// stems, off while a reset runs.
+    #[cfg(target_arch = "wasm32")]
+    pub fn rename_on(&self) -> bool {
+        rename::rename_enabled(self.reset != ResetStage::Closed)
+    }
+
     /// Whether the status line offers "Name it…": the capture of
     /// [`Self::name_offer`] is the open song, and no capture starts or runs.
     pub fn name_offered(&self) -> bool {
@@ -4824,8 +4832,7 @@ impl StemApp {
                     separated: !meta.stems.is_empty(),
                     current: self.session.as_deref() == Some(id.as_str()),
                     can_open: self.opening.is_none() && self.allowed().open,
-                    // M5: on also while a separation writes the stems.
-                    can_rename: self.reset == ResetStage::Closed,
+                    can_rename: self.rename_on(),
                     can_forget: forget_enabled(id, self.separating.as_ref(), protected),
                     forget_off: if protected {
                         "This song plays from browser storage; open another song first"
@@ -5517,7 +5524,14 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn show_earlier(&mut self, link: &listen::growing::Link) {
         self.growing = None;
-        self.song_name = link.earlier_name.clone();
+        // Review round 1 of M5: a rename of the earlier song meanwhile
+        // gives its new name.
+        self.song_name = link
+            .earlier_session
+            .as_ref()
+            .and_then(|id| self.renamed.get(id))
+            .map(|(name, _)| name.clone())
+            .or_else(|| link.earlier_name.clone());
         match &link.earlier {
             Some(earlier) => {
                 // Before the open, so `store::set_playing` protects it.
@@ -6945,6 +6959,7 @@ fn kept_text(name: &str, n: usize, secs: f64) -> String {
 
 /// The status line after a rename of a kept song (M5 of listen-along).
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 pub fn renamed_text(old: &str, new: &str) -> String {
     format!("Renamed \"{old}\" to \"{new}\".")
 }

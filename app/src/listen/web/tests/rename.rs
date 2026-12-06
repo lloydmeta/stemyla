@@ -248,3 +248,25 @@ async fn a_rename_through_the_offer_ends_it() {
     );
     assert_eq!(after, (false, None), "the rename ends the offer");
 }
+
+/// Review round 1 of M5, finding 1-1: a rename of the earlier song while a
+/// capture starts, then a cancelled pick.  The earlier song shows again
+/// with its new name, so "Save" takes it.
+#[wasm_bindgen_test]
+fn a_cancelled_pick_gives_back_the_new_name_of_a_renamed_earlier_song() {
+    let (mut app, _posts) = ready_app();
+    app.session = Some("s1".into());
+    show_an_earlier_song(&mut app);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    assert!(feed.is_some(), "the click posts the capture's separation");
+    app.pending.borrow_mut().renamed.push(crate::Renamed {
+        id: "s1".into(),
+        old: "acme".into(),
+        new: Ok("lloyd".into()),
+    });
+    frame(&mut app);
+    app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: x".into()));
+    frame(&mut app);
+    assert_eq!(app.session.as_deref(), Some("s1"), "the earlier session");
+    assert_eq!(app.song_name.as_deref(), Some("lloyd"), "the new name");
+}

@@ -21,6 +21,7 @@ exclude_globs = [
     "app/src/playback.rs",
     "app/src/playback_tests.rs",
     "app/src/playback_tests/growing.rs",
+    "app/src/rename_tests.rs",
     "app/src/save_tests.rs",
     "app/src/separator.rs",
     "app/src/store.rs",

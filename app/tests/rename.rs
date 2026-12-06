@@ -194,6 +194,33 @@ fn the_open_song_has_no_open_and_a_separating_song_cannot_be_forgotten() {
     );
 }
 
+/// Review round 1 of M5, finding 1-7: an entry with `can_rename` false,
+/// as while a reset runs, has "Rename…" off.
+#[test]
+fn rename_is_off_in_an_entry_that_cannot_rename() {
+    let mut h = Harness::builder()
+        .with_size([700.0, 160.0])
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, pressed: &mut Option<RowPress>| {
+                let row = Row {
+                    can_rename: false,
+                    ..row_of(Entry::Kept)
+                };
+                if let Some(press) = storage_row(ui, &row) {
+                    *pressed = Some(press);
+                }
+            },
+            None,
+        );
+    h.run();
+    let off = h.get_by_label(RENAME_ENTRY).accesskit_node().is_disabled();
+    assert!(off, "Rename… is off");
+    h.get_by_label(RENAME_ENTRY).click();
+    h.run();
+    assert_eq!(*h.state(), None, "a click gives no press");
+}
+
 /// The status row; the state is true after a click of "Name it…".
 fn status_harness(offer: bool) -> Harness<'static, bool> {
     let mut h = Harness::builder()

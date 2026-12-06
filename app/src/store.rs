@@ -4035,6 +4035,38 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         assert_eq!(meta.stems, ["bass"], "the holder's line stays");
     }
 
+    /// Review round 1 of M5, nit 1-2: a forget waits for a rename in
+    /// flight, so the rename never writes into a folder that the forget
+    /// removes meanwhile.  Then both end, and the folder is gone.
+    #[wasm_bindgen_test]
+    async fn a_forget_waits_for_a_rename_in_flight() {
+        st_remove(ROOT).await;
+        let id = "1792640000085";
+        plant_session(id, &[]).await;
+        let held = lock_meta(id).await;
+        let renamed = in_background(async { rename("1792640000085", "lloyd").await.is_ok() });
+        store_sleep(20).await;
+        let forgotten = in_background(forget("1792640000085"));
+        store_sleep(300).await;
+        let waited = forgotten.borrow().is_none();
+        let meta_kept = read(&format!("{ROOT}/{id}/meta")).await.is_some();
+        drop(held);
+        let mut waits = 0;
+        while (renamed.borrow().is_none() || forgotten.borrow().is_none()) && waits < 150 {
+            store_sleep(20).await;
+            waits += 1;
+        }
+        let folder = st_exists(&format!("{ROOT}/{id}")).await.as_bool();
+        st_remove(ROOT).await;
+        assert!(
+            waited && meta_kept,
+            "the forget waits while the rename runs"
+        );
+        assert_eq!(*renamed.borrow(), Some(true), "the rename ends");
+        assert_eq!(*forgotten.borrow(), Some(true), "the forget ends");
+        assert_eq!(folder, Some(false), "the folder is gone");
+    }
+
     /// Finding 1-22 of review round 1: a `mix` line whose file has the
     /// wrong size is no usable mix, so D7 moves the worker's mix into its
     /// place, and the session heals.
