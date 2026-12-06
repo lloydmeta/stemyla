@@ -83,7 +83,9 @@
 //! * `{type: "progress", done, total, secs, behind}` per chunk.  While a
 //!   capture grows, `behind` is true when the chunk took longer than its
 //!   step of audio: the separation falls behind the capture.  Else it is
-//!   false.  A missing `behind` is false.
+//!   false.  A missing `behind` is false.  For a capture job, the
+//!   `progress` with `done` 0 comes once chunk 0's frames are known, just
+//!   before chunk 0 runs.  The page times chunk 0 from it to `done` 1.
 //! * `{type: "segment", start, len, stems: [[name, left, right], ...]}`
 //!   after each segment on the memory path: every stem's finished samples
 //!   from `start` on, of a song of `len` samples (buffers transferred).

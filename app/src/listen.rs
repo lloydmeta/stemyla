@@ -404,19 +404,22 @@ pub struct Device {
 
 /// The `deviceId` of the browser's entry of the system's default device.
 pub const DEFAULT_DEVICE: &str = "default";
+/// The `deviceId` of Chrome's entry of the system's communications device,
+/// on Windows.  It follows that device, so it is never a concrete sink.
+pub const COMMUNICATIONS_DEVICE: &str = "communications";
 
-/// The core name of a device label: no "Default - " or "Communications - "
-/// at its start, no " (Virtual)" at its end, and no word "Input" or
-/// "Output", in lower case, with single spaces.  So the input and the
-/// output of one loopback device have the same core name.
+/// The core name of a device label, in lower case: no "default - " or
+/// "communications - " at its start, no " (virtual)" at its end, no word
+/// "input" or "output", and single spaces.  So the input and the output of
+/// one loopback device have the same core name, in any case.
 pub fn core_name(label: &str) -> String {
-    let label = ["Default - ", "Communications - "]
+    let label = label.to_lowercase();
+    let label = ["default - ", "communications - "]
         .iter()
         .find_map(|prefix| label.strip_prefix(prefix))
-        .unwrap_or(label);
-    let label = label.strip_suffix(" (Virtual)").unwrap_or(label);
+        .unwrap_or(&label);
+    let label = label.strip_suffix(" (virtual)").unwrap_or(label);
     label
-        .to_lowercase()
         .split_whitespace()
         .filter(|word| *word != "input" && *word != "output")
         .collect::<Vec<_>>()
@@ -471,9 +474,10 @@ pub fn pick_input<'a>(inputs: &'a [Device], remembered: Option<&str>) -> Option<
 }
 
 /// The `deviceId` that `setSinkId` takes for the output `chosen` (M4).
-/// For the choice "Default" (`None`), it is the device of the default
-/// entry's `groupId`, so a later change of the system output does not move
-/// the stems.  With no such device, it is "", the default.
+/// For the choice "Default" (`None`), it is the concrete device of the
+/// default entry's `groupId`, so a later change of the system output does
+/// not move the stems.  The "communications" entry is not concrete.  With
+/// no such device, it is "", the default.
 pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
     if let Some(id) = chosen {
         return id.to_string();
@@ -483,7 +487,12 @@ pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
     };
     outputs
         .iter()
-        .find(|d| d.id != DEFAULT_DEVICE && !d.group.is_empty() && d.group == default.group)
+        .find(|d| {
+            d.id != DEFAULT_DEVICE
+                && d.id != COMMUNICATIONS_DEVICE
+                && !d.group.is_empty()
+                && d.group == default.group
+        })
         .map_or_else(String::new, |d| d.id.clone())
 }
 
@@ -527,6 +536,16 @@ pub const START_BUTTON: &str = "Start listening";
 pub const BACK_BUTTON: &str = "Back";
 /// Shown while the page waits for the permission and the device list.
 pub const LISTING_TEXT: &str = "Waiting for the list of devices…";
+/// What to do when an input does not open or the device list fails (M4,
+/// finding 1-44 of review round 1).  It names no browser.
+pub const INPUT_HELP_TEXT: &str = "The page could not use an input device.  Allow this page to use the microphone in the browser and in the system's settings.  Then choose \"An input device\" again.";
+
+/// The error of an input that does not open, or of a device list that
+/// fails: [`INPUT_HELP_TEXT`], then the browser's text `error`.
+pub fn input_error_text(error: &str) -> String {
+    format!("{INPUT_HELP_TEXT}  The browser said: {error}")
+}
+
 /// Shown when the output check gives [`OutputCheck::Refuse`].
 pub const SAME_DEVICE_TEXT: &str = "The stems would play into the loopback device, and the page would hear them.  Choose another output.";
 /// Shown when the output check gives [`OutputCheck::Unknown`].
@@ -761,7 +780,9 @@ fn setup_step(ui: &mut egui::Ui, number: u8, title: &str, body: impl FnOnce(&mut
 }
 
 /// A choice of one device of `devices`, after the label `name`.  `first`
-/// is an entry for `None`, if any.  Gives the new choice.
+/// is an entry for `None`, if any.  With `first`, the choice does not list
+/// the browser's "default" and "communications" entries.  Gives the new
+/// choice.
 fn device_choice(
     ui: &mut egui::Ui,
     name: &str,
@@ -786,10 +807,9 @@ fn device_choice(
                 if let Some(first) = first {
                     ui.selectable_value(&mut choice, None, first);
                 }
-                for device in devices
-                    .iter()
-                    .filter(|d| first.is_none() || d.id != DEFAULT_DEVICE)
-                {
+                for device in devices.iter().filter(|d| {
+                    first.is_none() || (d.id != DEFAULT_DEVICE && d.id != COMMUNICATIONS_DEVICE)
+                }) {
                     ui.selectable_value(&mut choice, Some(device.id.clone()), device_name(device));
                 }
             });
@@ -1857,6 +1877,15 @@ mod tests {
             core_name("  MacBook   Pro Speakers "),
             "macbook pro speakers"
         );
+        assert_eq!(
+            core_name("DEFAULT - BLACKHOLE 2CH (VIRTUAL)"),
+            "blackhole 2ch",
+            "a label in other case"
+        );
+        assert_eq!(
+            core_name("communications - CABLE Input (vb-audio virtual cable)"),
+            "cable (vb-audio virtual cable)"
+        );
     }
 
     #[test]
@@ -1927,6 +1956,11 @@ mod tests {
             OutputCheck::Unknown,
             "no output label"
         );
+        assert_eq!(
+            check(&blackhole, &device("o", "", "g-bh")),
+            OutputCheck::Refuse,
+            "no output label and the loopback input's groupId"
+        );
         assert_eq!(output_check(Some(&blackhole), None), OutputCheck::Unknown);
         assert_eq!(
             check(
@@ -1983,6 +2017,48 @@ mod tests {
         ];
         assert_eq!(sink_id(None, &no_group), "", "no groupId to match");
         assert_eq!(sink_id(None, &[]), "");
+    }
+
+    /// M4, finding 1-1 of review round 1: Chrome on Windows lists a
+    /// "communications" entry in the default's group.  It follows the
+    /// system's communications device, so the choice "Default" never takes it.
+    #[test]
+    fn the_sink_of_default_is_never_the_communications_entry() {
+        let outputs = [
+            device("default", "Default - Speakers (Realtek(R) Audio)", "g-rt"),
+            device(
+                "communications",
+                "Communications - Speakers (Realtek(R) Audio)",
+                "g-rt",
+            ),
+            device("rt", "Speakers (Realtek(R) Audio)", "g-rt"),
+            device("ci", "CABLE Input (VB-Audio Virtual Cable)", "g-cable"),
+        ];
+        assert_eq!(sink_id(None, &outputs), "rt");
+        assert_eq!(
+            sink_id(None, &outputs[..2]),
+            "",
+            "only the communications entry shares the default's group"
+        );
+    }
+
+    /// M4, finding 1-44 of review round 1: the error of an input says what
+    /// to do, then the browser's text, and names no browser.
+    #[test]
+    fn the_error_of_an_input_says_what_to_do() {
+        let text = input_error_text("NotAllowedError: the user refused");
+        assert!(text.starts_with(INPUT_HELP_TEXT), "{text}");
+        assert!(
+            text.ends_with("The browser said: NotAllowedError: the user refused"),
+            "{text}"
+        );
+        assert!(INPUT_HELP_TEXT.contains("An input device"));
+        for browser in ["safari", "chrome", "edge", "firefox", "webkit"] {
+            assert!(
+                !INPUT_HELP_TEXT.to_lowercase().contains(browser),
+                "names {browser}"
+            );
+        }
     }
 
     #[test]

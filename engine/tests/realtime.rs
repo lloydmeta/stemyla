@@ -524,6 +524,39 @@ fn stored_phases(rig: &mut Rig) {
             );
         }
     });
+    rig.phase("trimmed under the head", |r| {
+        // The zero trim of a capture (`Link::trim`, M4 of listen-along)
+        // lowers the ready count below the head while the song grows.  The
+        // player holds, then stops at `done` (finding 1-12 of review round 1).
+        r.params.set_tempo(1.0);
+        r.params.request_seek(r.seconds(4.0));
+        r.params.set_ready(r.seconds(9.0));
+        r.params.set_growing(true);
+        r.play(0.3);
+        let before = r.params.held_frames.load(Relaxed);
+        r.params.set_ready(r.seconds(2.0));
+        r.play(0.5);
+        let held = r.params.held_frames.load(Relaxed);
+        r.params.set_growing(false);
+        let most = r.seconds(2.0) as usize / (r.data.len() / 2);
+        let mut callbacks = 0;
+        while r.params.playing.load(Relaxed) && callbacks < most {
+            r.callback();
+            callbacks += 1;
+        }
+        let stopped = !r.params.playing.load(Relaxed);
+        r.params.set_ready(u64::MAX);
+        r.params.playing.store(true, Relaxed);
+        if held == before {
+            r.fail("trimmed under the head", "held at no edge".into());
+        }
+        if !stopped {
+            r.fail(
+                "trimmed under the head",
+                "did not stop after the trim and `done`".into(),
+            );
+        }
+    });
     rig.phase("reader stalls", |r| {
         // From 1 s at tempo 1, so the stall and the phases after it fit in
         // the song.

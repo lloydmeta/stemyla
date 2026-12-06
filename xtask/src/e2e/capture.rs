@@ -631,6 +631,12 @@ pub(super) fn output_check_of(line: &str) -> Option<&str> {
         .filter(|_| starts_the_input_route(line))
 }
 
+/// Whether `started`, the page's line of the start of the input route,
+/// gives the check `Fine`.  No line gives false.
+pub(super) fn starts_with_a_fine_output(started: Option<&str>) -> bool {
+    started.and_then(output_check_of) == Some("Fine")
+}
+
 /// `capture-input` (M4 of listen-along): "Listen…", "An input device", the
 /// setup steps, "Start listening", then the checks of part 2 of `capture`.
 /// Chrome's fake input device plays the `synth` mix.  The page opens it
@@ -676,9 +682,8 @@ pub(super) fn run_input(o: &Opts) -> Result<()> {
         "the start of the input route",
         starts_the_input_route,
     )?;
-    let check = started.as_deref().and_then(output_check_of);
     p.check(
-        check == Some("Fine"),
+        starts_with_a_fine_output(started.as_deref()),
         &format!("the input route starts with a fine output: {started:?}"),
     );
     let opened = p.wait_for(from, 30, "the first sound", |l| {
@@ -1679,6 +1684,21 @@ mod tests {
         assert!(!starts_the_input_route(other));
         assert_eq!(output_check_of(other), None);
         assert_eq!(INPUT_STOP_Y, 36.0, "rows 29 to 44 of \"Stop listening\"");
+    }
+
+    /// Finding 1-22 of review round 1 of M4: the check of `run_input`
+    /// passes only a start with a fine output.
+    #[test]
+    fn only_a_fine_check_passes_the_start_of_the_input_route() {
+        let start = "listen: the input route starts: input \"bh\", output None, check ";
+        assert!(starts_with_a_fine_output(Some(&format!("{start}Fine"))));
+        assert!(!starts_with_a_fine_output(Some(&format!("{start}Unknown"))));
+        assert!(!starts_with_a_fine_output(Some(&format!("{start}Refuse"))));
+        assert!(
+            !starts_with_a_fine_output(Some("listen: input Some(\"a\"), check Fine")),
+            "not the line of the start"
+        );
+        assert!(!starts_with_a_fine_output(None), "no line");
     }
 
     #[test]

@@ -39,12 +39,15 @@
        Silent Mode on an iPhone mutes.  "playback" plays through it, as media
        does.  Set before the app creates its AudioContext, and again on
        pageshow (a page restored from the back-forward cache, or after
-       WebKit's GPU process restarted, can fall back to ambient). -->
+       WebKit's GPU process restarted, can fall back to ambient).  While the
+       input route holds "play-and-record" (__stemyla_input_holds, in
+       app/src/listen/devices.rs), pageshow keeps it: WebKit refuses
+       getUserMedia for audio in "playback". -->
   <script>
     (function () {
       function playback() {
         try {
-          if (navigator.audioSession) {
+          if (navigator.audioSession && !(globalThis.__stemyla_input_holds > 0)) {
             navigator.audioSession.type = "auto";
             navigator.audioSession.type = "playback";
           }

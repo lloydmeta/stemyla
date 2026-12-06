@@ -485,6 +485,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         Ok(graph) => graph,
         Err(e) => {
             let _ = lc_stop(&ctx, &stream, &JsValue::NULL);
+            super::devices::release(&stream);
             return Err(js_text(&e));
         }
     };
@@ -582,6 +583,7 @@ impl Running {
             s.backlog.clear();
         }
         let closing = lc_stop(&self.handles.ctx, &self.handles.stream, &self.handles.graph);
+        super::devices::release(&self.handles.stream);
         let _ = wasm_bindgen_futures::JsFuture::from(closing).await;
         while !self.state.borrow().backlog.idle() {
             sleep(20).await;
@@ -806,6 +808,7 @@ fn on_flushed(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, posts: u32, det
         s.detached = detached;
     }
     let closing = lc_stop(&handles.ctx, &handles.stream, &handles.graph);
+    super::devices::release(&handles.stream);
     let state = state.clone();
     wasm_bindgen_futures::spawn_local(async move {
         // The capture ends once its context is gone, so it holds no audio

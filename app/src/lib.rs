@@ -4854,6 +4854,7 @@ impl StemApp {
 
     /// The device list reaches the setup steps, if they are still open.
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
     fn take_devices(&mut self, listed: Result<listen::devices::Devices, String>) {
         let ListenStage::Setup(setup) = &mut self.listen else {
             return;
@@ -4965,6 +4966,7 @@ impl StemApp {
     /// is open (M4).  The call runs now.  `None` when no output is open, or
     /// when its sink is already `id`.
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
     fn set_sink(&self, id: &str) -> Option<js_sys::Promise> {
         #[cfg(feature = "audio")]
         if let Some(Output::Live(live)) = &self.output {
@@ -4982,6 +4984,7 @@ impl StemApp {
     /// The sink of the live output is set: the status line names the
     /// device `label` from now on (M4).
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
     fn sink_set(&mut self, label: String) {
         const PLAYING_ON: &str = ", playing on ";
         if let Some(at) = self.status.find(PLAYING_ON) {
@@ -4992,10 +4995,10 @@ impl StemApp {
     }
 
     /// Posts the separation of the capture named `name`, at the click of "A
-    /// browser tab" (M2 of listen-along).  It needs the model ready, no
-    /// separation in the job slot, and the room in browser storage for
-    /// [`listen::CAPTURE_ROOM_FRAMES`] of capture and its stems, from the
-    /// usage that the page last read.  The job takes the job slot until its
+    /// browser tab" (M2 of listen-along) or of "Start listening" (M4).  It
+    /// needs the model ready, no separation in the job slot, and the room
+    /// in browser storage for [`listen::CAPTURE_ROOM_FRAMES`] of capture and
+    /// its stems, from the usage that the page last read.  The job takes the job slot until its
     /// `done`, `error` or `unstored`.  `None` if it does not post.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]

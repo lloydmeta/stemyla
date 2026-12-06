@@ -23,21 +23,65 @@ export function ld_has_user_media() {
 export function ld_has_sink_id() {
   return typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
 }
-// The permission, then the audio devices as [kind, deviceId, label,
-// groupId].  The tracks of the permission's stream stop in each case.
-export async function ld_list() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: audio() });
+// The audio session of the input route.  WebKit refuses `getUserMedia`
+// for audio while `navigator.audioSession.type` is "playback", which
+// index.html sets.  So each use of an input holds "play-and-record".  The
+// last release sets "playback" again.  The `pageshow` handler of index.html
+// reads the count of holds.  A browser with no `navigator.audioSession`
+// changes nothing.
+const HOLDS = "__stemyla_input_holds";
+const held = new WeakSet();
+function session_type(type) {
   try {
-    const all = await navigator.mediaDevices.enumerateDevices();
-    return all
-      .filter((d) => d.kind === "audioinput" || d.kind === "audiooutput")
-      .map((d) => [d.kind, d.deviceId, d.label, d.groupId]);
-  } finally {
-    for (const t of stream.getTracks()) t.stop();
+    if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type;
+  } catch (e) {
+    console.warn("audioSession", e);
   }
 }
+function hold() {
+  globalThis[HOLDS] = (globalThis[HOLDS] || 0) + 1;
+  session_type("play-and-record");
+}
+function release() {
+  globalThis[HOLDS] = Math.max(0, (globalThis[HOLDS] || 0) - 1);
+  if (globalThis[HOLDS] === 0) session_type("playback");
+}
+// The permission, then the audio devices as [kind, deviceId, label,
+// groupId].  The tracks of the permission's stream stop in each case, and
+// the hold of the audio session ends.
+export async function ld_list() {
+  hold();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audio() });
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      return all
+        .filter((d) => d.kind === "audioinput" || d.kind === "audiooutput")
+        .map((d) => [d.kind, d.deviceId, d.label, d.groupId]);
+    } finally {
+      for (const t of stream.getTracks()) t.stop();
+    }
+  } finally {
+    release();
+  }
+}
+// The open of the input `id`.  The stream holds the audio session until
+// `ld_release` of it.  A failed open ends the hold at once.
 export async function ld_open(id) {
-  return navigator.mediaDevices.getUserMedia({ audio: { ...audio(), deviceId: { exact: id } } });
+  hold();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...audio(), deviceId: { exact: id } } });
+    held.add(stream);
+    return stream;
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+// Ends the hold of the audio session of `stream`, once.  A stream that
+// `ld_open` did not give holds nothing.
+export function ld_release(stream) {
+  if (held.delete(stream)) release();
 }
 // The settings of the stream's audio track: [channelCount or null, voice
 // processing on].
@@ -70,6 +114,7 @@ extern "C" {
     async fn ld_list() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn ld_open(id: &str) -> Result<JsValue, JsValue>;
+    fn ld_release(stream: &JsValue);
     fn ld_settings(stream: &JsValue) -> js_sys::Array;
     fn ld_platform() -> js_sys::Array;
     fn ld_sink_of(ctx: &JsValue) -> String;
@@ -95,12 +140,13 @@ pub struct Devices {
 }
 
 /// Asks for the permission, then lists the audio devices.  An error, with
-/// the browser's text, when the user or the browser refuses.
+/// what to do and the browser's text, when the user or the browser
+/// refuses ([`super::input_error_text`]).
 pub async fn list() -> Result<Devices, String> {
     let all = ld_list().await.map_err(|e| {
         let text = super::web::js_text(&e);
         log::warn!("listen: the device list failed: {text}");
-        text
+        super::input_error_text(&text)
     })?;
     let mut devices = Devices::default();
     for entry in js_sys::Array::from(&all).iter() {
@@ -120,13 +166,21 @@ pub async fn list() -> Result<Devices, String> {
 }
 
 /// Opens the input device `id`, and no other, with the constraints of
-/// the module doc.  An error, with the browser's text, when it fails.
+/// the module doc.  The stream holds the audio session until [`release`]
+/// of it.  An error, with what to do and the browser's text, when it
+/// fails ([`super::input_error_text`]).
 pub async fn open(id: &str) -> Result<JsValue, String> {
     ld_open(id).await.map_err(|e| {
         let text = super::web::js_text(&e);
         log::warn!("listen: the input {id} did not open: {text}");
-        text
+        super::input_error_text(&text)
     })
+}
+
+/// Ends the hold of the audio session of `stream`, once, after its
+/// tracks stop.  A stream that [`open`] did not give holds nothing.
+pub fn release(stream: &JsValue) {
+    ld_release(stream);
 }
 
 /// What the audio track of an input stream gives.

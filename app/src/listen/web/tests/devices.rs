@@ -8,7 +8,7 @@ use super::input::{forget_devices, listed_setup, setup_of};
 use super::separate::{frame, frames_until, grows, ready_app};
 use super::*;
 use crate::listen::devices::{self, Devices};
-use crate::listen::{Device, NO_SINK_TEXT, sink_id};
+use crate::listen::{Device, INPUT_HELP_TEXT, NO_SINK_TEXT, sink_id};
 use crate::{ListenStage, Output, StemApp};
 use eframe::egui;
 
@@ -18,12 +18,13 @@ use eframe::egui;
 // `getUserMedia` rejects as a refused permission.
 export function dv_spy(devices, refuse) {
   const md = navigator.mediaDevices;
-  const spy = { asked: [], streams: [], contexts: [] };
+  const spy = { asked: [], types: [], streams: [], contexts: [] };
   window.__dv = spy;
   md.enumerateDevices = async () =>
     JSON.parse(devices).map(([kind, deviceId, label, groupId]) => ({ kind, deviceId, label, groupId }));
   md.getUserMedia = async (constraints) => {
     spy.asked.push(JSON.parse(JSON.stringify(constraints)));
+    spy.types.push(navigator.audioSession ? navigator.audioSession.type : null);
     if (refuse) throw new DOMException("the test refuses", "NotAllowedError");
     const ctx = new AudioContext();
     spy.contexts.push(ctx);
@@ -44,7 +45,10 @@ export function dv_spy_open(devices, stream, settings) {
   md.getUserMedia = async (constraints) => {
     if (!(constraints.audio && constraints.audio.deviceId)) return silent(constraints);
     const opened = stream || (await silent(constraints));
-    if (stream) spy.asked.push(JSON.parse(JSON.stringify(constraints)));
+    if (stream) {
+      spy.asked.push(JSON.parse(JSON.stringify(constraints)));
+      spy.types.push(navigator.audioSession ? navigator.audioSession.type : null);
+    }
     const track = opened.getAudioTracks()[0];
     const real = track.getSettings.bind(track);
     track.getSettings = () => ({ ...real(), ...JSON.parse(settings) });
@@ -64,6 +68,30 @@ export async function dv_unspy() {
 }
 // The constraints of each `getUserMedia`, as JSON.
 export function dv_asked() { return JSON.stringify(window.__dv ? window.__dv.asked : null); }
+// The type of the audio session at each `getUserMedia`, as JSON.
+export function dv_types() { return JSON.stringify(window.__dv ? window.__dv.types : null); }
+// Puts a stub `navigator.audioSession` of the type "playback" in place of
+// the browser's, with no holds.  With `none`, the page has no
+// `navigator.audioSession`.
+export function dv_session(none) {
+  delete globalThis.__stemyla_input_holds;
+  const value = none ? undefined : { type: "playback" };
+  Object.defineProperty(navigator, "audioSession", { value, configurable: true, writable: true });
+}
+// Puts the browser's `navigator.audioSession` back, and clears the holds.
+export function dv_unsession() {
+  delete navigator.audioSession;
+  delete globalThis.__stemyla_input_holds;
+}
+// The type of `navigator.audioSession`, or null with none.
+export function dv_session_type() { return navigator.audioSession ? navigator.audioSession.type : null; }
+// Sets the type of the stub `navigator.audioSession`.
+export function dv_set_session_type(type) { navigator.audioSession.type = type; }
+// The count of holds of the audio session, 0 with none.
+export function dv_holds() { return globalThis.__stemyla_input_holds || 0; }
+// Runs `script`, the script of index.html, then fires `pageshow`.
+export function dv_run(script) { new Function(script)(); }
+export function dv_pageshow() { dispatchEvent(new Event("pageshow")); }
 // Whether each track of the `i`th stream has ended.
 export function dv_tracks_ended(i) {
   const s = window.__dv && window.__dv.streams[i];
@@ -81,6 +109,14 @@ extern "C" {
     pub(super) fn dv_spy_open(devices: &str, stream: &JsValue, settings: &str);
     pub(super) async fn dv_unspy();
     fn dv_asked() -> String;
+    pub(super) fn dv_types() -> String;
+    pub(super) fn dv_session(none: bool);
+    pub(super) fn dv_unsession();
+    pub(super) fn dv_session_type() -> Option<String>;
+    fn dv_set_session_type(kind: &str);
+    fn dv_holds() -> u32;
+    fn dv_run(script: &str);
+    fn dv_pageshow();
     fn dv_tracks_ended(i: u32) -> bool;
     fn dv_spied() -> bool;
 }
@@ -475,4 +511,120 @@ async fn a_rejected_sink_undoes_the_start() {
         .unwrap_or_default();
     assert_eq!(names, vec!["lloyd"], "the earlier song");
     assert!(app.status.contains("the test refuses"), "{}", app.status);
+}
+
+/// The script of index.html, which sets the audio session.
+fn index_script() -> &'static str {
+    const INDEX: &str = include_str!("../../../../index.html");
+    let start = INDEX.find("<script>").expect("a script") + "<script>".len();
+    let end = INDEX.find("</script>").expect("its end");
+    &INDEX[start..end]
+}
+
+/// M4, finding 1-44 of review round 1: each `getUserMedia` of the input
+/// route sees "play-and-record", since WebKit refuses it in "playback".
+/// The type is "playback" again after the list, and after the release of
+/// an open input.
+#[wasm_bindgen_test]
+async fn the_input_route_asks_for_play_and_record_then_gives_playback_back() {
+    dv_unspy().await;
+    dv_session(false);
+    dv_spy(LIST, false);
+    let listed = devices::list().await;
+    let after_list = dv_session_type();
+    let opened = devices::open("bh").await;
+    let while_open = dv_session_type();
+    if let Ok(stream) = &opened {
+        devices::release(stream);
+        devices::release(stream);
+    }
+    let (types, after, holds) = (dv_types(), dv_session_type(), dv_holds());
+    dv_unspy().await;
+    dv_unsession();
+    assert!(listed.is_ok(), "{:?}", listed.err());
+    assert!(opened.is_ok(), "{:?}", opened.err());
+    assert_eq!(types, r#"["play-and-record","play-and-record"]"#);
+    assert_eq!(after_list.as_deref(), Some("playback"), "after the list");
+    assert_eq!(
+        while_open.as_deref(),
+        Some("play-and-record"),
+        "while the input is open"
+    );
+    assert_eq!(after.as_deref(), Some("playback"), "after the release");
+    assert_eq!(holds, 0, "a second release of one stream does nothing");
+}
+
+/// M4, finding 1-44 of review round 1: a refused list or open gives
+/// "playback" back, and its error says what to do.
+#[wasm_bindgen_test]
+async fn a_refused_input_gives_playback_back_and_says_what_to_do() {
+    dv_unspy().await;
+    dv_session(false);
+    dv_spy(LIST, true);
+    let listed = devices::list().await;
+    let after_list = dv_session_type();
+    let opened = devices::open("bh").await;
+    let (types, after, holds) = (dv_types(), dv_session_type(), dv_holds());
+    dv_unspy().await;
+    dv_unsession();
+    assert_eq!(types, r#"["play-and-record","play-and-record"]"#);
+    for error in [listed.err(), opened.err()] {
+        let error = error.unwrap_or_default();
+        assert!(error.starts_with(INPUT_HELP_TEXT), "{error}");
+        assert!(error.contains("NotAllowedError"), "{error}");
+    }
+    assert_eq!(after_list.as_deref(), Some("playback"), "after the list");
+    assert_eq!(after.as_deref(), Some("playback"), "after the open");
+    assert_eq!(holds, 0);
+}
+
+/// M4, finding 1-44 of review round 1: with no `navigator.audioSession`,
+/// as in Chrome, the input route lists and opens with no error.
+#[wasm_bindgen_test]
+async fn with_no_audio_session_the_input_route_changes_nothing() {
+    dv_unspy().await;
+    dv_session(true);
+    dv_spy(LIST, false);
+    let listed = devices::list().await;
+    let opened = devices::open("bh").await;
+    if let Ok(stream) = &opened {
+        devices::release(stream);
+    }
+    let (types, after, holds) = (dv_types(), dv_session_type(), dv_holds());
+    dv_unspy().await;
+    dv_unsession();
+    assert!(listed.is_ok(), "{:?}", listed.err());
+    assert!(opened.is_ok(), "{:?}", opened.err());
+    assert_eq!(types, "[null,null]");
+    assert_eq!(after, None, "no audio session comes");
+    assert_eq!(holds, 0);
+}
+
+/// M4, finding 1-44 of review round 1: the `pageshow` handler of
+/// index.html keeps "play-and-record" while an input is open.  After the
+/// release, it sets "playback" again.
+#[wasm_bindgen_test]
+async fn a_pageshow_while_an_input_is_open_keeps_play_and_record() {
+    dv_unspy().await;
+    dv_session(false);
+    dv_spy(LIST, false);
+    dv_run(index_script());
+    let opened = devices::open("bh").await;
+    dv_pageshow();
+    let while_open = dv_session_type();
+    if let Ok(stream) = &opened {
+        devices::release(stream);
+    }
+    dv_set_session_type("ambient");
+    dv_pageshow();
+    let after = dv_session_type();
+    dv_unspy().await;
+    dv_unsession();
+    assert!(opened.is_ok(), "{:?}", opened.err());
+    assert_eq!(while_open.as_deref(), Some("play-and-record"));
+    assert_eq!(
+        after.as_deref(),
+        Some("playback"),
+        "the handler runs after the release"
+    );
 }

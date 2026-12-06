@@ -1,7 +1,7 @@
 //! `xtask e2e <scenario> [options]`: drives the built web app (`app/dist`)
 //! in Safari or Chrome through WebDriver and checks what it does.
 //!
-//! Scenarios (CI runs those that need no model):
+//! Scenarios (CI runs those that need neither a GPU nor a model):
 //! * `smoke`: drop generated stems, Play (every lane from browser storage),
 //!   change the tempo.
 //! * `decode`: the decode worker writes the session files of a 44.1 kHz
@@ -171,7 +171,8 @@
 //! `--tempo-x`, `--download-x`, `--separate-x` (CSS pixels in the top bar).
 //! `capture` takes `--listen-x`, `--tab-x`, `--tab-y`, `--stop-x`,
 //! `--stop-y`, `--storage-x`, `--open-x` and `--open-y`.  `capture-input`
-//! also takes `--input-x`, `--input-y`, `--start-x` and `--start-y`.
+//! takes `--listen-x`, `--stop-x`, `--input-x`, `--input-y`, `--start-x`
+//! and `--start-y`.  Its row of "Stop listening" is `INPUT_STOP_Y`.
 //!
 //! Each scenario has a time limit from its start ([`scenario_limit_secs`]).
 //! Each run of `perf` has its own limit, from when the run opens its page
@@ -268,10 +269,12 @@ const SCENARIOS: [&str; 20] = [
 ];
 
 /// The time limit of `smoke`, `decode`, `playback`, `old-session`,
-/// `audio-resume`, `capture`, `capture-input` and `flac`, in seconds.  CI run 40894815433 ran
-/// these but `capture`, and `storage`, in 4.0 minutes together.
-/// `old-session` took 46 s on CI, and `flac` 26 s on the maintainer's Mac.
-/// `capture` took about 25 s on the M2 Pro (M1 of listen-along).
+/// `audio-resume`, `capture`, `capture-input` and `flac`, in seconds.  CI
+/// run 40894815433 ran these but `capture` and `capture-input`, and
+/// `storage`, in 4.0 minutes together.  `old-session` took 46 s on CI, and
+/// `flac` 26 s on the maintainer's Mac.  `capture` took about 25 s on the
+/// M2 Pro (M1 of listen-along), and `capture-input` about 12 s (M4 of
+/// listen-along).
 const NO_MODEL_LIMIT_S: u64 = 15 * 60;
 /// The time limit of `storage`, in seconds.  With `--weights`, it also loads
 /// a real model, and no run of that was measured.

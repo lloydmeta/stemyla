@@ -18,10 +18,12 @@ use stem_protocol::{Reply, kind};
 #[wasm_bindgen(inline_js = r#"
 export function gt_connect(from, to) { from.connect(to); }
 export function gt_error_event() { return new ErrorEvent("error", { message: "the worker trapped" }); }
+export function gt_now() { return performance.now(); }
 "#)]
 extern "C" {
     fn gt_connect(from: &JsValue, to: &JsValue);
     fn gt_error_event() -> JsValue;
+    fn gt_now() -> f64;
 }
 
 pub(super) fn link(app: &StemApp) -> Rc<Link> {
@@ -201,6 +203,68 @@ async fn two_progress_replies_with_no_frame_reach_the_link_with_their_times() {
     deliver(&app, progress(0));
     assert_eq!(link(&app).chunk_secs(), c, "the first times stay");
     assert!(link(&app).first_part_secs().is_some(), "the estimate");
+}
+
+/// M4, finding 1-2 of review round 1: the link times chunk 0 from the two
+/// `progress` replies.  Before the first `stored`, the estimate is
+/// `first_part_estimate` of that time.  The first `stored` sets the start
+/// to now plus `start_delay`, and the estimate then counts down to it.
+#[wasm_bindgen_test]
+async fn the_link_sets_the_start_from_the_time_of_chunk_0() {
+    const MS: f64 = 1_000.0;
+    // The times of `onmessage` and of each read differ by a few ms.
+    const TOLERANCE_MS: f64 = 15.0;
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let step = app.growing_row().expect("a row").step;
+    let progress = |done| Reply::Progress {
+        done,
+        total: 9,
+        secs: 0.0,
+        behind: false,
+    };
+    deliver(&app, progress(0));
+    lt_sleep(300).await;
+    let before_t1 = gt_now();
+    deliver(&app, progress(1));
+    let after_t1 = gt_now();
+    let c = link(&app).chunk_secs().expect("the time of chunk 0");
+    lt_sleep(200).await;
+    let first_delay = listen::start_delay(Some(c), step, listen::first_edge(step));
+    let before_read = gt_now();
+    let estimate = link(&app).first_part_secs().expect("the estimate");
+    let after_read = gt_now();
+    let earliest = listen::first_part_estimate(c, (after_read - before_t1) / MS, first_delay);
+    let latest = listen::first_part_estimate(c, (before_read - after_t1) / MS, first_delay);
+    assert!(
+        (earliest - TOLERANCE_MS / MS..=latest + TOLERANCE_MS / MS).contains(&estimate),
+        "the estimate before the first stored: {estimate} s, not in {earliest}..={latest} s"
+    );
+
+    let before_stored = gt_now();
+    deliver(&app, stored(step as usize, usize::MAX));
+    let after_stored = gt_now();
+    let edge = engine::source::playable_edge(u64::MAX, step, true);
+    let delay_ms = MS * listen::start_delay(Some(c), step, edge);
+    assert!(
+        delay_ms > 200.0,
+        "a step of {step} frames gives a delay: {delay_ms} ms"
+    );
+    let start_at = link(&app).growth.start_at().expect("the start time");
+    assert!(
+        (before_stored + delay_ms - TOLERANCE_MS..=after_stored + delay_ms + TOLERANCE_MS)
+            .contains(&start_at),
+        "the start at {start_at} ms, not the first stored at {before_stored}..={after_stored} ms plus {delay_ms} ms"
+    );
+    lt_sleep(100).await;
+    let before_read = gt_now();
+    let left = link(&app).first_part_secs().expect("the time to the start");
+    let after_read = gt_now();
+    let (least, most) = ((start_at - after_read) / MS, (start_at - before_read) / MS);
+    assert!(
+        (least - TOLERANCE_MS / MS..=most + TOLERANCE_MS / MS).contains(&left),
+        "after the first stored: {left} s to the start, not {least}..={most} s"
+    );
 }
 
 /// M4: the trim lowers the ready count to the frames of the kept song.  A

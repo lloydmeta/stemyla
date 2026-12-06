@@ -271,6 +271,7 @@ impl LiveOutput {
     /// device that it plays on (`setSinkId`).  The engine does nothing more
     /// with it.
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
     pub fn audio_context(&self) -> js_sys::Object {
         let cpal::platform::StreamInner::WebAudio(web) = self.stream.as_inner();
         AsRef::<js_sys::Object>::as_ref(web.audio_context()).clone()

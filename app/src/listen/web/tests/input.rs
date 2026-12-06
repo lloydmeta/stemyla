@@ -4,7 +4,7 @@
 //! refusal of the output.  The spy of `devices.rs` replaces
 //! `navigator.mediaDevices`, and the test delivers the worker's replies.
 
-use super::devices::{dv_spy, dv_spy_open, dv_unspy};
+use super::devices::{dv_session, dv_session_type, dv_spy, dv_spy_open, dv_unsession, dv_unspy};
 use super::growing::{Cause, decode_responder, failures, link, names, stored};
 use super::separate::{
     NAME, capture_separations, deliver, deliver_stored_and_done, frame, frames_until, plant_parts,
@@ -354,4 +354,22 @@ async fn the_page_refuses_an_output_that_is_the_loopback_input() {
     assert_eq!(setup.check(), OutputCheck::Fine);
     assert!(setup.can_start(), "\"Start listening\" is on");
     app.listen = ListenStage::Closed;
+}
+
+/// M4, finding 1-44 of review round 1: an input capture holds the audio
+/// session at "play-and-record" while it runs.  Its stop gives "playback"
+/// back.
+#[wasm_bindgen_test]
+async fn the_stop_of_an_input_capture_gives_playback_back() {
+    dv_session(false);
+    let Some((_app, running, _)) = silent_input("{}").await else {
+        dv_unsession();
+        return;
+    };
+    let while_running = dv_session_type();
+    stop(&running).await;
+    let after = dv_session_type();
+    dv_unsession();
+    assert_eq!(while_running.as_deref(), Some("play-and-record"));
+    assert_eq!(after.as_deref(), Some("playback"), "after the stop");
 }

@@ -592,6 +592,31 @@ fn the_output_choice_changes_the_check() {
     assert!(!start_is_on(&h));
 }
 
+/// M4, finding 1-1 of review round 1: the output choice lists no
+/// "communications" entry, which follows the system's communications device.
+#[test]
+fn the_output_choice_lists_no_communications_entry() {
+    let communications = "Communications - Speakers (Realtek(R) Audio)";
+    let mut s = windows_setup();
+    let mut outputs = s.outputs.clone();
+    outputs.insert(1, device("communications", communications, "g-hp"));
+    s.take_list(s.inputs.clone(), outputs, None, None);
+    let mut h = setup_harness(s);
+    h.get_all_by_role(Role::ComboBox)
+        .last()
+        .expect("the output's choice")
+        .click();
+    h.run();
+    assert!(
+        h.query_by_label("Headphones (Realtek(R) Audio)").is_some(),
+        "the choice is open"
+    );
+    assert!(
+        h.query_by_label(communications).is_none(),
+        "the choice lists the communications entry"
+    );
+}
+
 #[test]
 fn setup_snapshots() {
     let mut results = SnapshotResults::new();

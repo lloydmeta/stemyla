@@ -751,3 +751,57 @@ fn the_network_of_a_capture_says_that_it_grows() {
     );
     assert_eq!(crate::web::separating_text(12), "separating 12 chunks");
 }
+
+/// The `done` of each `progress` reply since the last [`fresh`].
+fn progress_dones() -> Vec<f64> {
+    sent("progress")
+        .iter()
+        .map(|m| field(m, "done").as_f64().unwrap_or(f64::NAN))
+        .collect()
+}
+
+/// Finding 1-3 of review round 1 of M4: the `progress` with `done` 0 of a
+/// capture job comes once chunk 0's frames are known, just before chunk 0
+/// runs.  The page times chunk 0 from it to `done` 1.  Below that need,
+/// the job waits before its growing path starts (`can_grow`).
+#[wasm_bindgen_test]
+async fn done_0_comes_only_once_chunk_0_can_run() {
+    let need = Demixer::growing(mix_of(FAKE_FRAMES), FAKE_CHUNK, 2, STEMS.len())
+        .needs()
+        .expect("the frames of chunk 0");
+    let mix = mix_of(FAKE_FRAMES);
+    fresh().await;
+    write_at(&capture_file(), &[0x5a; CAPTURE_HEAD], 0).await;
+    let out = start(101, FAKE_CHUNK, SlowNetwork { ms: 100 }, false);
+    let below = need - 1;
+    write_at(&capture_file(), &frames_bytes(&mix, 0, below), CAPTURE_HEAD).await;
+    grow(101, Some(SESSION), below, false).await;
+    sleep(300).await;
+    assert_eq!(
+        progress_dones(),
+        Vec::<f64>::new(),
+        "no progress below the {need} frames of chunk 0: {:?}",
+        reply_types()
+    );
+    write_at(
+        &capture_file(),
+        &frames_bytes(&mix, below, FAKE_FRAMES),
+        CAPTURE_HEAD + 8 * below,
+    )
+    .await;
+    grow(101, Some(SESSION), FAKE_FRAMES, false).await;
+    for _ in 0..200 {
+        if progress_dones().contains(&1.0) {
+            break;
+        }
+        sleep(10).await;
+    }
+    let dones = progress_dones();
+    assert!(
+        dones.starts_with(&[0.0, 1.0]),
+        "done 0, then done 1: {dones:?}"
+    );
+    grow(101, Some(SESSION), FAKE_FRAMES, true).await;
+    assert_eq!(outcome(&out, 20_000).await, Some(Ok(())));
+    fresh().await;
+}
