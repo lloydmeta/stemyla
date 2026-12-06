@@ -189,7 +189,11 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * `store::rename` that writes nothing: `listen::web::tests::rename::a_rename_between_the_stop_and_done_stays_through_the_end` ("StopThenDone: the name in meta").
   * The other stubs of the plan, each in its own run, fail the tests that they aim at: a `job_name` that gives `job.name` (three tests), an open that takes `Opened::name` (two), a job's name that does not change (`BeforeDone: the job's name`), and an inbox that keeps one result (`two_rename_results_in_one_inbox_both_apply`).
   * Then `web-test` with `rename_tests` and with `listen::web::tests::rename` passes in Chrome and in Safari.  In Safari, the capture test skips, as each capture test does there: the browser holds the audio context back (TD-96).
-* [ ] Step 3: the name of a capture's click.
+* [x] Step 3: the name of a capture's click (2026-12-07).  First failures, each on an assert:
+  * No change of `song_name` at the click: `the_click_names_the_capture_and_a_cancelled_pick_names_the_earlier_song` ("the capture's name" gave `Some("acme")`) and `a_failed_end_keeps_the_name_of_the_capture` (`None`).
+  * A `show_earlier` that keeps the capture's name: `the_click_names_the_capture_and_a_cancelled_pick_names_the_earlier_song` ("the earlier song's name").
+  * A click that sets `song_name` before it checks the model: `with_no_model_the_earlier_name_stays_until_the_end_opens_the_capture` ("the earlier song shows").
+  * Then `web-test --browser chrome listen::web::tests` passes (102 tests), and `listen::web::tests::rename` passes in Safari.  In Safari, the three tests that capture skip (TD-96); the test of the click runs.
 * [ ] Step 4: the controls.
 * [ ] Step 5: the docs and the debt.
 

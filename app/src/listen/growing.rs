@@ -121,6 +121,9 @@ pub struct Link {
     /// The session of the song shown before the click, which the page
     /// names again with it, so Forget stays off for it.
     pub earlier_session: Option<String>,
+    /// The name of the song shown before the click, which the page gives
+    /// again to "Save" with it (M5).
+    pub earlier_name: Option<String>,
     session: RefCell<Option<String>>,
     /// The route of the capture (M4).
     source: super::Source,
@@ -158,7 +161,7 @@ pub struct Link {
 impl Link {
     /// The link of the song whose controls are `params`, and whose reader
     /// shares `growth`.  `earlier` is the song shown before the click, with
-    /// its session.  `step` is the demixer's step in frames.  It sets the
+    /// its session and its name.  `step` is the demixer's step in frames.  It sets the
     /// ready count to 0 and `growing`.  With no `live_stems`, the automatic
     /// start never comes, and Play stays off until the end.
     pub fn new(
@@ -166,6 +169,7 @@ impl Link {
         growth: Rc<Growth>,
         earlier: Option<Rc<Shown>>,
         earlier_session: Option<String>,
+        earlier_name: Option<String>,
         step: u64,
         (source, live_stems): (super::Source, bool),
     ) -> Self {
@@ -179,6 +183,7 @@ impl Link {
             growth,
             earlier,
             earlier_session,
+            earlier_name,
             session: RefCell::new(None),
             source,
             live_stems,

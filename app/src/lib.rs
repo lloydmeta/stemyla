@@ -5280,6 +5280,8 @@ impl StemApp {
         // health check and the click's user activation.
         let earlier = self.song.clone();
         let earlier_session = self.session.clone();
+        // M5: "Save" names the song that shows, so the capture's name.
+        let earlier_name = self.song_name.replace(name.to_string());
         let growth = playback::Growth::new();
         // `e2e capture-play` checks the bytes of each block that plays.
         growth.set_check_reads(separator::has_param("checkreads"));
@@ -5297,6 +5299,7 @@ impl StemApp {
             growth,
             earlier,
             earlier_session,
+            earlier_name,
             self.step_frames() as u64,
             (
                 source,
@@ -5416,12 +5419,13 @@ impl StemApp {
     }
 
     /// A growing song whose capture keeps nothing: the song shown before
-    /// the click comes back with its session, paused at 0:00.  With none,
-    /// no song shows.
+    /// the click comes back with its session and its name, paused at 0:00.
+    /// With none, no song shows, and no name.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn show_earlier(&mut self, link: &listen::growing::Link) {
         self.growing = None;
+        self.song_name = link.earlier_name.clone();
         match &link.earlier {
             Some(earlier) => {
                 // Before the open, so `store::set_playing` protects it.

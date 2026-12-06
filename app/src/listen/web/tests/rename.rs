@@ -4,9 +4,9 @@
 //! worker's replies.
 
 use super::growing::{Ended, Order, Tail, end_around};
-use super::separate::{NAME, frame, meta_of};
+use super::separate::{NAME, frame, frames_until, meta_of, ready_app};
 use super::*;
-use crate::StemApp;
+use crate::{ListenStage, StemApp};
 
 /// The name of session `id` in the page's Storage list.
 fn listed_name(app: &StemApp, id: &str) -> Option<String> {
@@ -61,5 +61,98 @@ async fn a_rename_between_the_stop_and_done_stays_through_the_end() {
             app.status
         );
     }
+    store::test_wipe().await;
+}
+
+/// Shows the song "lloyd" of 1,000 frames in memory, named "acme" for its
+/// saves, as the song before a capture's click.
+fn show_an_earlier_song(app: &mut StemApp) {
+    app.open_memory_song(engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: vec![engine::Stem {
+            name: "lloyd".into(),
+            left: vec![0.1; 1_000].into(),
+            right: vec![0.1; 1_000].into(),
+        }],
+    });
+    app.song_name = Some("acme".into());
+}
+
+/// M5: with the model ready, the click of a capture names the growing song
+/// after the capture.  A cancelled pick shows the earlier song again, with
+/// its name.
+#[wasm_bindgen_test]
+fn the_click_names_the_capture_and_a_cancelled_pick_names_the_earlier_song() {
+    let (mut app, _posts) = ready_app();
+    show_an_earlier_song(&mut app);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    assert!(feed.is_some(), "the click posts the capture's separation");
+    assert_eq!(app.song_name.as_deref(), Some(NAME), "the capture's name");
+    app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: x".into()));
+    frame(&mut app);
+    assert_eq!(
+        app.song_name.as_deref(),
+        Some("acme"),
+        "the earlier song's name"
+    );
+}
+
+/// M5: after a failed end's open, the growing song stays, and "Save" takes
+/// the capture's name, never the earlier song's.
+#[wasm_bindgen_test]
+async fn a_failed_end_keeps_the_name_of_the_capture() {
+    let Some(end) = end_around(
+        Order::StopThenDone,
+        6,
+        (false, false),
+        true,
+        None,
+        Tail::Sound,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(
+        end.app.status.contains("the test fails each decode"),
+        "the end's open failed: {}",
+        end.app.status
+    );
+    assert_eq!(end.app.song_name.as_deref(), Some(NAME));
+    store::test_wipe().await;
+}
+
+/// M5: with no model, the click opens no growing song, so the earlier song
+/// and its name stay.  The end's open of the capture names it.
+#[wasm_bindgen_test]
+async fn with_no_model_the_earlier_name_stays_until_the_end_opens_the_capture() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    if let Some(sep) = &mut app.separator {
+        sep.model_ready = false;
+    }
+    show_an_earlier_song(&mut app);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    assert!(feed.is_none(), "no separation with no model");
+    assert_eq!(
+        app.song_name.as_deref(),
+        Some("acme"),
+        "the earlier song shows"
+    );
+    let (left, right) = tone(RATE as usize, 0.25);
+    let Some((running, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await
+    else {
+        return;
+    };
+    let id = done.session.clone().expect("the capture is kept");
+    app.listen = ListenStage::Running(running);
+    let opened = frames_until(&mut app, |a| a.session.as_deref() == Some(id.as_str())).await;
+    assert!(opened, "the end opens the capture: {}", app.status);
+    assert_eq!(app.song_name.as_deref(), Some(done.name.as_str()));
     store::test_wipe().await;
 }
