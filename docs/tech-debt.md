@@ -632,7 +632,7 @@ It concerns VERIFY-1 and M4 of `plans/active/listen-along.md` (finding 3-5 of re
 
 ### TD-122: no check covers the call of the Play gate in `transport`
 
-It concerns VERIFY-1 and M4 of `plans/active/listen-along.md` (finding 5-2 of review round 5).  `StemApp::transport` calls `play_enabled` to turn Play off for a growing song with no live stems.  No wasm test runs `transport` or `App::ui`.  On native, the gate is always on.  So no test fails if the call goes away.
+It concerns VERIFY-1 and M4 of `plans/active/listen-along.md` (finding 5-2 of review round 5).  `StemApp::transport` calls `play_enabled` to turn Play off for a growing song with no live stems.  No wasm test runs `transport` or `App::ui`.  On native, the gate is always on.  So no test fails if the call goes away.  The hover text of Play now comes from `StemApp::play_off_text`, which the browser tests read; only its call in `transport` stays untested.
 
 * What guards it: `with_no_set_sink_id_the_stems_wait_for_the_stop` reads `StemApp::play_enabled` in a browser.  The unit test `play_is_off_only_for_a_growing_song_with_no_live_stems` checks `listen::play_enabled`.
 * Fix: a wasm test that runs `transport` in an egui pass and reads the Play button.

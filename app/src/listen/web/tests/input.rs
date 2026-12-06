@@ -411,6 +411,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     }
     let start = link(&app).growth.start();
     let play_before_the_stop = app.play_enabled();
+    let off_text_before_the_stop = app.play_off_text();
     let playing_before_the_stop = params.playing.load(Relaxed);
     let row = app.growing_row().expect("the row of the growing song");
     let capture_warnings = app
@@ -441,6 +442,11 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     );
     assert!(!playing_before_the_stop, "no stem plays before the stop");
     assert!(!play_before_the_stop, "Play is off before the stop");
+    assert_eq!(
+        off_text_before_the_stop,
+        crate::listen::NO_SINK_TEXT,
+        "finding 8-1 of review round 8: the hover of Play says that the stems play after the stop"
+    );
     assert!(!row.go_live_on(), "\"Go live\" is off");
     assert!(
         row.line().ends_with(crate::listen::NO_SINK_TEXT),
@@ -468,6 +474,8 @@ struct PlayGate {
     plays_while_running: bool,
     /// The warnings of the status row while the capture runs.
     warnings: Vec<String>,
+    /// The hover text of Play while the capture runs.
+    off_text_while_running: &'static str,
     /// Play is on after the end.
     on_after_the_end: bool,
 }
@@ -525,6 +533,7 @@ async fn play_while_listening(source: crate::listen::Source, remove: bool) -> Op
     frame(&mut app);
     let on_while_running = app.play_enabled();
     let plays_while_running = params.playing.load(Relaxed);
+    let off_text_while_running = app.play_off_text();
     let warnings = app
         .listening_row()
         .map(|row| row.warnings())
@@ -542,6 +551,7 @@ async fn play_while_listening(source: crate::listen::Source, remove: bool) -> Op
     Some(PlayGate {
         on_while_running,
         plays_while_running,
+        off_text_while_running,
         warnings,
         on_after_the_end,
     })
@@ -573,6 +583,11 @@ async fn with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing()
         Some(crate::listen::NO_SINK_CAPTURE_TEXT),
         "the row says why, and that the end opens no stems: {:?}",
         gate.warnings
+    );
+    assert_eq!(
+        gate.off_text_while_running,
+        crate::listen::NO_SINK_CAPTURE_TEXT,
+        "finding 8-1 of review round 8: the hover of Play says that the end opens no stems"
     );
     assert!(gate.on_after_the_end, "Play is on after the end");
 }
