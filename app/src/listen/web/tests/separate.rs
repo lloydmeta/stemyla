@@ -151,25 +151,25 @@ pub(super) async fn meta_of(id: &str) -> crate::store_meta::Meta {
 
 /// A capture of a tone of `frames`, with the feed of the app's click, and
 /// its stop after the source ends.  No egui frame runs, as in a hidden
-/// tab.
-async fn capture_with_feed(app: &mut StemApp, frames: usize) -> (Running, Finished) {
+/// tab.  `None` after a skip, where the browser holds the audio back
+/// (TD-96).
+async fn capture_with_feed(app: &mut StemApp, frames: usize) -> Option<(Running, Finished)> {
     let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(feed.is_some(), "the click posts the capture's separation");
     let (left, right) = tone(frames, 0.25);
-    let source = running_source(&left, &right).await;
+    let source = running_source(&left, &right).await?;
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = feed;
     // M3: the page gives a growing song's capture its link.
     with_feed.link = app.growing.clone();
     let running = capture(&source, with_feed).await;
     lt_play(&source);
-    let ended = lt_ended(&source, 10_000).await;
+    let ended = source_ended(&source, frames).await;
     lt_sleep(200).await;
     running.stop();
     let done = finished(&running).await;
     lt_close(&source).await;
-    assert!(ended, "the source ended");
-    (running, done)
+    ended.came().then_some((running, done))
 }
 
 /// With the model ready and room, the click of "A browser tab" posts the
@@ -274,7 +274,9 @@ async fn each_block_posts_one_grow_and_the_stop_one_end() {
     }
     store::test_wipe().await;
     let (mut app, posts) = ready_app();
-    let (_, done) = capture_with_feed(&mut app, RATE as usize).await;
+    let Some((_, done)) = capture_with_feed(&mut app, RATE as usize).await else {
+        return;
+    };
     let session = kept(&done);
     let folder = store::session_folder(&session);
     let all = grows(&posts);
@@ -311,7 +313,9 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     let zeros = vec![0.0f32; RATE as usize / 2];
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let (_, done) = play_through(&zeros, &zeros, with_feed).await;
+    let Some((_, done)) = play_through(&zeros, &zeros, with_feed).await else {
+        return;
+    };
     assert_eq!(done.session, None);
     assert_eq!(grows(&posts), vec![(None, 0, true)], "silence cancels");
 
@@ -321,7 +325,9 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     let (left, right) = tone(RATE as usize, 0.25);
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let (_, done) = play_through(&left, &right, with_feed).await;
+    let Some((_, done)) = play_through(&left, &right, with_feed).await else {
+        return;
+    };
     assert_eq!(done.stop, Stop::WriteFailed);
     let session = kept(&done);
     let all = grows(&posts);
@@ -350,7 +356,9 @@ async fn a_stop_in_a_hidden_tab_keeps_the_stems_with_the_capture() {
     let (mut app, _posts) = ready_app();
     app.load_demo();
     let shown = app.song_serial;
-    let (running, done) = capture_with_feed(&mut app, RATE as usize).await;
+    let Some((running, done)) = capture_with_feed(&mut app, RATE as usize).await else {
+        return;
+    };
     let session = kept(&done);
     assert_eq!(
         app.separating.as_ref().map(|j| j.destination(0, None)),
@@ -395,7 +403,9 @@ async fn forget_of_the_capture_is_off_until_its_job_ends() {
     }
     store::test_wipe().await;
     let (mut app, _posts) = ready_app();
-    let (running, done) = capture_with_feed(&mut app, RATE as usize).await;
+    let Some((running, done)) = capture_with_feed(&mut app, RATE as usize).await else {
+        return;
+    };
     let session = kept(&done);
     app.listen = ListenStage::Running(running);
     frame(&mut app);
@@ -434,7 +444,9 @@ async fn the_capture_opens_with_its_stems_whenever_done_comes() {
     for at in [DoneAt::Before, DoneAt::During, DoneAt::After] {
         store::test_wipe().await;
         let (mut app, _posts) = ready_app();
-        let (running, done) = capture_with_feed(&mut app, RATE as usize).await;
+        let Some((running, done)) = capture_with_feed(&mut app, RATE as usize).await else {
+            return;
+        };
         let session = kept(&done);
         plant_parts(&session, done.frames).await;
         app.listen = ListenStage::Running(running);
@@ -495,7 +507,9 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     let (mut app, _posts) = ready_app();
     let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = feed;
     // M3: the page gives a growing song's capture its link.
@@ -518,10 +532,13 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     );
     assert!(running.finished().is_none(), "the capture goes on");
     assert!(matches!(app.listen, ListenStage::Running(_)));
-    lt_ended(&source, 10_000).await;
+    let ended = source_ended(&source, left.len()).await;
     running.stop();
     let done = finished(&running).await;
     lt_close(&source).await;
+    if !ended.came() {
+        return;
+    }
     let session = kept(&done);
     let opened = frames_until(&mut app, |a| {
         a.opening.is_none() && a.session.as_deref() == Some(session.as_str())
@@ -584,7 +601,9 @@ async fn a_capture_that_wrote_no_frame_cancels() {
     let (left, right) = tone(RATE as usize / 2, 0.25);
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let (_, done) = play_through(&left, &right, with_feed).await;
+    let Some((_, done)) = play_through(&left, &right, with_feed).await else {
+        return;
+    };
     assert_eq!(done.stop, Stop::WriteFailed);
     assert_eq!(done.frames, 0, "no frame was written");
     assert_eq!(grows(&posts), vec![(None, 0, true)], "a cancel");
@@ -603,7 +622,9 @@ async fn unstored_after_the_stop_keeps_the_mix_and_says_so() {
     }
     store::test_wipe().await;
     let (mut app, posts) = ready_app();
-    let (running, done) = capture_with_feed(&mut app, RATE as usize).await;
+    let Some((running, done)) = capture_with_feed(&mut app, RATE as usize).await else {
+        return;
+    };
     let session = kept(&done);
     app.listen = ListenStage::Running(running);
     // M3: the capture is the open song; its stop decodes with no open.

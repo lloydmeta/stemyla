@@ -53,13 +53,19 @@ struct Grown {
     analyser: JsValue,
 }
 
-async fn grow(app: &mut StemApp, frames: usize) -> Grown {
+async fn grow(app: &mut StemApp, frames: usize) -> Option<Grown> {
     grow_with(app, frames, options(usize::MAX, usize::MAX), false).await
 }
 
 /// [`grow`] with the options `opts`.  With `play_first`, the source plays
 /// before the capture starts, so its first block holds sound throughout.
-async fn grow_with(app: &mut StemApp, frames: usize, mut opts: Options, play_first: bool) -> Grown {
+/// `None` after a skip, where the browser holds the source back (TD-96).
+async fn grow_with(
+    app: &mut StemApp,
+    frames: usize,
+    mut opts: Options,
+    play_first: bool,
+) -> Option<Grown> {
     let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(feed.is_some(), "the click posts the capture's separation");
     let link = link(app);
@@ -71,7 +77,10 @@ async fn grow_with(app: &mut StemApp, frames: usize, mut opts: Options, play_fir
     opts.link = Some(link);
     opts.monitor = Some(gain);
     let (left, right) = tone(frames, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        close_context(&ctx);
+        return None;
+    };
     if play_first {
         lt_play(&source);
     }
@@ -82,11 +91,11 @@ async fn grow_with(app: &mut StemApp, frames: usize, mut opts: Options, play_fir
     if !play_first {
         lt_play(&source);
     }
-    Grown {
+    Some(Grown {
         running,
         source,
         analyser,
-    }
+    })
 }
 
 impl Grown {
@@ -137,7 +146,9 @@ async fn the_first_sound_names_the_session_before_any_frame() {
     }
     store::test_wipe().await;
     let (mut app, _posts) = ready_app();
-    let grown = grow(&mut app, 3 * RATE as usize).await;
+    let Some(grown) = grow(&mut app, 3 * RATE as usize).await else {
+        return;
+    };
     let Some(id) = session_within(&grown.running, &grown.source, 5_000).await else {
         return;
     };
@@ -427,7 +438,9 @@ async fn the_link_follows_the_frames_that_the_capture_accepts() {
     let release = Rc::new(Cell::new(false));
     let (_guard, _seen) = scripted(Script::Hold, release.clone());
     let (mut app, _posts) = ready_app();
-    let grown = grow(&mut app, 3 * RATE as usize).await;
+    let Some(grown) = grow(&mut app, 3 * RATE as usize).await else {
+        return;
+    };
     if session_within(&grown.running, &grown.source, 5_000)
         .await
         .is_none()
@@ -438,7 +451,13 @@ async fn the_link_follows_the_frames_that_the_capture_accepts() {
     let link = link(&app);
     let running = grown.running.clone();
     // The write of the first block is held, so the blocks after it wait.
-    let waited = wait_until(|| running.listening().frames >= 3 * 4_096, 3_000).await;
+    let waited = audio_within(
+        &grown.source,
+        wall_cap_ms(1_000),
+        || running.listening().frames >= 3 * 4_096,
+        || format!("3 blocks: {} frames", running.listening().frames),
+    )
+    .await;
     let accepted = running.listening().frames as u64;
     let live = link.live();
     let written = running
@@ -449,7 +468,9 @@ async fn the_link_follows_the_frames_that_the_capture_accepts() {
         .map_or(0, |file| file.frames() as u64);
     release.set(true);
     grown.end().await;
-    assert!(waited, "3 blocks within 3 s: {accepted} frames");
+    if !waited.came() {
+        return;
+    }
     assert_eq!(live, accepted, "the live edge while blocks wait");
     assert!(
         written < accepted,
@@ -472,7 +493,9 @@ async fn the_link_takes_the_first_sound_before_the_arrival_of_its_block() {
     let (mut app, _posts) = ready_app();
     let mut opts = options(usize::MAX, usize::MAX);
     opts.block_frames = RATE as usize;
-    let grown = grow_with(&mut app, 4 * RATE as usize, opts, true).await;
+    let Some(grown) = grow_with(&mut app, 4 * RATE as usize, opts, true).await else {
+        return;
+    };
     if session_within(&grown.running, &grown.source, 5_000)
         .await
         .is_none()
@@ -498,7 +521,9 @@ async fn a_pause_leaves_the_capture_and_the_ready_count_growing() {
     }
     store::test_wipe().await;
     let (mut app, posts) = ready_app();
-    let grown = grow(&mut app, 4 * RATE as usize).await;
+    let Some(grown) = grow(&mut app, 4 * RATE as usize).await else {
+        return;
+    };
     if session_within(&grown.running, &grown.source, 5_000)
         .await
         .is_none()
@@ -531,7 +556,9 @@ async fn the_monitor_of_a_growing_song_is_silent_until_a_failure() {
     }
     store::test_wipe().await;
     let (mut app, posts) = ready_app();
-    let grown = grow(&mut app, 4 * RATE as usize).await;
+    let Some(grown) = grow(&mut app, 4 * RATE as usize).await else {
+        return;
+    };
     if session_within(&grown.running, &grown.source, 5_000)
         .await
         .is_none()
@@ -543,8 +570,18 @@ async fn the_monitor_of_a_growing_song_is_silent_until_a_failure() {
         silent_peak = silent_peak.max(lt_peak(&grown.analyser));
         lt_sleep(25).await;
     }
-    let blocks = super::separate::grows(&posts).len();
-    assert!(blocks > 1, "capture blocks come: {blocks}");
+    let blocks = || super::separate::grows(&posts).len();
+    let came = audio_within(
+        &grown.source,
+        wall_cap_ms(1_000),
+        || blocks() > 1,
+        || format!("capture blocks come: {}", blocks()),
+    )
+    .await;
+    if !came.came() {
+        grown.end().await;
+        return;
+    }
     assert_eq!(silent_peak, 0.0, "the monitor of a growing song is silent");
     let params = app.params.clone().expect("params");
     params.playing.store(true, Relaxed);
@@ -672,7 +709,9 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
     opts.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     opts.link = app.growing.clone();
     let zeros = vec![0.0f32; RATE as usize / 2];
-    let (running, done) = play_through(&zeros, &zeros, opts).await;
+    let Some((running, done)) = play_through(&zeros, &zeros, opts).await else {
+        return;
+    };
     assert_eq!(done.session, None, "a capture of silence keeps nothing");
     app.listen = ListenStage::Running(running);
     frame(&mut app);
@@ -723,9 +762,9 @@ enum Tail {
 /// its stop: 5 s.
 const TAIL_ZEROS: usize = 5 * RATE as usize;
 
-/// The most time that a test of the end waits for [`TAIL_ZEROS`].  A clock
-/// that runs at a third of real time still gives them.
-const TAIL_ZEROS_BOUND_MS: u32 = 15_000;
+/// The audio that a test of the end waits for after the source ends:
+/// [`TAIL_ZEROS`], and 1 s for the lag of the capture.
+const TAIL_ZEROS_AUDIO_MS: u32 = 6_000;
 
 /// What a test of the end reads: the app after the end, the session, the
 /// click's `SharedParams`, the song serial and the decodes at the click.
@@ -776,26 +815,39 @@ async fn end_with(
     let (mut app, _posts) = ready_app();
     let frames_cell = Rc::new(std::cell::Cell::new(0));
     app.decoder = decode_responder(Rc::clone(&frames_cell), decodes_fail, trim);
-    let grown = grow(&mut app, 2 * RATE as usize).await;
+    let grown = grow(&mut app, 2 * RATE as usize).await?;
     let id = session_within(&grown.running, &grown.source, 5_000).await?;
     let params = app.params.clone().expect("params");
     let serial = app.song_serial;
     let decodes = crate::decoder::test_decodes();
-    let ended = lt_ended(&grown.source, 10_000).await;
-    assert!(ended, "the source ended");
+    let ended = source_ended(&grown.source, 2 * RATE as usize).await;
+    if !ended.came() {
+        grown.end().await;
+        return None;
+    }
     if trim {
         // The capture can lag the source by more than 0.5 s: 4.88 s of zeros
         // came in 5.5 s in Safari (CI run 47650324004).  So the test waits
-        // for the zeros that the capture counts, not for a time.
+        // for the zeros that the capture counts, in the time of the clock.
         let zeros = || grown.running.state.borrow().capture.trailing_zeros();
-        let enough = wait_until(|| zeros() >= TAIL_ZEROS, TAIL_ZEROS_BOUND_MS).await;
-        assert!(
-            enough,
-            "{TAIL_ZEROS} frames of zeros within {TAIL_ZEROS_BOUND_MS} ms: {} came, capture context {:?}, source {}",
-            zeros(),
-            grown.running.context_state(),
-            lt_clock(&grown.source)
-        );
+        let enough = audio_within(
+            &grown.source,
+            wall_cap_ms(TAIL_ZEROS_AUDIO_MS),
+            || zeros() >= TAIL_ZEROS,
+            || {
+                format!(
+                    "{TAIL_ZEROS} frames of zeros: {} came, capture context {:?}, source {}",
+                    zeros(),
+                    grown.running.context_state(),
+                    lt_clock(&grown.source)
+                )
+            },
+        )
+        .await;
+        if !enough.came() {
+            grown.end().await;
+            return None;
+        }
     } else {
         lt_sleep(200).await;
     }

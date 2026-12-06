@@ -2545,14 +2545,26 @@ export function stop_spy() {
   real = null;
   return record.join(" ");
 }
+// The real `createWritable` while a refusal waits for its call.
+let unrefused = null;
 // The next `createWritable` is refused, after the file is made.
 export function refuse_next_writable() {
   const proto = FileSystemFileHandle.prototype;
-  const real = proto.createWritable;
+  if (!unrefused) unrefused = proto.createWritable;
   proto.createWritable = function () {
-    proto.createWritable = real;
+    end_refusal();
     return Promise.reject(new DOMException("refused by the test", "NoModificationAllowedError"));
   };
+}
+// Whether a refusal waits for its call.
+export function refusal_waits() { return unrefused !== null; }
+// Puts back the real `createWritable`: true when a refusal still waited
+// for its call.
+export function end_refusal() {
+  if (!unrefused) return false;
+  FileSystemFileHandle.prototype.createWritable = unrefused;
+  unrefused = null;
+  return true;
 }
 // The names in the folder `path`, sorted, joined by spaces; null if there
 // is no such folder.
@@ -2577,6 +2589,11 @@ export function lloyd_in_a_larger_buffer(at) {
         pub(crate) fn stop_spy() -> String;
         fn lloyd_in_a_larger_buffer(at: u32) -> Uint8Array;
         pub(crate) fn refuse_next_writable();
+        /// Puts back the real `createWritable`: true when a refusal of
+        /// [`refuse_next_writable`] still waited for its call.
+        pub(crate) fn end_refusal() -> bool;
+        /// Whether a refusal of [`refuse_next_writable`] waits for its call.
+        pub(crate) fn refusal_waits() -> bool;
         /// The names in the folder `path`, sorted, joined by spaces, or
         /// `None` if there is no such folder.
         pub(crate) async fn names_in(path: &str) -> Option<String>;
@@ -3333,6 +3350,37 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         st_remove(ROOT).await;
         assert!(error.contains("NoModificationAllowedError"), "{error}");
         assert_eq!(part, None, "no .part file is left");
+    }
+
+    /// A refusal that no write used stays for the next test, which then
+    /// fails (CI run 47654817583).  `end_refusal` ends it, and a refusal
+    /// ends at its use.
+    #[wasm_bindgen_test]
+    async fn an_unused_refusal_ends_and_a_used_one_is_gone() {
+        st_remove(ROOT).await;
+        let path = format!("{ROOT}/lloyd");
+        end_refusal();
+        // A second refusal before a call keeps the real `createWritable`.
+        refuse_next_writable();
+        refuse_next_writable();
+        let waited = refusal_waits();
+        let ended = end_refusal();
+        let again = end_refusal();
+        let after_the_end = write(&path, b"passw0rd").await;
+        refuse_next_writable();
+        let refused = write(&path, b"passw0rd").await;
+        let after_the_use = (refusal_waits(), write(&path, b"passw0rd").await);
+        let read = test_read(&path).await;
+        st_remove(ROOT).await;
+        assert!(waited, "a refusal waits for its call");
+        assert!(ended, "end_refusal ends a refusal that waits");
+        assert!(!again, "no refusal waits after its end");
+        assert!(after_the_end.is_ok(), "{after_the_end:?}");
+        let refused = refused.expect_err("refused").to_string();
+        assert!(refused.contains("NoModificationAllowedError"), "{refused}");
+        assert!(!after_the_use.0, "the use ends the refusal");
+        assert!(after_the_use.1.is_ok(), "{:?}", after_the_use.1);
+        assert_eq!(read.as_deref(), Some(&b"passw0rd"[..]));
     }
 
     /// MEM-1, MEM-4: the mix of a 4-minute song, of three sources or of

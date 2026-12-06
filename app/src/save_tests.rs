@@ -70,8 +70,12 @@ fn stem_wave(frames: usize, k: usize) -> Vec<f32> {
 /// A song of `stems` stems of `frames` frames, planted as 16-bit WAVs in
 /// session `id`, shown as stored lanes.  Also the WAV of the mix of every
 /// stem at full volume, which a save of the mix as heard writes.  The
-/// stems are loud, so the mix clips.
+/// stems are loud, so the mix clips.  First it ends what an earlier test
+/// left: a capture, whose writes `store::close` waits for, and a refusal
+/// of a write stream that no write used (CI run 47654817583).
 async fn stored_song(id: &str, frames: usize, stems: usize) -> (lanes::Shown, Vec<u8>) {
+    crate::listen::web::tests::end_leftovers().await;
+    store::tests::end_refusal();
     let folder = format!("sessions/{id}");
     store::test_remove(&folder).await;
     let (mut song_stems, mut files, mut lefts, mut rights) =
@@ -1373,7 +1377,18 @@ async fn two_save_failures_each_show_once() {
     sv_spy_links();
     store::tests::refuse_next_writable();
     app.start_save(Some(1), export::Format::Wav);
-    // The refused open ends before the next frame.
+    // The save reads its stem before its first write, which can take more
+    // than 100 ms (CI run 47654817583).  The refused open ends before the
+    // next frame.
+    let mut used = false;
+    for _ in 0..500 {
+        used = !store::tests::refusal_waits();
+        if used {
+            break;
+        }
+        sv_sleep(10).await;
+    }
+    store::tests::end_refusal();
     sv_sleep(100).await;
     reply(&mut app, failed(&mix_name, &mix_out));
     reply(&mut app, failed(&bass_name, &bass_out));
@@ -1384,6 +1399,7 @@ async fn two_save_failures_each_show_once() {
     app.load_demo();
     store::test_remove(store::SAVES).await;
     store::test_remove(&format!("sessions/{id}")).await;
+    assert!(used, "the save's first write met the refusal");
     for name in [&mix_name, &bass_name] {
         let text = format!("Could not encode {name} in browser storage");
         assert_eq!(status.matches(&text).count(), 1, "{name}: {status}");

@@ -34,8 +34,18 @@ export async function lt_source(left, right, rate) {
   const dest = ctx.createMediaStreamDestination();
   dest.channelCount = 2;
   src.connect(dest);
-  const ended = new Promise((r) => { src.onended = r; });
-  return { ctx, src, stream: dest.stream, ended, runs };
+  const source = { ctx, src, stream: dest.stream, ended: false, runs };
+  src.onended = () => { source.ended = true; };
+  return source;
+}
+// Whether the source ended.
+export function lt_has_ended(source) { return source.ended; }
+// A stub of a source whose clock moves `rate` s for each second of wall
+// time, for a test of the wait for audio.
+export function lt_stub_source(rate) {
+  const start = performance.now();
+  const ctx = { state: "running", get currentTime() { return ((performance.now() - start) / 1000) * rate; } };
+  return { ctx };
 }
 export function lt_runs(source) { return source.runs; }
 // Whether the clock of the source's context stays still for `ms`.
@@ -62,10 +72,6 @@ export function lt_clock_s(source) { return source.ctx.currentTime; }
 export function lt_clock(source) { return `${source.ctx.state}, clock at ${source.ctx.currentTime} s`; }
 export function lt_stream(source) { return source.stream; }
 export function lt_play(source) { source.src.start(); }
-// Whether the source ended within `ms`.
-export async function lt_ended(source, ms) {
-  return Promise.race([source.ended.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]);
-}
 // Closes the source's context, and waits until it is gone.
 export async function lt_close(source) { await source.ctx.close().catch(() => {}); }
 // Stops the messages of a capture's worklet to the page: no block arrives
@@ -154,7 +160,8 @@ extern "C" {
     async fn lt_source(left: &[f32], right: &[f32], rate: u32) -> JsValue;
     fn lt_stream(source: &JsValue) -> JsValue;
     fn lt_play(source: &JsValue);
-    async fn lt_ended(source: &JsValue, ms: u32) -> bool;
+    fn lt_has_ended(source: &JsValue) -> bool;
+    fn lt_stub_source(rate: f64) -> JsValue;
     async fn lt_close(source: &JsValue);
     fn lt_runs(source: &JsValue) -> bool;
     fn lt_clock(source: &JsValue) -> String;
@@ -214,7 +221,7 @@ fn started(running: &Running) {
 
 /// Ends what a failed test left: its write client, its spy of `connect`,
 /// and each capture that did not finish, which `store::close` would wait for.
-async fn end_leftovers() {
+pub(crate) async fn end_leftovers() {
     crate::writer::end_test_client();
     lt_unspy_connects();
     let left = STARTED.with_borrow_mut(std::mem::take);
@@ -241,12 +248,12 @@ async fn end_leftovers() {
     }
 }
 
-/// What a test does when no session came: it skips only outside Chrome,
-/// as Safari holds the audio back (TD-96).  The source's clock moved less
-/// than [`HELD_BACK_RATE`] of the time waited, or it stood still for the
-/// last 500 ms.
+/// What a test does when the audio that it waits for did not come in
+/// time: it skips only outside Chrome, as Safari holds the audio back
+/// (TD-96).  The source's clock moved less than [`HELD_BACK_RATE`] of the
+/// time waited, or it stood still for the last 500 ms.
 #[derive(Debug, PartialEq, Eq)]
-enum NoSession {
+enum LateAudio {
     Skip,
     Fail,
 }
@@ -258,51 +265,150 @@ enum NoSession {
 /// The bound lies far from both.  A stopped clock moves 0 s.
 const HELD_BACK_RATE: f64 = 0.5;
 
-fn no_session(
+fn late_audio(
     clock_moved_s: f64,
     waited_s: f64,
     stopped_at_end: bool,
     in_chrome: bool,
-) -> NoSession {
+) -> LateAudio {
     let held_back = clock_moved_s < HELD_BACK_RATE * waited_s || stopped_at_end;
     if held_back && !in_chrome {
-        NoSession::Skip
+        LateAudio::Skip
     } else {
-        NoSession::Fail
+        LateAudio::Fail
     }
+}
+
+/// The wall time added to each wait for audio, for the tasks of the page.
+const WALL_SLACK_MS: u32 = 1_000;
+
+/// The wall cap of a wait for `audio_ms` of the source's clock.  A clock
+/// at [`HELD_BACK_RATE`] moves `audio_ms` within it, so a clock that is not
+/// held back always gives the audio before the cap.
+fn wall_cap_ms(audio_ms: u32) -> u32 {
+    (f64::from(audio_ms) / HELD_BACK_RATE).ceil() as u32 + WALL_SLACK_MS
+}
+
+/// How the source's clock moved in a wait for audio that did not come:
+/// the seconds that it moved, the seconds waited, and whether it then
+/// stood still for 500 ms.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    moved_s: f64,
+    waited_s: f64,
+    stopped: bool,
+}
+
+impl Clock {
+    fn late_audio(self, in_chrome: bool) -> LateAudio {
+        late_audio(self.moved_s, self.waited_s, self.stopped, in_chrome)
+    }
+}
+
+impl std::fmt::Display for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the clock moved {:.3} s in {:.1} s, then stood still: {}",
+            self.moved_s, self.waited_s, self.stopped
+        )
+    }
+}
+
+/// The end of a wait for audio: the audio came, or it was late, with what
+/// the test waited for and how the source's clock moved.
+#[must_use]
+#[derive(Debug)]
+enum Heard {
+    Came,
+    Late { why: String, clock: Clock },
+}
+
+impl Heard {
+    /// True when the audio came.  Else it skips the test outside Chrome
+    /// when the browser held the audio back: false.  It fails the test in
+    /// each other case, with the numbers (TD-96).
+    fn came(self) -> bool {
+        let Heard::Late { why, clock } = self else {
+            return true;
+        };
+        let why = format!("{why}; {clock}");
+        assert_eq!(clock.late_audio(lt_in_chrome()), LateAudio::Skip, "{why}");
+        skip_as_the_browser_holds_audio_back(&why);
+        false
+    }
+}
+
+/// Waits until `heard` holds, for audio that the source's clock gives:
+/// at most `cap_ms` of wall time.  Give a cap of [`wall_cap_ms`] of the
+/// audio that `heard` needs.  At the cap, it reads `what` and measures the
+/// source's clock.  It skips and fails nothing: [`Heard::came`] does.
+async fn audio_within(
+    source: &JsValue,
+    cap_ms: u32,
+    heard: impl FnMut() -> bool,
+    what: impl FnOnce() -> String,
+) -> Heard {
+    let (clock_at_start, started) = (lt_clock_s(source), js_sys::Date::now());
+    if wait_until(heard, cap_ms).await {
+        return Heard::Came;
+    }
+    let why = what();
+    let moved_s = lt_clock_s(source) - clock_at_start;
+    let waited_s = (js_sys::Date::now() - started) / 1000.0;
+    let stopped = lt_clock_stopped(source, 500).await;
+    Heard::Late {
+        why,
+        clock: Clock {
+            moved_s,
+            waited_s,
+            stopped,
+        },
+    }
+}
+
+/// The wait for the end of the source of `frames` frames, in the time of
+/// its clock.  Call [`Heard::came`] after the cleanup of the test.
+async fn source_ended(source: &JsValue, frames: usize) -> Heard {
+    let audio_ms = (frames as u64 * 1_000 / u64::from(RATE)) as u32 + 500;
+    audio_within(
+        source,
+        wall_cap_ms(audio_ms),
+        || lt_has_ended(source),
+        || {
+            format!(
+                "the source of {frames} frames did not end: source {}",
+                lt_clock(source)
+            )
+        },
+    )
+    .await
 }
 
 /// The session of `running` within `ms`, or `None` after a skip.  It fails
 /// a test where none comes, with the state of the capture and the clock of
 /// its source.
 async fn session_within(running: &Running, source: &JsValue, ms: u32) -> Option<String> {
-    let (clock_at_start, started) = (lt_clock_s(source), js_sys::Date::now());
-    for _ in 0..ms / 20 {
-        if let Some(id) = running.session() {
-            return Some(id);
-        }
-        lt_sleep(20).await;
+    let heard = audio_within(
+        source,
+        ms,
+        || running.session().is_some(),
+        || {
+            let listening = running.listening();
+            let stop = running.state.borrow().stop;
+            format!(
+                "no session within {ms} ms: {listening:?}, stop {stop:?}, capture context {:?}, source {}",
+                running.context_state(),
+                lt_clock(source)
+            )
+        },
+    )
+    .await;
+    if heard.came() {
+        running.session()
+    } else {
+        None
     }
-    let listening = running.listening();
-    let stop = running.state.borrow().stop;
-    let why = format!(
-        "no session within {ms} ms: {listening:?}, stop {stop:?}, capture context {:?}, source {}",
-        running.context_state(),
-        lt_clock(source)
-    );
-    let moved = lt_clock_s(source) - clock_at_start;
-    let waited = (js_sys::Date::now() - started) / 1000.0;
-    let stopped = lt_clock_stopped(source, 500).await;
-    let why = format!(
-        "{why}; the clock moved {moved:.3} s in {waited:.1} s, then stood still: {stopped}"
-    );
-    assert_eq!(
-        no_session(moved, waited, stopped, lt_in_chrome()),
-        NoSession::Skip,
-        "{why}"
-    );
-    skip_as_the_browser_holds_audio_back(&why);
-    None
 }
 
 /// Polls `condition` every 20 ms until it holds: true.  It gives false
@@ -342,12 +448,22 @@ async fn a_bounded_wait_ends_when_its_condition_holds_or_at_its_bound() {
     );
 }
 
-/// A source of `left` and `right` whose audio context runs.  It fails a test
-/// where it does not: the guard has seen the page's audio run.
-async fn running_source(left: &[f32], right: &[f32]) -> JsValue {
+/// A source of `left` and `right` whose audio context runs, or `None`
+/// after a skip.  Safari can let the guard's context run, then hold back
+/// the source's context (TD-96).  So where the source's context does not
+/// run, the test skips only if a new audio context stays suspended too.
+async fn running_source(left: &[f32], right: &[f32]) -> Option<JsValue> {
     let source = lt_source(left, right, RATE).await;
-    assert!(lt_runs(&source), "the source's audio context runs");
-    source
+    if lt_runs(&source) {
+        return Some(source);
+    }
+    let why = format!("the source's audio context stays {}", lt_clock(&source));
+    lt_close(&source).await;
+    assert!(
+        held_back_now(&why).await,
+        "the source's audio context runs, as a new one does: {why}"
+    );
+    None
 }
 
 /// Starts a capture of `source` with `options`.
@@ -393,11 +509,22 @@ async fn decoded(session: &str) -> (Vec<f32>, Vec<f32>) {
 /// (TD-96).  A context held back in Chrome is a fault, and fails the test.
 async fn held_back_by_the_browser() -> bool {
     end_leftovers().await;
+    held_back_now("").await
+}
+
+/// Whether a new audio context of the page stays suspended now.  Then it
+/// skips the test, with `why` before the state of the new context.
+async fn held_back_now(why: &str) -> bool {
     let state = lt_context_state(1_000).await.as_string();
     if state.as_deref() == Some("running") {
         return false;
     }
-    skip_as_the_browser_holds_audio_back(&format!("a new audio context is {state:?}"));
+    let why = if why.is_empty() {
+        String::new()
+    } else {
+        format!("{why}; ")
+    };
+    skip_as_the_browser_holds_audio_back(&format!("{why}a new audio context is {state:?}"));
     true
 }
 
@@ -442,19 +569,23 @@ fn tone(frames: usize, level: f32) -> (Vec<f32>, Vec<f32>) {
 }
 
 /// Plays `left` and `right` through a capture with `options`, then stops
-/// it after the source ends: the finished capture.
-async fn play_through(left: &[f32], right: &[f32], options: Options) -> (Running, Finished) {
-    let source = running_source(left, right).await;
+/// it after the source ends: the finished capture.  `None` after a skip,
+/// where the browser holds the audio back (TD-96).
+async fn play_through(
+    left: &[f32],
+    right: &[f32],
+    options: Options,
+) -> Option<(Running, Finished)> {
+    let source = running_source(left, right).await?;
     let running = capture(&source, options).await;
     lt_play(&source);
-    let ended = lt_ended(&source, 10_000).await;
+    let ended = source_ended(&source, left.len()).await;
     lt_sleep(200).await;
     running.stop();
     let finished = finished(&running).await;
     lt_close(&source).await;
     // After the capture ended, so a failure leaves nothing running.
-    assert!(ended, "the source ended");
-    (running, finished)
+    ended.came().then_some((running, finished))
 }
 
 /// The capture file holds the source bit for bit from `SETTLE_FRAMES` to
@@ -470,7 +601,9 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let mix = synth::generate().mix;
     let frames = 3 * RATE as usize;
     let (left, right) = (&mix.left[..frames], &mix.right[..frames]);
-    let source = running_source(left, right).await;
+    let Some(source) = running_source(left, right).await else {
+        return;
+    };
     // The monitor plays to an analyser that the test reads (finding 2-2).
     let ctx = context();
     let analyser = lt_analyser_in(&ctx);
@@ -483,12 +616,14 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     lt_play(&source);
     lt_sleep(1_000).await;
     let monitor_peak = lt_peak(&analyser);
-    let ended = lt_ended(&source, 10_000).await;
+    let ended = source_ended(&source, frames).await;
     lt_sleep(200).await;
     running.stop();
     let done = finished(&running).await;
     lt_close(&source).await;
-    assert!(ended, "the source ended");
+    if !ended.came() {
+        return;
+    }
     assert_eq!(done.stop, Stop::User);
     assert_eq!(done.text, None);
     assert!(monitor_peak > 0.0, "the monitor plays the capture");
@@ -527,7 +662,9 @@ async fn peaks_above_full_scale_stay() {
     store::test_wipe().await;
     let frames = 4 * SETTLE_FRAMES;
     let (left, right) = (vec![1.5f32; frames], vec![-1.5f32; frames]);
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((_, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await else {
+        return;
+    };
     let (got_left, got_right) = decoded(&kept(&done)).await;
     assert!(
         got_left.len() >= 2 * SETTLE_FRAMES,
@@ -560,25 +697,32 @@ async fn the_capture_starts_at_the_first_sound() {
     let (tone_left, tone_right) = tone(RATE as usize, 0.5);
     let left: Vec<f32> = vec![0.0; silence].into_iter().chain(tone_left).collect();
     let right: Vec<f32> = vec![0.0; silence].into_iter().chain(tone_right).collect();
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let running = capture(&source, options(usize::MAX, RATE as usize / 2)).await;
     lt_play(&source);
-    // At most 5 s for 0.5 s of zeros to reach the capture, or for sound: a
-    // fixed 800 ms was not always enough in Safari (CI run 46180452504).
-    wait_until(
+    // 0.5 s of zeros reach the capture, or sound: a fixed 800 ms was not
+    // always enough in Safari (CI run 46180452504).
+    let flagged = audio_within(
+        &source,
+        wall_cap_ms(2_000),
         || {
             let now = running.listening();
             now.silent || !now.waiting
         },
-        5_000,
+        || format!("no silence flag: {:?}", running.listening()),
     )
     .await;
     let before = running.listening();
-    assert!(lt_ended(&source, 10_000).await, "the source ended");
+    let ended = source_ended(&source, left.len()).await;
     let after = running.listening();
     running.stop();
     let done = finished(&running).await;
     lt_close(&source).await;
+    if !(flagged.came() && ended.came()) {
+        return;
+    }
     assert!(before.waiting && before.silent, "{before:?}");
     assert!(!after.waiting && !after.silent, "{after:?}");
     let (got_left, got_right) = decoded(&kept(&done)).await;
@@ -597,7 +741,11 @@ async fn a_capture_of_silence_stores_nothing() {
     store::test_wipe().await;
     let before = listed().await;
     let zeros = vec![0.0f32; RATE as usize / 2];
-    let (_, done) = play_through(&zeros, &zeros, options(usize::MAX, RATE as usize / 4)).await;
+    let Some((_, done)) =
+        play_through(&zeros, &zeros, options(usize::MAX, RATE as usize / 4)).await
+    else {
+        return;
+    };
     assert_eq!(done.session, None);
     assert_eq!(done.text, Some(NOTHING_CAPTURED_TEXT));
     assert_eq!(listed().await, before, "no session is made");
@@ -614,7 +762,9 @@ async fn the_limit_stops_the_capture() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let running = capture(&source, options(RATE as usize, usize::MAX)).await;
     lt_play(&source);
     let done = finished(&running).await;
@@ -652,7 +802,9 @@ async fn the_kept_song_ends_at_its_last_sound() {
     let tail = 5 * RATE as usize;
     let left: Vec<f32> = tone_left.iter().copied().chain(vec![0.0; tail]).collect();
     let right: Vec<f32> = tone_right.iter().copied().chain(vec![0.0; tail]).collect();
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((_, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await else {
+        return;
+    };
     assert_eq!(done.stop, Stop::User);
     assert_eq!(done.text, None);
     let session = kept(&done);
@@ -704,7 +856,9 @@ async fn the_end_of_the_track_stops_the_capture() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let stream = lt_stream(&source);
     lt_spy_connects();
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
@@ -747,7 +901,9 @@ async fn a_failed_open_of_a_capture_keeps_its_session() {
     }
     store::test_wipe().await;
     let (left, right) = tone(RATE as usize / 2, 0.25);
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((_, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await else {
+        return;
+    };
     let session = kept(&done);
     let decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
     let opened = crate::open_capture(&session, &decoder, 10).await;
@@ -769,8 +925,11 @@ async fn capture_writes_pass_whole_arrays() {
     store::test_wipe().await;
     let (left, right) = tone(RATE as usize / 2, 0.25);
     spy();
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let played = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
     let record = stop_spy();
+    let Some((_, done)) = played else {
+        return;
+    };
     assert!(done.session.is_some());
     let writes: Vec<&str> = record.split(' ').collect();
     assert!(writes.len() >= 4, "{record}");
@@ -900,7 +1059,9 @@ async fn a_failed_block_ends_the_capture_and_keeps_its_session() {
     store::test_wipe().await;
     let (_guard, seen) = scripted(Script::FailAt(2), Rc::new(Cell::new(true)));
     let (left, right) = tone(RATE as usize, 0.25);
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((_, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await else {
+        return;
+    };
     assert_eq!(done.stop, Stop::WriteFailed);
     assert_eq!(done.text, Some(WRITE_FAILED_TEXT));
     let session = kept(&done);
@@ -943,7 +1104,10 @@ async fn a_gone_session_ends_the_writes() {
     store::test_wipe().await;
     let (_guard, seen) = scripted(Script::GoneAt(1), Rc::new(Cell::new(true)));
     let (left, right) = tone(RATE as usize, 0.25);
-    let (running, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((running, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await
+    else {
+        return;
+    };
     assert_eq!(done.stop, Stop::Gone);
     assert_eq!(done.session, None);
     assert_eq!(done.text, Some(WRITE_FAILED_TEXT));
@@ -981,23 +1145,29 @@ async fn a_full_backlog_stops_the_capture_with_no_hole() {
     let release = Rc::new(Cell::new(false));
     let (_guard, seen) = scripted(Script::Hold, release.clone());
     let (left, right) = tone(RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let mut small = options(usize::MAX, usize::MAX);
     small.max_waiting = 3;
     let running = capture(&source, small).await;
     lt_play(&source);
-    for _ in 0..250 {
-        if running.state.borrow().stop.is_some() {
-            break;
-        }
-        lt_sleep(20).await;
-    }
+    let stopped = audio_within(
+        &source,
+        wall_cap_ms(2_000),
+        || running.state.borrow().stop.is_some(),
+        || format!("no stop: {:?}", running.listening()),
+    )
+    .await;
     // A local, so a failed assert leaves no borrow (finding 4-7).
     let stop = running.state.borrow().stop;
-    assert_eq!(stop, Some(Stop::Backlog));
     release.set(true);
     let done = finished(&running).await;
     lt_close(&source).await;
+    if !stopped.came() {
+        return;
+    }
+    assert_eq!(stop, Some(Stop::Backlog));
     assert_eq!(done.text, Some(BACKLOG_TEXT));
     let seen = seen.borrow().clone();
     let mut at = 0;
@@ -1034,7 +1204,9 @@ async fn lost_last_blocks_still_fail_the_end() {
     let tail = RATE as usize;
     let left: Vec<f32> = tone_left.into_iter().chain(vec![0.0; tail]).collect();
     let right: Vec<f32> = tone_right.into_iter().chain(vec![0.0; tail]).collect();
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((_, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await else {
+        return;
+    };
     assert_eq!(done.stop, Stop::User);
     assert_eq!(done.text, Some(WRITE_FAILED_TEXT), "the end failed");
     let seen = seen.borrow().clone();
@@ -1059,25 +1231,31 @@ async fn lost_last_blocks_still_fail_the_end() {
 /// A reset during a capture ends it, and leaves no session and no write
 /// that `store::close` would wait for.
 #[wasm_bindgen_test]
-async fn a_reset_during_a_capture_leaves_no_session() {
+async fn a_reset_during_a_capture_leaves_late_audio() {
     if held_back_by_the_browser().await {
         return;
     }
     store::test_wipe().await;
     let before = listed().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
-    for _ in 0..250 {
-        if running.session().is_some() {
-            break;
-        }
-        lt_sleep(20).await;
-    }
+    let named = audio_within(
+        &source,
+        wall_cap_ms(2_000),
+        || running.session().is_some(),
+        || format!("no session: {:?}", running.listening()),
+    )
+    .await;
     let session = running.session();
     crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::DeleteStored).await;
     lt_close(&source).await;
+    if !named.came() {
+        return;
+    }
     assert_eq!(
         running.context_state().as_deref(),
         Some("closed"),
@@ -1098,7 +1276,9 @@ async fn a_newer_open_wins_over_the_open_of_a_capture() {
     }
     store::test_wipe().await;
     let (left, right) = tone(RATE as usize / 2, 0.25);
-    let (_, done) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await;
+    let Some((_, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await else {
+        return;
+    };
     kept(&done);
     let pending = Rc::new(RefCell::new(crate::Inbox::default()));
     let opens = Rc::new(Cell::new(0));
@@ -1217,18 +1397,24 @@ async fn a_refresh_during_a_capture_keeps_its_session() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
-    for _ in 0..250 {
-        if running.session().is_some() {
-            break;
-        }
-        lt_sleep(20).await;
-    }
+    let named = audio_within(
+        &source,
+        wall_cap_ms(2_000),
+        || running.session().is_some(),
+        || format!("no session: {:?}", running.listening()),
+    )
+    .await;
     let session = running.session();
     crate::end_capture_for_reset(Some(running.clone()), crate::reset::Reset::RefreshFiles).await;
     lt_close(&source).await;
+    if !named.came() {
+        return;
+    }
     // After the capture ended, so a failure leaves nothing running.
     assert!(session.is_some(), "the capture keeps a session");
     let session = session.unwrap_or_default();
@@ -1267,7 +1453,9 @@ async fn the_cleanup_skips_a_capture_whose_state_is_borrowed() {
     }
     store::test_wipe().await;
     let (left, right) = tone(2 * RATE as usize, 0.25);
-    let source = running_source(&left, &right).await;
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_play(&source);
     let Some(session) = session_within(&running, &source, 10_000).await else {
@@ -1319,7 +1507,9 @@ async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
     }
     store::test_wipe().await;
     let zeros = vec![0.0f32; 128];
-    let source = running_source(&zeros, &zeros).await;
+    let Some(source) = running_source(&zeros, &zeros).await else {
+        return;
+    };
     let running = capture(&source, options(usize::MAX, usize::MAX)).await;
     lt_mute_port(&running.graph());
     // The source plays, as in each other capture test: in Safari, each test
@@ -1337,59 +1527,113 @@ async fn the_cleanup_waits_for_the_close_of_a_capture_borrowed_for_a_change() {
     store::test_wipe().await;
 }
 
-/// The wait for a session skips only outside Chrome, where the source's
-/// clock stopped (finding 7-8) or moved far less than the time waited, as
-/// in CI run 46213280677 (the intent review of M2).  A clock that ran and
-/// then stopped skips too (finding 6-2).
+/// A wait for audio skips only outside Chrome, where the source's clock
+/// stopped (finding 7-8) or moved far less than the time waited, as in CI
+/// run 46213280677 (the intent review of M2).  A clock that ran and then
+/// stopped skips too (finding 6-2).
 #[wasm_bindgen_test]
-fn a_missing_session_skips_only_for_a_held_back_clock_outside_chrome() {
+fn late_audio_skips_only_for_a_held_back_clock_outside_chrome() {
     assert_eq!(
-        no_session(0.0, 10.0, false, false),
-        NoSession::Skip,
+        late_audio(0.0, 10.0, false, false),
+        LateAudio::Skip,
         "stopped"
     );
     assert_eq!(
-        no_session(0.055, 10.0, false, false),
-        NoSession::Skip,
+        late_audio(0.055, 10.0, false, false),
+        LateAudio::Skip,
         "CI run 46213280677: the clock crept"
     );
     assert_eq!(
-        no_session(4.9, 10.0, false, false),
-        NoSession::Skip,
+        late_audio(4.9, 10.0, false, false),
+        LateAudio::Skip,
         "under the bound"
     );
     assert_eq!(
-        no_session(5.0, 10.0, false, false),
-        NoSession::Fail,
+        late_audio(5.0, 10.0, false, false),
+        LateAudio::Fail,
         "at the bound"
     );
     assert_eq!(
-        no_session(9.9, 10.0, false, false),
-        NoSession::Fail,
+        late_audio(9.9, 10.0, false, false),
+        LateAudio::Fail,
         "it runs"
     );
     assert_eq!(
-        no_session(0.0, 10.0, false, true),
-        NoSession::Fail,
+        late_audio(0.0, 10.0, false, true),
+        LateAudio::Fail,
         "Chrome"
     );
     assert_eq!(
-        no_session(0.055, 10.0, false, true),
-        NoSession::Fail,
+        late_audio(0.055, 10.0, false, true),
+        LateAudio::Fail,
         "Chrome"
     );
     // A clock that runs for most of the wait and then stops (finding 6-2 of
     // review round 6).  No CI run has shown this shape yet.
     assert_eq!(
-        no_session(7.0, 10.0, true, false),
-        NoSession::Skip,
+        late_audio(7.0, 10.0, true, false),
+        LateAudio::Skip,
         "it ran, then stopped"
     );
     assert_eq!(
-        no_session(7.0, 10.0, true, true),
-        NoSession::Fail,
+        late_audio(7.0, 10.0, true, true),
+        LateAudio::Fail,
         "it ran, then stopped, in Chrome"
     );
+}
+
+/// The wait for audio with a stub clock.  Audio that comes gives `Came`.
+/// A clock at a tenth of real time, as in CI run 47654817583, gives a
+/// skip outside Chrome.  A capture that stalls while the clock runs in real
+/// time gives a failure in each browser.  A stopped clock skips outside
+/// Chrome.
+#[wasm_bindgen_test]
+async fn a_wait_for_audio_skips_a_slow_clock_and_fails_a_stall() {
+    let normal = lt_stub_source(1.0);
+    let came = audio_within(&normal, 300, || true, String::new).await;
+    assert!(matches!(came, Heard::Came), "{came:?}");
+    let late = |heard: Heard| match heard {
+        Heard::Came => panic!("the audio came"),
+        Heard::Late { why, clock } => (why, clock),
+    };
+    let (why, stalled) = late(audio_within(&normal, 600, || false, || "stalled".into()).await);
+    assert_eq!(why, "stalled");
+    assert!(stalled.moved_s >= 0.5, "{stalled}");
+    assert!(
+        (0.6..1.0).contains(&stalled.waited_s),
+        "the wait ends at its cap: {stalled}"
+    );
+    assert!(!stalled.stopped, "{stalled}");
+    assert_eq!(stalled.late_audio(false), LateAudio::Fail, "{stalled}");
+    assert_eq!(stalled.late_audio(true), LateAudio::Fail, "{stalled}");
+
+    let slow = lt_stub_source(0.1);
+    let (_, slow) = late(audio_within(&slow, 600, || false, String::new).await);
+    assert!(slow.moved_s < 0.1, "{slow}");
+    assert!(!slow.stopped, "{slow}");
+    assert_eq!(slow.late_audio(false), LateAudio::Skip, "{slow}");
+    assert_eq!(slow.late_audio(true), LateAudio::Fail, "{slow}");
+
+    let stopped = lt_stub_source(0.0);
+    let (_, stopped) = late(audio_within(&stopped, 300, || false, String::new).await);
+    assert!(stopped.stopped, "{stopped}");
+    assert_eq!(stopped.late_audio(false), LateAudio::Skip, "{stopped}");
+    assert_eq!(stopped.late_audio(true), LateAudio::Fail, "{stopped}");
+}
+
+/// A clock at [`HELD_BACK_RATE`] moves the audio of each wait, and 0.5 s
+/// more, within the wall cap: so only a held-back clock can miss it.
+#[wasm_bindgen_test]
+fn a_clock_at_the_bound_gives_the_audio_within_the_wall_cap() {
+    for audio_ms in [500, 1_000, 2_000, 2_500, 3_500, 6_000] {
+        let moved_ms = HELD_BACK_RATE * f64::from(wall_cap_ms(audio_ms));
+        assert!(
+            moved_ms >= f64::from(audio_ms) + 500.0,
+            "{audio_ms} ms of audio: {moved_ms} ms at the bound"
+        );
+    }
+    assert_eq!(wall_cap_ms(2_000), 5_000);
+    assert_eq!(wall_cap_ms(6_000), 13_000);
 }
 
 /// The clock of a suspended source stays still, and the clock of a running
@@ -1418,7 +1662,9 @@ async fn a_suspended_source_has_a_stopped_clock() {
     if held_back_by_the_browser().await {
         return;
     }
-    let source = running_source(&zeros, &zeros).await;
+    let Some(source) = running_source(&zeros, &zeros).await else {
+        return;
+    };
     let moved = !lt_clock_stopped(&source, 200).await;
     lt_close(&source).await;
     assert!(moved, "a running clock moves");

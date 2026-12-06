@@ -961,5 +961,7 @@ async fn sleep(ms: i32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
+/// The browser tests of the capture.  The save tests also end what a
+/// failed capture test left (`tests::end_leftovers`).
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
