@@ -39,6 +39,10 @@ pub struct Rename {
     pub id: String,
     pub old: String,
     pub text: String,
+    /// The field selected its whole text, at the first frame of the
+    /// dialog.  So typing replaces the old name, and later frames keep the
+    /// cursor where the user puts it.
+    pub selected: bool,
 }
 
 impl Rename {
@@ -48,6 +52,7 @@ impl Rename {
             id: id.to_string(),
             old: old.to_string(),
             text: old.to_string(),
+            selected: false,
         }
     }
 }
@@ -80,6 +85,10 @@ pub fn dialog(ctx: &egui::Context, rename: &mut Rename) -> Option<RenameOutcome>
         if unfocused {
             field.request_focus();
         }
+        if !rename.selected {
+            rename.selected = true;
+            select_all(ui.ctx(), field.id, &rename.text);
+        }
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let named = new_name(&rename.text).is_some();
         ui.horizontal(|ui| {
@@ -99,6 +108,17 @@ pub fn dialog(ctx: &egui::Context, rename: &mut Rename) -> Option<RenameOutcome>
         None if modal.should_close() => Some(RenameOutcome::Cancelled),
         outcome => outcome,
     }
+}
+
+/// Selects the whole `text` of the field `id`, from the next frame on.
+fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, id);
 }
 
 /// One entry of the Storage list.

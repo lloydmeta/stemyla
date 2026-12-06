@@ -91,6 +91,49 @@ fn enter_in_the_field_gives_the_text_of_the_field() {
     assert_eq!(outcome(&h), Some(RenameOutcome::Rename("beachape".into())));
 }
 
+/// Intent review of M5, finding I1: the field selects the old name when
+/// the dialog opens, so typing replaces it.  A later frame does not select
+/// again, so more typing goes after the new text.  An arrow key ends the
+/// selection, so the old name can be edited.
+#[test]
+fn typing_replaces_the_old_name_then_adds_to_the_new_one() {
+    let mut h = dialog_harness(CAPTURE);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput);
+    field.type_text("lloyd");
+    h.run();
+    h.get_by_role(egui::accesskit::Role::TextInput)
+        .type_text(" acme");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(
+        outcome(&h),
+        Some(RenameOutcome::Rename("lloyd acme".into()))
+    );
+
+    let mut h = dialog_harness(CAPTURE);
+    h.get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("lloyd");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(outcome(&h), Some(RenameOutcome::Rename("lloyd".into())));
+
+    // An arrow key ends the selection, so the old name can be edited.
+    let mut h = dialog_harness(CAPTURE);
+    h.key_press(egui::Key::ArrowRight);
+    h.run();
+    h.get_by_role(egui::accesskit::Role::TextInput)
+        .type_text(" lloyd");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(
+        outcome(&h),
+        Some(RenameOutcome::Rename(format!("{CAPTURE} lloyd")))
+    );
+}
+
 #[test]
 fn an_empty_name_turns_rename_off_and_enter_does_nothing() {
     for text in ["", "   "] {
