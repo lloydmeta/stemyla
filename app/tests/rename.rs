@@ -6,7 +6,7 @@
 
 use app::rename::{
     NAME_IT_BUTTON, RENAME_BUTTON, RENAME_ENTRY, RENAME_TITLE, Rename, RenameOutcome, Row,
-    RowPress, dialog, status_row, storage_row,
+    RowPress, dialog, status_row, storage_list, storage_row,
 };
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -222,15 +222,14 @@ fn row_of(entry: Entry) -> Row<'static> {
 /// the last press, with its entry.
 fn rows_harness(entries: &'static [Entry]) -> Harness<'static, Option<(Entry, RowPress)>> {
     let mut h = Harness::builder()
-        .with_size([700.0, 160.0])
+        .with_size([700.0, 180.0])
         .with_pixels_per_point(1.0)
         .build_ui_state(
             move |ui, pressed: &mut Option<(Entry, RowPress)>| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    for entry in entries {
-                        if let Some(press) = storage_row(ui, &row_of(*entry)) {
-                            *pressed = Some((*entry, press));
-                        }
+                    let rows: Vec<Row> = entries.iter().map(|e| row_of(*e)).collect();
+                    if let Some((k, press)) = storage_list(ui, &rows, 1_000.0) {
+                        *pressed = Some((entries[k], press));
                     }
                 });
             },
@@ -340,6 +339,54 @@ fn an_entry_with_a_long_name_fits_a_phone() {
         name.height() > 1.5 * button,
         "the name is {} high, not more than one line ({button})",
         name.height()
+    );
+}
+
+/// Intent review of M5, round 3, finding I3-1: on a short screen, a list
+/// of 20 entries stays on the screen and scrolls, so the last "Forget"
+/// comes into view.
+#[test]
+fn a_long_list_scrolls_on_a_short_screen() {
+    let names: Vec<String> = (1..=20).map(|k| format!("lloyd take {k}")).collect();
+    let mut h = Harness::builder()
+        .with_size([390.0, 500.0])
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            move |ui, list: &mut Option<egui::Rect>| {
+                let rows: Vec<Row> = names
+                    .iter()
+                    .map(|name| Row {
+                        name,
+                        ..row_of(Entry::Kept)
+                    })
+                    .collect();
+                let max_height = ui.available_height() - 100.0;
+                let shown = ui.scope(|ui| storage_list(ui, &rows, max_height));
+                *list = Some(shown.response.rect);
+            },
+            None,
+        );
+    h.run();
+    let list = h.state().expect("the list shows");
+    assert!(
+        list.max.y <= 500.0,
+        "the list ends at {}, past 500",
+        list.max.y
+    );
+    let forget = h.get_all_by_label("Forget").last().expect("Forget").rect();
+    assert!(
+        forget.min.y > list.max.y,
+        "the last Forget starts out of view"
+    );
+    h.get_all_by_label("Forget")
+        .last()
+        .expect("Forget")
+        .scroll_to_me();
+    h.run();
+    let forget = h.get_all_by_label("Forget").last().expect("Forget").rect();
+    assert!(
+        forget.min.y >= list.min.y && forget.max.y <= list.max.y,
+        "the scroll brings the last Forget into the list: {forget:?} in {list:?}"
     );
 }
 

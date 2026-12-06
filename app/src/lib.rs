@@ -4847,6 +4847,12 @@ impl StemApp {
         }
     }
 
+    /// The height of the Storage menu that is not its list, in points: the
+    /// top bar, the text above the list, the separators, and the two
+    /// buttons after the list, with room to spare.
+    #[cfg(target_arch = "wasm32")]
+    const STORAGE_MENU_ROOM: f32 = 190.0;
+
     /// What the browser keeps for this site: the song session and the model.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
@@ -4868,20 +4874,27 @@ impl StemApp {
             // The session that a capture writes now cannot be opened or
             // forgotten while it grows.
             let capturing = self.listen.session();
-            for (id, meta) in listen::listed(&self.sessions, capturing.as_deref()) {
-                let row = self.storage_row_of(id, meta);
-                let pressed = rename::storage_row(ui, &row);
+            let listed: Vec<&(String, store_meta::Meta)> =
+                listen::listed(&self.sessions, capturing.as_deref()).collect();
+            let rows: Vec<rename::Row> = listed
+                .iter()
+                .map(|(id, meta)| self.storage_row_of(id, meta))
+                .collect();
+            // Intent review of M5, round 3: the list scrolls, so on a short
+            // screen each entry, "Remove the model" and "Reset…" stay in
+            // reach.  The room left is for the text above the list, the
+            // two buttons after it and the top bar.
+            let room = (ui.ctx().content_rect().height() - Self::STORAGE_MENU_ROOM).max(80.0);
+            if let Some((k, pressed)) = rename::storage_list(ui, &rows, room) {
+                let (id, meta) = listed[k];
                 match pressed {
-                    Some(rename::RowPress::Open) => open = Some(id.clone()),
-                    Some(rename::RowPress::Rename) => {
+                    rename::RowPress::Open => open = Some(id.clone()),
+                    rename::RowPress::Rename => {
                         rename_of = Some(rename::Rename::new(id, &meta.name));
                     }
-                    Some(rename::RowPress::Forget) => forget = Some(id.clone()),
-                    None => {}
+                    rename::RowPress::Forget => forget = Some(id.clone()),
                 }
-                if pressed.is_some() {
-                    ui.close();
-                }
+                ui.close();
             }
             ui.separator();
             let model = self

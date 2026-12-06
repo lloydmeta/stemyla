@@ -190,6 +190,30 @@ pub fn storage_row(ui: &mut egui::Ui, row: &Row) -> Option<RowPress> {
     .inner
 }
 
+/// The entries of the Storage list, with a small space between two
+/// entries, in a list that scrolls when it is higher than `max_height`
+/// (intent review of M5, round 3).  So on a short screen each entry, and
+/// what comes after the list, stays in reach.  It gives the index of the
+/// entry whose button was pressed, and the press.
+#[cfg_attr(mutants, mutants::skip)]
+pub fn storage_list(ui: &mut egui::Ui, rows: &[Row], max_height: f32) -> Option<(usize, RowPress)> {
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            let mut press = None;
+            for (k, row) in rows.iter().enumerate() {
+                if k > 0 {
+                    ui.add_space(4.0);
+                }
+                if let Some(pressed) = storage_row(ui, row) {
+                    press = Some((k, pressed));
+                }
+            }
+            press
+        })
+        .inner
+}
+
 /// The status line under the transport, with "Name it…" after it when
 /// `offer` is true.  True at the click of "Name it…".
 #[cfg_attr(mutants, mutants::skip)]
