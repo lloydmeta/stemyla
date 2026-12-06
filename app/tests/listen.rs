@@ -9,8 +9,8 @@ use app::listen::{
     NO_SINK_TEXT, NO_TAB_AUDIO_BEFORE, NOT_LOOPBACK_TEXT, NOT_MUTED_TEXT, NOTICE, OUTPUT_CHOICE,
     Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT, SETUP_TITLE,
     SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION, VOICE_PROCESSING_TEXT,
-    WAITING_TEXT, WINDOWS_TEXT, dialog, lane_span, paint_growing_lane, setup, status,
-    unstored_text, view_frames,
+    WAITING_TEXT, WINDOWS_NO_SINK_TEXT, WINDOWS_TEXT, dialog, lane_span, paint_growing_lane, setup,
+    status, unstored_text, view_frames,
 };
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -197,6 +197,18 @@ fn playing_row() -> GrowingRow {
         growing: true,
         step: 294_400,
         first_part: None,
+        no_live: false,
+    }
+}
+
+/// A growing input capture in a browser with no `setSinkId`: its stems
+/// wait for the stop (the maintainer's decision in review round 3 of M4).
+fn no_live_row() -> GrowingRow {
+    GrowingRow {
+        head: 0,
+        playing: false,
+        no_live: true,
+        ..playing_row()
     }
 }
 
@@ -250,6 +262,18 @@ fn go_live_is_off_before_the_stems_play_and_stays_after_the_stop() {
     assert!(stopped.query_by_label(GO_LIVE_BUTTON).is_some());
 }
 
+/// M4, the maintainer's decision in review round 3: with no live stems,
+/// the row says why, and "Go live" does not show.
+#[test]
+fn with_no_live_stems_the_row_says_why_and_go_live_is_off() {
+    let row = no_live_row();
+    let h = growing_harness(Some(sound(row.live)), row.clone());
+    assert!(h.query_by_label(&row.line()).is_some(), "{}", row.line());
+    assert!(row.line().ends_with(NO_SINK_TEXT), "{}", row.line());
+    assert!(h.query_by_label(GO_LIVE_BUTTON).is_none());
+    assert!(h.query_by_label(STOP_BUTTON).is_some());
+}
+
 #[test]
 fn growing_snapshots() {
     let mut results = SnapshotResults::new();
@@ -259,6 +283,9 @@ fn growing_snapshots() {
     let row = playing_row();
     let mut h = growing_harness(Some(sound(row.live)), row);
     results.add(h.try_snapshot("growing_playing"));
+    let row = no_live_row();
+    let mut h = growing_harness(Some(sound(row.live)), row);
+    results.add(h.try_snapshot("growing_no_live"));
 }
 
 #[test]
@@ -495,6 +522,51 @@ fn the_refusal_turns_start_off() {
     assert!(!start_is_on(&h), "\"Start listening\" is off at Refuse");
 }
 
+/// The setup steps of a Mac with BlackHole 2ch as the system output: the
+/// labels of the maintainer's run in Safari.
+fn system_output_on_blackhole(platform: Platform, has_sink_id: bool) -> Setup {
+    let mut s = Setup::new(platform, has_sink_id);
+    s.take_list(
+        vec![device("bh", "BlackHole 2ch", "g-bh")],
+        vec![device("default", "Default - BlackHole 2ch", "g-bh")],
+        None,
+        None,
+    );
+    s
+}
+
+/// M4, the maintainer's decision in review round 3: with no `setSinkId`,
+/// a default output on the loopback input does not refuse the start.  Step
+/// 3 says that the stems play after the stop, with no refusal and no
+/// output choice.
+#[test]
+fn with_no_set_sink_id_the_loopback_output_does_not_refuse() {
+    let h = setup_harness(system_output_on_blackhole(Platform::Mac, false));
+    assert!(h.query_by_label(NO_SINK_TEXT).is_some());
+    assert!(h.query_by_label(MAC_NO_SINK_TEXT.note).is_some());
+    assert!(h.query_by_label(MAC_TEXT.send_body).is_some());
+    for text in [SAME_DEVICE_TEXT, OUTPUT_CHOICE, MULTI_OUTPUT_TEXT] {
+        assert!(h.query_by_label(text).is_none(), "does not show {text}");
+    }
+    assert!(start_is_on(&h), "\"Start listening\" is on");
+    let h = setup_harness(system_output_on_blackhole(Platform::Mac, true));
+    assert!(h.query_by_label(SAME_DEVICE_TEXT).is_some());
+    assert!(!start_is_on(&h), "with setSinkId, the page refuses");
+}
+
+/// M4, review round 3: with no `setSinkId`, the Windows step 3 does not
+/// ask for a choice that it does not show.
+#[test]
+fn with_no_set_sink_id_the_windows_steps_show_no_choice_of_output() {
+    let mut s = windows_setup();
+    s.has_sink_id = false;
+    let h = setup_harness(s);
+    assert!(h.query_by_label(WINDOWS_NO_SINK_TEXT.play_body).is_some());
+    assert!(h.query_by_label(WINDOWS_TEXT.play_body).is_none());
+    assert!(h.query_by_label(OUTPUT_CHOICE).is_none());
+    assert!(h.query_by_label(WINDOWS_TEXT.multi_output).is_none());
+}
+
 /// M4: with no output label, the steps say to pick an output that is not
 /// the loopback device, and "Start listening" stays on.
 #[test]
@@ -507,17 +579,20 @@ fn an_unknown_output_says_to_pick_another() {
     assert!(start_is_on(&h), "\"Start listening\" is on at Unknown");
 }
 
-/// M4: with no `setSinkId`, the macOS step 2 keeps the system output on
-/// the headphones, and step 3 has no output choice.
+/// M4: with no `setSinkId`, the macOS step 2 sends the system output to
+/// BlackHole, step 3 says that the stems play after the stop, and the note
+/// says to set the system output back (review round 3).  Step 3 has no
+/// output choice.
 #[test]
-fn with_no_set_sink_id_the_mac_steps_keep_the_system_output() {
+fn with_no_set_sink_id_the_mac_steps_play_the_stems_after_the_stop() {
     let h = setup_harness(mac_setup(false, None));
     assert!(h.query_by_label(NO_SINK_TEXT).is_some());
-    assert!(h.query_by_label(MAC_NO_SINK_TEXT.send_title).is_some());
-    assert!(h.query_by_label(MAC_TEXT.send_body).is_none());
+    assert!(h.query_by_label(MAC_TEXT.send_body).is_some());
+    assert!(h.query_by_label(MAC_NO_SINK_TEXT.note).is_some());
     assert!(h.query_by_label(MAC_TEXT.note).is_none());
+    assert!(h.query_by_label(MAC_TEXT.play_body).is_none());
     assert!(h.query_by_label(OUTPUT_CHOICE).is_none());
-    assert!(h.query_by_label(MULTI_OUTPUT_TEXT).is_some());
+    assert!(h.query_by_label(MULTI_OUTPUT_TEXT).is_none());
 }
 
 /// M4: with no loopback input, step 1 says so.
@@ -631,4 +706,6 @@ fn setup_snapshots() {
     results.add(h.try_snapshot("setup_refused"));
     let mut h = setup_harness(mac_setup(false, None));
     results.add(h.try_snapshot("setup_mac_no_sink"));
+    let mut h = setup_harness(system_output_on_blackhole(Platform::Mac, false));
+    results.add(h.try_snapshot("setup_mac_no_sink_on_blackhole"));
 }

@@ -616,10 +616,17 @@ It concerns VERIFY-1 and M3 of `plans/active/listen-along.md`.  `e2e capture-pla
 
 ### TD-118: no automated run meets a real loopback driver
 
-It concerns VERIFY-1 and M4 of `plans/active/listen-along.md`.  CI installs no loopback driver.  On 2026-12-06, a person ran BlackHole 2ch by hand in Safari on the maintainer's Mac (finding 1-44 of review round 1 of M4).  No record keeps the labels of that run.  No automated run lists a real BlackHole or VB-CABLE device, or captures from one.  The labels in the tests come from the pages of the drivers, not from a browser.
+It concerns VERIFY-1 and M4 of `plans/active/listen-along.md`.  CI installs no loopback driver.  On 2026-12-06, a person ran BlackHole 2ch by hand in Safari on the maintainer's Mac (finding 1-44 of review round 1 of M4).  On the same day, the maintainer ran build 22bf9a6 in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro.  "Start listening" opened the input, and music played into BlackHole for about 15 s.  "Stop listening" ended the capture, and the capture opened as a kept song and separated (finding 2-6 of review round 2).  That run logged the default output's label, "Default - BlackHole 2ch" (`docs/references/browser-quirks.md`).  No automated run lists a real BlackHole or VB-CABLE device, or captures from one.  The labels in the tests come from the pages of the drivers, not from a browser.
 
 * What guards it: the unit tests of `core_name`, `is_loopback` and `output_check` (`app/src/listen.rs`), with the labels of the drivers' pages.  `e2e capture-input` runs the input route with Chrome's fake input device.  A person checks a loopback input by hand, once, in the PR.
 * Fix: a CI runner with BlackHole, or a person's run that records the labels that the browser gave.
+
+### TD-121: no check covers a fall back of the audio session during an input capture
+
+It concerns VERIFY-1 and M4 of `plans/active/listen-along.md` (finding 3-5 of review round 3).  While an input holds the audio session, the `pageshow` handler of `app/index.html` writes "play-and-record" with no "auto" before it.  No source shows that WebKit applies a write of the same value.  No source shows that a write of "auto" during a live capture keeps the capture.  So if the real session falls back while the attribute still reads "play-and-record", the write may change nothing.  A restart of WebKit's GPU process during a capture is one such case.
+
+* What guards it: `a_pageshow_while_an_input_is_open_keeps_play_and_record` checks the write with a stub `navigator.audioSession`.  `docs/references/browser-quirks.md` states the gap.
+* Fix: a by-hand Safari run that restarts the GPU process during a capture, and checks that the capture goes on.  Then keep the code, or write "auto" first.
 
 ## Known breaches
 
@@ -634,7 +641,7 @@ It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  The stop 
 
 It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  A macOS Multi-Output Device can include the loopback device.  Its label does not name the driver, so `listen::output_check` cannot see the loopback device in it.  Then the stems play into the loopback input, and the capture holds them.
 
-* What guards it: step 3 of the setup steps says `MULTI_OUTPUT_TEXT` on macOS, and `WINDOWS_MULTI_OUTPUT_TEXT` on Windows.  `the_mac_steps_find_blackhole_and_a_fine_output` and `the_windows_steps_find_vb_cable` check that it shows.
+* What guards it: step 3 of the setup steps says `MULTI_OUTPUT_TEXT` on macOS, and `WINDOWS_MULTI_OUTPUT_TEXT` on Windows.  `the_mac_steps_find_blackhole_and_a_fine_output` and `the_windows_steps_find_vb_cable` check that it shows.  Without `setSinkId`, the stems do not play while the capture grows (`listen::live_stems`), so the gap does not apply, and step 3 does not show the text.
 * Fix: none in view.  The browser gives no list of the devices in an output.
 
 ### TD-117: the sink of the stems applies only to the output of the capture's click

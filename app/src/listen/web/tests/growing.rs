@@ -1146,7 +1146,9 @@ async fn a_failed_open_at_the_end_says_why_also_with_no_frame_before_it() {
 
 /// A cut of the stems that fails, with the end's open applied first, as
 /// in a hidden tab.  The status keeps the end's text, then says that the
-/// stems are not kept (review round 2 of M4, finding 2-1).
+/// stems are not kept (review round 2 of M4, finding 2-1).  The end's
+/// open and the kept stems apply in one frame, so the end's text is the
+/// text of the kept song (finding 3-2 of review round 3).
 #[wasm_bindgen_test]
 async fn a_failed_cut_says_so_also_after_the_end() {
     let no_check = |_: &StemApp| {};
@@ -1163,11 +1165,18 @@ async fn a_failed_cut_says_so_also_after_the_end() {
         return;
     };
     assert!(end.app.growing.is_none(), "the growth ended");
+    let end_text = crate::song_text(end.app.song.as_deref().expect("the kept song shows"));
+    let after_the_end = end.app.status.strip_prefix(end_text.as_str());
     assert!(
-        end.app
-            .status
-            .contains("Stems not kept in browser storage: browser storage could not cut"),
-        "the status: {}",
+        after_the_end.is_some(),
+        "the status keeps the end's text {end_text:?} first: {}",
+        end.app.status
+    );
+    assert!(
+        after_the_end.is_some_and(|rest| {
+            rest.starts_with("  Stems not kept in browser storage: browser storage could not cut")
+        }),
+        "the not-kept text follows the end's text after two spaces: {}",
         end.app.status
     );
     store::test_wipe().await;

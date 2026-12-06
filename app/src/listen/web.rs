@@ -121,8 +121,14 @@ export function lc_on_ended(stream, on_ended) {
   for (const t of stream.getAudioTracks()) t.addEventListener("ended", () => on_ended());
 }
 export function lc_close(ctx) { ctx.close().catch(() => {}); }
-export function lc_has_display_media() {
-  return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+// The tab route: `getDisplayMedia`, and the constraint
+// `suppressLocalAudioPlayback`.  The constraint is a proxy for the sound of
+// a tab: a browser whose picker shares only a screen or a window has
+// `getDisplayMedia` too (finding 3-10 of review round 3 of M4).
+export function lc_has_tab_route() {
+  const media = navigator.mediaDevices;
+  if (!media || !media.getDisplayMedia || !media.getSupportedConstraints) return false;
+  return media.getSupportedConstraints().suppressLocalAudioPlayback === true;
 }
 // The tab route, with the settings of the M0 probe.  The page's own tab
 // stays out of the picker, since the monitor would feed back into the
@@ -177,7 +183,7 @@ extern "C" {
     fn lc_stop(ctx: &JsValue, stream: &JsValue, graph: &JsValue) -> js_sys::Promise;
     fn lc_on_ended(stream: &JsValue, on_ended: &js_sys::Function);
     fn lc_close(ctx: &JsValue);
-    fn lc_has_display_media() -> bool;
+    fn lc_has_tab_route() -> bool;
     #[wasm_bindgen(catch)]
     async fn lc_pick_tab() -> Result<JsValue, JsValue>;
     fn lc_check(stream: &JsValue) -> js_sys::Array;
@@ -188,9 +194,11 @@ extern "C" {
     fn lc_now() -> Vec<u32>;
 }
 
-/// Whether this browser has a route to capture a tab.
-pub fn has_display_media() -> bool {
-    lc_has_display_media()
+/// Whether this browser has a route to capture the sound of a tab:
+/// `getDisplayMedia` and the constraint `suppressLocalAudioPlayback`.  The
+/// page finds it by a probe, never by the browser's name.
+pub fn has_tab_route() -> bool {
+    lc_has_tab_route()
 }
 
 /// Whether the last pick in this browser gave no audio track.

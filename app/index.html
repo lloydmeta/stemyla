@@ -42,7 +42,12 @@
        WebKit's GPU process restarted, can fall back to ambient).  While the
        input route holds "play-and-record" (__stemyla_input_holds, in
        app/src/listen/devices.rs), pageshow sets "play-and-record" again:
-       WebKit refuses getUserMedia for audio in "playback". -->
+       WebKit refuses getUserMedia for audio in "playback".  This branch
+       writes no "auto" first: no source shows that a write of "auto" keeps
+       a live capture.  No source shows that WebKit applies a write of the
+       same value.  So a session that falls back while the attribute reads
+       "play-and-record", as after a GPU-process restart, is not covered
+       (TD-121, docs/references/browser-quirks.md). -->
   <script>
     (function () {
       function playback() {

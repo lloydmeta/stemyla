@@ -524,3 +524,32 @@ fn a_seek_past_the_edge_while_the_song_grows_waits_as_a_held_seek() {
         song.assert_clean(kind);
     }
 }
+
+/// Each lane failed: a failed lane is always ready, so only the growing
+/// term of `Player::at_edge` holds the player at the playable edge.  The
+/// player holds there and reads nothing past it (review round 3 of M4,
+/// finding 3-4).
+#[test]
+fn with_each_lane_failed_a_growing_song_holds_at_the_edge() {
+    for kind in SHIPPED {
+        let mut song = Growing::new(kind, WEB, 30 * B as usize, 3 * B + 100);
+        for lane in 0..3 {
+            song.ahead.fail_lane(lane);
+        }
+        let label = song.label(kind);
+        assert!(
+            song.play_until(400, |s| s.held() > 0),
+            "{label}: did not hold at the edge"
+        );
+        for _ in 0..10 {
+            song.step();
+        }
+        let at = song.player.read_position();
+        assert!(
+            at <= 3 * B,
+            "{label}: read at {at}, past the edge {}",
+            3 * B
+        );
+        assert_eq!(song.past.load(Relaxed), 0, "{label}: reads past the edge");
+    }
+}

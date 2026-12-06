@@ -121,6 +121,59 @@ extern "C" {
     fn dv_spied() -> bool;
 }
 
+#[wasm_bindgen(inline_js = r#"
+// Replaces `getSupportedConstraints` of `navigator.mediaDevices`.  It
+// gives the browser's constraints, with `suppressLocalAudioPlayback` left
+// out for "absent", else set to the boolean of `supported`.
+export function sc_spy(supported) {
+  const media = navigator.mediaDevices;
+  const real = media.getSupportedConstraints();
+  media.getSupportedConstraints = () => {
+    const constraints = { ...real };
+    if (supported === "absent") delete constraints.suppressLocalAudioPlayback;
+    else constraints.suppressLocalAudioPlayback = supported === "true";
+    return constraints;
+  };
+}
+export function sc_unspy() { delete navigator.mediaDevices.getSupportedConstraints; }
+// Whether this browser has `getDisplayMedia` and supports the constraint.
+export function sc_real() {
+  const media = navigator.mediaDevices;
+  return !!media.getDisplayMedia && media.getSupportedConstraints().suppressLocalAudioPlayback === true;
+}
+"#)]
+extern "C" {
+    fn sc_spy(supported: &str);
+    fn sc_unspy();
+    fn sc_real() -> bool;
+}
+
+/// The tab route shows only where the browser supports the constraint
+/// `suppressLocalAudioPlayback`, a proxy for the sound of a tab.  The
+/// input route stays (finding 3-10 of review round 3 of M4).  In Chrome
+/// 158, the browser's own probe gives the tab route.
+#[wasm_bindgen_test]
+async fn the_tab_route_needs_the_constraint_of_tab_sound() {
+    dv_unspy().await;
+    let real = StemApp::listen_offer();
+    let offers = ["absent", "false", "true"].map(|supported| {
+        sc_spy(supported);
+        let offer = StemApp::listen_offer();
+        sc_unspy();
+        (supported, offer)
+    });
+    assert_eq!(real.tab, sc_real(), "the browser's own probe");
+    assert!(real.input, "the input route");
+    for (supported, offer) in offers {
+        assert_eq!(offer.tab, supported == "true", "{supported}: the tab route");
+        assert!(offer.input, "{supported}: the input route stays");
+        assert!(
+            crate::listen::listen_offered(offer.tab, offer.input),
+            "{supported}: \"Listen…\" shows"
+        );
+    }
+}
+
 /// A list as Chrome gives it on a Mac with BlackHole: each device has a
 /// "default" entry, and the camera is not audio.
 const LIST: &str = r#"[
@@ -280,9 +333,9 @@ export function sk_unclosed(keep) {
 }
 "#)]
 extern "C" {
-    fn sk_spy(remove: bool);
+    pub(super) fn sk_spy(remove: bool);
     fn sk_settle(error: Option<String>);
-    fn sk_unspy();
+    pub(super) fn sk_unspy();
     fn sk_ids() -> String;
     fn sk_each_on(ctx: &JsValue) -> bool;
     fn sk_set_earlier(ctx: &JsValue, id: &str);
@@ -436,7 +489,9 @@ fn song_named(name: &str) -> engine::Song {
 
 /// A new live output plays on the default device, so the status no longer
 /// names the sink of the output before it.  The second song reuses the new
-/// output and names its device (review round 2 of M4, finding 2-3).
+/// output (review round 2 of M4, finding 2-3).  With no sink, each status
+/// says "the system output", never the Debug form of cpal's device id
+/// (finding 3-9 of review round 3).
 #[wasm_bindgen_test]
 async fn a_new_output_forgets_the_sink_of_the_output_before_it() {
     let Some((mut app, _posts)) = sink_app(Some("spk"), false).await else {
@@ -455,6 +510,7 @@ async fn a_new_output_forgets_the_sink_of_the_output_before_it() {
         Some(Output::Live(live)) => live.device_name.clone(),
         _ => panic!("a new live output: {}", app.status),
     };
+    let after_the_open = app.status.clone();
     app.open_memory_song(song_named("acme"));
     assert!(runs, "the capture runs: {with_sink}");
     assert!(
@@ -468,11 +524,17 @@ async fn a_new_output_forgets_the_sink_of_the_output_before_it() {
         opened + 1,
         "the second song reuses it"
     );
-    assert!(
-        app.status.ends_with(&format!(", playing on {device}")),
-        "the second song's status: {}",
-        app.status
-    );
+    let system_output = format!(", playing on {}", crate::SYSTEM_OUTPUT);
+    for (when, status) in [("the open", &after_the_open), ("the reuse", &app.status)] {
+        assert!(
+            status.ends_with(&system_output),
+            "the status after {when}: {status}"
+        );
+        assert!(
+            !status.contains("DeviceId("),
+            "the status after {when}: {status}"
+        );
+    }
 }
 
 /// With the choice "Default", the call names the device of the default
@@ -529,7 +591,10 @@ async fn without_set_sink_id_no_call_and_the_setup_says_so() {
     let runs = started_capture(&mut app).await;
     end_sink_test(&mut app).await;
     assert!(!setup.has_sink_id);
-    assert_eq!(setup.sink_note(), Some(NO_SINK_TEXT));
+    assert_eq!(
+        crate::listen::setup_text(setup.platform, setup.has_sink_id).play_body,
+        NO_SINK_TEXT
+    );
     assert_eq!(setup.sink(), None);
     assert_eq!(ids, "[]", "no call");
     assert!(runs, "the capture runs: {}", app.status);

@@ -140,6 +140,15 @@ pub enum Source {
     Input,
 }
 
+/// Whether the stems of a capture from `source` play while it grows (the
+/// maintainer's decision in review round 3 of M4).  An input capture in a
+/// browser with no `AudioContext.setSinkId` plays its stems only after the
+/// stop: the system output can be the loopback device, so the stems would
+/// play into the capture.
+pub fn live_stems(source: Source, has_sink_id: bool) -> bool {
+    source == Source::Tab || has_sink_id
+}
+
 /// The status of an input capture before the first sound.
 pub const INPUT_WAITING_TEXT: &str = "Listening to the input: waiting for sound…";
 /// Shown when the last [`SILENCE_FRAMES`] of an input were all silence.
@@ -474,10 +483,12 @@ pub fn pick_input<'a>(inputs: &'a [Device], remembered: Option<&str>) -> Option<
 }
 
 /// The `deviceId` that `setSinkId` takes for the output `chosen` (M4).
-/// For the choice "Default" (`None`), it is the concrete device of the
-/// default entry's `groupId`, so a later change of the system output does
-/// not move the stems.  The "communications" entry is not concrete.  With
-/// no such device, it is "", the default.
+/// For the choice "Default" (`None`), it is the concrete device that the
+/// default entry names: an equal core name.  Else it is the first concrete
+/// device of the default entry's `groupId`, for a label in another
+/// language.  So a later change of the system output does not move the
+/// stems.  The "communications" entry is not concrete.  With no such
+/// device, it is "", the default.
 pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
     if let Some(id) = chosen {
         return id.to_string();
@@ -485,14 +496,18 @@ pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
     let Some(default) = outputs.iter().find(|d| d.id == DEFAULT_DEVICE) else {
         return String::new();
     };
-    outputs
-        .iter()
-        .find(|d| {
-            d.id != DEFAULT_DEVICE
-                && d.id != COMMUNICATIONS_DEVICE
-                && !d.group.is_empty()
-                && d.group == default.group
-        })
+    let concrete = || {
+        outputs
+            .iter()
+            .filter(|d| d.id != DEFAULT_DEVICE && d.id != COMMUNICATIONS_DEVICE)
+    };
+    let named = || {
+        let core = core_name(&default.label);
+        concrete().find(|d| !core.is_empty() && core_name(&d.label) == core)
+    };
+    let grouped = || concrete().find(|d| !d.group.is_empty() && d.group == default.group);
+    named()
+        .or_else(grouped)
         .map_or_else(String::new, |d| d.id.clone())
 }
 
@@ -550,9 +565,12 @@ pub fn input_error_text(error: &str) -> String {
 pub const SAME_DEVICE_TEXT: &str = "The stems would play into the loopback device, and the page would hear them.  Choose another output.";
 /// Shown when the output check gives [`OutputCheck::Unknown`].
 pub const PICK_OUTPUT_TEXT: &str = "Play the stems on an output that is not the loopback device.";
-/// Shown when the browser cannot choose the output of the stems
-/// (no `AudioContext.setSinkId`).
-pub const NO_SINK_TEXT: &str = "This browser plays the stems on the system output.  Keep the system output on your headphones.  Choose the loopback device as the output of the app that plays the music.";
+/// Step 3 and the status row, when the browser cannot choose the output of
+/// the stems (no `AudioContext.setSinkId`): the stems of an input capture
+/// do not play while it grows (the maintainer's decision in review round 3
+/// of M4).
+pub const NO_SINK_TEXT: &str =
+    "This browser cannot choose an output, so the stems play after you stop listening.";
 /// Step 3 of the setup steps: the output check cannot see an output that
 /// includes the loopback device.
 pub const MULTI_OUTPUT_TEXT: &str = "Do not choose an output that also plays on the loopback device, such as a Multi-Output Device.  The page cannot see it.";
@@ -607,12 +625,13 @@ pub const MAC_TEXT: SetupText = SetupText {
     note: "macOS sends all sound to BlackHole, notifications too.  Set the output back to your speakers after you listen.  Stemyla remembers these choices.",
 };
 
-/// The macOS steps when the browser plays the stems on the system output
-/// (no `AudioContext.setSinkId`).  Step 2 keeps the system output.
+/// The macOS steps when the browser cannot choose the output of the stems
+/// (no `AudioContext.setSinkId`).  Step 2 sends the system output to
+/// BlackHole, as [`MAC_TEXT`] does.  The stems play after the stop, so the
+/// note says to set the system output back first.
 pub const MAC_NO_SINK_TEXT: SetupText = SetupText {
-    send_title: "Send the music to BlackHole",
-    send_body: NO_SINK_TEXT,
-    note: "Only the app that plays the music goes to BlackHole.  Stemyla remembers these choices.",
+    play_body: NO_SINK_TEXT,
+    note: "macOS sends all sound to BlackHole, notifications too.  After you stop listening, set the system output back to your headphones.  Stemyla remembers these choices.",
     ..MAC_TEXT
 };
 
@@ -630,10 +649,18 @@ pub const WINDOWS_TEXT: SetupText = SetupText {
     note: "Only the app that plays the music goes to the cable.  Other apps keep playing on your speakers.  Stemyla remembers these choices.",
 };
 
+/// The Windows steps when the browser cannot choose the output of the
+/// stems (no `AudioContext.setSinkId`).  Step 3 shows no output to choose.
+pub const WINDOWS_NO_SINK_TEXT: SetupText = SetupText {
+    play_body: NO_SINK_TEXT,
+    ..WINDOWS_TEXT
+};
+
 /// The texts of the setup steps.  `Other` gets the macOS steps.
 pub fn setup_text(platform: Platform, has_sink_id: bool) -> SetupText {
     match (platform, has_sink_id) {
-        (Platform::Windows, _) => WINDOWS_TEXT,
+        (Platform::Windows, true) => WINDOWS_TEXT,
+        (Platform::Windows, false) => WINDOWS_NO_SINK_TEXT,
         (_, true) => MAC_TEXT,
         (_, false) => MAC_NO_SINK_TEXT,
     }
@@ -732,24 +759,23 @@ impl Setup {
         Some((id, label))
     }
 
-    /// The note of the output: [`NO_SINK_TEXT`] when the browser cannot
-    /// choose the output of the stems.
-    pub fn sink_note(&self) -> Option<&'static str> {
-        (!self.has_sink_id).then_some(NO_SINK_TEXT)
-    }
-
     /// The first input that names a known loopback driver, for step 1.
     pub fn loopback_found(&self) -> Option<&Device> {
         self.inputs.iter().find(|d| is_loopback(&d.label))
     }
 
+    /// The page refuses the start: the browser can choose the output of
+    /// the stems, and the check gives [`OutputCheck::Refuse`].  With no
+    /// `setSinkId`, the stems do not play while the capture grows, so the
+    /// page never refuses (review round 3 of M4).
+    pub fn refuses(&self) -> bool {
+        self.has_sink_id && self.check() == OutputCheck::Refuse
+    }
+
     /// "Start listening" is on: the list arrived with no error, an input
-    /// is chosen, and the check does not refuse.
+    /// is chosen, and the page does not refuse.
     pub fn can_start(&self) -> bool {
-        self.listed
-            && self.error.is_none()
-            && self.input_device().is_some()
-            && self.check() != OutputCheck::Refuse
+        self.listed && self.error.is_none() && self.input_device().is_some() && !self.refuses()
     }
 }
 
@@ -878,10 +904,10 @@ pub fn setup(ctx: &egui::Context, setup: &mut Setup) -> SetupOutcome {
         });
         setup_step(ui, 3, PLAY_TITLE, |ui| {
             ui.label(text.play_body);
-            if let Some(note) = setup.sink_note().filter(|note| *note != text.send_body) {
-                ui.label(note);
+            if !setup.has_sink_id {
+                return;
             }
-            if setup.has_sink_id && ready {
+            if ready {
                 let default = setup
                     .outputs
                     .iter()
@@ -895,8 +921,6 @@ pub fn setup(ctx: &egui::Context, setup: &mut Setup) -> SetupOutcome {
                     Some(&default),
                     &setup.output,
                 );
-            }
-            if ready {
                 match setup.check() {
                     OutputCheck::Fine => ui.colored_label(FINE_COLOUR, NOT_LOOPBACK_TEXT),
                     OutputCheck::Refuse => ui.colored_label(error, SAME_DEVICE_TEXT),
@@ -1002,9 +1026,10 @@ impl<T> Backlog<T> {
 }
 
 /// The top bar shows "Listen…" only when the browser has a route to
-/// capture: a tab (`getDisplayMedia`) or an input (`getUserMedia`).
-pub fn listen_offered(has_display_media: bool, has_user_media: bool) -> bool {
-    has_display_media || has_user_media
+/// capture: the sound of a tab (`getDisplayMedia` with the constraint
+/// `suppressLocalAudioPlayback`) or an input (`getUserMedia`).
+pub fn listen_offered(has_tab_route: bool, has_user_media: bool) -> bool {
+    has_tab_route || has_user_media
 }
 
 /// "Listen…" is enabled unless a capture, a reset or a separation runs.
@@ -1080,7 +1105,8 @@ pub enum DialogOutcome {
 pub struct Offer {
     /// The last pick in this browser gave no audio track.
     pub no_tab_audio_before: bool,
-    /// The browser has `getDisplayMedia`.
+    /// The browser has the tab route: `getDisplayMedia` and the constraint
+    /// `suppressLocalAudioPlayback` (finding 3-10 of review round 3 of M4).
     pub tab: bool,
     /// The browser has `getUserMedia`.
     pub input: bool,
@@ -1329,6 +1355,8 @@ pub struct GrowingRow {
     /// (M4, [`starts_in_secs`]).  `None` before it is known: the line then
     /// takes [`first_part_secs`].
     pub first_part: Option<u64>,
+    /// The stems do not play while the song grows ([`live_stems`]).
+    pub no_live: bool,
 }
 
 impl GrowingRow {
@@ -1338,6 +1366,9 @@ impl GrowingRow {
         let captured = format!("Captured {}.", clock(self.live));
         if self.failed {
             return format!("{captured}  {STEMS_FAILED_TEXT}");
+        }
+        if self.no_live {
+            return format!("{captured}  {NO_SINK_TEXT}");
         }
         if self.armed {
             return format!(
@@ -1363,9 +1394,9 @@ impl GrowingRow {
             .unwrap_or_else(|| first_part_secs(self.step, self.live))
     }
 
-    /// "Go live" is on while the song grows and its stems play.
+    /// "Go live" is on while the song grows and its stems play live.
     pub fn go_live_on(&self) -> bool {
-        self.growing && self.playing && !self.failed
+        self.growing && self.playing && !self.failed && !self.no_live
     }
 }
 
@@ -2026,7 +2057,16 @@ mod tests {
             device("default", "Default - Speakers", ""),
             device("spk", "Speakers", ""),
         ];
-        assert_eq!(sink_id(None, &no_group), "", "no groupId to match");
+        assert_eq!(sink_id(None, &no_group), "spk", "no groupId, the core name");
+        let no_match = [
+            device("default", "Standard - Lautsprecher", ""),
+            device("spk", "Lautsprecher", ""),
+        ];
+        assert_eq!(
+            sink_id(None, &no_match),
+            "",
+            "no groupId and no core name to match"
+        );
         assert_eq!(sink_id(None, &[]), "");
     }
 
@@ -2050,6 +2090,28 @@ mod tests {
             sink_id(None, &outputs[..2]),
             "",
             "only the communications entry shares the default's group"
+        );
+    }
+
+    /// M4, finding 3-1 of review round 3: two endpoints share the
+    /// default's group.  The choice "Default" takes the endpoint that the
+    /// default entry names, not the first of its group.
+    #[test]
+    fn the_sink_of_default_is_the_device_that_it_names() {
+        let outputs = [
+            device("default", "Default - Speakers (Realtek(R) Audio)", "g-rt"),
+            device("spdif", "Realtek Digital Output (Realtek(R) Audio)", "g-rt"),
+            device("rt", "Speakers (Realtek(R) Audio)", "g-rt"),
+        ];
+        assert_eq!(sink_id(None, &outputs), "rt");
+        let localised = [
+            device("default", "Standard - Speakers (Realtek(R) Audio)", "g-rt"),
+            device("rt", "Speakers (Realtek(R) Audio)", "g-rt"),
+        ];
+        assert_eq!(
+            sink_id(None, &localised),
+            "rt",
+            "with no equal core name, the group gives the device"
         );
     }
 
@@ -2503,6 +2565,7 @@ mod tests {
             growing: true,
             step: S,
             first_part: None,
+            no_live: false,
         };
         assert_eq!(
             playing.line(),
@@ -2546,6 +2609,13 @@ mod tests {
             ..playing.clone()
         };
         assert!(!ended.go_live_on(), "after done the song does not grow");
+        // The maintainer's decision in review round 3 of M4.
+        let no_live = GrowingRow {
+            no_live: true,
+            ..playing.clone()
+        };
+        assert_eq!(no_live.line(), format!("Captured 2:41.  {NO_SINK_TEXT}"));
+        assert!(!no_live.go_live_on(), "no live stems: \"Go live\" is off");
     }
 
     #[test]
@@ -2992,9 +3062,37 @@ mod tests {
         assert!(!setup.can_start(), "a refused list");
     }
 
-    /// M4: the platform and `setSinkId` pick the texts of the steps.  Only
-    /// the macOS steps with `setSinkId` send the system output to the
-    /// loopback device.
+    /// M4, the maintainer's decision in review round 3: with no
+    /// `setSinkId`, a default output on the loopback input never refuses
+    /// the start, since the stems play only after the stop.
+    #[test]
+    fn with_no_set_sink_id_the_page_never_refuses() {
+        let inputs = vec![named("bh", "BlackHole 2ch", "g-bh")];
+        let same = vec![named("default", "Default - BlackHole 2ch", "g-bh")];
+        let mut no_sink = Setup::new(Platform::Mac, false);
+        no_sink.take_list(inputs.clone(), same.clone(), None, None);
+        assert_eq!(no_sink.check(), OutputCheck::Refuse, "the same device");
+        assert!(!no_sink.refuses());
+        assert!(no_sink.can_start(), "\"Start listening\" is on");
+        let mut sink = Setup::new(Platform::Mac, true);
+        sink.take_list(inputs, same, None, None);
+        assert!(sink.refuses());
+        assert!(!sink.can_start());
+    }
+
+    /// M4, the maintainer's decision in review round 3: only an input
+    /// capture with no `setSinkId` holds its stems until the stop.
+    #[test]
+    fn the_stems_play_live_but_for_an_input_with_no_set_sink_id() {
+        assert!(live_stems(Source::Tab, true));
+        assert!(live_stems(Source::Tab, false));
+        assert!(live_stems(Source::Input, true));
+        assert!(!live_stems(Source::Input, false));
+    }
+
+    /// M4: the platform and `setSinkId` pick the texts of the steps.  With
+    /// no `setSinkId`, step 3 says that the stems play after the stop, and
+    /// the macOS note says to set the system output back (review round 3).
     #[test]
     fn the_text_of_the_steps_follows_the_platform_and_the_sink() {
         assert_eq!(setup_text(Platform::Mac, true), MAC_TEXT);
@@ -3002,10 +3100,21 @@ mod tests {
         assert_eq!(setup_text(Platform::Mac, false), MAC_NO_SINK_TEXT);
         assert_eq!(setup_text(Platform::Other, false), MAC_NO_SINK_TEXT);
         assert_eq!(setup_text(Platform::Windows, true), WINDOWS_TEXT);
-        assert_eq!(setup_text(Platform::Windows, false), WINDOWS_TEXT);
+        assert_eq!(setup_text(Platform::Windows, false), WINDOWS_NO_SINK_TEXT);
+        assert_eq!(WINDOWS_NO_SINK_TEXT.play_body, NO_SINK_TEXT);
         assert!(MAC_TEXT.send_body.contains("Sound > Output"));
-        assert!(!MAC_NO_SINK_TEXT.send_body.contains("Sound > Output"));
-        assert_eq!(MAC_NO_SINK_TEXT.send_body, NO_SINK_TEXT);
+        assert_eq!(
+            MAC_NO_SINK_TEXT.send_body, MAC_TEXT.send_body,
+            "the system output goes to BlackHole"
+        );
+        assert_eq!(MAC_NO_SINK_TEXT.play_body, NO_SINK_TEXT);
+        assert!(
+            MAC_NO_SINK_TEXT.note.contains(
+                "After you stop listening, set the system output back to your headphones."
+            ),
+            "{}",
+            MAC_NO_SINK_TEXT.note
+        );
         assert!(WINDOWS_TEXT.send_body.contains("Volume mixer"));
     }
 
@@ -3048,7 +3157,7 @@ mod tests {
 
     /// M4: the sink of the stems is the chosen device, or the device of the
     /// default entry's group, with its label.  A browser with no
-    /// `setSinkId` has no sink, and says so.
+    /// `setSinkId` has no sink.
     #[test]
     fn the_setup_gives_the_sink_and_its_label() {
         let inputs = vec![named("bh", "BlackHole 2ch (Virtual)", "g-bh")];
@@ -3063,7 +3172,6 @@ mod tests {
             setup.sink(),
             Some(("spk".into(), Some("MacBook Pro Speakers".into())))
         );
-        assert_eq!(setup.sink_note(), None);
         setup.output = Some("bh-out".into());
         assert_eq!(
             setup.sink(),
@@ -3079,7 +3187,6 @@ mod tests {
         let mut no_sink = Setup::new(Platform::Mac, false);
         no_sink.take_list(inputs, outputs, None, None);
         assert_eq!(no_sink.sink(), None);
-        assert_eq!(no_sink.sink_note(), Some(NO_SINK_TEXT));
         assert!(!NO_SINK_TEXT.to_lowercase().contains("safari"));
     }
 }

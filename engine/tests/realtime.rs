@@ -530,7 +530,9 @@ fn stored_phases(rig: &mut Rig) {
         // player holds, then stops at `done` (finding 1-12 of review round 1).
         // The hold here comes from the `ReadAhead`, which holds no block past
         // the edge.  So the phase does not check the growing term of
-        // `Player::at_edge` (finding 2-13 of review round 2).
+        // `Player::at_edge` (finding 2-13 of review round 2).  The unit test
+        // `with_each_lane_failed_a_growing_song_holds_at_the_edge` checks it
+        // (`engine/src/readahead/tests/growing.rs`, finding 3-4).
         r.params.set_tempo(1.0);
         r.params.request_seek(r.seconds(4.0));
         r.params.set_ready(r.seconds(9.0));

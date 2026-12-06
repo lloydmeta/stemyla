@@ -1883,6 +1883,21 @@ pub fn lanes_of(song: &Shown) -> usize {
     held + usize::from(input.is_none()) + SEPARATED_STEMS
 }
 
+/// The name of the output in the status line when the page set no sink:
+/// the device of the system's default output (finding 3-9 of review round
+/// 3 of M4).
+pub const SYSTEM_OUTPUT: &str = "the system output";
+
+/// The status of a song that shows: its lanes, its length and its rate.
+pub fn song_text(song: &Shown) -> String {
+    format!(
+        "{} stems, {:.1} s at {} Hz",
+        song.lanes.len(),
+        song.duration_s(),
+        song.sample_rate
+    )
+}
+
 /// The lanes that classic drums of `song` holds in memory on its `Memory`
 /// and `ReadFirst` routes ([`held_lanes`]).  These are its lanes in memory
 /// of any kind, one mix of the lanes that are not derived, and the new
@@ -2834,12 +2849,7 @@ impl StemApp {
         self.status = if growth.is_some() {
             self.growing_source.growing_status().to_string()
         } else {
-            format!(
-                "{} stems, {:.1} s at {} Hz",
-                song.lanes.len(),
-                song.duration_s(),
-                song.sample_rate
-            )
+            song_text(&song)
         };
         let sources = self.lane_sources(&song, &params, growth);
         let player = Player::with_sources(
@@ -2956,7 +2966,7 @@ impl StemApp {
             player
         })?;
         drop(previous);
-        let device = self.sink_label.as_deref().unwrap_or(&live.device_name);
+        let device = self.sink_label.as_deref().unwrap_or(SYSTEM_OUTPUT);
         self.status.push_str(&format!(", playing on {device}"));
         Ok(())
     }
@@ -2970,7 +2980,7 @@ impl StemApp {
                         // A new output plays on the default device.
                         self.sink_label = None;
                         self.status
-                            .push_str(&format!(", playing on {}", out.device_name));
+                            .push_str(&format!(", playing on {SYSTEM_OUTPUT}"));
                         return Output::Live(out);
                     }
                     Err((e, player)) => {
@@ -3699,7 +3709,20 @@ impl StemApp {
                 return;
             };
             let playing = params.playing.load(Relaxed);
-            if ui.button(if playing { "Pause" } else { "Play" }).clicked() {
+            // An input capture with no live stems plays only after its end
+            // (review round 3 of M4).
+            #[cfg(target_arch = "wasm32")]
+            let play_on = self.growing.as_ref().is_none_or(|link| link.live_stems());
+            #[cfg(not(target_arch = "wasm32"))]
+            let play_on = true;
+            if ui
+                .add_enabled(
+                    play_on,
+                    egui::Button::new(if playing { "Pause" } else { "Play" }),
+                )
+                .on_disabled_hover_text(listen::NO_SINK_TEXT)
+                .clicked()
+            {
                 params.playing.store(!playing, Relaxed);
                 // A press before the automatic start of a growing song
                 // cancels it (M3 of listen-along).
@@ -4598,7 +4621,7 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_button(&mut self, ui: &mut egui::Ui) {
         let has_user_media = listen::devices::has_user_media();
-        if !listen::listen_offered(listen::web::has_display_media(), has_user_media) {
+        if !listen::listen_offered(listen::web::has_tab_route(), has_user_media) {
             return;
         }
         let capturing = !matches!(self.listen, ListenStage::Closed);
@@ -4685,6 +4708,7 @@ impl StemApp {
             growing: params.growing(),
             step: self.step_frames() as u64,
             first_part: link.first_part_secs().map(listen::starts_in_secs),
+            no_live: !link.live_stems(),
         })
     }
 
@@ -4720,25 +4744,29 @@ impl StemApp {
         }
     }
 
+    /// What the source dialog offers in this browser.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listen_offer() -> listen::Offer {
+        listen::Offer {
+            no_tab_audio_before: listen::web::no_tab_audio_before(),
+            tab: listen::web::has_tab_route(),
+            input: listen::devices::has_user_media(),
+        }
+    }
+
     /// The source dialog, and the end of a capture: its open.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_dialog(&mut self, ctx: &egui::Context) {
         self.follow_growing(ctx);
         match &mut self.listen {
-            ListenStage::Asking => {
-                let offer = listen::Offer {
-                    no_tab_audio_before: listen::web::no_tab_audio_before(),
-                    tab: listen::web::has_display_media(),
-                    input: listen::devices::has_user_media(),
-                };
-                match listen::dialog(ctx, offer) {
-                    listen::DialogOutcome::Open => {}
-                    listen::DialogOutcome::Cancelled => self.listen = ListenStage::Closed,
-                    listen::DialogOutcome::Tab => self.start_listening(ctx),
-                    listen::DialogOutcome::Input => self.open_setup(ctx),
-                }
-            }
+            ListenStage::Asking => match listen::dialog(ctx, Self::listen_offer()) {
+                listen::DialogOutcome::Open => {}
+                listen::DialogOutcome::Cancelled => self.listen = ListenStage::Closed,
+                listen::DialogOutcome::Tab => self.start_listening(ctx),
+                listen::DialogOutcome::Input => self.open_setup(ctx),
+            },
             ListenStage::Setup(setup) => match listen::setup(ctx, setup) {
                 listen::SetupOutcome::Open => {}
                 listen::SetupOutcome::Back => self.listen = ListenStage::Asking,
@@ -5053,7 +5081,10 @@ impl StemApp {
             earlier,
             earlier_session,
             self.step_frames() as u64,
-            source,
+            (
+                source,
+                listen::live_stems(source, listen::devices::has_sink_id()),
+            ),
         ));
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let posted = self
@@ -5159,12 +5190,7 @@ impl StemApp {
                 MixFollower::unshown()
             });
         }
-        self.status = format!(
-            "{} stems, {:.1} s at {} Hz",
-            song.lanes.len(),
-            song.duration_s(),
-            song.sample_rate
-        );
+        self.status = song_text(&song);
         log::info!(
             "listen: the capture is kept with the same player, {} lanes",
             song.lanes.len()

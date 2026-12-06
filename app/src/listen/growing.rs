@@ -124,6 +124,8 @@ pub struct Link {
     session: RefCell<Option<String>>,
     /// The route of the capture (M4).
     source: super::Source,
+    /// The stems play while the song grows ([`super::live_stems`]).
+    live_stems: bool,
     gain: RefCell<JsValue>,
     first_sound_ms: Cell<Option<f64>>,
     /// The live edge: the frames that the capture accepted.
@@ -157,17 +159,21 @@ impl Link {
     /// The link of the song whose controls are `params`, and whose reader
     /// shares `growth`.  `earlier` is the song shown before the click, with
     /// its session.  `step` is the demixer's step in frames.  It sets the
-    /// ready count to 0 and `growing`.
+    /// ready count to 0 and `growing`.  With no `live_stems`, the automatic
+    /// start never comes, and Play stays off until the end.
     pub fn new(
         params: Arc<SharedParams>,
         growth: Rc<Growth>,
         earlier: Option<Rc<Shown>>,
         earlier_session: Option<String>,
         step: u64,
-        source: super::Source,
+        (source, live_stems): (super::Source, bool),
     ) -> Self {
         params.set_ready(0);
         params.set_growing(true);
+        if !live_stems {
+            growth.cancel_start();
+        }
         Self {
             params,
             growth,
@@ -175,6 +181,7 @@ impl Link {
             earlier_session,
             session: RefCell::new(None),
             source,
+            live_stems,
             gain: RefCell::new(JsValue::NULL),
             first_sound_ms: Cell::new(None),
             live: Cell::new(0),
@@ -342,6 +349,11 @@ impl Link {
     /// The route of the capture.
     pub fn source(&self) -> super::Source {
         self.source
+    }
+
+    /// Whether the stems play while the song grows.
+    pub fn live_stems(&self) -> bool {
+        self.live_stems
     }
 
     /// `unstored` of the job, with its reason: a failure.

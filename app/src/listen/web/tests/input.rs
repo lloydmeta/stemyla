@@ -4,7 +4,9 @@
 //! refusal of the output.  The spy of `devices.rs` replaces
 //! `navigator.mediaDevices`, and the test delivers the worker's replies.
 
-use super::devices::{dv_session, dv_session_type, dv_spy, dv_spy_open, dv_unsession, dv_unspy};
+use super::devices::{
+    dv_session, dv_session_type, dv_spy, dv_spy_open, dv_unsession, dv_unspy, sk_spy, sk_unspy,
+};
 use super::growing::{Cause, decode_responder, failures, link, names, stored};
 use super::separate::{
     NAME, capture_separations, deliver, deliver_stored_and_done, frame, frames_until, plant_parts,
@@ -354,6 +356,95 @@ async fn the_page_refuses_an_output_that_is_the_loopback_input() {
     assert_eq!(setup.check(), OutputCheck::Fine);
     assert!(setup.can_start(), "\"Start listening\" is on");
     app.listen = ListenStage::Closed;
+}
+
+/// The maintainer's decision in review round 3 of M4: with no `setSinkId`,
+/// a default output on the loopback input does not refuse the start.  The
+/// capture separates while it grows, but no stem plays before the stop,
+/// also after the time of the automatic start.  "Go live" is off, and the
+/// row says why.  At the end, the song opens with its stems, paused.
+#[wasm_bindgen_test]
+async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    dv_unspy().await;
+    sk_unspy();
+    forget_devices();
+    sk_spy(true);
+    let (mut app, posts) = ready_app();
+    let frames_cell = Rc::new(Cell::new(0));
+    app.decoder = decode_responder(Rc::clone(&frames_cell), false, false);
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = running_source(&left, &right).await;
+    dv_spy_open(REFUSED, &lt_stream(&source), "{}");
+    listed_setup(&mut app).await;
+    let setup = setup_of(&app).cloned().expect("the setup steps");
+    assert!(!setup.has_sink_id, "the spy removes setSinkId");
+    assert_eq!(setup.check(), OutputCheck::Refuse, "the same device");
+    assert!(setup.can_start(), "\"Start listening\" is on");
+
+    app.start_input(&egui::Context::default());
+    assert_eq!(capture_separations(&posts), 1, "the click posts the job");
+    let params = app.params.clone().expect("params");
+    let over = frames_until(&mut app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    dv_unspy().await;
+    assert!(over, "the start ends");
+    let ListenStage::Running(running) = &app.listen else {
+        sk_unspy();
+        panic!("a capture runs: {}", app.status);
+    };
+    let running = running.clone();
+    started(&running);
+    lt_play(&source);
+    let Some(id) = session_within(&running, &source, 5_000).await else {
+        sk_unspy();
+        return;
+    };
+    plant_parts(&id, 2 * RATE as usize).await;
+    deliver(&app, stored(294_400, usize::MAX));
+    // Past the time of the automatic start: the start delay is 0 here.
+    for _ in 0..75 {
+        frame(&mut app);
+        lt_sleep(20).await;
+    }
+    let start = link(&app).growth.start();
+    let playing_before_the_stop = params.playing.load(Relaxed);
+    let row = app.growing_row().expect("the row of the growing song");
+    let ready_before_the_stop = params.ready();
+
+    let ended = lt_ended(&source, 10_000).await;
+    lt_sleep(200).await;
+    running.stop();
+    let done = finished(&running).await;
+    lt_close(&source).await;
+    let frames = done.frames;
+    frames_cell.set(frames);
+    plant_parts(&id, frames).await;
+    frame(&mut app);
+    deliver_stored_and_done(&app, frames);
+    let end = frames_until(&mut app, |a| a.growing.is_none() && a.opening.is_none()).await;
+    sk_unspy();
+    forget_devices();
+    assert!(ended, "the source ended");
+    assert_eq!(ready_before_the_stop, 294_400, "the stems separate");
+    assert_eq!(
+        start,
+        crate::playback::Start::Cancelled,
+        "no automatic start"
+    );
+    assert!(!playing_before_the_stop, "no stem plays before the stop");
+    assert!(!row.go_live_on(), "\"Go live\" is off");
+    assert!(
+        row.line().ends_with(crate::listen::NO_SINK_TEXT),
+        "the row: {}",
+        row.line()
+    );
+    assert!(end, "the end came: {}", app.status);
+    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert!(!params.growing(), "the growth ended");
+    assert!(!params.playing.load(Relaxed), "the song opens paused");
 }
 
 /// M4, finding 1-44 of review round 1: an input capture holds the audio
