@@ -183,9 +183,9 @@ A capture gets a name from its route and its time, such as "Input capture 2026-1
   * The page shows no title of the open song.  The status line is the heading (`app/src/lib.rs`, the central panel).  The name is `StemApp::song_name`, which is the base of the "Save" file names, and the `meta` name, which only the Storage list shows.
   * A growing capture keeps the earlier song's `song_name` until the end's open sets it from `meta`.  After a failed end's open, it keeps that name, and Save is on (a gap from M3).  (Fixed in M5, Step 3: the click sets `song_name` to the capture's name.)
   * `listen::listed` hides the capture from Storage only until its writes end.  From then to the end's open, the capture is listed in Storage and is still the growing song.  At `done`, `keep_growing_stems` rewrites `meta`, and the end's open reads the name from it.
-  * A separation keeps the name of its click (`SeparationJob::capture(name)`, and `SeparationJob` for a song).
+  * A separation keeps the name of its click (`SeparationJob::capture(name)`, and `SeparationJob` for a song).  (Changed in M5, Step 2: a rename of its song changes the job's name, and the end texts take the name through `StemApp::job_name`.)
   * `lock_meta` (`app/src/store.rs`) holds a lock for this page only (`META_HELD` is `thread_local`).  A rename in a second tab can race a read-modify-write of `meta` in the first tab (`keep_growing_stems`, `keep_decoded`).  TD-112 is a near case.
-  * `refresh_storage` fills the Storage list only after this page's own events, not when the menu opens.
+  * `refresh_storage` fills the Storage list only after this page's own events, not when the menu opens.  (Changed in M5, Step 4: `StemApp::storage_shown` refreshes the list when the menu opens.)
   * The `file` line of a capture's `meta` keeps `<name>.wav`.  M5's plan decides whether a rename changes it.  `Meta::to_text` escapes tabs already.
 * Acceptance: browser tests of the rename and its refusal; UI snapshots of the controls.
 
