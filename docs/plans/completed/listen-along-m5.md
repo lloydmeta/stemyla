@@ -214,6 +214,10 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * Finding 2-1: `rename_on`, `storage_row_of` and `held_text` have `mutants::skip`.  The other wasm32-only functions that M5 added to `app/src/lib.rs` had it already.  `name_offered`, `job_name` and `name_for` have a native variant, so they stay in.
   * Nit 2-3: the texts say that "Rename…" is off while the reset dialog shows or a reset runs.  Nit 2-8: the unit tests of `app/src/rename.rs` are at its end.
   * Then `web-test rename` passes in Chrome and in Safari (27 tests; in Safari the 5 capture tests of `listen::web::tests::rename` skip, TD-96).  `separation_tests` passes in Chrome.  `stems_not_kept_for_a_song_being_opened_say_so` passes in Safari, and `a_restored_session_plays_its_lanes_from_storage` passes in both browsers.  `cargo test -p app --test rename` and `rename::tests` pass.
+* [x] Review rounds (2026-12-07), base `41c63f3`, review log `reviews/listen-along-capture-2026-11-28-m5.md`:
+  * Round 1 (at `75d476a`): 10 agents.  Mutants: tested 61, caught 16, missed 44; each missed mutant refuted (wasm32-only code).  2 significant should-fix findings (1-1, a stale name after `show_earlier`; 1-7, no test of the rule of "Rename…"), 3 doc should-fix findings and 4 nits.  All fixed in `cd39949`, but nit 1-8, which the orchestrator fixed in the parent plan (`5dec42d`).
+  * Round 2 (at `5dec42d`): 6 agents.  Mutants: tested 6, caught 3, missed 3, merged into 2-1.  One should-fix finding (2-1, `rename_on` with no `mutants::skip`) and 7 nits.  All fixed in `a6d311f`, but nit 2-5, which the orchestrator fixed in the parent plan (`4c490ff`).
+  * Round 3 (at `4c490ff`): 2 agents.  Mutants: tested 1, caught 1.  No findings, so it is the last round (decision 0024).
 
 ## Surprises and discoveries
 
@@ -236,6 +240,24 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
 
 ## Outcomes and retrospective
 
-* 2026-12-07: Steps 1 to 5 are done, one signed commit each.  The user can rename each kept song from the Storage list, and name a capture after its stop.  The name is the `name` line of `meta`, so the list, a reload and "Save" use it.  Each test case of the parent's M5 section has a browser test, and the controls have native snapshots.
-* Not verified by a person: a rename by hand in Chrome and in Safari, then a reload.  The PR lists it under "Not verified" until a person does it.
-* Safari runs each new test of the page and of the click.  It skips each new test that runs a capture, as for each capture test (TD-96, TD-116).
+Achieved, by the parent's M5 goals and acceptance:
+
+* The user can rename each kept song from the Storage list.  The new name is the `name` line of `meta`, so the list, a reload and the file names of "Save" use it.  The `file` line stays, since the lanes take their names from it.
+* An empty name, or a name of only spaces, is refused, and the old name stays.
+* A rename while the song separates keeps the stems and the separation, and the end text names the new name, on the storage path and the memory path.  A rename between the stop of a capture and `done` stays through the end.
+* The click of a capture names the open song with the capture's name.  A cancelled pick, or a capture that keeps nothing, gives back the earlier song's name, or its new name after a rename.
+* After the stop of a capture, the status row offers "Name it…" while the capture is the open song.
+* The Storage list reads the sessions again each time it opens, so a rename in another tab shows.
+* Each test case of the parent's M5 section has a browser test that failed first on an assert, and the controls have native snapshots.  Three review rounds: the last one had no findings.
+
+Not achieved:
+
+* A rename in a second tab can race a write of `meta` in this tab, since `lock_meta` holds for one page only (TD-123).
+* No person renamed a song by hand in Chrome and in Safari, then reloaded.  The PR lists it under "Not verified".
+* In Safari, each new test that runs a capture skips, as each capture test does there (TD-96, TD-116).  Those tests run in Chrome only.
+
+To do differently:
+
+* Check each wasm32-only function that a step adds to a shared file for `mutants::skip` before the commit.  Rounds 1 and 2 each found such a function by its missed mutants.
+* List each doc that names a set of files, such as the snapshot tests, when a step adds one.  Round 1 found a README row that the step missed.
+* Make a text from its parts where it shows, not where its event comes.  Rounds 1 and 2 each found a text that kept a name from before a rename.

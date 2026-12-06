@@ -1,5 +1,5 @@
 //! Browser tests of the rename of a capture (M5 of
-//! `plans/active/listen-along.md`, `plans/active/listen-along-m5.md`).  A
+//! `plans/active/listen-along.md`, `plans/completed/listen-along-m5.md`).  A
 //! real capture runs with the fake writer, and the test delivers the
 //! worker's replies.
 

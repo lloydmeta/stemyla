@@ -1,5 +1,5 @@
 //! Browser tests of the rename of a kept song on the page (Step 2 of
-//! `plans/active/listen-along-m5.md`).  The separation worker is the page's
+//! `plans/completed/listen-along-m5.md`).  The separation worker is the page's
 //! `Separator` with a spy on its posts, and the test delivers its replies.
 
 use super::separation_tests::{
