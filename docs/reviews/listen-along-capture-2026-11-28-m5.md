@@ -76,6 +76,9 @@
 | 2026-12-07 | 6 | 9a58112 | 6-1 | reviewer, memory-reviewer, wire-reviewer | should-fix | no | weak-test | VERIFY-1 | app/tests/rename.rs:307 | the phone-width test checks only the buttons, so a Storage name that does not wrap and runs past 390 points still passes. | confirmed | none | 1205f30 review round 6 fixes |
 | 2026-12-07 | 6 | 9a58112 | 6-2 | reviewer, wire-reviewer | nit | - | other | none | app/src/rename.rs:155 | with two lines per entry and no space between entries, a button line sits as close to the next name as to its own. | unvalidated | none | reported, not fixed |
 | 2026-12-07 | 6 | 9a58112 | 6-3 | reviewer | nit | - | doc | none | docs/plans/completed/listen-along-m5.md:163 | the parent plan's Validation lists a rename on a phone, and M5's own Validation does not. | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 8 | 3559efb | 8-1 | reviewer | should-fix | no | weak-test | VERIFY-1 | app/tests/rename.rs:371 | the scroll test of the Storage list passes when storage_list ignores max_height, which keeps Remove the model and Reset on screen. | confirmed | none | 0f9cd8d review round 8 fixes |
+| 2026-12-07 | 8 | 3559efb | 8-2 | reviewer | nit | - | doc | DOC-1 | app/src/rename.rs:1 | the module doc of rename.rs and of its tests names one Storage entry, not the Storage list that scrolls. | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 9 | 0f9cd8d | 9-1 | reviewer | nit | - | weak-test | VERIFY-1 | app/tests/rename.rs:373 | the scroll test checks only an upper bound of the list's height, so a list that uses less than its room still passes. | unvalidated | none | reported, not fixed |
 
 ## Rounds
 
@@ -88,3 +91,5 @@
 | 5 | 2 | 82125 | 3.6 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
 | 6 | 4 | 195247 | 7.5 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
 | 7 | 1 | 30059 | 3.1 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 8 | 3 | 127615 | 6.0 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 9 | 2 | 75878 | 3.7 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 5 (caught 5, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
