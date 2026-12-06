@@ -211,10 +211,12 @@ const ITEM_DY: f64 = 21.0;
 /// status row under the top bar of a page with a song shown, before the
 /// row's line; "Open" is the first of the Storage menu's list.  "Stop
 /// listening" was measured again on 2026-12-05 (M3 of listen-along), with
-/// the top bar in two rows of one line each.
+/// the top bar in two rows of one line each.  "A browser tab" was measured
+/// again on 2026-12-06 (M4 of listen-along): the dialog's second option
+/// moves it up, and it spans rows 349 to 366.
 const LISTEN_X: f64 = 611.0;
 const TAB_X: f64 = 374.0;
-const TAB_Y: f64 = 362.0;
+const TAB_Y: f64 = 358.0;
 const STOP_X: f64 = 52.0;
 const STOP_Y: f64 = 76.0;
 const STORAGE_X: f64 = 498.0;
@@ -4440,6 +4442,11 @@ mod tests {
         assert!(defaults.is_ok());
         let d = defaults.unwrap_or_else(|_| unreachable!());
         assert_eq!((d.listen_x, d.storage_x), (LISTEN_X, STORAGE_X));
+        assert_eq!(
+            (d.tab_x, d.tab_y),
+            (374.0, 358.0),
+            "the middle of the tab option"
+        );
     }
 
     /// * The line names the scenario, its limit and what it waited for.

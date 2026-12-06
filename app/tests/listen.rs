@@ -4,9 +4,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use app::listen::{
-    BEHIND_TEXT, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, Listening, NO_TAB_AUDIO_BEFORE,
-    NOT_MUTED_TEXT, NOTICE, Offer, Press, SILENT_TEXT, STOP_BUTTON, TAB_OPTION,
-    VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, lane_span, paint_growing_lane, status,
+    BEHIND_TEXT, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, INPUT_OPTION, Listening,
+    NO_TAB_AUDIO_BEFORE, NOT_MUTED_TEXT, NOTICE, Offer, Press, SILENT_TEXT, STOP_BUTTON,
+    TAB_OPTION, VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, lane_span, paint_growing_lane, status,
     unstored_text, view_frames,
 };
 use egui_kittest::kittest::Queryable;
@@ -33,21 +33,55 @@ fn dialog_harness(offer: Offer) -> Harness<'static, DialogOutcome> {
 }
 
 #[test]
-fn the_dialog_shows_the_title_the_option_and_the_notice() {
+fn the_dialog_shows_the_title_the_options_and_the_notice() {
     let h = dialog_harness(Offer::default());
     assert!(h.query_by_label("Listen along").is_some());
     assert!(h.query_by_label(TAB_OPTION).is_some());
+    assert!(h.query_by_label(INPUT_OPTION).is_some());
     assert!(h.query_by_label(NOTICE).is_some());
     assert!(h.query_by_label(NO_TAB_AUDIO_BEFORE).is_none());
     assert_eq!(*h.state(), DialogOutcome::Open);
+    // The tab option stays first.
+    let tab = h.get_by_label(TAB_OPTION).rect();
+    let input = h.get_by_label(INPUT_OPTION).rect();
+    assert!(tab.max.y <= input.min.y, "{tab:?} before {input:?}");
+}
+
+/// M4: each option shows only when the browser has its route.
+#[test]
+fn the_dialog_shows_each_route_that_the_browser_has() {
+    let tab_only = dialog_harness(Offer {
+        input: false,
+        ..Offer::default()
+    });
+    assert!(tab_only.query_by_label(TAB_OPTION).is_some());
+    assert!(tab_only.query_by_label(INPUT_OPTION).is_none());
+    let input_only = dialog_harness(Offer {
+        tab: false,
+        no_tab_audio_before: true,
+        ..Offer::default()
+    });
+    assert!(input_only.query_by_label(TAB_OPTION).is_none());
+    assert!(input_only.query_by_label(NO_TAB_AUDIO_BEFORE).is_none());
+    assert!(input_only.query_by_label(INPUT_OPTION).is_some());
 }
 
 #[test]
 fn the_dialog_says_when_the_last_pick_gave_no_sound() {
     let h = dialog_harness(Offer {
         no_tab_audio_before: true,
+        ..Offer::default()
     });
     assert!(h.query_by_label(NO_TAB_AUDIO_BEFORE).is_some());
+}
+
+/// M4: "An input device" gives its outcome.
+#[test]
+fn an_input_device_gives_its_outcome() {
+    let mut h = dialog_harness(Offer::default());
+    h.get_by_label(INPUT_OPTION).click();
+    h.run();
+    assert_eq!(*h.state(), DialogOutcome::Input);
 }
 
 #[test]
@@ -266,6 +300,7 @@ fn snapshots() {
     let mut results = SnapshotResults::new();
     let mut d = dialog_harness(Offer {
         no_tab_audio_before: true,
+        ..Offer::default()
     });
     results.add(d.try_snapshot("listen_dialog"));
     let mut s = status_harness(Listening {

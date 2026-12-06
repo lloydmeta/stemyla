@@ -28,6 +28,25 @@ export function dv_spy(devices, refuse) {
     return stream;
   };
 }
+// The spy of `dv_spy`, whose open of a device gives `stream`, or a new
+// silent stream when `stream` is null.  The audio track of an opened stream
+// adds the JSON `settings` to its `getSettings()`.  The permission's
+// stream of the list is a new silent stream.
+export function dv_spy_open(devices, stream, settings) {
+  dv_spy(devices, false);
+  const md = navigator.mediaDevices;
+  const spy = window.__dv;
+  const silent = md.getUserMedia;
+  md.getUserMedia = async (constraints) => {
+    if (!(constraints.audio && constraints.audio.deviceId)) return silent(constraints);
+    const opened = stream || (await silent(constraints));
+    if (stream) spy.asked.push(JSON.parse(JSON.stringify(constraints)));
+    const track = opened.getAudioTracks()[0];
+    const real = track.getSettings.bind(track);
+    track.getSettings = () => ({ ...real(), ...JSON.parse(settings) });
+    return opened;
+  };
+}
 // Puts the real methods back, and closes the spy's contexts.
 export async function dv_unspy() {
   const md = navigator.mediaDevices;
@@ -54,8 +73,9 @@ export function dv_spied() {
 }
 "#)]
 extern "C" {
-    fn dv_spy(devices: &str, refuse: bool);
-    async fn dv_unspy();
+    pub(super) fn dv_spy(devices: &str, refuse: bool);
+    pub(super) fn dv_spy_open(devices: &str, stream: &JsValue, settings: &str);
+    pub(super) async fn dv_unspy();
     fn dv_asked() -> String;
     fn dv_tracks_ended(i: u32) -> bool;
     fn dv_spied() -> bool;

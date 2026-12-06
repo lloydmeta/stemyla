@@ -15,8 +15,7 @@
 use super::growing::Link;
 use super::{
     BACKLOG_TEXT, BLOCK_FRAMES, Backlog, CAPTURE_RATE, Capture, Full, LIMIT_TEXT, Listening,
-    MAX_WAITING_BLOCKS, NOTHING_CAPTURED_TEXT, TAB_AUDIO_KEY, TAB_AUDIO_NONE, TabCheck,
-    WRITE_FAILED_TEXT,
+    MAX_WAITING_BLOCKS, Source, TAB_AUDIO_KEY, TAB_AUDIO_NONE, TabCheck, WRITE_FAILED_TEXT,
 };
 use crate::separator::Feed;
 use crate::store::{self, CaptureError, CaptureFile};
@@ -142,14 +141,13 @@ export async function lc_pick_tab() {
   });
 }
 // What the stream gives: [has an audio track, suppressLocalAudioPlayback
-// (or null), voice processing on].
+// (or null)].
 export function lc_check(stream) {
   const track = stream.getAudioTracks()[0];
-  if (!track) return [false, null, false];
+  if (!track) return [false, null];
   const s = track.getSettings ? track.getSettings() : {};
   const suppressed = typeof s.suppressLocalAudioPlayback === "boolean" ? s.suppressLocalAudioPlayback : null;
-  const voice = s.echoCancellation === true || s.autoGainControl === true || s.noiseSuppression === true;
-  return [true, suppressed, voice];
+  return [true, suppressed];
 }
 export function lc_stop_video(stream) { for (const t of stream.getVideoTracks()) t.stop(); }
 export function lc_stop_tracks(stream) { for (const t of stream.getTracks()) t.stop(); }
@@ -224,11 +222,22 @@ pub fn close_context(ctx: &JsValue) {
     lc_close(ctx);
 }
 
-/// The song's name from the local date and time now.
-pub fn name_now() -> String {
-    match lc_now()[..] {
-        [year, month, day, hour, minute] => super::capture_name(year, month, day, hour, minute),
-        _ => "Tab capture".into(),
+/// The song's name of a capture from `source`, from the local date and
+/// time now.
+pub fn name_now(source: Source) -> String {
+    let now: [u32; 5] = lc_now().try_into().unwrap_or_default();
+    super::capture_name(source, now)
+}
+
+/// The node that the monitor of a capture from `source` plays to (M4).
+/// A growing song's monitor is the link's gain node at 0.  An input
+/// capture with no separation gets a gain node at 0 too.  A tab capture
+/// with no separation plays to the context's output (`None`).
+pub fn monitor(ctx: &JsValue, source: Source, link: Option<&Link>) -> Option<JsValue> {
+    match (link, source) {
+        (Some(link), _) => Some(link.monitor(ctx)),
+        (None, Source::Input) => Some(super::growing::silent_gain(ctx)),
+        (None, Source::Tab) => None,
     }
 }
 
@@ -247,7 +256,7 @@ pub fn check(stream: &JsValue) -> Checked {
     let found = lc_check(stream);
     let has_audio = found.get(0).as_bool() == Some(true);
     let suppressed = found.get(1).as_bool();
-    let voice_processing = found.get(2).as_bool() == Some(true);
+    let voice_processing = super::devices::settings(stream).voice_processing;
     let tab = TabCheck::of(has_audio, suppressed);
     if tab == TabCheck::NoAudio {
         lc_stop_tracks(stream);
@@ -298,6 +307,8 @@ pub struct Options {
     pub max_waiting: usize,
     /// The song's name.
     pub name: String,
+    /// The route of the capture (M4).
+    pub source: Source,
     /// Called at each change that the page shows.
     pub repaint: Rc<dyn Fn()>,
     /// The node that the monitor plays to: the capture context's output
@@ -321,6 +332,7 @@ impl Options {
             block_frames: BLOCK_FRAMES,
             max_waiting: MAX_WAITING_BLOCKS,
             name,
+            source: Source::Tab,
             repaint,
             monitor: None,
             feed: None,
@@ -372,6 +384,7 @@ struct State {
     /// The frames accepted for writing: the live count of the status row.
     kept: usize,
     name: String,
+    source: Source,
     /// The capture file, from the first sound.
     file: Option<Rc<CaptureFile>>,
     /// Why it stops, once it does.
@@ -384,6 +397,7 @@ struct State {
     detached: bool,
     not_muted: bool,
     voice_processing: bool,
+    mono: bool,
     finished: Option<Finished>,
     /// The samples of the block in hand, copied once from the worklet's
     /// array to scan it.
@@ -423,6 +437,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         backlog: Backlog::new(options.max_waiting),
         kept: 0,
         name: options.name,
+        source: options.source,
         file: None,
         stop: None,
         flushed: false,
@@ -430,6 +445,7 @@ pub async fn start(ctx: JsValue, stream: JsValue, options: Options) -> Result<Ru
         detached: true,
         not_muted: false,
         voice_processing: false,
+        mono: false,
         finished: None,
         scan: Vec::with_capacity(2 * options.block_frames),
         repaint: options.repaint,
@@ -505,15 +521,25 @@ impl Running {
         s.voice_processing = checked.voice_processing;
     }
 
+    /// Notes the settings of an input's track, for the status row (M4).
+    /// The input route sets no `not_muted`.
+    pub fn set_input(&self, settings: super::devices::Settings) {
+        let mut s = self.state.borrow_mut();
+        s.voice_processing = settings.voice_processing;
+        s.mono = super::is_mono(settings.channels);
+    }
+
     /// What the status row shows.
     pub fn listening(&self) -> Listening {
         let s = self.state.borrow();
         Listening {
+            source: s.source,
             frames: s.kept,
             waiting: s.capture.waiting(),
             silent: s.capture.silent(),
             not_muted: s.not_muted,
             voice_processing: s.voice_processing,
+            mono: s.mono,
             behind: false,
             unstored: None,
         }
@@ -809,7 +835,7 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
     while !state.borrow().backlog.idle() {
         sleep(20).await;
     }
-    let (stop, file, name, feed, link) = {
+    let (stop, file, name, feed, link, source) = {
         let mut s = state.borrow_mut();
         (
             s.stop.unwrap_or(Stop::User),
@@ -817,6 +843,7 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
             s.name.clone(),
             s.feed.take(),
             s.link.clone(),
+            s.source,
         )
     };
     let Some(file) = file else {
@@ -825,7 +852,7 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
         }
         let text = match stop {
             Stop::WriteFailed | Stop::Gone => WRITE_FAILED_TEXT,
-            _ => NOTHING_CAPTURED_TEXT,
+            _ => source.nothing_captured_text(),
         };
         return Finished {
             session: None,

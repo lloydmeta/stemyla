@@ -1,0 +1,357 @@
+//! Browser tests of the input route (Step 4 of
+//! `plans/active/listen-along-m4.md`): the click of "Start listening", the
+//! growing song of an input capture, its monitor, its warnings and the
+//! refusal of the output.  The spy of `devices.rs` replaces
+//! `navigator.mediaDevices`, and the test delivers the worker's replies.
+
+use super::devices::{dv_spy, dv_spy_open, dv_unspy};
+use super::growing::{Cause, decode_responder, failures, link, names, stored};
+use super::separate::{
+    NAME, capture_separations, deliver, deliver_stored_and_done, frame, frames_until, plant_parts,
+    ready_app,
+};
+use super::*;
+use crate::listen::growing::LANES;
+use crate::listen::{
+    INPUT_GROWING_STATUS, INPUT_KEY, INPUT_VOICE_PROCESSING_TEXT, MONO_TEXT, OUTPUT_KEY,
+    OutputCheck, Setup,
+};
+use crate::{ListenStage, Output, StemApp};
+use eframe::egui;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+#[wasm_bindgen(inline_js = r#"
+// The gain of each node that the worklet node of `graph` plays to, as
+// JSON, with null for a node that has no gain.  It reads the connections
+// that `lt_spy_connects` records.
+export function in_monitor_gains(graph) {
+  const to = (window.__lt_connects || []).filter(([from]) => from === graph.node).map(([, t]) => t);
+  return JSON.stringify(to.map((t) => (t.gain ? t.gain.value : null)));
+}
+"#)]
+extern "C" {
+    fn in_monitor_gains(graph: &JsValue) -> String;
+}
+
+/// A Mac with BlackHole, whose default output is the loopback device.
+const REFUSED: &str = r#"[
+  ["audioinput", "bh", "BlackHole 2ch (Virtual)", "g-bh"],
+  ["audioinput", "mic", "MacBook Pro Microphone", "g-mac"],
+  ["audiooutput", "default", "Default - BlackHole 2ch (Virtual)", "g-bh"],
+  ["audiooutput", "bh-out", "BlackHole 2ch (Virtual)", "g-bh"]
+]"#;
+
+/// The same Mac, whose default output is its speakers.
+const FINE: &str = r#"[
+  ["audioinput", "bh", "BlackHole 2ch (Virtual)", "g-bh"],
+  ["audioinput", "mic", "MacBook Pro Microphone", "g-mac"],
+  ["audiooutput", "default", "MacBook Pro Speakers", "g-mac"],
+  ["audiooutput", "bh-out", "BlackHole 2ch (Virtual)", "g-bh"]
+]"#;
+
+/// Removes the remembered devices, so each test picks from its own list.
+fn forget_devices() {
+    keep(INPUT_KEY, None);
+    keep(OUTPUT_KEY, None);
+}
+
+/// The setup steps of `app`, if they are open.
+fn setup_of(app: &StemApp) -> Option<&Setup> {
+    match &app.listen {
+        ListenStage::Setup(setup) => Some(setup),
+        _ => None,
+    }
+}
+
+/// One egui frame of the app inside a pass of egui, which the setup steps
+/// need to draw their modal.
+fn drawn_frame(app: &mut StemApp) {
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput::default());
+    app.poll_separator(&ctx);
+    app.apply_inbox(&ctx);
+    app.listen_dialog(&ctx);
+    // No painter applies the textures of a test's pass.
+    ctx.end_pass().textures_delta.clear();
+}
+
+/// "An input device": the setup steps open, and drawn frames run every
+/// 20 ms until the spy's device list reaches them, at most 10 s.
+async fn listed_setup(app: &mut StemApp) {
+    app.open_setup(&egui::Context::default());
+    let mut listed = false;
+    for _ in 0..500 {
+        drawn_frame(app);
+        listed = setup_of(app).is_some_and(|s| s.listed);
+        if listed {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    assert!(listed, "the device list reaches the setup steps");
+}
+
+/// "Start listening", then the frames until the capture runs.  The error
+/// of the status when it does not.
+async fn start_listening(app: &mut StemApp) -> Result<Running, String> {
+    app.start_input(&egui::Context::default());
+    let over = frames_until(app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    assert!(over, "the start ends");
+    match &app.listen {
+        ListenStage::Running(running) => {
+            started(running);
+            Ok(running.clone())
+        }
+        _ => Err(app.status.clone()),
+    }
+}
+
+/// An input capture with no separation, of a silent input whose track adds
+/// `settings` (JSON) to its `getSettings()`.  It gives the capture, and the
+/// gains that its worklet plays to.  `None` when the browser holds the
+/// audio back.
+async fn silent_input(settings: &str) -> Option<(StemApp, Running, String)> {
+    if held_back_by_the_browser().await {
+        return None;
+    }
+    store::test_wipe().await;
+    dv_unspy().await;
+    forget_devices();
+    dv_spy_open(FINE, &JsValue::NULL, settings);
+    let mut app = StemApp {
+        want_device: false,
+        ..StemApp::default()
+    };
+    listed_setup(&mut app).await;
+    lt_spy_connects();
+    let running = start_listening(&mut app).await;
+    let gains = running
+        .as_ref()
+        .map(|r| in_monitor_gains(&r.graph()))
+        .unwrap_or_default();
+    let plays_to_the_output = running
+        .as_ref()
+        .is_ok_and(|r| lt_plays_to_the_output(&r.graph()));
+    lt_unspy_connects();
+    dv_unspy().await;
+    assert!(running.is_ok(), "{:?}", running.as_ref().err());
+    assert!(
+        !plays_to_the_output,
+        "the monitor never plays to the output"
+    );
+    Some((app, running.unwrap(), gains))
+}
+
+/// Stops a capture, and waits for its end.
+async fn stop(running: &Running) {
+    running.stop();
+    finished(running).await;
+    forget_devices();
+}
+
+/// With the model ready, the click of "Start listening" opens the growing
+/// song of 7 lanes on the output, as the tab route does.  Its stems play
+/// while it grows, its status names no tab, and after the stop the same
+/// player plays on.
+#[wasm_bindgen_test]
+async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    dv_unspy().await;
+    forget_devices();
+    let (mut app, posts) = ready_app();
+    let frames_cell = Rc::new(Cell::new(0));
+    app.decoder = decode_responder(Rc::clone(&frames_cell), false, false);
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let source = running_source(&left, &right).await;
+    dv_spy_open(FINE, &lt_stream(&source), "{}");
+    listed_setup(&mut app).await;
+    assert_eq!(setup_of(&app).map(Setup::check), Some(OutputCheck::Fine));
+
+    // The click's frame: the song is open before the input opens.
+    app.start_input(&egui::Context::default());
+    assert_eq!(capture_separations(&posts), 1, "the click posts the job");
+    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    let params = app.params.clone().expect("params");
+    assert!(params.growing(), "growing");
+    match &app.output {
+        Some(Output::Silent(player)) => {
+            assert!(Arc::ptr_eq(player.params(), &params), "the output plays it")
+        }
+        _ => panic!("an output"),
+    }
+    assert_eq!(link(&app).source(), crate::listen::Source::Input);
+    assert_eq!(app.status, INPUT_GROWING_STATUS, "the status names no tab");
+    let serial = app.song_serial;
+
+    let over = frames_until(&mut app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    dv_unspy().await;
+    assert!(over, "the start ends");
+    let ListenStage::Running(running) = &app.listen else {
+        panic!("a capture runs: {}", app.status);
+    };
+    let running = running.clone();
+    started(&running);
+    lt_play(&source);
+    let Some(id) = session_within(&running, &source, 5_000).await else {
+        return;
+    };
+    assert!(
+        running
+            .listening()
+            .line()
+            .starts_with("Listening to the input"),
+        "{}",
+        running.listening().line()
+    );
+
+    // The stems play while the song grows.
+    deliver(&app, stored(294_400, usize::MAX));
+    frame(&mut app);
+    assert_eq!(params.ready(), 294_400);
+    assert!(params.growing());
+    assert_eq!(app.status, INPUT_GROWING_STATUS);
+
+    // The stop, then `done`: the same player plays on.
+    let ended = lt_ended(&source, 10_000).await;
+    assert!(ended, "the source ended");
+    lt_sleep(200).await;
+    running.stop();
+    let done = finished(&running).await;
+    lt_close(&source).await;
+    let frames = done.frames;
+    frames_cell.set(frames);
+    plant_parts(&id, frames).await;
+    frame(&mut app);
+    deliver_stored_and_done(&app, frames);
+    let end = frames_until(&mut app, |a| a.growing.is_none() && a.opening.is_none()).await;
+    assert!(end, "the end came: {}", app.status);
+    forget_devices();
+    assert_eq!(app.song_serial, serial, "no open after the click");
+    let now = app.params.clone().expect("params");
+    assert!(Arc::ptr_eq(&now, &params), "the same SharedParams");
+    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert!(!params.growing(), "the growth ended");
+    assert_eq!(params.ready(), frames as u64);
+}
+
+/// The status of a growing song from an input names no tab.
+#[wasm_bindgen_test]
+fn the_status_of_a_growing_input_capture_names_no_tab() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Input);
+    deliver(&app, stored(300_000, usize::MAX));
+    frame(&mut app);
+    assert_eq!(app.status, INPUT_GROWING_STATUS);
+    assert!(!app.status.to_lowercase().contains("tab"), "{}", app.status);
+}
+
+/// After each failure of the stems of an input capture, the monitor's gain
+/// stays 0: the output can be the loopback device.
+#[wasm_bindgen_test]
+fn a_failure_of_an_input_capture_keeps_the_monitor_at_0() {
+    let causes: [Cause; 4] = failures();
+    for (cause, fail) in causes {
+        let (mut app, _posts) = ready_app();
+        let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Input);
+        let link = link(&app);
+        link.monitor(&context());
+        let params = app.params.clone().expect("params");
+        deliver(&app, stored(300_000, usize::MAX));
+        params.playing.store(true, Relaxed);
+        fail(&app);
+        assert!(link.failed(), "{cause}: failed");
+        assert!(!params.playing.load(Relaxed), "{cause}: playing");
+        assert_eq!(link.gain_value(), Some(0.0), "{cause}: the monitor's gain");
+    }
+}
+
+/// An input capture with no separation plays its monitor to a gain node
+/// at 0, never to the output of its context.
+#[wasm_bindgen_test]
+async fn an_input_capture_with_no_separation_plays_its_monitor_to_a_gain_at_0() {
+    let Some((_app, running, gains)) = silent_input("{}").await else {
+        return;
+    };
+    stop(&running).await;
+    assert_eq!(gains, "[0]", "the worklet plays only to a gain at 0");
+}
+
+/// An input stream has no `suppressLocalAudioPlayback`.  The input route
+/// shows no warning of an unmuted tab, and keeps the tab route's key.
+#[wasm_bindgen_test]
+async fn an_input_capture_sets_no_not_muted_and_keeps_the_tab_audio_key() {
+    keep(TAB_AUDIO_KEY, Some(TAB_AUDIO_NONE.into()));
+    let Some((_app, running, _)) = silent_input("{}").await else {
+        keep(TAB_AUDIO_KEY, None);
+        return;
+    };
+    let listening = running.listening();
+    let key = crate::listen::web::kept(TAB_AUDIO_KEY);
+    stop(&running).await;
+    keep(TAB_AUDIO_KEY, None);
+    assert!(!listening.not_muted, "{listening:?}");
+    assert_eq!(key.as_deref(), Some(TAB_AUDIO_NONE), "the key stays");
+}
+
+/// An input of one channel puts `MONO_TEXT` in the warnings.
+#[wasm_bindgen_test]
+async fn an_input_of_one_channel_warns_of_mono() {
+    let Some((_app, running, _)) = silent_input(r#"{"channelCount":1}"#).await else {
+        return;
+    };
+    let warnings = running.listening().warnings();
+    stop(&running).await;
+    assert!(
+        warnings.iter().any(|w| w == MONO_TEXT),
+        "the warnings: {warnings:?}"
+    );
+}
+
+/// An input whose browser changes its sound says so.
+#[wasm_bindgen_test]
+async fn an_input_with_voice_processing_says_so() {
+    let Some((_app, running, _)) = silent_input(r#"{"echoCancellation":true}"#).await else {
+        return;
+    };
+    let warnings = running.listening().warnings();
+    stop(&running).await;
+    assert!(
+        warnings.iter().any(|w| w == INPUT_VOICE_PROCESSING_TEXT),
+        "the warnings: {warnings:?}"
+    );
+}
+
+/// The page refuses to start when the stems would play into the loopback
+/// input: the check is `Refuse`, "Start listening" is off, and no capture
+/// starts.  The same list with the speakers as the default output is fine.
+#[wasm_bindgen_test]
+async fn the_page_refuses_an_output_that_is_the_loopback_input() {
+    dv_unspy().await;
+    forget_devices();
+    let (mut app, posts) = ready_app();
+    dv_spy(REFUSED, false);
+    listed_setup(&mut app).await;
+    let setup = setup_of(&app).cloned().expect("the setup steps");
+    assert_eq!(setup.input.as_deref(), Some("bh"));
+    assert_eq!(setup.check(), OutputCheck::Refuse);
+    assert!(!setup.can_start(), "\"Start listening\" is off");
+    app.start_input(&egui::Context::default());
+    drawn_frame(&mut app);
+    assert!(setup_of(&app).is_some(), "the setup steps stay open");
+    assert_eq!(capture_separations(&posts), 0, "no capture starts");
+    assert!(app.growing.is_none(), "no growing song");
+    dv_unspy().await;
+
+    dv_spy(FINE, false);
+    app.listen = ListenStage::Asking;
+    listed_setup(&mut app).await;
+    dv_unspy().await;
+    let setup = setup_of(&app).cloned().expect("the setup steps");
+    assert_eq!(setup.check(), OutputCheck::Fine);
+    assert!(setup.can_start(), "\"Start listening\" is on");
+    app.listen = ListenStage::Closed;
+}

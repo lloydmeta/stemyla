@@ -24,18 +24,18 @@ extern "C" {
     fn gt_error_event() -> JsValue;
 }
 
-fn link(app: &StemApp) -> Rc<Link> {
+pub(super) fn link(app: &StemApp) -> Rc<Link> {
     app.growing.clone().expect("a growing song")
 }
 
-fn names(app: &StemApp) -> Vec<String> {
+pub(super) fn names(app: &StemApp) -> Vec<String> {
     app.song
         .as_ref()
         .map(|song| song.lanes.iter().map(|l| l.name.clone()).collect())
         .unwrap_or_default()
 }
 
-fn stored(frames: usize, len: usize) -> Reply {
+pub(super) fn stored(frames: usize, len: usize) -> Reply {
     Reply::Stored {
         frames,
         len,
@@ -58,7 +58,7 @@ async fn grow(app: &mut StemApp, frames: usize) -> Grown {
 /// [`grow`] with the options `opts`.  With `play_first`, the source plays
 /// before the capture starts, so its first block holds sound throughout.
 async fn grow_with(app: &mut StemApp, frames: usize, mut opts: Options, play_first: bool) -> Grown {
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(feed.is_some(), "the click posts the capture's separation");
     let link = link(app);
     let ctx = context();
@@ -99,7 +99,7 @@ impl Grown {
 fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     let (mut app, _posts) = ready_app();
     app.session = Some("1792640000999".into());
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
     assert_eq!(
         LANES,
@@ -165,7 +165,7 @@ async fn the_first_sound_names_the_session_before_any_frame() {
 #[wasm_bindgen_test]
 fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let params = app.params.clone().expect("params");
     deliver(&app, stored(294_400, usize::MAX));
     assert_eq!(params.ready(), 294_400, "no frame ran");
@@ -184,7 +184,7 @@ fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
 #[wasm_bindgen_test]
 async fn two_progress_replies_with_no_frame_reach_the_link_with_their_times() {
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let progress = |done| Reply::Progress {
         done,
         total: 9,
@@ -208,7 +208,7 @@ async fn two_progress_replies_with_no_frame_reach_the_link_with_their_times() {
 #[wasm_bindgen_test]
 fn a_stored_after_the_trim_stays_at_the_limit() {
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let params = app.params.clone().expect("params");
     deliver(&app, stored(300_000, usize::MAX));
     assert_eq!(params.ready(), 300_000);
@@ -231,7 +231,7 @@ fn a_stored_after_the_trim_stays_at_the_limit() {
 #[wasm_bindgen_test]
 fn the_status_row_of_a_growing_song_follows_its_edges() {
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     link(&app).grow(441_000);
     let row = app.growing_row().expect("a row");
     assert_eq!(row.live, 441_000);
@@ -260,7 +260,7 @@ const MUSIC_SESSION: &str = "1792640000999";
 #[wasm_bindgen_test]
 fn the_status_row_counts_the_music_from_the_first_sound() {
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
     link.grow(441_000);
     let row = app.growing_row().expect("a row");
@@ -289,7 +289,7 @@ fn the_status_row_counts_the_music_from_the_first_sound() {
 async fn the_music_stops_at_the_stop_of_the_capture() {
     // The frame of the stop comes 10 s late, as in a hidden tab.
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let late = link(&app);
     late.grow(441_000);
     late.first_sound(
@@ -304,7 +304,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
     );
 
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
     link.grow(441_000);
     link.first_sound(
@@ -332,7 +332,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
 #[wasm_bindgen_test]
 fn go_live_seeks_one_step_and_the_guard_behind_the_edge() {
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let params = app.params.clone().expect("params");
     link(&app).grow(2_500_000);
     deliver(&app, stored(2_000_000, usize::MAX));
@@ -497,13 +497,11 @@ async fn the_monitor_of_a_growing_song_is_silent_until_a_failure() {
 }
 
 /// A failure of the stems, by its name.
-type Cause = (&'static str, fn(&StemApp));
+pub(super) type Cause = (&'static str, fn(&StemApp));
 
-/// Each failure of the stems before the stop: the player pauses, the ready
-/// count is 0, and the monitor's gain is 1.
-#[wasm_bindgen_test]
-fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
-    let causes: [Cause; 4] = [
+/// Each failure of the stems before the stop.
+pub(super) fn failures() -> [Cause; 4] {
+    [
         ("unstored", |app| {
             deliver(
                 app,
@@ -531,10 +529,16 @@ fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
                 .onerror_for_test()
                 .call1(&JsValue::NULL, &gt_error_event());
         }),
-    ];
-    for (cause, fail) in causes {
+    ]
+}
+
+/// Each failure of the stems before the stop: the player pauses, the ready
+/// count is 0, and the monitor's gain is 1.
+#[wasm_bindgen_test]
+fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
+    for (cause, fail) in failures() {
         let (mut app, _posts) = ready_app();
-        let _feed = app.begin_capture_separation(NAME);
+        let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
         let link = link(&app);
         link.monitor(&context());
         assert_eq!(link.gain_value(), Some(0.0), "{cause}: muted first");
@@ -564,7 +568,7 @@ fn a_cancelled_pick_shows_the_earlier_song_again_or_none() {
             })
             .collect(),
     });
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert_eq!(names(&app).len(), 7);
     app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: x".into()));
     frame(&mut app);
@@ -576,7 +580,7 @@ fn a_cancelled_pick_shows_the_earlier_song_again_or_none() {
     assert_eq!(app.status, "Listening did not start: x");
 
     let (mut app, _posts) = ready_app();
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: y".into()));
     frame(&mut app);
     assert!(app.song.is_none(), "no earlier song, no song");
@@ -601,7 +605,7 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
         }],
     });
     let mut opts = options(usize::MAX, usize::MAX);
-    opts.feed = app.begin_capture_separation(NAME);
+    opts.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     opts.link = app.growing.clone();
     let zeros = vec![0.0f32; RATE as usize / 2];
     let (running, done) = play_through(&zeros, &zeros, opts).await;
@@ -616,7 +620,7 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
 fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
     let (mut app, _posts) = ready_app();
     assert_eq!(app.allowed(), listen::allowed(false));
-    let _feed = app.begin_capture_separation(NAME);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(app.growing_now());
     assert_eq!(app.allowed(), listen::allowed(true));
     assert!(app.mix_follower.is_none(), "no MixFollower");
@@ -781,7 +785,7 @@ async fn end_with(
 /// writes each part file, of the size for the request's frames, then
 /// replies `overviews-made`.  It answers each other request with
 /// `unstored`, so the page makes the overviews itself.
-fn decode_responder(
+pub(super) fn decode_responder(
     frames: Rc<std::cell::Cell<usize>>,
     fails: bool,
     overviews: bool,
@@ -977,7 +981,7 @@ fn a_cancelled_pick_names_the_session_of_a_stored_earlier_song_again() {
         app.session = Some(earlier.into());
         app.open_song(crate::lanes::Shown::with_files(song, files, &store));
         assert!(store::protected(earlier), "named {named}: protected first");
-        let _feed = app.begin_capture_separation(NAME);
+        let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
         if named {
             link(&app).first_sound(capture, None);
             frame(&mut app);

@@ -6,6 +6,7 @@
 //! capture ends, and decodes it with `engine::decode_bytes`.
 
 use super::*;
+use crate::listen::NOTHING_CAPTURED_TEXT;
 use crate::store::tests::{spy, stop_spy};
 use std::cell::{Cell, RefCell};
 use stem_protocol::write::{Outcome, WriteReply, WriteRequest};
@@ -191,6 +192,7 @@ fn options(limit_frames: usize, silence_frames: usize) -> Options {
         block_frames: 4_096,
         max_waiting: MAX_WAITING_BLOCKS,
         name: "Tab capture 2026-11-28 14-05".into(),
+        source: Source::Tab,
         repaint: Rc::new(|| {}),
         monitor: None,
         feed: None,
@@ -1481,4 +1483,5 @@ fn the_page_writes_the_capture_layout_that_the_worker_reads() {
 
 mod devices;
 mod growing;
+mod input;
 mod separate;

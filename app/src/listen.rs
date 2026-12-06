@@ -49,16 +49,19 @@ pub const TAB_AUDIO_NONE: &str = "none";
 /// The button of the top bar.
 pub const LISTEN_BUTTON: &str = "Listen…";
 /// The hover text of [`LISTEN_BUTTON`].
-pub const LISTEN_HOVER: &str = "Capture the sound of another browser tab";
+pub const LISTEN_HOVER: &str = "Capture the sound of any app";
 /// The title of the source dialog.
 pub const DIALOG_TITLE: &str = "Listen along";
 /// The option of the source dialog for a browser tab.
 pub const TAB_OPTION: &str = "A browser tab";
+/// The option of the source dialog for an input device (M4).
+pub const INPUT_OPTION: &str = "An input device";
 /// The rights notice of the source dialog.
 pub const NOTICE: &str =
     "Capture only what you have the right to record.  The capture stays in this browser.";
 /// Shown in the dialog when the last pick in this browser gave no audio.
-pub const NO_TAB_AUDIO_BEFORE: &str = "Last time, this browser shared no sound of a tab.";
+/// It names no browser.
+pub const NO_TAB_AUDIO_BEFORE: &str = "Last time, the picker shared no sound of a tab.  If the picker cannot share it, use an input device.";
 /// The status before the first sound.
 pub const WAITING_TEXT: &str = "Listening to a tab: waiting for sound…";
 /// The button of the status row.
@@ -69,9 +72,9 @@ pub const SILENT_TEXT: &str =
 /// Shown when the browser did not mute the captured tab.
 pub const NOT_MUTED_TEXT: &str =
     "The tab still plays its sound.  Mute the tab, so the sound plays only once.";
-/// Shown when the pick gave no audio track.
-pub const NO_AUDIO_TEXT: &str =
-    "The tab shared no sound.  When you pick the tab, also share its sound.";
+/// Shown when the pick gave no audio track.  It also covers a picker that
+/// cannot share a tab's sound, and names no browser.
+pub const NO_AUDIO_TEXT: &str = "The tab shared no sound.  If the picker offers it, also share the tab's sound.  Else use an input device.";
 /// Shown when the capture stopped at [`LIMIT_FRAMES`].
 pub const LIMIT_TEXT: &str = "Listening stopped at 50 minutes, the longest song that opens.";
 /// Shown when more than [`MAX_WAITING_BLOCKS`] blocks waited.
@@ -113,19 +116,100 @@ pub const CAPTURE_ROOM_FRAMES: usize = 10 * 60 * 44_100;
 
 /// The status with sound: the minutes and seconds of the kept frames.
 pub fn captured_text(frames: usize) -> String {
-    let secs = frames / CAPTURE_RATE as usize;
-    format!(
-        "Listening to a tab: {}:{:02} captured.",
-        secs / 60,
-        secs % 60
-    )
+    Source::Tab.captured_text(frames)
 }
 
 /// The song's name, from the local date and time of the capture.  It has
 /// no dot, since `file_title` cuts at the last dot, and it never names the
-/// tab.
-pub fn capture_name(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> String {
-    format!("Tab capture {year:04}-{month:02}-{day:02} {hour:02}-{minute:02}")
+/// tab or the device.
+pub fn capture_name(source: Source, [year, month, day, hour, minute]: [u32; 5]) -> String {
+    let kind = match source {
+        Source::Tab => "Tab",
+        Source::Input => "Input",
+    };
+    format!("{kind} capture {year:04}-{month:02}-{day:02} {hour:02}-{minute:02}")
+}
+
+/// The route of a capture (M4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// A browser tab, through `getDisplayMedia`.
+    #[default]
+    Tab,
+    /// An input device, through `getUserMedia`.
+    Input,
+}
+
+/// The status of an input capture before the first sound.
+pub const INPUT_WAITING_TEXT: &str = "Listening to the input: waiting for sound…";
+/// Shown when the last [`SILENCE_FRAMES`] of an input were all silence.
+pub const INPUT_SILENT_TEXT: &str =
+    "The input gives only silence.  Play the music into the input, or stop listening.";
+/// Shown when the browser changes the sound of an input.
+pub const INPUT_VOICE_PROCESSING_TEXT: &str =
+    "This browser changes the input's sound, so the capture is not exact.";
+/// Shown when an input capture stops before its first sound.
+pub const INPUT_NOTHING_CAPTURED_TEXT: &str = "Nothing was captured: the input gave only silence.";
+/// The status line of a growing song from an input.
+pub const INPUT_GROWING_STATUS: &str = "Stems of the captured input";
+/// Shown when the input gives one channel.
+pub const MONO_TEXT: &str =
+    "This input gives one channel, so the left and right of each stem are the same.";
+
+impl Source {
+    /// The status before the first sound.
+    pub fn waiting_text(self) -> &'static str {
+        match self {
+            Source::Tab => WAITING_TEXT,
+            Source::Input => INPUT_WAITING_TEXT,
+        }
+    }
+
+    /// The status with sound: the minutes and seconds of the kept frames.
+    pub fn captured_text(self, frames: usize) -> String {
+        let secs = frames / CAPTURE_RATE as usize;
+        let what = match self {
+            Source::Tab => "a tab",
+            Source::Input => "the input",
+        };
+        format!(
+            "Listening to {what}: {}:{:02} captured.",
+            secs / 60,
+            secs % 60
+        )
+    }
+
+    /// Shown after [`SILENCE_FRAMES`] of silence.
+    pub fn silent_text(self) -> &'static str {
+        match self {
+            Source::Tab => SILENT_TEXT,
+            Source::Input => INPUT_SILENT_TEXT,
+        }
+    }
+
+    /// Shown when the browser changes the sound.
+    pub fn voice_processing_text(self) -> &'static str {
+        match self {
+            Source::Tab => VOICE_PROCESSING_TEXT,
+            Source::Input => INPUT_VOICE_PROCESSING_TEXT,
+        }
+    }
+
+    /// Shown when a capture stops before its first sound.
+    pub fn nothing_captured_text(self) -> &'static str {
+        match self {
+            Source::Tab => NOTHING_CAPTURED_TEXT,
+            Source::Input => INPUT_NOTHING_CAPTURED_TEXT,
+        }
+    }
+
+    /// The status line of a growing song.
+    pub fn growing_status(self) -> &'static str {
+        match self {
+            Source::Tab => GROWING_STATUS,
+            Source::Input => INPUT_GROWING_STATUS,
+        }
+    }
 }
 
 /// What one [`Capture::push`] gives.
@@ -435,6 +519,163 @@ pub fn is_mono(channel_count: Option<u32>) -> bool {
     channel_count == Some(1)
 }
 
+/// The title of the setup steps of the input route.
+pub const SETUP_TITLE: &str = "Set up an input device";
+/// The button of the setup steps that starts the capture.
+pub const START_BUTTON: &str = "Start listening";
+/// The button of the setup steps that goes back to the source dialog.
+pub const BACK_BUTTON: &str = "Back";
+/// Shown while the page waits for the permission and the device list.
+pub const LISTING_TEXT: &str = "Waiting for the list of devices…";
+/// Shown when the output check gives [`OutputCheck::Refuse`].
+pub const SAME_DEVICE_TEXT: &str = "The stems would play into the loopback device, and the page would hear them.  Choose another output.";
+/// Shown when the output check gives [`OutputCheck::Unknown`].
+pub const PICK_OUTPUT_TEXT: &str = "Play the stems on an output that is not the loopback device.";
+
+/// The state of the setup steps of the input route (M4): the devices, the
+/// choices, the platform and the permission's error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub platform: Platform,
+    /// The browser has `AudioContext.setSinkId`.
+    pub has_sink_id: bool,
+    /// The device list arrived.
+    pub listed: bool,
+    pub inputs: Vec<Device>,
+    pub outputs: Vec<Device>,
+    /// The browser's error when the user or the browser refused the list.
+    pub error: Option<String>,
+    /// The `deviceId` of the chosen input.
+    pub input: Option<String>,
+    /// The `deviceId` of the chosen output, or `None` for "Default".
+    pub output: Option<String>,
+}
+
+impl Setup {
+    /// The setup before the device list.
+    pub fn new(platform: Platform, has_sink_id: bool) -> Self {
+        Self {
+            platform,
+            has_sink_id,
+            listed: false,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            error: None,
+            input: None,
+            output: None,
+        }
+    }
+
+    /// Takes the device list.  The input is [`pick_input`].  The output is
+    /// the remembered one when the browser can choose an output and lists
+    /// it, else "Default".
+    pub fn take_list(
+        &mut self,
+        inputs: Vec<Device>,
+        outputs: Vec<Device>,
+        remembered_input: Option<&str>,
+        remembered_output: Option<&str>,
+    ) {
+        self.input = pick_input(&inputs, remembered_input).map(|d| d.id.clone());
+        self.output = remembered_output
+            .filter(|id| self.has_sink_id && outputs.iter().any(|d| d.id == *id))
+            .map(str::to_string);
+        self.inputs = inputs;
+        self.outputs = outputs;
+        self.listed = true;
+        self.error = None;
+    }
+
+    /// Takes the browser's error of a refused list.
+    pub fn take_error(&mut self, error: String) {
+        self.listed = true;
+        self.error = Some(error);
+    }
+
+    /// The chosen input.
+    pub fn input_device(&self) -> Option<&Device> {
+        let id = self.input.as_deref()?;
+        self.inputs.iter().find(|d| d.id == id)
+    }
+
+    /// The output of the check: the chosen output, else the browser's
+    /// default entry, else `None`.
+    pub fn checked_output(&self) -> Option<&Device> {
+        let id = self.output.as_deref().unwrap_or(DEFAULT_DEVICE);
+        self.outputs.iter().find(|d| d.id == id)
+    }
+
+    /// The check of the output against the chosen input.
+    pub fn check(&self) -> OutputCheck {
+        output_check(self.input_device(), self.checked_output())
+    }
+
+    /// "Start listening" is on: the list arrived with no error, an input
+    /// is chosen, and the check does not refuse.
+    pub fn can_start(&self) -> bool {
+        self.listed
+            && self.error.is_none()
+            && self.input_device().is_some()
+            && self.check() != OutputCheck::Refuse
+    }
+}
+
+/// What the setup steps give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupOutcome {
+    Open,
+    Back,
+    Start,
+}
+
+/// The setup steps of the input route.  Step 4 of the M4 plan draws only
+/// the chosen input, the check, "Back" and "Start listening".
+#[cfg_attr(mutants, mutants::skip)]
+pub fn setup(ctx: &egui::Context, setup: &Setup) -> SetupOutcome {
+    let mut outcome = SetupOutcome::Open;
+    let modal = egui::Modal::new(egui::Id::new("listen_setup")).show(ctx, |ui| {
+        ui.set_max_width(440.0);
+        ui.heading(SETUP_TITLE);
+        match (&setup.error, setup.listed, setup.input_device()) {
+            (Some(error), _, _) => {
+                ui.label(error.as_str());
+            }
+            (None, false, _) => {
+                ui.label(LISTING_TEXT);
+            }
+            (None, true, input) => {
+                ui.label(input.map_or("No input device", |d| d.label.as_str()));
+                match setup.check() {
+                    OutputCheck::Refuse => {
+                        ui.label(SAME_DEVICE_TEXT);
+                    }
+                    OutputCheck::Unknown => {
+                        ui.label(PICK_OUTPUT_TEXT);
+                    }
+                    OutputCheck::Fine => {}
+                }
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button(BACK_BUTTON).clicked() {
+                outcome = SetupOutcome::Back;
+            }
+            if ui
+                .add_enabled(setup.can_start(), egui::Button::new(START_BUTTON))
+                .clicked()
+            {
+                outcome = SetupOutcome::Start;
+            }
+        });
+    });
+    if outcome == SetupOutcome::Open && modal.should_close() {
+        SetupOutcome::Back
+    } else {
+        outcome
+    }
+}
+
 /// More than the most blocks would wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
@@ -511,9 +752,9 @@ impl<T> Backlog<T> {
 }
 
 /// The top bar shows "Listen…" only when the browser has a route to
-/// capture.
-pub fn listen_offered(has_display_media: bool) -> bool {
-    has_display_media
+/// capture: a tab (`getDisplayMedia`) or an input (`getUserMedia`).
+pub fn listen_offered(has_display_media: bool, has_user_media: bool) -> bool {
+    has_display_media || has_user_media
 }
 
 /// "Listen…" is enabled unless a capture, a reset or a separation runs.
@@ -580,17 +821,35 @@ pub enum DialogOutcome {
     Open,
     Cancelled,
     Tab,
+    /// "An input device" (M4).
+    Input,
 }
 
 /// What the dialog shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     /// The last pick in this browser gave no audio track.
     pub no_tab_audio_before: bool,
+    /// The browser has `getDisplayMedia`.
+    pub tab: bool,
+    /// The browser has `getUserMedia`.
+    pub input: bool,
 }
 
-/// The source dialog: the option "A browser tab", the rights notice and
-/// "Cancel".
+impl Default for Offer {
+    /// Both routes, and no pick before.
+    fn default() -> Self {
+        Self {
+            no_tab_audio_before: false,
+            tab: true,
+            input: true,
+        }
+    }
+}
+
+/// The source dialog: "A browser tab" and "An input device", each when the
+/// browser has its route, the rights notice and "Cancel".  The tab option
+/// stays first.
 #[cfg_attr(mutants, mutants::skip)]
 pub fn dialog(ctx: &egui::Context, offer: Offer) -> DialogOutcome {
     let mut outcome = DialogOutcome::Open;
@@ -599,11 +858,14 @@ pub fn dialog(ctx: &egui::Context, offer: Offer) -> DialogOutcome {
         ui.heading(DIALOG_TITLE);
         ui.label(NOTICE);
         ui.separator();
-        if ui.button(TAB_OPTION).clicked() {
+        if offer.tab && ui.button(TAB_OPTION).clicked() {
             outcome = DialogOutcome::Tab;
         }
-        if offer.no_tab_audio_before {
+        if offer.tab && offer.no_tab_audio_before {
             ui.small(NO_TAB_AUDIO_BEFORE);
+        }
+        if offer.input && ui.button(INPUT_OPTION).clicked() {
+            outcome = DialogOutcome::Input;
         }
         ui.separator();
         if ui.button("Cancel").clicked() {
@@ -620,6 +882,8 @@ pub fn dialog(ctx: &egui::Context, offer: Offer) -> DialogOutcome {
 /// What the status row shows while a capture runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listening {
+    /// The route of the capture.
+    pub source: Source,
     /// The frames kept.
     pub frames: usize,
     /// No sound yet.
@@ -628,8 +892,10 @@ pub struct Listening {
     pub silent: bool,
     /// The browser does not mute the tab.
     pub not_muted: bool,
-    /// The browser changes the tab's sound.
+    /// The browser changes the sound.
     pub voice_processing: bool,
+    /// The input gives one channel (M4).
+    pub mono: bool,
     /// The capture's separation falls behind the music.
     pub behind: bool,
     /// Why browser storage failed the stems of the capture, if it did.
@@ -640,9 +906,9 @@ impl Listening {
     /// The first line of the status row.
     pub fn line(&self) -> String {
         if self.waiting {
-            WAITING_TEXT.to_string()
+            self.source.waiting_text().to_string()
         } else {
-            captured_text(self.frames)
+            self.source.captured_text(self.frames)
         }
     }
 
@@ -650,9 +916,10 @@ impl Listening {
     pub fn warnings(&self) -> Vec<String> {
         let unstored = self.unstored.as_deref().map(|why| unstored_text(why, true));
         [
-            (self.silent, SILENT_TEXT),
+            (self.silent, self.source.silent_text()),
             (self.not_muted, NOT_MUTED_TEXT),
-            (self.voice_processing, VOICE_PROCESSING_TEXT),
+            (self.voice_processing, self.source.voice_processing_text()),
+            (self.mono, MONO_TEXT),
             (self.behind && unstored.is_none(), BEHIND_TEXT),
         ]
         .into_iter()
@@ -1582,8 +1849,10 @@ mod tests {
 
     #[test]
     fn the_app_choices() {
-        assert!(listen_offered(true));
-        assert!(!listen_offered(false));
+        assert!(listen_offered(true, true));
+        assert!(listen_offered(true, false), "a tab only");
+        assert!(listen_offered(false, true), "an input only");
+        assert!(!listen_offered(false, false));
         assert!(listen_enabled(false, false, false));
         assert!(!listen_enabled(true, false, false));
         assert!(!listen_enabled(false, true, false));
@@ -1657,12 +1926,12 @@ mod tests {
 
     #[test]
     fn the_name_has_the_date_and_time_and_no_dot() {
-        let name = capture_name(2026, 11, 28, 14, 5);
+        let name = capture_name(Source::Tab, [2026, 11, 28, 14, 5]);
         assert_eq!(name, "Tab capture 2026-11-28 14-05");
         assert!(!name.contains('.'));
         assert_eq!(crate::store_meta::file_title(&format!("{name}.wav")), name);
         assert_eq!(
-            capture_name(2027, 1, 2, 3, 4),
+            capture_name(Source::Tab, [2027, 1, 2, 3, 4]),
             "Tab capture 2027-01-02 03-04"
         );
     }
@@ -1670,16 +1939,17 @@ mod tests {
     #[test]
     fn the_texts() {
         assert_eq!(LISTEN_BUTTON, "Listen…");
-        assert_eq!(LISTEN_HOVER, "Capture the sound of another browser tab");
+        assert_eq!(LISTEN_HOVER, "Capture the sound of any app");
         assert_eq!(DIALOG_TITLE, "Listen along");
         assert_eq!(TAB_OPTION, "A browser tab");
         assert_eq!(
             NOTICE,
             "Capture only what you have the right to record.  The capture stays in this browser."
         );
+        assert_eq!(INPUT_OPTION, "An input device");
         assert_eq!(
             NO_TAB_AUDIO_BEFORE,
-            "Last time, this browser shared no sound of a tab."
+            "Last time, the picker shared no sound of a tab.  If the picker cannot share it, use an input device."
         );
         assert_eq!(WAITING_TEXT, "Listening to a tab: waiting for sound…");
         assert_eq!(STOP_BUTTON, "Stop listening");
@@ -1693,7 +1963,7 @@ mod tests {
         );
         assert_eq!(
             NO_AUDIO_TEXT,
-            "The tab shared no sound.  When you pick the tab, also share its sound."
+            "The tab shared no sound.  If the picker offers it, also share the tab's sound.  Else use an input device."
         );
         assert_eq!(
             LIMIT_TEXT,
@@ -2266,11 +2536,13 @@ mod tests {
         assert_eq!(waiting.line(), WAITING_TEXT);
         assert!(waiting.warnings().is_empty());
         let all = Listening {
+            source: Source::Tab,
             frames: 44_100 * 61,
             waiting: false,
             silent: true,
             not_muted: true,
             voice_processing: true,
+            mono: false,
             behind: false,
             unstored: None,
         };
@@ -2299,5 +2571,139 @@ mod tests {
             [unstored_text("QuotaExceededError: full", true)],
             "the stems are not kept, so falling behind does not matter"
         );
+    }
+
+    /// M4: each text of the input route names no tab, and says the input.
+    #[test]
+    fn each_text_of_the_input_route_names_no_tab() {
+        let input = Source::Input;
+        let texts = [
+            input.waiting_text().to_string(),
+            input.captured_text(61 * 44_100),
+            input.silent_text().to_string(),
+            input.voice_processing_text().to_string(),
+            input.nothing_captured_text().to_string(),
+            input.growing_status().to_string(),
+            capture_name(input, [2026, 12, 6, 9, 5]),
+            MONO_TEXT.to_string(),
+        ];
+        for text in &texts {
+            let words: Vec<String> = text
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .map(str::to_string)
+                .collect();
+            assert!(!words.iter().any(|w| w == "tab"), "{text}");
+        }
+        assert_eq!(texts[0], "Listening to the input: waiting for sound…");
+        assert_eq!(texts[1], "Listening to the input: 1:01 captured.");
+        assert_eq!(texts[5], "Stems of the captured input");
+        assert_eq!(texts[6], "Input capture 2026-12-06 09-05");
+        let tab = Source::Tab;
+        assert_eq!(tab.waiting_text(), WAITING_TEXT);
+        assert_eq!(tab.captured_text(61 * 44_100), captured_text(61 * 44_100));
+        assert_eq!(tab.silent_text(), SILENT_TEXT);
+        assert_eq!(tab.voice_processing_text(), VOICE_PROCESSING_TEXT);
+        assert_eq!(tab.nothing_captured_text(), NOTHING_CAPTURED_TEXT);
+        assert_eq!(tab.growing_status(), GROWING_STATUS);
+    }
+
+    /// M4: the texts of a tab with no sound name no browser.
+    #[test]
+    fn the_texts_of_no_tab_sound_name_no_browser() {
+        let browsers = [
+            "chrome", "chromium", "safari", "firefox", "edge", "opera", "brave", "webkit",
+        ];
+        for text in [NO_AUDIO_TEXT, NO_TAB_AUDIO_BEFORE] {
+            let lower = text.to_lowercase();
+            for browser in browsers {
+                assert!(!lower.contains(browser), "{text} names {browser}");
+            }
+            assert!(lower.contains("input device"), "{text}");
+        }
+    }
+
+    /// M4: the status row of an input capture says the input, and warns of
+    /// one channel.
+    #[test]
+    fn the_status_row_of_an_input_says_the_input_and_warns_of_mono() {
+        let waiting = Listening {
+            source: Source::Input,
+            waiting: true,
+            ..Listening::default()
+        };
+        assert_eq!(waiting.line(), INPUT_WAITING_TEXT);
+        let all = Listening {
+            source: Source::Input,
+            frames: 44_100,
+            silent: true,
+            voice_processing: true,
+            mono: true,
+            ..Listening::default()
+        };
+        assert_eq!(all.line(), "Listening to the input: 0:01 captured.");
+        assert_eq!(
+            all.warnings(),
+            [INPUT_SILENT_TEXT, INPUT_VOICE_PROCESSING_TEXT, MONO_TEXT]
+        );
+    }
+
+    fn named(id: &str, label: &str, group: &str) -> Device {
+        Device {
+            id: id.into(),
+            label: label.into(),
+            group: group.into(),
+        }
+    }
+
+    /// M4: the setup takes the list, selects the loopback input, and checks
+    /// the default output.  A refusal turns "Start listening" off.
+    #[test]
+    fn the_setup_checks_the_chosen_input_against_the_output() {
+        let inputs = vec![
+            named("default", "Default - MacBook Pro Microphone", "g-mac"),
+            named("bh", "BlackHole 2ch (Virtual)", "g-bh"),
+        ];
+        let same = vec![named(
+            "default",
+            "Default - BlackHole 2ch (Virtual)",
+            "g-bh",
+        )];
+        let mut setup = Setup::new(Platform::Mac, true);
+        assert!(!setup.can_start(), "no list yet");
+        setup.take_list(inputs.clone(), same, None, None);
+        assert_eq!(setup.input.as_deref(), Some("bh"));
+        assert_eq!(setup.check(), OutputCheck::Refuse);
+        assert!(!setup.can_start());
+        let speakers = vec![named("default", "MacBook Pro Speakers", "g-mac")];
+        setup.take_list(inputs.clone(), speakers.clone(), None, None);
+        assert_eq!(setup.check(), OutputCheck::Fine);
+        assert!(setup.can_start());
+        setup.take_list(inputs.clone(), Vec::new(), None, None);
+        assert_eq!(setup.check(), OutputCheck::Unknown);
+        assert!(setup.can_start(), "the steps say to pick another output");
+        setup.take_error("NotAllowedError: no".into());
+        assert!(!setup.can_start(), "a refused list");
+    }
+
+    /// M4: the remembered output is the choice only when the browser can
+    /// choose an output and lists it.
+    #[test]
+    fn the_setup_takes_the_remembered_output_only_with_set_sink_id() {
+        let inputs = vec![named("bh", "BlackHole 2ch (Virtual)", "g-bh")];
+        let outputs = vec![
+            named("default", "Default - BlackHole 2ch (Virtual)", "g-bh"),
+            named("spk", "MacBook Pro Speakers", "g-mac"),
+        ];
+        let mut sink = Setup::new(Platform::Mac, true);
+        sink.take_list(inputs.clone(), outputs.clone(), Some("bh"), Some("spk"));
+        assert_eq!(sink.output.as_deref(), Some("spk"));
+        assert_eq!(sink.check(), OutputCheck::Fine);
+        sink.take_list(inputs.clone(), outputs.clone(), Some("bh"), Some("gone"));
+        assert_eq!(sink.output, None, "not listed");
+        let mut no_sink = Setup::new(Platform::Mac, false);
+        no_sink.take_list(inputs, outputs, Some("bh"), Some("spk"));
+        assert_eq!(no_sink.output, None);
+        assert_eq!(no_sink.check(), OutputCheck::Refuse, "the default output");
     }
 }

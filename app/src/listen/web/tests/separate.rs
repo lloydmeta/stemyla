@@ -153,7 +153,7 @@ pub(super) async fn meta_of(id: &str) -> crate::store_meta::Meta {
 /// its stop after the source ends.  No egui frame runs, as in a hidden
 /// tab.
 async fn capture_with_feed(app: &mut StemApp, frames: usize) -> (Running, Finished) {
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(feed.is_some(), "the click posts the capture's separation");
     let (left, right) = tone(frames, 0.25);
     let source = running_source(&left, &right).await;
@@ -181,7 +181,7 @@ async fn capture_with_feed(app: &mut StemApp, frames: usize) -> (Running, Finish
 fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     let (mut app, posts) = ready_app();
     app.listen = ListenStage::Starting;
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(feed.is_some());
     assert_eq!(capture_separations(&posts), 1, "{:?}", requests(&posts));
     let job = app.separating.as_ref().expect("the job slot is taken");
@@ -204,14 +204,22 @@ fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     if let Some(sep) = no_model.separator.as_mut() {
         sep.model_ready = false;
     }
-    assert!(no_model.begin_capture_separation(NAME).is_none());
+    assert!(
+        no_model
+            .begin_capture_separation(NAME, crate::listen::Source::Tab)
+            .is_none()
+    );
     assert_eq!(posts.length(), 0, "no model, no post");
     assert!(no_model.separating.is_none());
 
     let (mut no_room, posts) = ready_app();
     let need = crate::capture_room_needs(crate::listen::CAPTURE_ROOM_FRAMES);
     no_room.usage = (1e9, 1e9 + need - 1.0);
-    assert!(no_room.begin_capture_separation(NAME).is_none());
+    assert!(
+        no_room
+            .begin_capture_separation(NAME, crate::listen::Source::Tab)
+            .is_none()
+    );
     assert_eq!(posts.length(), 0, "too little room, no post");
     // Finding 1-2 of review round 1: the page says so.
     assert_eq!(
@@ -224,11 +232,19 @@ fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     if let Some(sep) = stopped.separator.as_mut() {
         sep.stopped = Some("its script did not load".into());
     }
-    assert!(stopped.begin_capture_separation(NAME).is_none());
+    assert!(
+        stopped
+            .begin_capture_separation(NAME, crate::listen::Source::Tab)
+            .is_none()
+    );
     assert_eq!(posts.length(), 0, "a stopped worker, no post");
     assert!(stopped.separating.is_none(), "a stopped worker, no job");
     no_room.usage = (1e9, 1e9 + need);
-    assert!(no_room.begin_capture_separation(NAME).is_some());
+    assert!(
+        no_room
+            .begin_capture_separation(NAME, crate::listen::Source::Tab)
+            .is_some()
+    );
 }
 
 /// A feed that drops with no end, as after a cancelled pick, and a capture
@@ -236,12 +252,12 @@ fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
 #[wasm_bindgen_test]
 async fn a_dropped_feed_or_a_capture_that_does_not_start_cancels() {
     let (mut app, posts) = ready_app();
-    drop(app.begin_capture_separation(NAME));
+    drop(app.begin_capture_separation(NAME, crate::listen::Source::Tab));
     assert_eq!(grows(&posts), vec![(None, 0, true)], "a cancelled pick");
 
     let (mut app, posts) = ready_app();
     let mut with_feed = options(usize::MAX, usize::MAX);
-    with_feed.feed = app.begin_capture_separation(NAME);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let started = start(context(), lt_video_stream(), with_feed).await;
     assert!(started.is_err(), "a stream with no sound does not start");
     assert_eq!(grows(&posts), vec![(None, 0, true)], "a failed start");
@@ -294,7 +310,7 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     let (mut app, posts) = ready_app();
     let zeros = vec![0.0f32; RATE as usize / 2];
     let mut with_feed = options(usize::MAX, usize::MAX);
-    with_feed.feed = app.begin_capture_separation(NAME);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let (_, done) = play_through(&zeros, &zeros, with_feed).await;
     assert_eq!(done.session, None);
     assert_eq!(grows(&posts), vec![(None, 0, true)], "silence cancels");
@@ -304,7 +320,7 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     let (mut app, posts) = ready_app();
     let (left, right) = tone(RATE as usize, 0.25);
     let mut with_feed = options(usize::MAX, usize::MAX);
-    with_feed.feed = app.begin_capture_separation(NAME);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let (_, done) = play_through(&left, &right, with_feed).await;
     assert_eq!(done.stop, Stop::WriteFailed);
     let session = kept(&done);
@@ -477,7 +493,7 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     }
     store::test_wipe().await;
     let (mut app, _posts) = ready_app();
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let (left, right) = tone(2 * RATE as usize, 0.25);
     let source = running_source(&left, &right).await;
     let mut with_feed = options(usize::MAX, usize::MAX);
@@ -539,7 +555,7 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
 #[wasm_bindgen_test]
 fn an_error_of_a_capture_that_kept_nothing_sets_no_status() {
     let (mut app, _posts) = ready_app();
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     app.status = NOTHING_CAPTURED_TEXT.into();
     deliver(
         &app,
@@ -567,7 +583,7 @@ async fn a_capture_that_wrote_no_frame_cancels() {
     let (mut app, posts) = ready_app();
     let (left, right) = tone(RATE as usize / 2, 0.25);
     let mut with_feed = options(usize::MAX, usize::MAX);
-    with_feed.feed = app.begin_capture_separation(NAME);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let (_, done) = play_through(&left, &right, with_feed).await;
     assert_eq!(done.stop, Stop::WriteFailed);
     assert_eq!(done.frames, 0, "no frame was written");
@@ -641,7 +657,7 @@ async fn unstored_after_the_stop_keeps_the_mix_and_says_so() {
 #[wasm_bindgen_test]
 fn a_progress_carries_behind_to_the_capture_job() {
     let (mut app, _posts) = ready_app();
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     for behind in [true, false] {
         deliver(
             &app,
@@ -670,7 +686,7 @@ fn unstored_of_a_capture_says_the_reason_of_the_worker() {
     let why = "the capture file could not be read: NotReadableError: x";
     let (mut app, _posts) = ready_app();
     app.listen = ListenStage::Starting;
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     deliver(&app, Reply::Unstored { text: why.into() });
     frame(&mut app);
     let row = crate::status_row(
@@ -686,7 +702,7 @@ fn unstored_of_a_capture_says_the_reason_of_the_worker() {
     drop(feed);
 
     let (mut app, _posts) = ready_app();
-    let feed = app.begin_capture_separation(NAME);
+    let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     deliver(&app, Reply::Unstored { text: why.into() });
     frame(&mut app);
     assert!(

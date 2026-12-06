@@ -98,6 +98,12 @@ pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     }
 }
 
+/// A gain node at 0 in the capture context `ctx`, to its output: a
+/// monitor that plays nothing.
+pub fn silent_gain(ctx: &JsValue) -> JsValue {
+    lg_gain(ctx, 0.0)
+}
+
 /// The time now, `performance.now()` in ms.
 pub fn now_ms() -> f64 {
     lg_now()
@@ -116,6 +122,8 @@ pub struct Link {
     /// names again with it, so Forget stays off for it.
     pub earlier_session: Option<String>,
     session: RefCell<Option<String>>,
+    /// The route of the capture (M4).
+    source: super::Source,
     gain: RefCell<JsValue>,
     first_sound_ms: Cell<Option<f64>>,
     /// The live edge: the frames that the capture accepted.
@@ -156,6 +164,7 @@ impl Link {
         earlier: Option<Rc<Shown>>,
         earlier_session: Option<String>,
         step: u64,
+        source: super::Source,
     ) -> Self {
         params.set_ready(0);
         params.set_growing(true);
@@ -165,6 +174,7 @@ impl Link {
             earlier,
             earlier_session,
             session: RefCell::new(None),
+            source,
             gain: RefCell::new(JsValue::NULL),
             first_sound_ms: Cell::new(None),
             live: Cell::new(0),
@@ -187,7 +197,7 @@ impl Link {
     /// Makes the monitor's gain node in the capture context `ctx`, with
     /// gain 0, and gives it, for `Options::monitor`.
     pub fn monitor(&self, ctx: &JsValue) -> JsValue {
-        let gain = lg_gain(ctx, 0.0);
+        let gain = silent_gain(ctx);
         self.gain.replace(gain.clone());
         gain
     }
@@ -317,13 +327,21 @@ impl Link {
         }
     }
 
-    /// A failure of the stems: the player pauses and reads no more, and the
-    /// user hears the capture again.
+    /// A failure of the stems: the player pauses and reads no more.  The
+    /// user hears a tab capture again.  The monitor of an input capture
+    /// stays at 0, since the output can be the loopback device (M4).
     pub fn fail(&self) {
         self.failed.set(true);
         self.params.playing.store(false, Relaxed);
         self.params.set_ready(0);
-        lg_set_gain(&self.gain.borrow(), 1.0);
+        if self.source == super::Source::Tab {
+            lg_set_gain(&self.gain.borrow(), 1.0);
+        }
+    }
+
+    /// The route of the capture.
+    pub fn source(&self) -> super::Source {
+        self.source
     }
 
     /// `unstored` of the job, with its reason: a failure.

@@ -404,6 +404,8 @@ pub struct Inbox {
     reset_failed: Option<(reset::Reset, String)>,
     /// A capture that started, or why it did not (M1 of listen-along).
     listen_started: Option<Result<listen::web::Running, String>>,
+    /// The device list of the setup steps, or the browser's error (M4).
+    listen_devices: Option<Result<listen::devices::Devices, String>>,
     /// What a separation that is starting needs to choose its path: the
     /// serial of the song it was started on, the free bytes, and the frames
     /// of the session's usable mix file (D1 of M4).
@@ -564,6 +566,8 @@ enum ListenStage {
     Closed,
     /// The source dialog is open.
     Asking,
+    /// The setup steps of the input route are open (M4).
+    Setup(listen::Setup),
     /// The browser's picker is open, or the capture starts.
     Starting,
     /// A capture runs, until it has stopped and its writes have ended.
@@ -1643,6 +1647,8 @@ pub struct StemApp {
     /// its end (M3 of listen-along).
     #[cfg(target_arch = "wasm32")]
     growing: Option<std::rc::Rc<listen::growing::Link>>,
+    /// The route of the growing song, for its status line (M4).
+    growing_source: listen::Source,
     /// The save in progress, one at a time.
     #[cfg(target_arch = "wasm32")]
     saving: Option<Saving>,
@@ -2383,6 +2389,7 @@ impl Default for StemApp {
             capture_unstored: None,
             #[cfg(target_arch = "wasm32")]
             growing: None,
+            growing_source: listen::Source::Tab,
             #[cfg(target_arch = "wasm32")]
             saving: None,
             #[cfg(target_arch = "wasm32")]
@@ -2815,7 +2822,7 @@ impl StemApp {
         // A growing song says its state in the status row, not the length
         // of the capture's limit (M3).
         self.status = if growth.is_some() {
-            listen::GROWING_STATUS.to_string()
+            self.growing_source.growing_status().to_string()
         } else {
             format!(
                 "{} stems, {:.1} s at {} Hz",
@@ -4578,7 +4585,8 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_button(&mut self, ui: &mut egui::Ui) {
-        if !listen::listen_offered(listen::web::has_display_media()) {
+        let has_user_media = listen::devices::has_user_media();
+        if !listen::listen_offered(listen::web::has_display_media(), has_user_media) {
             return;
         }
         let capturing = !matches!(self.listen, ListenStage::Closed);
@@ -4709,13 +4717,21 @@ impl StemApp {
             ListenStage::Asking => {
                 let offer = listen::Offer {
                     no_tab_audio_before: listen::web::no_tab_audio_before(),
+                    tab: listen::web::has_display_media(),
+                    input: listen::devices::has_user_media(),
                 };
                 match listen::dialog(ctx, offer) {
                     listen::DialogOutcome::Open => {}
                     listen::DialogOutcome::Cancelled => self.listen = ListenStage::Closed,
                     listen::DialogOutcome::Tab => self.start_listening(ctx),
+                    listen::DialogOutcome::Input => self.open_setup(ctx),
                 }
             }
+            ListenStage::Setup(setup) => match listen::setup(ctx, setup) {
+                listen::SetupOutcome::Open => {}
+                listen::SetupOutcome::Back => self.listen = ListenStage::Asking,
+                listen::SetupOutcome::Start => self.start_input(ctx),
+            },
             ListenStage::Running(running) => {
                 if let Some(finished) = running.finished() {
                     self.listen = ListenStage::Closed;
@@ -4764,13 +4780,14 @@ impl StemApp {
     fn start_listening(&mut self, ctx: &egui::Context) {
         self.listen = ListenStage::Starting;
         let audio = listen::web::context();
-        let name = listen::web::name_now();
+        let source = listen::Source::Tab;
+        let name = listen::web::name_now(source);
         // In the click's frame, while the app's tab is in front.  A pick
         // that fails drops the feed, which cancels the separation.
-        let feed = self.begin_capture_separation(&name);
+        let feed = self.begin_capture_separation(&name, source);
         // A growing song: the monitor plays to a gain node at 0 (M3).
         let link = self.growing.clone();
-        let monitor = link.as_ref().map(|link| link.monitor(&audio));
+        let monitor = listen::web::monitor(&audio, source, link.as_deref());
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let started = match listen::web::pick_tab().await {
@@ -4810,6 +4827,104 @@ impl StemApp {
         });
     }
 
+    /// "An input device" (M4): the setup steps open, and the page asks
+    /// for the permission and the device list.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn open_setup(&mut self, ctx: &egui::Context) {
+        let setup = listen::Setup::new(listen::devices::platform(), listen::devices::has_sink_id());
+        self.listen = ListenStage::Setup(setup);
+        let (pending, ctx) = (self.pending.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let listed = listen::devices::list().await;
+            pending.borrow_mut().listen_devices = Some(listed);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The device list reaches the setup steps, if they are still open.
+    #[cfg(target_arch = "wasm32")]
+    fn take_devices(&mut self, listed: Result<listen::devices::Devices, String>) {
+        let ListenStage::Setup(setup) = &mut self.listen else {
+            return;
+        };
+        match listed {
+            Ok(devices) => setup.take_list(
+                devices.inputs,
+                devices.outputs,
+                listen::devices::remembered_input().as_deref(),
+                listen::devices::remembered_output().as_deref(),
+            ),
+            Err(error) => setup.take_error(error),
+        }
+        log::info!(
+            "listen: input {:?}, output {:?}, check {:?}",
+            setup.input_device().map(|d| d.label.as_str()),
+            setup.checked_output().map(|d| d.label.as_str()),
+            setup.check()
+        );
+    }
+
+    /// "Start listening" of the setup steps (M4).  In the click's frame,
+    /// the page makes the capture context and posts the separation.  Then
+    /// it opens the chosen input, and starts the capture.  It does nothing
+    /// when the setup does not allow a start.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn start_input(&mut self, ctx: &egui::Context) {
+        let ListenStage::Setup(setup) = &self.listen else {
+            return;
+        };
+        let Some(input) = setup.input_device().filter(|_| setup.can_start()) else {
+            return;
+        };
+        let input = input.id.clone();
+        listen::devices::remember(&input, setup.output.as_deref());
+        self.listen = ListenStage::Starting;
+        let audio = listen::web::context();
+        let source = listen::Source::Input;
+        let name = listen::web::name_now(source);
+        let feed = self.begin_capture_separation(&name, source);
+        let link = self.growing.clone();
+        let monitor = listen::web::monitor(&audio, source, link.as_deref());
+        let (pending, ctx) = (self.pending.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let started = match listen::devices::open(&input).await {
+                Err(e) => {
+                    listen::web::close_context(&audio);
+                    Err(format!("Listening did not start: {e}"))
+                }
+                Ok(stream) => {
+                    let settings = listen::devices::settings(&stream);
+                    log::info!("listen: the input {input} opened: {settings:?}");
+                    let repaint = {
+                        let ctx = ctx.clone();
+                        std::rc::Rc::new(move || ctx.request_repaint()) as std::rc::Rc<dyn Fn()>
+                    };
+                    let options = listen::web::Options {
+                        feed,
+                        monitor,
+                        link,
+                        source,
+                        ..listen::web::Options::page(name, repaint)
+                    };
+                    match listen::web::start(audio, stream, options).await {
+                        Ok(running) => {
+                            running.set_input(settings);
+                            Ok(running)
+                        }
+                        Err(e) => {
+                            log::warn!("listen: the capture could not start: {e}");
+                            Err(format!("Listening could not start: {e}"))
+                        }
+                    }
+                }
+            };
+            pending.borrow_mut().listen_started = Some(started);
+            ctx.request_repaint();
+        });
+    }
+
     /// Posts the separation of the capture named `name`, at the click of "A
     /// browser tab" (M2 of listen-along).  It needs the model ready, no
     /// separation in the job slot, and the room in browser storage for
@@ -4818,7 +4933,11 @@ impl StemApp {
     /// `done`, `error` or `unstored`.  `None` if it does not post.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn begin_capture_separation(&mut self, name: &str) -> Option<separator::Feed> {
+    fn begin_capture_separation(
+        &mut self,
+        name: &str,
+        source: listen::Source,
+    ) -> Option<separator::Feed> {
         self.capture_unstored = None;
         let sep = self.separator.as_ref()?;
         if !sep.model_ready
@@ -4850,6 +4969,7 @@ impl StemApp {
         self.session = None;
         self.song_serial += 1;
         self.drop_save_sources();
+        self.growing_source = source;
         self.load_song_with(
             listen::growing::shown(&store),
             Some(std::rc::Rc::clone(&growth)),
@@ -4861,6 +4981,7 @@ impl StemApp {
             earlier,
             earlier_session,
             self.step_frames() as u64,
+            source,
         ));
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let posted = self
@@ -5243,6 +5364,9 @@ impl StemApp {
         }
         if let Some((choice, failure)) = inbox.reset_failed {
             self.reset = ResetStage::Failed(choice, failure);
+        }
+        if let Some(listed) = inbox.listen_devices {
+            self.take_devices(listed);
         }
         match inbox.listen_started {
             // A capture that started during a reset ends at once.  It is
