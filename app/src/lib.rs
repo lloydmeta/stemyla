@@ -3736,12 +3736,16 @@ impl StemApp {
                 return;
             };
             let playing = params.playing.load(Relaxed);
+            #[cfg(target_arch = "wasm32")]
+            let growing = self.growing.is_some();
+            #[cfg(not(target_arch = "wasm32"))]
+            let growing = false;
             if ui
                 .add_enabled(
                     self.play_enabled(),
                     egui::Button::new(if playing { "Pause" } else { "Play" }),
                 )
-                .on_disabled_hover_text(listen::NO_SINK_TEXT)
+                .on_disabled_hover_text(listen::play_off_text(growing))
                 .clicked()
             {
                 params.playing.store(!playing, Relaxed);

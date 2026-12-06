@@ -413,6 +413,10 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     let play_before_the_stop = app.play_enabled();
     let playing_before_the_stop = params.playing.load(Relaxed);
     let row = app.growing_row().expect("the row of the growing song");
+    let capture_warnings = app
+        .listening_row()
+        .map(|row| row.warnings())
+        .expect("the row of the capture");
     let ready_before_the_stop = params.ready();
 
     let ended = lt_ended(&source, 10_000).await;
@@ -442,6 +446,10 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         row.line().ends_with(crate::listen::NO_SINK_TEXT),
         "the row: {}",
         row.line()
+    );
+    assert!(
+        !says_no_sink(&capture_warnings),
+        "finding 7-2 of review round 7: only the row of the growing song says why: {capture_warnings:?}"
     );
     assert!(end, "the end came: {}", app.status);
     assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
@@ -539,9 +547,17 @@ async fn play_while_listening(source: crate::listen::Source, remove: bool) -> Op
     })
 }
 
+/// Whether the warnings of a capture's status row say that the browser
+/// cannot choose an output, in either form.
+fn says_no_sink(warnings: &[String]) -> bool {
+    warnings
+        .iter()
+        .any(|w| w == crate::listen::NO_SINK_TEXT || w == crate::listen::NO_SINK_CAPTURE_TEXT)
+}
+
 /// Intent review of M4, round 1: with no `setSinkId`, an input capture
 /// with no separation turns Play off until its end, and pauses the earlier
-/// song.  The status row says why.
+/// song.  The status row says why (finding 7-1 of review round 7).
 #[wasm_bindgen_test]
 async fn with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing() {
     let Some(gate) = play_while_listening(crate::listen::Source::Input, true).await else {
@@ -552,11 +568,10 @@ async fn with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing()
         !gate.plays_while_running,
         "the earlier song pauses: {gate:?}"
     );
-    assert!(
-        gate.warnings
-            .iter()
-            .any(|w| w == crate::listen::NO_SINK_TEXT),
-        "the row says why: {:?}",
+    assert_eq!(
+        gate.warnings.first().map(String::as_str),
+        Some(crate::listen::NO_SINK_CAPTURE_TEXT),
+        "the row says why, and that the end opens no stems: {:?}",
         gate.warnings
     );
     assert!(gate.on_after_the_end, "Play is on after the end");
@@ -571,14 +586,7 @@ async fn with_set_sink_id_an_input_capture_keeps_play_on() {
     };
     assert!(gate.on_while_running, "Play is on while the capture runs");
     assert!(gate.plays_while_running, "the earlier song plays on");
-    assert!(
-        !gate
-            .warnings
-            .iter()
-            .any(|w| w == crate::listen::NO_SINK_TEXT),
-        "{:?}",
-        gate.warnings
-    );
+    assert!(!says_no_sink(&gate.warnings), "{:?}", gate.warnings);
     assert!(gate.on_after_the_end, "Play is on after the end");
 }
 
@@ -591,14 +599,7 @@ async fn a_tab_capture_keeps_play_on() {
     };
     assert!(gate.on_while_running, "Play is on while the capture runs");
     assert!(gate.plays_while_running, "the earlier song plays on");
-    assert!(
-        !gate
-            .warnings
-            .iter()
-            .any(|w| w == crate::listen::NO_SINK_TEXT),
-        "{:?}",
-        gate.warnings
-    );
+    assert!(!says_no_sink(&gate.warnings), "{:?}", gate.warnings);
     assert!(gate.on_after_the_end, "Play is on after the end");
 }
 

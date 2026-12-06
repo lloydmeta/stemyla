@@ -159,6 +159,17 @@ pub fn play_enabled(growing: Option<bool>, capture: Option<Source>, has_sink_id:
     growing.is_none_or(|live| live) && capture.is_none_or(|source| live_stems(source, has_sink_id))
 }
 
+/// The hover text of Play when it is off ([`play_enabled`]).  `growing` is
+/// true while a growing song exists: its stems play after the stop.  Else
+/// an input capture runs, and its end opens no stems.
+pub fn play_off_text(growing: bool) -> &'static str {
+    if growing {
+        NO_SINK_TEXT
+    } else {
+        NO_SINK_CAPTURE_TEXT
+    }
+}
+
 /// The status of an input capture before the first sound.
 pub const INPUT_WAITING_TEXT: &str = "Listening to the input: waiting for sound…";
 /// Shown when the last [`SILENCE_FRAMES`] of an input were all silence.
@@ -576,12 +587,17 @@ pub fn input_error_text(error: &str) -> String {
 pub const SAME_DEVICE_TEXT: &str = "The stems would play into the loopback device, and the page would hear them.  Choose another output.";
 /// Shown when the output check gives [`OutputCheck::Unknown`].
 pub const PICK_OUTPUT_TEXT: &str = "Play the stems on an output that is not the loopback device.";
-/// Step 3 and the status row, when the browser cannot choose the output of
-/// the stems (no `AudioContext.setSinkId`): the stems of an input capture
-/// do not play while it grows (the maintainer's decision in review round 3
-/// of M4).
+/// Step 3, the row of a growing song and the hover of Play, when the
+/// browser cannot choose the output of the stems (no
+/// `AudioContext.setSinkId`): the stems of an input capture do not play
+/// while it grows (the maintainer's decision in review round 3 of M4).
 pub const NO_SINK_TEXT: &str =
     "This browser cannot choose an output, so the stems play after you stop listening.";
+/// The row of an input capture with no growing song, and the hover of Play
+/// then, when the browser cannot choose an output.  The end opens no stems
+/// then (finding 7-1 of review round 7 of M4).
+pub const NO_SINK_CAPTURE_TEXT: &str =
+    "This browser cannot choose an output, so the page plays nothing until you stop listening.";
 /// Step 3 of the setup steps: the output check cannot see an output that
 /// includes the loopback device.
 pub const MULTI_OUTPUT_TEXT: &str = "Do not choose an output that also plays on the loopback device, such as a Multi-Output Device.  The page cannot see it.";
@@ -1206,7 +1222,7 @@ impl Listening {
     pub fn warnings(&self) -> Vec<String> {
         let unstored = self.unstored.as_deref().map(|why| unstored_text(why, true));
         [
-            (self.no_sink, NO_SINK_TEXT),
+            (self.no_sink, NO_SINK_CAPTURE_TEXT),
             (self.silent, self.source.silent_text()),
             (self.not_muted, NOT_MUTED_TEXT),
             (self.voice_processing, self.source.voice_processing_text()),
@@ -3055,12 +3071,24 @@ mod tests {
         assert_eq!(
             no_sink.warnings(),
             [
-                NO_SINK_TEXT,
+                NO_SINK_CAPTURE_TEXT,
                 INPUT_SILENT_TEXT,
                 INPUT_VOICE_PROCESSING_TEXT,
                 MONO_TEXT
             ],
             "intent review of M4, round 1: the row says why Play is off"
+        );
+    }
+
+    /// Finding 7-1 of review round 7 of M4: with a growing song, the stems
+    /// play after the stop.  With none, the end opens no stems.
+    #[test]
+    fn the_hover_of_play_says_what_plays_after_the_stop() {
+        assert_eq!(play_off_text(true), NO_SINK_TEXT, "a growing song");
+        assert_eq!(
+            play_off_text(false),
+            NO_SINK_CAPTURE_TEXT,
+            "an input capture with no growing song"
         );
     }
 
@@ -3267,5 +3295,6 @@ mod tests {
         no_sink.take_list(inputs, outputs, None, None);
         assert_eq!(no_sink.sink(), None);
         assert!(!NO_SINK_TEXT.to_lowercase().contains("safari"));
+        assert!(!NO_SINK_CAPTURE_TEXT.to_lowercase().contains("safari"));
     }
 }
