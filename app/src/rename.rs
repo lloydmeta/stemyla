@@ -190,6 +190,18 @@ pub fn storage_row(ui: &mut egui::Ui, row: &Row) -> Option<RowPress> {
     .inner
 }
 
+/// The height of the Storage menu that is not its list, in points: the
+/// top bar, the text above the list, the separators, and the two buttons
+/// after the list, with room to spare.
+pub const STORAGE_MENU_ROOM: f32 = 190.0;
+
+/// The most height of the Storage list on a screen `screen_height` points
+/// high: the screen less [`STORAGE_MENU_ROOM`], and never less than 80
+/// points.  So "Remove the model" and "Reset…" stay on the screen.
+pub fn list_room(screen_height: f32) -> f32 {
+    (screen_height - STORAGE_MENU_ROOM).max(80.0)
+}
+
 /// The entries of the Storage list, with a small space between two
 /// entries, in a list that scrolls when it is higher than `max_height`
 /// (intent review of M5, round 3).  So on a short screen each entry, and

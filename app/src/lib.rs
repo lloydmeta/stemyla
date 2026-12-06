@@ -4847,12 +4847,6 @@ impl StemApp {
         }
     }
 
-    /// The height of the Storage menu that is not its list, in points: the
-    /// top bar, the text above the list, the separators, and the two
-    /// buttons after the list, with room to spare.
-    #[cfg(target_arch = "wasm32")]
-    const STORAGE_MENU_ROOM: f32 = 190.0;
-
     /// What the browser keeps for this site: the song session and the model.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
@@ -4882,9 +4876,8 @@ impl StemApp {
                 .collect();
             // Intent review of M5, round 3: the list scrolls, so on a short
             // screen each entry, "Remove the model" and "Reset…" stay in
-            // reach.  The room left is for the text above the list, the
-            // two buttons after it and the top bar.
-            let room = (ui.ctx().content_rect().height() - Self::STORAGE_MENU_ROOM).max(80.0);
+            // reach.
+            let room = rename::list_room(ui.ctx().content_rect().height());
             if let Some((k, pressed)) = rename::storage_list(ui, &rows, room) {
                 let (id, meta) = listed[k];
                 match pressed {

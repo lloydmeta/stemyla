@@ -6,7 +6,7 @@
 
 use app::rename::{
     NAME_IT_BUTTON, RENAME_BUTTON, RENAME_ENTRY, RENAME_TITLE, Rename, RenameOutcome, Row,
-    RowPress, dialog, status_row, storage_list, storage_row,
+    RowPress, STORAGE_MENU_ROOM, dialog, list_room, status_row, storage_list, storage_row,
 };
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -352,7 +352,7 @@ fn a_long_list_scrolls_on_a_short_screen() {
         .with_size([390.0, 500.0])
         .with_pixels_per_point(1.0)
         .build_ui_state(
-            move |ui, list: &mut Option<egui::Rect>| {
+            move |ui, list: &mut Option<(egui::Rect, f32)>| {
                 let rows: Vec<Row> = names
                     .iter()
                     .map(|name| Row {
@@ -362,16 +362,18 @@ fn a_long_list_scrolls_on_a_short_screen() {
                     .collect();
                 let max_height = ui.available_height() - 100.0;
                 let shown = ui.scope(|ui| storage_list(ui, &rows, max_height));
-                *list = Some(shown.response.rect);
+                *list = Some((shown.response.rect, max_height));
             },
             None,
         );
     h.run();
-    let list = h.state().expect("the list shows");
+    let (list, max_height) = h.state().expect("the list shows");
+    // Review round 8 of M5: the list keeps within its `max_height`, which
+    // leaves room for what comes after it.
     assert!(
-        list.max.y <= 500.0,
-        "the list ends at {}, past 500",
-        list.max.y
+        list.height() <= max_height + 0.5,
+        "the list is {} high, more than its max_height of {max_height}",
+        list.height()
     );
     let forget = h.get_all_by_label("Forget").last().expect("Forget").rect();
     assert!(
@@ -388,6 +390,15 @@ fn a_long_list_scrolls_on_a_short_screen() {
         forget.min.y >= list.min.y && forget.max.y <= list.max.y,
         "the scroll brings the last Forget into the list: {forget:?} in {list:?}"
     );
+}
+
+/// Review round 8 of M5: the list of the Storage menu takes the screen's
+/// height less the room of the rest of the menu, and never less than 80
+/// points.
+#[test]
+fn the_list_takes_the_screen_less_the_room_of_the_menu() {
+    assert_eq!(list_room(800.0), 800.0 - STORAGE_MENU_ROOM);
+    assert_eq!(list_room(200.0), 80.0, "a floor of 80 points");
 }
 
 /// The status row; the state is true after a click of "Name it…".
