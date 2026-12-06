@@ -51,7 +51,7 @@ No crate uses `getUserMedia`, `getDisplayMedia`, `MediaStream`, `AudioWorklet` o
 
 ### The delay
 
-A chunk is 13.35 s (588,800 frames), and a new chunk starts every 6.68 s (`docs/ARCHITECTURE.md`).  With the left reflect pad, chunk k needs the input up to (k + 1) x 6.68 s.  Chunk 0 is the exception: it reads a whole chunk (13.35 s), because `Demixer::whole` widens each read to a chunk.  So the first stems come later than the steady lag (the M3 section).  When chunk k ends, the stems are final up to k x 6.68 s.  A block is about 1 s.  So a sample after the first 6.68 s is final at most 13.35 s after it arrives.  Add one block and one chunk's time.  At 3.43 s for each chunk (Chrome on this Mac, `plans/completed/gpu-speed.md`), playback can start about 21 s after the first sound.  At 100 % tempo it then stays 21 s behind.  `e2e capture-play` of M3 measured a start 21.0 s after the first sound, timed from the arrival of its block.  The ready edge lags the live edge by at most about 18 s.  "Go live" brings the lag to about 19 s (the M3 section).  The lag counts from the first sound, as the start does.  M3 measured a lag of 18.8 s after "Go live".  Separation keeps up while one chunk takes less than 6.68 s.  The stems play with no wait while one chunk takes less than about 5.7 s (Surprises of `plans/completed/listen-along-m3.md`, Step 7).  In Safari on this Mac, the lower quartile of the chunk times is 5.40 s, and the first chunk is slower.  So the start comes more than 25 s after the first sound.  A chunk of more than about 5.7 s makes the player hold, and many Safari chunks are that slow.
+A chunk is 13.35 s (588,800 frames), and a new chunk starts every 6.68 s (`docs/ARCHITECTURE.md`).  With the left reflect pad, chunk k needs the input up to (k + 1) x 6.68 s.  Chunk 0 is the exception: it reads a whole chunk (13.35 s), because `Demixer::whole` widens each read to a chunk.  So the first stems come later than the steady lag (the M3 section).  When chunk k ends, the stems are final up to k x 6.68 s.  A block is about 1 s.  So a sample after the first 6.68 s is final at most 13.35 s after it arrives.  Add one block and one chunk's time.  At 3.43 s for each chunk (Chrome on this Mac, `plans/completed/gpu-speed.md`), playback can start about 21 s after the first sound.  At 100 % tempo it then stays 21 s behind.  `e2e capture-play` of M3 measured a start 21.0 s after the first sound, timed from the arrival of its block.  The ready edge lags the live edge by at most about 18 s.  "Go live" brings the lag to about 19 s (the M3 section).  The lag counts from the first sound, as the start does.  M3 measured a lag of 18.8 s after "Go live".  Separation keeps up while one chunk takes less than 6.68 s.  Since M4, the start waits a delay from the time of chunk 0.  So the stems play with no hold while each later chunk takes up to about 25 % more than chunk 0 (TD-114).  A test with chunks of 5.4 s and one of 6.2 s holds no frame.  In a browser with no tab route and no `setSinkId`, such as Safari 27.2 on this Mac, the stems play only after the stop (M4).
 
 ### M0: what the probe found (2026-11-28)
 
@@ -169,20 +169,33 @@ The user can capture any app through a loopback input device: BlackHole on macOS
 
 A capture gets a name from its route and its time, such as "Input capture 2026-12-06 16-51".  The user cannot change it, so a list of kept songs says little.  M5 lets the user rename a kept song (maintainer, 2026-12-06).
 
-* Goal: the user can rename each kept song.  The new name is the song's `meta` name in browser storage, written under the `meta` lock.  M5's plan designs the controls.  Test cases:
+* Goal: the user can rename each kept song.  The new name is the song's `meta` name in browser storage.  M5's plan designs the controls.  Test cases:
   * A rename in the Storage list stays after a reload.
-  * A rename of the open song shows in its title, and in the names of the files that "Save" gives after it.
+  * A rename of the open song shows where the page names the open song, and in the names of the files that "Save" gives after it.
   * An empty name, or a name of only spaces, is refused, and the old name stays.
-  * A rename while the song separates, or while a capture grows, keeps the stems and the separation.
-  * A rename in a second tab of the same browser shows in the first tab's Storage list after it opens again.
+  * A rename while the song separates keeps the stems and the separation.  The end status of that separation names the new name, or names no song.
+  * A rename in a second tab of the same browser shows in the first tab's Storage list when the user opens that list again.
+* A growing capture gets no rename control.  The rename comes after the stop (orchestrator, intent review of M4, round 1).
 * After the stop of a capture, the status line offers to name it.  The name from the route and the time stays the default.
+* Facts for M5's plan (intent review of M4, round 1):
+  * The page shows no title of the open song.  The status line is the heading (`app/src/lib.rs`, the central panel).  The name is `StemApp::song_name`, which is the base of the "Save" file names, and the `meta` name, which only the Storage list shows.
+  * A growing capture has no `song_name` until the end's open sets it from `meta`.  `listen::listed` hides the capture from Storage until the stop.
+  * A separation keeps the name of its click (`SeparationJob::capture(name)`, and `SeparationJob` for a song).
+  * `lock_meta` (`app/src/store.rs`) holds a lock for this page only (`META_HELD` is `thread_local`).  A rename in a second tab can race a read-modify-write of `meta` in the first tab (`keep_growing_stems`, `keep_decoded`).  TD-112 is a near case.
+  * `refresh_storage` fills the Storage list only after this page's own events, not when the menu opens.
+  * The `file` line of a capture's `meta` keeps `<name>.wav`.  M5's plan decides whether a rename changes it.  `Meta::to_text` escapes tabs already.
 * Acceptance: browser tests of the rename and its refusal; UI snapshots of the controls.
 
 ## Validation and acceptance
 
 * `cargo run -p xtask -- check --tier push` passes at the end of each milestone.
 * `xtask web-test` and `xtask e2e capture` pass in Chrome on this Mac.  The GPU scenarios of M2 and M3 pass with the local model file.
-* By hand, once, in the PR: a tab of a web music player in Chrome, listen-along from the start to "Stop listening", with the drums muted.  The result goes under "Not verified" if no person did it.
+* `xtask e2e capture-input` passes in Chrome on this Mac and in CI.
+* By hand, once, in the PR: a tab of a web music player in Chrome, listen-along from the start to "Stop listening", with the drums muted.
+* By hand, once, in the PR: Chrome with BlackHole 2ch as the input, from the start to the stop, with live stems on the headphones.  The page refuses the output "Default - BlackHole 2ch".
+* By hand, once, in the PR: Safari with BlackHole 2ch as the input, from the start to the kept and separated song (done by the maintainer on 2026-12-06).
+* By hand, once, in the PR: VB-CABLE on Windows.
+* Each hand check that no person did goes under "Not verified".
 
 ## Idempotence and recovery
 
@@ -299,6 +312,9 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-12-06, maintainer (hand check of M4): the tab route shows only where a probe finds tab sound; Safari offered a route that can only fail.  Reason: decision 6.
 * 2026-12-06, maintainer: M5, the rename of a kept song, joins this plan.  Reason: a capture's name from its route and time says little.  The orchestrator put it after M4, so that M5 gets its own review rounds.
 * 2026-12-06, agent: the maintainer's Safari run with BlackHole 2ch opened the input after the audio-session fix of M4, and the capture opened as a kept song.
+
+* 2026-12-06, agent (intent review of M4, round 1): "The delay" states the start rule of M4, and Validation lists the hand checks of the input route.  Reason: the old text described Safari's live start and holds, which M4 removed.
+* 2026-12-06, agent (intent review of M4, round 1): M5 gets the facts of the code that its test cases meet, and a growing capture gets no rename control.  Reason: the page has no title of the open song, a growing capture has no name in the app, and the `meta` lock holds for one page only.
 
 ## Outcomes and retrospective
 
