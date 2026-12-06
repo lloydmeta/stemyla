@@ -15,6 +15,17 @@ use app::listen::{
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The lock that each snapshot test takes before it renders.
+static RENDER: Mutex<()> = Mutex::new(());
+
+/// Lets one snapshot test render through wgpu at a time.  Three parallel
+/// renders in this process stopped CI on lavapipe with SIGSEGV (TD-110).
+/// A test that failed while it held the lock does not stop the others.
+fn one_render_at_a_time() -> MutexGuard<'static, ()> {
+    RENDER.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The size of the app's window in `ui.rs`.
 const SIZE: [f32; 2] = [1100.0, 600.0];
@@ -276,6 +287,7 @@ fn with_no_live_stems_the_row_says_why_and_go_live_is_off() {
 
 #[test]
 fn growing_snapshots() {
+    let _render = one_render_at_a_time();
     let mut results = SnapshotResults::new();
     let first = first_part_row();
     let mut h = growing_harness(Some(sound(first.live)), first);
@@ -326,8 +338,23 @@ fn stop_listening_gives_true() {
     assert!(*h.state());
 }
 
+/// A snapshot test that panics with the lock leaves it poisoned.  The
+/// next snapshot test still gets the lock.
+#[test]
+fn a_failed_render_does_not_block_the_next() {
+    let failed = std::thread::spawn(|| {
+        let _render = one_render_at_a_time();
+        panic!("a failed snapshot");
+    })
+    .join();
+    assert!(failed.is_err(), "the first render failed");
+    let next = std::panic::catch_unwind(|| drop(one_render_at_a_time()));
+    assert!(next.is_ok(), "the next render gets the lock");
+}
+
 #[test]
 fn snapshots() {
+    let _render = one_render_at_a_time();
     let mut results = SnapshotResults::new();
     let mut d = dialog_harness(Offer {
         no_tab_audio_before: true,
@@ -697,6 +724,7 @@ fn the_output_choice_lists_no_communications_entry() {
 
 #[test]
 fn setup_snapshots() {
+    let _render = one_render_at_a_time();
     let mut results = SnapshotResults::new();
     let mut h = setup_harness(mac_setup(true, None));
     results.add(h.try_snapshot("setup_mac"));
