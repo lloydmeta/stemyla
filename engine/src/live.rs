@@ -267,6 +267,15 @@ impl LiveOutput {
         self.stream.play().context("resuming the audio output")
     }
 
+    /// The Web Audio context of the output, so the page can choose the
+    /// device that it plays on (`setSinkId`).  The engine does nothing more
+    /// with it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn audio_context(&self) -> js_sys::Object {
+        let cpal::platform::StreamInner::WebAudio(web) = self.stream.as_inner();
+        AsRef::<js_sys::Object>::as_ref(web.audio_context()).clone()
+    }
+
     /// The output's clock, which stands still while the platform holds the
     /// output back (see [`LiveOutput::resume`]).
     pub fn clock(&self) -> Duration {

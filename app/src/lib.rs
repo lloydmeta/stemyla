@@ -406,6 +406,9 @@ pub struct Inbox {
     listen_started: Option<Result<listen::web::Running, String>>,
     /// The device list of the setup steps, or the browser's error (M4).
     listen_devices: Option<Result<listen::devices::Devices, String>>,
+    /// The label of the output that the click of "Start listening" set as
+    /// the sink of the live output (M4).
+    listen_sink: Option<String>,
     /// What a separation that is starting needs to choose its path: the
     /// serial of the song it was started on, the free bytes, and the frames
     /// of the session's usable mix file (D1 of M4).
@@ -1649,6 +1652,10 @@ pub struct StemApp {
     growing: Option<std::rc::Rc<listen::growing::Link>>,
     /// The route of the growing song, for its status line (M4).
     growing_source: listen::Source,
+    /// The label of the device that the live output plays on, after a
+    /// capture set its sink (M4).  `None` for the default device.  The
+    /// status line names it.
+    sink_label: Option<String>,
     /// The save in progress, one at a time.
     #[cfg(target_arch = "wasm32")]
     saving: Option<Saving>,
@@ -2390,6 +2397,7 @@ impl Default for StemApp {
             #[cfg(target_arch = "wasm32")]
             growing: None,
             growing_source: listen::Source::Tab,
+            sink_label: None,
             #[cfg(target_arch = "wasm32")]
             saving: None,
             #[cfg(target_arch = "wasm32")]
@@ -2946,8 +2954,8 @@ impl StemApp {
             player
         })?;
         drop(previous);
-        self.status
-            .push_str(&format!(", playing on {}", live.device_name));
+        let device = self.sink_label.as_deref().unwrap_or(&live.device_name);
+        self.status.push_str(&format!(", playing on {device}"));
         Ok(())
     }
 
@@ -2957,6 +2965,8 @@ impl StemApp {
             match engine::live::probe_default_output() {
                 Ok(_) => match engine::live::start(player) {
                     Ok(out) => {
+                        // A new output plays on the default device.
+                        self.sink_label = None;
                         self.status
                             .push_str(&format!(", playing on {}", out.device_name));
                         return Output::Live(out);
@@ -4879,16 +4889,35 @@ impl StemApp {
             return;
         };
         let input = input.id.clone();
+        let sink = setup.sink();
         listen::devices::remember(&input, setup.output.as_deref());
         self.listen = ListenStage::Starting;
         let audio = listen::web::context();
         let source = listen::Source::Input;
         let name = listen::web::name_now(source);
         let feed = self.begin_capture_separation(&name, source);
+        // After the open or the reuse of the live output, in the click's
+        // frame.
+        let (setting, label) = match sink {
+            Some((id, label)) => (self.set_sink(&id), label),
+            None => (None, None),
+        };
         let link = self.growing.clone();
         let monitor = listen::web::monitor(&audio, source, link.as_deref());
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
+            // The input opens only after the sink is set.  A rejection
+            // undoes the start, as a failed pick does: the feed drops.
+            if let Some(promise) = setting {
+                if let Err(e) = listen::devices::sink_set(promise).await {
+                    listen::web::close_context(&audio);
+                    let text = format!("Listening did not start: the output of the stems: {e}");
+                    pending.borrow_mut().listen_started = Some(Err(text));
+                    ctx.request_repaint();
+                    return;
+                }
+                pending.borrow_mut().listen_sink = label;
+            }
             let started = match listen::devices::open(&input).await {
                 Err(e) => {
                     listen::web::close_context(&audio);
@@ -4923,6 +4952,36 @@ impl StemApp {
             pending.borrow_mut().listen_started = Some(started);
             ctx.request_repaint();
         });
+    }
+
+    /// Sets the sink of the live output to the device `id`, if an output
+    /// is open (M4).  The call runs now.  `None` when no output is open, or
+    /// when its sink is already `id`.
+    #[cfg(target_arch = "wasm32")]
+    fn set_sink(&self, id: &str) -> Option<js_sys::Promise> {
+        #[cfg(feature = "audio")]
+        if let Some(Output::Live(live)) = &self.output {
+            let promise = listen::devices::set_sink(&live.audio_context().into(), id);
+            log::info!(
+                "listen: the stems play on {id:?}: {}",
+                if promise.is_some() { "set" } else { "kept" }
+            );
+            return promise;
+        }
+        let _ = id;
+        None
+    }
+
+    /// The sink of the live output is set: the status line names the
+    /// device `label` from now on (M4).
+    #[cfg(target_arch = "wasm32")]
+    fn sink_set(&mut self, label: String) {
+        const PLAYING_ON: &str = ", playing on ";
+        if let Some(at) = self.status.find(PLAYING_ON) {
+            self.status.truncate(at);
+            self.status.push_str(&format!("{PLAYING_ON}{label}"));
+        }
+        self.sink_label = Some(label);
     }
 
     /// Posts the separation of the capture named `name`, at the click of "A
@@ -5367,6 +5426,9 @@ impl StemApp {
         }
         if let Some(listed) = inbox.listen_devices {
             self.take_devices(listed);
+        }
+        if let Some(label) = inbox.listen_sink {
+            self.sink_set(label);
         }
         match inbox.listen_started {
             // A capture that started during a reset ends at once.  It is

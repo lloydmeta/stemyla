@@ -48,6 +48,12 @@ export function ld_settings(stream) {
   const voice = s.echoCancellation === true || s.autoGainControl === true || s.noiseSuppression === true;
   return [channels, voice];
 }
+// The `sinkId` of the audio context `ctx`, or "" for the default.
+export function ld_sink_of(ctx) { return typeof ctx.sinkId === "string" ? ctx.sinkId : ""; }
+// Asks `ctx` to play on the output `id`: a promise.
+export function ld_set_sink(ctx, id) {
+  try { return ctx.setSinkId(id); } catch (e) { return Promise.reject(e); }
+}
 // [navigator.userAgentData.platform or null, navigator.platform or null].
 export function ld_platform() {
   const ua = navigator.userAgentData;
@@ -66,6 +72,8 @@ extern "C" {
     async fn ld_open(id: &str) -> Result<JsValue, JsValue>;
     fn ld_settings(stream: &JsValue) -> js_sys::Array;
     fn ld_platform() -> js_sys::Array;
+    fn ld_sink_of(ctx: &JsValue) -> String;
+    fn ld_set_sink(ctx: &JsValue, id: &str) -> js_sys::Promise;
 }
 
 /// Whether this browser has the input route (`getUserMedia`).
@@ -137,6 +145,26 @@ pub fn settings(stream: &JsValue) -> Settings {
         channels: found.get(0).as_f64().map(|n| n as u32),
         voice_processing: found.get(1).as_bool() == Some(true),
     }
+}
+
+/// Asks the audio context `ctx` to play on the output `id` ("" for the
+/// default), when its sink is another.  The call runs now, in the click's
+/// frame.  Its promise settles later.  `None` when the sink is already `id`.
+pub fn set_sink(ctx: &JsValue, id: &str) -> Option<js_sys::Promise> {
+    (ld_sink_of(ctx) != id).then(|| ld_set_sink(ctx, id))
+}
+
+/// Waits for the promise of [`set_sink`].  The browser's error when it
+/// rejects.
+pub async fn sink_set(promise: js_sys::Promise) -> Result<(), String> {
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            let text = super::web::js_text(&e);
+            log::warn!("listen: the output of the stems was not set: {text}");
+            text
+        })
 }
 
 /// The platform, for the text of the setup steps only.

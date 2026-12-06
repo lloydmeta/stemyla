@@ -4,9 +4,13 @@
 //! records the constraints, and gives the stream of a
 //! `MediaStreamAudioDestinationNode`.
 
+use super::input::{forget_devices, listed_setup, setup_of};
+use super::separate::{frame, frames_until, grows, ready_app};
 use super::*;
 use crate::listen::devices::{self, Devices};
-use crate::listen::{Device, sink_id};
+use crate::listen::{Device, NO_SINK_TEXT, sink_id};
+use crate::{ListenStage, Output, StemApp};
+use eframe::egui;
 
 #[wasm_bindgen(inline_js = r#"
 // Replaces the two methods of `navigator.mediaDevices`.  `devices` is a
@@ -174,4 +178,301 @@ async fn the_default_output_resolves_to_its_device() {
     let outputs = listed.unwrap_or_default().outputs;
     assert_eq!(sink_id(None, &outputs), "spk");
     assert_eq!(sink_id(Some("bh-out"), &outputs), "bh-out");
+}
+
+#[wasm_bindgen(inline_js = r#"
+// Replaces `setSinkId` and `sinkId` of `AudioContext.prototype`, and the
+// constructor `AudioContext`, which records each context.  Each call of
+// `setSinkId` records its context and its id, and waits for `sk_settle`.
+// With `remove`, the prototype has no `setSinkId`.
+export function sk_spy(remove) {
+  if (window.__sk) return;
+  const Real = window.AudioContext;
+  const proto = Real.prototype;
+  const spy = {
+    Real, calls: [], settles: [], made: [],
+    set: Object.getOwnPropertyDescriptor(proto, "setSinkId"),
+    id: Object.getOwnPropertyDescriptor(proto, "sinkId"),
+  };
+  window.__sk = spy;
+  window.AudioContext = class extends Real {
+    constructor(...args) { super(...args); spy.made.push(this); }
+  };
+  if (remove) {
+    delete proto.setSinkId;
+    return;
+  }
+  proto.setSinkId = function (id) {
+    spy.calls.push([this, id]);
+    return new Promise((resolve, reject) => {
+      spy.settles.push((error) => {
+        if (error) reject(new DOMException(error, "NotFoundError"));
+        else { this.__sk_sink = id; resolve(); }
+      });
+    });
+  };
+  Object.defineProperty(proto, "sinkId", { configurable: true, get() { return this.__sk_sink ?? ""; } });
+}
+// Settles each waiting call: a rejection with `error`, else a resolve.
+export function sk_settle(error) {
+  const spy = window.__sk;
+  if (spy) for (const settle of spy.settles.splice(0)) settle(error);
+}
+// Puts back the browser's `AudioContext`, `setSinkId` and `sinkId`.
+export function sk_unspy() {
+  const spy = window.__sk;
+  if (!spy) return;
+  delete window.__sk;
+  window.AudioContext = spy.Real;
+  const proto = spy.Real.prototype;
+  if (spy.set) Object.defineProperty(proto, "setSinkId", spy.set); else delete proto.setSinkId;
+  if (spy.id) Object.defineProperty(proto, "sinkId", spy.id); else delete proto.sinkId;
+}
+// The ids of the calls of `setSinkId`, as JSON.
+export function sk_ids() { return JSON.stringify(window.__sk ? window.__sk.calls.map(([, id]) => id) : null); }
+// Whether each call of `setSinkId` was on `ctx`.
+export function sk_each_on(ctx) { return !!window.__sk && window.__sk.calls.every(([c]) => c === ctx); }
+// Sets the sink of `ctx`, as an earlier capture left it.
+export function sk_set_earlier(ctx, id) { ctx.__sk_sink = id; }
+// The contexts made since the spy that are not closed, but `keep` and
+// the contexts of the spy of `navigator.mediaDevices`.
+export function sk_unclosed(keep) {
+  const spy = window.__sk;
+  const devices = window.__dv ? window.__dv.contexts : [];
+  if (!spy) return -1;
+  return spy.made.filter((c) => c !== keep && !devices.includes(c) && c.state !== "closed").length;
+}
+"#)]
+extern "C" {
+    fn sk_spy(remove: bool);
+    fn sk_settle(error: Option<String>);
+    fn sk_unspy();
+    fn sk_ids() -> String;
+    fn sk_each_on(ctx: &JsValue) -> bool;
+    fn sk_set_earlier(ctx: &JsValue, id: &str);
+    fn sk_unclosed(keep: &JsValue) -> i32;
+}
+
+/// The label of the speakers in [`LIST`].
+const SPEAKERS: &str = "MacBook Pro Speakers";
+
+/// A ready app with an earlier song on a live output, and the setup
+/// steps listed from [`LIST`], with the output `choice`.  The spy of
+/// `setSinkId` runs; with `remove`, the browser has no `setSinkId`.  `None`
+/// when the browser holds the audio back.
+async fn sink_app(choice: Option<&str>, remove: bool) -> Option<(StemApp, js_sys::Array)> {
+    if held_back_by_the_browser().await {
+        return None;
+    }
+    store::test_wipe().await;
+    dv_unspy().await;
+    sk_unspy();
+    forget_devices();
+    sk_spy(remove);
+    let (mut app, posts) = ready_app();
+    app.want_device = true;
+    app.open_memory_song(engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: vec![engine::Stem {
+            name: "lloyd".into(),
+            left: vec![0.1; 1_000].into(),
+            right: vec![0.1; 1_000].into(),
+        }],
+    });
+    dv_spy_open(LIST, &JsValue::NULL, "{}");
+    app.listen = ListenStage::Asking;
+    listed_setup(&mut app).await;
+    if let ListenStage::Setup(setup) = &mut app.listen {
+        setup.output = choice.map(str::to_string);
+    }
+    Some((app, posts))
+}
+
+/// The audio context of the app's live output.
+fn live_context(app: &StemApp) -> Option<JsValue> {
+    match &app.output {
+        Some(Output::Live(live)) => Some(live.audio_context().into()),
+        _ => None,
+    }
+}
+
+/// Frames until the start ends.  Whether a capture runs.
+async fn started_capture(app: &mut StemApp) -> bool {
+    let over = frames_until(app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    assert!(over, "the start ends");
+    matches!(app.listen, ListenStage::Running(_))
+}
+
+/// Stops the capture of `app`, if one runs, waits for its end, and ends
+/// the spies.
+async fn end_sink_test(app: &mut StemApp) {
+    if let ListenStage::Running(running) = &app.listen {
+        let running = running.clone();
+        running.stop();
+        finished(&running).await;
+        frame(app);
+    }
+    sk_settle(Some("the test ended".into()));
+    dv_unspy().await;
+    sk_unspy();
+    forget_devices();
+}
+
+/// Whether the spy of `getUserMedia` saw the open of a device.
+fn input_opened() -> bool {
+    dv_asked().contains("exact")
+}
+
+/// With an output chosen, the click sets the sink of the live output to
+/// it, once, in its frame.  The input opens only after the promise
+/// resolves.  Then the status names the output, and the next song reuses
+/// the same output.
+#[wasm_bindgen_test]
+async fn the_click_sets_the_sink_of_the_live_output_before_the_input_opens() {
+    let Some((mut app, _posts)) = sink_app(Some("spk"), false).await else {
+        return;
+    };
+    let opened = engine::live::opened();
+    app.start_input(&egui::Context::default());
+    let live = live_context(&app);
+    let (ids, on_live) = (sk_ids(), live.as_ref().is_some_and(sk_each_on));
+    for _ in 0..15 {
+        frame(&mut app);
+        lt_sleep(20).await;
+    }
+    let waits = matches!(app.listen, ListenStage::Starting);
+    let opened_before = input_opened();
+    sk_settle(None);
+    let runs = started_capture(&mut app).await;
+    let (opened_after, status) = (input_opened(), app.status.clone());
+    end_sink_test(&mut app).await;
+    let reused_before = engine::live::opened();
+    app.open_memory_song(engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: vec![engine::Stem {
+            name: "acme".into(),
+            left: vec![0.1; 1_000].into(),
+            right: vec![0.1; 1_000].into(),
+        }],
+    });
+    assert!(live.is_some(), "a live output");
+    assert_eq!(ids, r#"["spk"]"#, "one call, in the click's frame");
+    assert!(on_live, "the call is on the live output's context");
+    assert_eq!(
+        engine::live::opened(),
+        opened,
+        "the click reuses the output"
+    );
+    assert!(waits, "the start waits for the sink");
+    assert!(!opened_before, "no open before the sink is set");
+    assert!(runs, "the capture runs: {status}");
+    assert!(opened_after, "the input opens after the sink is set");
+    assert!(
+        status.ends_with(&format!(", playing on {SPEAKERS}")),
+        "the status: {status}"
+    );
+    assert_eq!(
+        engine::live::opened(),
+        reused_before,
+        "the next song reuses it"
+    );
+    assert!(
+        app.status.ends_with(&format!(", playing on {SPEAKERS}")),
+        "the next song's status: {}",
+        app.status
+    );
+}
+
+/// With the choice "Default", the call names the device of the default
+/// entry's group, never "default".
+#[wasm_bindgen_test]
+async fn the_choice_default_sets_the_device_of_its_group() {
+    let Some((mut app, _posts)) = sink_app(None, false).await else {
+        return;
+    };
+    app.start_input(&egui::Context::default());
+    let ids = sk_ids();
+    end_sink_test(&mut app).await;
+    started_capture(&mut app).await;
+    assert_eq!(ids, r#"["spk"]"#);
+}
+
+/// An output whose sink an earlier capture set gets the new choice.  An
+/// output whose sink is already the choice gets no call, and the input
+/// opens at once.
+#[wasm_bindgen_test]
+async fn a_reused_output_gets_the_new_sink_only_when_it_differs() {
+    let Some((mut app, _posts)) = sink_app(Some("spk"), false).await else {
+        return;
+    };
+    sk_set_earlier(&live_context(&app).expect("a live output"), "bh-out");
+    app.start_input(&egui::Context::default());
+    let ids = sk_ids();
+    end_sink_test(&mut app).await;
+    started_capture(&mut app).await;
+    assert_eq!(ids, r#"["spk"]"#, "an earlier sink changes");
+
+    let Some((mut app, _posts)) = sink_app(Some("spk"), false).await else {
+        return;
+    };
+    sk_set_earlier(&live_context(&app).expect("a live output"), "spk");
+    app.start_input(&egui::Context::default());
+    let ids = sk_ids();
+    let runs = started_capture(&mut app).await;
+    end_sink_test(&mut app).await;
+    assert_eq!(ids, "[]", "the same sink: no call");
+    assert!(runs, "the capture runs: {}", app.status);
+}
+
+/// Without `setSinkId`, the click makes no call, the setup says so, and
+/// the capture runs.
+#[wasm_bindgen_test]
+async fn without_set_sink_id_no_call_and_the_setup_says_so() {
+    let Some((mut app, _posts)) = sink_app(Some("spk"), true).await else {
+        return;
+    };
+    let setup = setup_of(&app).cloned().expect("the setup steps");
+    app.start_input(&egui::Context::default());
+    let ids = sk_ids();
+    let runs = started_capture(&mut app).await;
+    end_sink_test(&mut app).await;
+    assert!(!setup.has_sink_id);
+    assert_eq!(setup.sink_note(), Some(NO_SINK_TEXT));
+    assert_eq!(setup.sink(), None);
+    assert_eq!(ids, "[]", "no call");
+    assert!(runs, "the capture runs: {}", app.status);
+}
+
+/// A `setSinkId` that rejects undoes the start: the input does not open,
+/// the job is cancelled, the capture context closes, the earlier song shows
+/// again, and the status says the error.
+#[wasm_bindgen_test]
+async fn a_rejected_sink_undoes_the_start() {
+    let Some((mut app, posts)) = sink_app(Some("spk"), false).await else {
+        return;
+    };
+    let live = live_context(&app).expect("a live output");
+    app.start_input(&egui::Context::default());
+    let growing = app.growing.is_some();
+    sk_settle(Some("the test refuses".into()));
+    let runs = started_capture(&mut app).await;
+    let opened = input_opened();
+    let closed = wait_until(|| sk_unclosed(&live) == 0, 2_000).await;
+    let unclosed = sk_unclosed(&live);
+    end_sink_test(&mut app).await;
+    assert!(growing, "the click opened the growing song");
+    assert!(!runs, "no capture runs");
+    assert!(!opened, "the input did not open");
+    assert!(closed, "the capture context closes: {unclosed} open");
+    assert_eq!(grows(&posts), vec![(None, 0, true)], "the job is cancelled");
+    assert!(app.growing.is_none());
+    let names: Vec<String> = app
+        .song
+        .as_ref()
+        .map(|s| s.lanes.iter().map(|l| l.name.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(names, vec!["lloyd"], "the earlier song");
+    assert!(app.status.contains("the test refuses"), "{}", app.status);
 }

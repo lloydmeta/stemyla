@@ -531,6 +531,9 @@ pub const LISTING_TEXT: &str = "Waiting for the list of devices…";
 pub const SAME_DEVICE_TEXT: &str = "The stems would play into the loopback device, and the page would hear them.  Choose another output.";
 /// Shown when the output check gives [`OutputCheck::Unknown`].
 pub const PICK_OUTPUT_TEXT: &str = "Play the stems on an output that is not the loopback device.";
+/// Shown when the browser cannot choose the output of the stems
+/// (no `AudioContext.setSinkId`).
+pub const NO_SINK_TEXT: &str = "This browser plays the stems on the system output.  Keep the system output on your headphones.  Choose the loopback device as the output of the app that plays the music.";
 
 /// The state of the setup steps of the input route (M4): the devices, the
 /// choices, the platform and the permission's error.
@@ -610,6 +613,27 @@ impl Setup {
         output_check(self.input_device(), self.checked_output())
     }
 
+    /// The sink of the stems, when the browser can choose it: the
+    /// concrete `deviceId` of [`sink_id`], and the label of that device or
+    /// of the default entry.
+    pub fn sink(&self) -> Option<(String, Option<String>)> {
+        if !self.has_sink_id {
+            return None;
+        }
+        let id = sink_id(self.output.as_deref(), &self.outputs);
+        let label = [id.as_str(), DEFAULT_DEVICE]
+            .iter()
+            .find_map(|want| self.outputs.iter().find(|d| d.id == *want))
+            .map(|d| d.label.clone());
+        Some((id, label))
+    }
+
+    /// The note of the output: [`NO_SINK_TEXT`] when the browser cannot
+    /// choose the output of the stems.
+    pub fn sink_note(&self) -> Option<&'static str> {
+        (!self.has_sink_id).then_some(NO_SINK_TEXT)
+    }
+
     /// "Start listening" is on: the list arrived with no error, an input
     /// is chosen, and the check does not refuse.
     pub fn can_start(&self) -> bool {
@@ -653,6 +677,9 @@ pub fn setup(ctx: &egui::Context, setup: &Setup) -> SetupOutcome {
                         ui.label(PICK_OUTPUT_TEXT);
                     }
                     OutputCheck::Fine => {}
+                }
+                if let Some(note) = setup.sink_note() {
+                    ui.label(note);
                 }
             }
         }
@@ -2705,5 +2732,42 @@ mod tests {
         no_sink.take_list(inputs, outputs, Some("bh"), Some("spk"));
         assert_eq!(no_sink.output, None);
         assert_eq!(no_sink.check(), OutputCheck::Refuse, "the default output");
+    }
+
+    /// M4: the sink of the stems is the chosen device, or the device of the
+    /// default entry's group, with its label.  A browser with no
+    /// `setSinkId` has no sink, and says so.
+    #[test]
+    fn the_setup_gives_the_sink_and_its_label() {
+        let inputs = vec![named("bh", "BlackHole 2ch (Virtual)", "g-bh")];
+        let outputs = vec![
+            named("default", "Default - MacBook Pro Speakers", "g-mac"),
+            named("spk", "MacBook Pro Speakers", "g-mac"),
+            named("bh-out", "BlackHole 2ch (Virtual)", "g-bh"),
+        ];
+        let mut setup = Setup::new(Platform::Mac, true);
+        setup.take_list(inputs.clone(), outputs.clone(), None, None);
+        assert_eq!(
+            setup.sink(),
+            Some(("spk".into(), Some("MacBook Pro Speakers".into())))
+        );
+        assert_eq!(setup.sink_note(), None);
+        setup.output = Some("bh-out".into());
+        assert_eq!(
+            setup.sink(),
+            Some(("bh-out".into(), Some("BlackHole 2ch (Virtual)".into())))
+        );
+        let lone = vec![named("default", "Default - Speakers", "")];
+        setup.take_list(inputs.clone(), lone, None, None);
+        assert_eq!(
+            setup.sink(),
+            Some((String::new(), Some("Default - Speakers".into()))),
+            "no device of the default's group: the default"
+        );
+        let mut no_sink = Setup::new(Platform::Mac, false);
+        no_sink.take_list(inputs, outputs, None, None);
+        assert_eq!(no_sink.sink(), None);
+        assert_eq!(no_sink.sink_note(), Some(NO_SINK_TEXT));
+        assert!(!NO_SINK_TEXT.to_lowercase().contains("safari"));
     }
 }

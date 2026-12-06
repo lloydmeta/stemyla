@@ -51,13 +51,13 @@ const FINE: &str = r#"[
 ]"#;
 
 /// Removes the remembered devices, so each test picks from its own list.
-fn forget_devices() {
+pub(super) fn forget_devices() {
     keep(INPUT_KEY, None);
     keep(OUTPUT_KEY, None);
 }
 
 /// The setup steps of `app`, if they are open.
-fn setup_of(app: &StemApp) -> Option<&Setup> {
+pub(super) fn setup_of(app: &StemApp) -> Option<&Setup> {
     match &app.listen {
         ListenStage::Setup(setup) => Some(setup),
         _ => None,
@@ -66,7 +66,7 @@ fn setup_of(app: &StemApp) -> Option<&Setup> {
 
 /// One egui frame of the app inside a pass of egui, which the setup steps
 /// need to draw their modal.
-fn drawn_frame(app: &mut StemApp) {
+pub(super) fn drawn_frame(app: &mut StemApp) {
     let ctx = egui::Context::default();
     ctx.begin_pass(egui::RawInput::default());
     app.poll_separator(&ctx);
@@ -78,7 +78,7 @@ fn drawn_frame(app: &mut StemApp) {
 
 /// "An input device": the setup steps open, and drawn frames run every
 /// 20 ms until the spy's device list reaches them, at most 10 s.
-async fn listed_setup(app: &mut StemApp) {
+pub(super) async fn listed_setup(app: &mut StemApp) {
     app.open_setup(&egui::Context::default());
     let mut listed = false;
     for _ in 0..500 {

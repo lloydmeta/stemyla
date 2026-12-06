@@ -616,6 +616,17 @@ It concerns VERIFY-1 and M3 of `plans/active/listen-along.md`.  `e2e capture-pla
 
 ## Known breaches
 
+### TD-117: the sink of the stems applies only to the output of the capture's click
+
+It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  At "Start listening", the page calls `setSinkId` on the live output's audio context.  It calls it only when the browser has `setSinkId`, an output is open, and its `sinkId` differs (`StemApp::set_sink`).
+
+* A reused output keeps the capture's sink for each later song.
+* An output that opens later, for example after `Unusable::Behind`, plays on the default device, with no notice.
+* If the input does not open after the sink is set, the earlier song comes back on the new sink.
+* A capture with no separation may have no live output.  Then no sink is set, and the kept capture opens on the default device.
+* What guards it: `the_click_sets_the_sink_of_the_live_output_before_the_input_opens`, `a_reused_output_gets_the_new_sink_only_when_it_differs` and `a_rejected_sink_undoes_the_start` (`app/src/listen/web/tests/devices.rs`).
+* Fix: keep the chosen sink in the app, and set it on each output that opens.  Or give each song a choice of output.
+
 ### TD-113: a capture longer than 10 minutes can fill browser storage
 
 It breaks no rule.  It concerns M2 of `plans/active/listen-along.md`.  At the click of "A browser tab", the page starts the capture's separation only with room in browser storage.  The room is that of 10 minutes of capture, its stems and the `mix.f32` of the stop's open, about 1.1 GB (`listen::CAPTURE_ROOM_FRAMES`, `capture_room_needs`).  It reads the usage that it last read, since `store::usage` is async.  A longer capture, or another tab that writes meanwhile, can still fill browser storage.  Then the first write that fails decides.  A stem write gives `unstored`.  Then the worker removes its `.part` files, and the capture goes on.  A write of the capture stops listening, as in M1.
