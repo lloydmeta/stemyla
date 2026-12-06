@@ -181,7 +181,7 @@ A capture gets a name from its route and its time, such as "Input capture 2026-1
 * After the stop of a capture, the status line offers to name it.  The name from the route and the time stays the default.
 * Facts for M5's plan (intent review of M4, round 1):
   * The page shows no title of the open song.  The status line is the heading (`app/src/lib.rs`, the central panel).  The name is `StemApp::song_name`, which is the base of the "Save" file names, and the `meta` name, which only the Storage list shows.
-  * A growing capture keeps the earlier song's `song_name` until the end's open sets it from `meta`.  After a failed end's open, it keeps that name, and Save is on (a gap from M3).
+  * A growing capture keeps the earlier song's `song_name` until the end's open sets it from `meta`.  After a failed end's open, it keeps that name, and Save is on (a gap from M3).  (Fixed in M5, Step 3: the click sets `song_name` to the capture's name.)
   * `listen::listed` hides the capture from Storage only until its writes end.  From then to the end's open, the capture is listed in Storage and is still the growing song.  At `done`, `keep_growing_stems` rewrites `meta`, and the end's open reads the name from it.
   * A separation keeps the name of its click (`SeparationJob::capture(name)`, and `SeparationJob` for a song).
   * `lock_meta` (`app/src/store.rs`) holds a lock for this page only (`META_HELD` is `thread_local`).  A rename in a second tab can race a read-modify-write of `meta` in the first tab (`keep_growing_stems`, `keep_decoded`).  TD-112 is a near case.
