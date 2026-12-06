@@ -125,8 +125,12 @@ jobs:
       # generated shaders are complete, that Rec keeps a buffer alive, and
       # that Gpu's device and from_device stay private (MEM-3, compile-fail
       # doctests).  mem3_lint_is_on runs here, but the clippy job proves it.
-      # The step stops with SIGSEGV at times (TD-110).
-      - run: cargo test --locked -p roformer-gpu --lib
+      # The step stopped with SIGSEGV on lavapipe in 3 of 4 runs (TD-110).
+      # It runs one test at a time, to test the suspect: devices opened in
+      # parallel.  RUST_BACKTRACE=1 gives the frame if it stops again.
+      - run: cargo test --locked -p roformer-gpu --lib -- --test-threads=1
+        env:
+          RUST_BACKTRACE: "1"
       - run: cargo test --locked -p roformer-gpu --doc
       # Stable rustdoc does not check the error code of a compile_fail
       # doctest, so a doctest that fails with another error passes.  Nightly

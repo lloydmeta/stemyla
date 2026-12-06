@@ -685,8 +685,9 @@ It breaks VERIFY-1: a failed `test` job hides the result of each later step.  It
 
 * Evidence: CI runs 46130399204 and 46141913726, on a branch that does not change `roformer-gpu`.  In both, the last test that passed was `tests::a_rejection_names_the_newer_step_only_when_one_is_in_flight`.  The tests run in parallel, so that test is not shown to cause it.  The first suspects are the tests that open a device on lavapipe.  CI run 46134788670 passed that step.
 * The app's UI tests on lavapipe also hit it.  In CI run 47661663037 on 07cc731, the step `cargo test --locked --workspace --exclude roformer-gpu` stopped in `app/tests/listen.rs`.  That binary draws the UI with `egui_kittest` through wgpu on lavapipe.  26 of its 29 tests passed, then the process stopped with signal 11 (SIGSEGV).  The same step passed on 460103f and 29e4544, and 07cc731 changes no code of that binary.
-* What guards it: a rerun of the job.  The step stops with a failure, so it never passes silently.
-* Fix: run the step with `--test-threads=1` and `RUST_BACKTRACE=1` until it fails again, to find the test and the frame.  Not planned.
+* CI run 47665990370 on 8add205: `roformer-gpu --lib` stopped with signal 11 after 77 of its 80 tests passed.  Runs 47534081103, 47661663037 and 47665990370 each stopped with SIGSEGV on lavapipe, 3 of the last 4 runs, so a rerun no longer is enough.
+* What guards it: CI now runs `cargo test --locked -p roformer-gpu --lib -- --test-threads=1` with `RUST_BACKTRACE=1`.  One test at a time tests the suspect: devices opened in parallel on lavapipe.  The step stops with a failure, so it never passes silently.  The workspace step still runs its tests in parallel; its one stop above stays evidence.
+* Fix: if the step stops again, the backtrace gives the test and the frame.  Then fix that test on lavapipe.  If the step stays green, parallel device opens were the cause; record that here.
 
 ### TD-111: `holding`, a module added to make the demo test pass
 
