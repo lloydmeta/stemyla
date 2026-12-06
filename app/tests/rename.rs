@@ -328,6 +328,19 @@ fn an_entry_with_a_long_name_fits_a_phone() {
         let right = h.get_by_label(label).rect().max.x;
         assert!(right <= 390.0, "{label} ends at {right}, past 390");
     }
+    // Review round 6 of M5: the name wraps on its own line.
+    let name = h.get_by_label(&format!("{LONG_NAME}, separated")).rect();
+    assert!(
+        name.max.x <= 390.0,
+        "the name ends at {}, past 390",
+        name.max.x
+    );
+    let button = h.get_by_label("Forget").rect().height();
+    assert!(
+        name.height() > 1.5 * button,
+        "the name is {} high, not more than one line ({button})",
+        name.height()
+    );
 }
 
 /// The status row; the state is true after a click of "Name it…".
