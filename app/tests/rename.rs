@@ -134,6 +134,43 @@ fn typing_replaces_the_old_name_then_adds_to_the_new_one() {
     );
 }
 
+/// The state of a page whose button opens the dialog for the capture.
+type OpenedState = (Option<Rename>, Option<RenameOutcome>);
+
+/// Review round 4 of M5, finding 4-1: a dialog opened from the keyboard
+/// (Tab, then Enter on the button) selects the old name once the field
+/// has the focus, so typing replaces it, as after a click.
+#[test]
+fn a_dialog_opened_from_the_keyboard_selects_the_old_name() {
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, (open, outcome): &mut OpenedState| {
+                if ui.button("Name it").clicked() {
+                    *open = Some(Rename::new("1792640000000", CAPTURE));
+                }
+                if let Some(rename) = open
+                    && outcome.is_none()
+                {
+                    *outcome = dialog(ui.ctx(), rename);
+                }
+            },
+            (None, None),
+        );
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("lloyd");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().1, Some(RenameOutcome::Rename("lloyd".into())));
+}
+
 #[test]
 fn an_empty_name_turns_rename_off_and_enter_does_nothing() {
     for text in ["", "   "] {

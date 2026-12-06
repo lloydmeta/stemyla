@@ -39,9 +39,10 @@ pub struct Rename {
     pub id: String,
     pub old: String,
     pub text: String,
-    /// The field selected its whole text, at the first frame of the
-    /// dialog.  So typing replaces the old name, and later frames keep the
-    /// cursor where the user puts it.
+    /// The field selected its whole text, when it first had the focus.  So
+    /// typing replaces the old name, and later frames keep the cursor where
+    /// the user puts it.  A dialog opened from the keyboard gets the focus
+    /// one frame later, since the button keeps it at the first frame.
     pub selected: bool,
 }
 
@@ -85,7 +86,7 @@ pub fn dialog(ctx: &egui::Context, rename: &mut Rename) -> Option<RenameOutcome>
         if unfocused {
             field.request_focus();
         }
-        if !rename.selected {
+        if !rename.selected && ui.memory(|m| m.has_focus(field.id)) {
             rename.selected = true;
             select_all(ui.ctx(), field.id, &rename.text);
         }
@@ -110,7 +111,8 @@ pub fn dialog(ctx: &egui::Context, rename: &mut Rename) -> Option<RenameOutcome>
     }
 }
 
-/// Selects the whole `text` of the field `id`, from the next frame on.
+/// Selects the whole `text` of the field `id`, which has the focus, from
+/// the next frame on.
 fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
     let all = egui::text::CCursorRange::two(
