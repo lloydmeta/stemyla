@@ -200,7 +200,7 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * Browser, with a menu that never asks for the refresh: `a_rename_in_another_tab_shows_when_the_list_opens_again` ("the open of the list asks for the sessions").  With a `name_offer` that is never set: `the_stop_of_a_capture_offers_to_name_it_until_another_song_opens` and `a_rename_through_the_offer_ends_it` ("the offer").
   * Then `cargo test -p app --test rename` passes with 5 snapshots (`rename_dialog`, `rename_dialog_empty`, `rename_storage_rows`, `rename_status`, `rename_status_name_it`).  `web-test` with `rename_tests` and with `listen::web::tests::rename` passes in Chrome and in Safari; in Safari the capture tests skip (TD-96).  After `trunk build --release`, `e2e playback`, `e2e capture`, `e2e capture-input` and `e2e capture-play --weights` pass in Chrome, each with exit code 0.  No click position missed, so the layout and the scenarios do not change.
   * The command and the list of snapshot tests now name `app/tests/rename.rs`: VERIFY-1 in `docs/invariants.md`, `docs/working-with-agents.md`, and the hint of `no_build_file_updates_snapshots` (`xtask/src/rules.rs`).
-* [ ] Step 5: the docs and the debt.
+* [x] Step 5: the docs and the debt (2026-12-07).  `README.md` says that the Storage menu renames a song, and that "Name it…" names a capture after its stop.  `docs/ARCHITECTURE.md` (browser storage) says what a rename writes, and why the `file` line stays.  TD-123 records the race of a rename in another tab, with its fix and its cost.  `a_rename_keeps_each_other_line_of_meta` now also spies on `write`: a rename makes one write of `meta`, as a whole array (MEM-5).  It failed first with a stub that writes `meta` twice ("whole whole").  A stub that writes a view does not fail it: `st_write` makes each view whole, which `a_view_is_written_whole` checks.  MEM-5 names the test.  `docs-check` passes, and the test passes in Chrome and in Safari.
 
 ## Surprises and discoveries
 
@@ -221,4 +221,6 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
 
 ## Outcomes and retrospective
 
-Not started.
+* 2026-12-07: Steps 1 to 5 are done, one signed commit each.  The user can rename each kept song from the Storage list, and name a capture after its stop.  The name is the `name` line of `meta`, so the list, a reload and "Save" use it.  Each test case of the parent's M5 section has a browser test, and the controls have native snapshots.
+* Not verified by a person: a rename by hand in Chrome and in Safari, then a reload.  The PR lists it under "Not verified" until a person does it.
+* Safari runs each new test of the page and of the click.  It skips each new test that runs a capture, as for each capture test (TD-96, TD-116).

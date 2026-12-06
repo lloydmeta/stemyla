@@ -639,6 +639,13 @@ It concerns VERIFY-1 and M4 of `plans/active/listen-along.md` (finding 5-2 of re
 
 ## Known breaches
 
+### TD-123: a rename in another tab can race a write of `meta` in this tab
+
+It breaks no rule.  It concerns M5 of `plans/active/listen-along.md`.  `store::lock_meta` holds the `meta` of a session for this page only (`META_HELD` is `thread_local`).  A rename in a second tab of the same browser can come between a read of `meta` and its write in the first tab.  Such writers are `keep_stored_now`, `keep_decoded`, `write_mix_now`, `keep_stem_overviews` and `clear_decoded`.  Then the last write wins.  The rename is lost, or a line of the other tab goes back to its old value.  The next open or separation writes that line again.  The window is the time between one read of `meta` and its write.  TD-112 is a near case.
+
+* What guards it: `a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line` checks the lock in one page.  No test runs a rename in a second tab during a write of `meta`.
+* Fix: `lock_meta` also takes a Web Lock (`navigator.locks.request`) named for the session, as the stem worker's `storage_lock` does (`worker/src/web.rs`).  Its cost: it changes the lock of each writer of `meta`, so each writer needs its own tests in each browser.
+
 ### TD-120: a very long silence at the end of a capture stays in the kept song
 
 It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  The stop trims the exact zeros at the end of a capture (`listen::trimmed_frames`).  It never states fewer frames than `listen::fewest_stated_frames`, so the page's size check of the open takes the file.  The file keeps each byte written.  The check allows 3,072,000 bytes for each stated second, plus 16 MiB (`engine::decode::largest_file`, `TAG_ROOM`).  A capture writes 352,800 bytes each second.  So a silence longer than about 7.7 times the sound, plus about 47 s, keeps some zeros.  The kept song then ends after its last sound.

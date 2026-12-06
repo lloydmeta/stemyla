@@ -3945,7 +3945,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
 
     /// M5 of listen-along: a rename changes only the `name` line.  The
     /// `file` line keeps the original name, since the lanes take their
-    /// names from it.
+    /// names from it.  MEM-5: the spy sees one write, of a whole array.
     #[wasm_bindgen_test]
     async fn a_rename_keeps_each_other_line_of_meta() {
         st_remove(ROOT).await;
@@ -3954,10 +3954,16 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         write(&format!("{ROOT}/{id}/meta"), before.to_text().as_bytes())
             .await
             .expect("planted");
+        spy();
         let renamed = rename(id, "lloyd").await;
+        let record = stop_spy();
         let meta = meta_now(id).await;
         st_remove(ROOT).await;
         renamed.expect("renamed");
+        assert_eq!(
+            record, "whole",
+            "MEM-5: one write of meta, as a whole array"
+        );
         let want = Meta {
             name: "lloyd".into(),
             ..before
