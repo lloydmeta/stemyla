@@ -410,6 +410,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         lt_sleep(20).await;
     }
     let start = link(&app).growth.start();
+    let play_before_the_stop = app.play_enabled();
     let playing_before_the_stop = params.playing.load(Relaxed);
     let row = app.growing_row().expect("the row of the growing song");
     let ready_before_the_stop = params.ready();
@@ -435,6 +436,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         "no automatic start"
     );
     assert!(!playing_before_the_stop, "no stem plays before the stop");
+    assert!(!play_before_the_stop, "Play is off before the stop");
     assert!(!row.go_live_on(), "\"Go live\" is off");
     assert!(
         row.line().ends_with(crate::listen::NO_SINK_TEXT),
@@ -445,6 +447,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
     assert!(!params.growing(), "the growth ended");
     assert!(!params.playing.load(Relaxed), "the song opens paused");
+    assert!(app.play_enabled(), "Play is on after the end");
 }
 
 /// M4, finding 1-44 of review round 1: an input capture holds the audio

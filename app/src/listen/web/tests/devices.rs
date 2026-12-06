@@ -141,21 +141,36 @@ export function sc_real() {
   const media = navigator.mediaDevices;
   return !!media.getDisplayMedia && media.getSupportedConstraints().suppressLocalAudioPlayback === true;
 }
+// The two parts of the probe, as the browser gives them.
+export function sc_parts() {
+  const media = navigator.mediaDevices;
+  const constraint = media.getSupportedConstraints().suppressLocalAudioPlayback;
+  return `getDisplayMedia ${!!media.getDisplayMedia}, suppressLocalAudioPlayback ${constraint}`;
+}
 "#)]
 extern "C" {
     fn sc_spy(supported: &str);
     fn sc_unspy();
     fn sc_real() -> bool;
+    fn sc_parts() -> String;
 }
 
 /// The tab route shows only where the browser supports the constraint
 /// `suppressLocalAudioPlayback`, a proxy for the sound of a tab.  The
 /// input route stays (finding 3-10 of review round 3 of M4).  In Chrome
-/// 158, the browser's own probe gives the tab route.
+/// 158, the browser's own probe gives the tab route.  The test logs the
+/// browser's own probe, so a run with `--nocapture` shows it (finding 4-3
+/// of review round 4).
 #[wasm_bindgen_test]
 async fn the_tab_route_needs_the_constraint_of_tab_sound() {
     dv_unspy().await;
     let real = StemApp::listen_offer();
+    console_log!(
+        "the browser's own probe: tab route {} ({}), input route {}",
+        sc_real(),
+        sc_parts(),
+        real.input
+    );
     let offers = ["absent", "false", "true"].map(|supported| {
         sc_spy(supported);
         let offer = StemApp::listen_offer();

@@ -484,11 +484,12 @@ pub fn pick_input<'a>(inputs: &'a [Device], remembered: Option<&str>) -> Option<
 
 /// The `deviceId` that `setSinkId` takes for the output `chosen` (M4).
 /// For the choice "Default" (`None`), it is the concrete device that the
-/// default entry names: an equal core name.  Else it is the first concrete
-/// device of the default entry's `groupId`, for a label in another
-/// language.  So a later change of the system output does not move the
-/// stems.  The "communications" entry is not concrete.  With no such
-/// device, it is "", the default.
+/// default entry names.  First it is a device with an equal core name and
+/// an equal `groupId` that is not empty.  Then it is a device with an equal
+/// core name.  Then it is the first concrete device of the default entry's
+/// `groupId`, for a label in another language.  So a later change of the system output does not
+/// move the stems.  The "communications" entry is not concrete.  With no
+/// such device, it is "", the default.
 pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
     if let Some(id) = chosen {
         return id.to_string();
@@ -496,18 +497,18 @@ pub fn sink_id(chosen: Option<&str>, outputs: &[Device]) -> String {
     let Some(default) = outputs.iter().find(|d| d.id == DEFAULT_DEVICE) else {
         return String::new();
     };
+    let core = core_name(&default.label);
     let concrete = || {
         outputs
             .iter()
             .filter(|d| d.id != DEFAULT_DEVICE && d.id != COMMUNICATIONS_DEVICE)
     };
-    let named = || {
-        let core = core_name(&default.label);
-        concrete().find(|d| !core.is_empty() && core_name(&d.label) == core)
-    };
-    let grouped = || concrete().find(|d| !d.group.is_empty() && d.group == default.group);
-    named()
-        .or_else(grouped)
+    let is_named = |d: &Device| !core.is_empty() && core_name(&d.label) == core;
+    let is_grouped = |d: &Device| !d.group.is_empty() && d.group == default.group;
+    concrete()
+        .find(|d| is_named(d) && is_grouped(d))
+        .or_else(|| concrete().find(|d| is_named(d)))
+        .or_else(|| concrete().find(|d| is_grouped(d)))
         .map_or_else(String::new, |d| d.id.clone())
 }
 
@@ -2112,6 +2113,16 @@ mod tests {
             sink_id(None, &localised),
             "rt",
             "with no equal core name, the group gives the device"
+        );
+        let same_labels = [
+            device("default", "Default - USB Audio Device", "g-two"),
+            device("one", "USB Audio Device", "g-one"),
+            device("two", "USB Audio Device", "g-two"),
+        ];
+        assert_eq!(
+            sink_id(None, &same_labels),
+            "two",
+            "of two equal core names, the one in the default entry's group"
         );
     }
 

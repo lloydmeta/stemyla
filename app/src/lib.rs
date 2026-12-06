@@ -3673,6 +3673,20 @@ impl StemApp {
         });
     }
 
+    /// Whether Play is on.  An input capture with no live stems plays only
+    /// after its end (review round 3 of M4).
+    #[cfg(target_arch = "wasm32")]
+    fn play_enabled(&self) -> bool {
+        self.growing.as_ref().is_none_or(|link| link.live_stems())
+    }
+
+    /// Whether Play is on.  The native app has no capture, so Play is
+    /// always on.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_enabled(&self) -> bool {
+        true
+    }
+
     fn transport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             let open = self.allowed().open;
@@ -3709,15 +3723,9 @@ impl StemApp {
                 return;
             };
             let playing = params.playing.load(Relaxed);
-            // An input capture with no live stems plays only after its end
-            // (review round 3 of M4).
-            #[cfg(target_arch = "wasm32")]
-            let play_on = self.growing.as_ref().is_none_or(|link| link.live_stems());
-            #[cfg(not(target_arch = "wasm32"))]
-            let play_on = true;
             if ui
                 .add_enabled(
-                    play_on,
+                    self.play_enabled(),
                     egui::Button::new(if playing { "Pause" } else { "Play" }),
                 )
                 .on_disabled_hover_text(listen::NO_SINK_TEXT)
