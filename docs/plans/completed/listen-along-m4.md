@@ -302,6 +302,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * [x] 2026-12-06: review rounds 7 to 10, after the intent review: 21 agents, 845,462 tokens, 19.7 wall minutes, 0 interventions.  All 10 rounds: 76 agents, 4,217,303 tokens, 91.6 wall minutes, 7 interventions.
 * [x] 2026-12-06: intent review of M4, round 2.  I1: TD-117 says that, with `setSinkId` and no live output at the click, a song that the user opens during an input capture plays into the capture.  The fix sets the kept sink on each output that opens while an input capture runs.  The orchestrator keeps it as debt.  No code change.
 * [x] 2026-12-06: intent review of M4, round 3.  11-1: TD-117 says that only the macOS setup puts the system output on the loopback device.  The Windows steps send only the app that plays the music to the cable.  No code change.
+* [x] 2026-12-06: review round 12 fixes.  12-1: TD-117 says that on Windows, a song opened during the capture also plays into it when a web player plays the music in the same browser.  The Volume mixer sets one output for each app, and all tabs of a browser share it.  No code change.
 
 ## Surprises and discoveries
 
