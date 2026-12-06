@@ -528,6 +528,9 @@ fn stored_phases(rig: &mut Rig) {
         // The zero trim of a capture (`Link::trim`, M4 of listen-along)
         // lowers the ready count below the head while the song grows.  The
         // player holds, then stops at `done` (finding 1-12 of review round 1).
+        // The hold here comes from the `ReadAhead`, which holds no block past
+        // the edge.  So the phase does not check the growing term of
+        // `Player::at_edge` (finding 2-13 of review round 2).
         r.params.set_tempo(1.0);
         r.params.request_seek(r.seconds(4.0));
         r.params.set_ready(r.seconds(9.0));

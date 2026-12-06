@@ -2699,10 +2699,12 @@ impl StemApp {
         } = stored;
         match stems {
             // The end of the growing song came first, as in a hidden tab: its
-            // status stays (Step 1 of the M4 plan).
-            None if of_growing && self.growing.is_none() => {
-                log::info!("listen: the stems are kept; the end already gave the status");
-            }
+            // status stays, and a failure of the stems comes after it (Step 1
+            // of the M4 plan; finding 2-1 of review round 2).
+            None if of_growing && self.growing.is_none() => match not_kept {
+                Some(not_kept) => self.status = format!("{}  {not_kept}", self.status),
+                None => log::info!("listen: the stems are kept; the end already gave the status"),
+            },
             None => {
                 self.status = not_kept.unwrap_or_else(|| kept_text(&job, count, secs));
             }
@@ -4997,9 +4999,10 @@ impl StemApp {
     /// Posts the separation of the capture named `name`, at the click of "A
     /// browser tab" (M2 of listen-along) or of "Start listening" (M4).  It
     /// needs the model ready, no separation in the job slot, and the room
-    /// in browser storage for [`listen::CAPTURE_ROOM_FRAMES`] of capture and
-    /// its stems, from the usage that the page last read.  The job takes the job slot until its
-    /// `done`, `error` or `unstored`.  `None` if it does not post.
+    /// in browser storage for [`listen::CAPTURE_ROOM_FRAMES`] of capture
+    /// and its stems, from the usage that the page last read.  The job
+    /// takes the job slot until its `done`, `error` or `unstored`.  `None`
+    /// if it does not post.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn begin_capture_separation(

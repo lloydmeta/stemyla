@@ -421,6 +421,60 @@ async fn the_click_sets_the_sink_of_the_live_output_before_the_input_opens() {
     );
 }
 
+/// A song with one stem named `name`, of 1,000 frames at [`RATE`].
+fn song_named(name: &str) -> engine::Song {
+    engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: vec![engine::Stem {
+            name: name.into(),
+            left: vec![0.1; 1_000].into(),
+            right: vec![0.1; 1_000].into(),
+        }],
+    }
+}
+
+/// A new live output plays on the default device, so the status no longer
+/// names the sink of the output before it.  The second song reuses the new
+/// output and names its device (review round 2 of M4, finding 2-3).
+#[wasm_bindgen_test]
+async fn a_new_output_forgets_the_sink_of_the_output_before_it() {
+    let Some((mut app, _posts)) = sink_app(Some("spk"), false).await else {
+        return;
+    };
+    app.start_input(&egui::Context::default());
+    sk_settle(None);
+    let runs = started_capture(&mut app).await;
+    let with_sink = app.status.clone();
+    end_sink_test(&mut app).await;
+    app.output = None;
+    let opened = engine::live::opened();
+    app.open_memory_song(song_named("lloyd"));
+    let opened_new = engine::live::opened() == opened + 1;
+    let device = match &app.output {
+        Some(Output::Live(live)) => live.device_name.clone(),
+        _ => panic!("a new live output: {}", app.status),
+    };
+    app.open_memory_song(song_named("acme"));
+    assert!(runs, "the capture runs: {with_sink}");
+    assert!(
+        with_sink.ends_with(&format!(", playing on {SPEAKERS}")),
+        "the status with the sink: {with_sink}"
+    );
+    assert!(opened_new, "the first song opens a new output");
+    assert_ne!(device, SPEAKERS, "the new output's device");
+    assert_eq!(
+        engine::live::opened(),
+        opened + 1,
+        "the second song reuses it"
+    );
+    assert!(
+        app.status.ends_with(&format!(", playing on {device}")),
+        "the second song's status: {}",
+        app.status
+    );
+}
+
 /// With the choice "Default", the call names the device of the default
 /// entry's group, never "default".
 #[wasm_bindgen_test]
@@ -601,7 +655,8 @@ async fn with_no_audio_session_the_input_route_changes_nothing() {
 }
 
 /// M4, finding 1-44 of review round 1: the `pageshow` handler of
-/// index.html keeps "play-and-record" while an input is open.  After the
+/// index.html keeps "play-and-record" while an input is open, also after
+/// a fall back to "ambient" (finding 2-7 of review round 2).  After the
 /// release, it sets "playback" again.
 #[wasm_bindgen_test]
 async fn a_pageshow_while_an_input_is_open_keeps_play_and_record() {
@@ -612,6 +667,9 @@ async fn a_pageshow_while_an_input_is_open_keeps_play_and_record() {
     let opened = devices::open("bh").await;
     dv_pageshow();
     let while_open = dv_session_type();
+    dv_set_session_type("ambient");
+    dv_pageshow();
+    let from_ambient = dv_session_type();
     if let Ok(stream) = &opened {
         devices::release(stream);
     }
@@ -622,6 +680,11 @@ async fn a_pageshow_while_an_input_is_open_keeps_play_and_record() {
     dv_unsession();
     assert!(opened.is_ok(), "{:?}", opened.err());
     assert_eq!(while_open.as_deref(), Some("play-and-record"));
+    assert_eq!(
+        from_ambient.as_deref(),
+        Some("play-and-record"),
+        "the handler sets play-and-record again after a fall back to ambient"
+    );
     assert_eq!(
         after.as_deref(),
         Some("playback"),

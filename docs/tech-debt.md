@@ -616,18 +616,25 @@ It concerns VERIFY-1 and M3 of `plans/active/listen-along.md`.  `e2e capture-pla
 
 ### TD-118: no automated run meets a real loopback driver
 
-It concerns VERIFY-1 and M4 of `plans/active/listen-along.md`.  No loopback driver is installed on this Mac, and CI installs none.  So no automated run lists a real BlackHole or VB-CABLE device, or captures from one.  The labels in the tests come from the pages of the drivers, not from a browser.
+It concerns VERIFY-1 and M4 of `plans/active/listen-along.md`.  CI installs no loopback driver.  On 2026-12-06, a person ran BlackHole 2ch by hand in Safari on the maintainer's Mac (finding 1-44 of review round 1 of M4).  No record keeps the labels of that run.  No automated run lists a real BlackHole or VB-CABLE device, or captures from one.  The labels in the tests come from the pages of the drivers, not from a browser.
 
 * What guards it: the unit tests of `core_name`, `is_loopback` and `output_check` (`app/src/listen.rs`), with the labels of the drivers' pages.  `e2e capture-input` runs the input route with Chrome's fake input device.  A person checks a loopback input by hand, once, in the PR.
 * Fix: a CI runner with BlackHole, or a person's run that records the labels that the browser gave.
 
 ## Known breaches
 
+### TD-120: a very long silence at the end of a capture stays in the kept song
+
+It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  The stop trims the exact zeros at the end of a capture (`listen::trimmed_frames`).  It never states fewer frames than `listen::fewest_stated_frames`, so the page's size check of the open takes the file.  The file keeps each byte written.  The check allows 3,072,000 bytes for each stated second, plus 16 MiB (`engine::decode::largest_file`, `TAG_ROOM`).  A capture writes 352,800 bytes each second.  So a silence longer than about 7.7 times the sound, plus about 47 s, keeps some zeros.  The kept song then ends after its last sound.
+
+* What guards it: `a_trimmed_capture_with_long_zeros_still_opens` checks that the open takes such a file.  README.md says that a very long silence can stay.
+* Fix: a cut of the capture file to the trimmed frames, with a truncate message to the write worker.  Or a size check of the open that allows the bytes of a trimmed capture.
+
 ### TD-119: an output that includes the loopback device passes the check of the output
 
 It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  A macOS Multi-Output Device can include the loopback device.  Its label does not name the driver, so `listen::output_check` cannot see the loopback device in it.  Then the stems play into the loopback input, and the capture holds them.
 
-* What guards it: step 3 of the setup steps says `MULTI_OUTPUT_TEXT` on each platform.  `the_mac_steps_find_blackhole_and_a_fine_output` and `the_windows_steps_find_vb_cable` check that it shows.
+* What guards it: step 3 of the setup steps says `MULTI_OUTPUT_TEXT` on macOS, and `WINDOWS_MULTI_OUTPUT_TEXT` on Windows.  `the_mac_steps_find_blackhole_and_a_fine_output` and `the_windows_steps_find_vb_cable` check that it shows.
 * Fix: none in view.  The browser gives no list of the devices in an output.
 
 ### TD-117: the sink of the stems applies only to the output of the capture's click

@@ -556,6 +556,12 @@ pub const NO_SINK_TEXT: &str = "This browser plays the stems on the system outpu
 /// Step 3 of the setup steps: the output check cannot see an output that
 /// includes the loopback device.
 pub const MULTI_OUTPUT_TEXT: &str = "Do not choose an output that also plays on the loopback device, such as a Multi-Output Device.  The page cannot see it.";
+
+/// The Windows text of step 3 for an output that also plays on the cable
+/// (finding 2-8 of review round 2 of M4).  A Multi-Output Device exists
+/// only on macOS.
+pub const WINDOWS_MULTI_OUTPUT_TEXT: &str =
+    "Do not choose an output that also plays on the cable.  The page cannot see it.";
 /// The label of the choice of the input.
 pub const INPUT_CHOICE: &str = "Stemyla listens to";
 /// The label of the choice of the output of the stems.
@@ -581,6 +587,9 @@ pub struct SetupText {
     pub send_title: &'static str,
     pub send_body: &'static str,
     pub play_body: &'static str,
+    /// The text of step 3 for an output that also plays on the loopback
+    /// device.
+    pub multi_output: &'static str,
     /// The note under the steps.
     pub note: &'static str,
 }
@@ -594,6 +603,7 @@ pub const MAC_TEXT: SetupText = SetupText {
     send_title: "Send the sound of the Mac to BlackHole",
     send_body: "In System Settings > Sound > Output, choose BlackHole 2ch.  Then play the music.",
     play_body: "Stemyla must not play into BlackHole, or it hears itself.",
+    multi_output: MULTI_OUTPUT_TEXT,
     note: "macOS sends all sound to BlackHole, notifications too.  Set the output back to your speakers after you listen.  Stemyla remembers these choices.",
 };
 
@@ -616,6 +626,7 @@ pub const WINDOWS_TEXT: SetupText = SetupText {
     send_title: "Send only the music to the cable",
     send_body: "In Settings > System > Sound > Volume mixer, find the app that plays the music.  Set its output device to CABLE Input.  Then play the music.",
     play_body: "Choose any output but the cable.  The default speakers are fine.",
+    multi_output: WINDOWS_MULTI_OUTPUT_TEXT,
     note: "Only the app that plays the music goes to the cable.  Other apps keep playing on your speakers.  Stemyla remembers these choices.",
 };
 
@@ -892,7 +903,7 @@ pub fn setup(ctx: &egui::Context, setup: &mut Setup) -> SetupOutcome {
                     OutputCheck::Unknown => ui.colored_label(warn, PICK_OUTPUT_TEXT),
                 };
             }
-            ui.label(MULTI_OUTPUT_TEXT);
+            ui.label(text.multi_output);
         });
         ui.label(egui::RichText::new(text.note).weak());
         ui.separator();

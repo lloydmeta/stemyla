@@ -760,10 +760,37 @@ fn progress_dones() -> Vec<f64> {
         .collect()
 }
 
+/// A network that keeps [`progress_dones`] as chunk 0 starts, then gives
+/// the fake stems.
+struct RecordingNetwork {
+    dones_at_chunk_0: Rc<std::cell::RefCell<Option<Vec<f64>>>>,
+}
+
+impl Network for RecordingNetwork {
+    async fn stems(
+        &mut self,
+        index: usize,
+        x: Stereo,
+        each: impl FnMut(usize, Stereo),
+    ) -> Result<(), String> {
+        if index == 0 {
+            *self.dones_at_chunk_0.borrow_mut() = Some(progress_dones());
+        }
+        FakeNetwork { fail_at: None }.stems(index, x, each).await
+    }
+
+    fn so_far(&self) -> String {
+        "the recording network".into()
+    }
+
+    fn finish(&self) {}
+}
+
 /// Finding 1-3 of review round 1 of M4: the `progress` with `done` 0 of a
 /// capture job comes once chunk 0's frames are known, just before chunk 0
 /// runs.  The page times chunk 0 from it to `done` 1.  Below that need,
-/// the job waits before its growing path starts (`can_grow`).
+/// the job waits before its growing path starts (`can_grow`).  Chunk 0
+/// sees `done` 0 and no other `done` (finding 2-4 of review round 2).
 #[wasm_bindgen_test]
 async fn done_0_comes_only_once_chunk_0_can_run() {
     let need = Demixer::growing(mix_of(FAKE_FRAMES), FAKE_CHUNK, 2, STEMS.len())
@@ -772,7 +799,11 @@ async fn done_0_comes_only_once_chunk_0_can_run() {
     let mix = mix_of(FAKE_FRAMES);
     fresh().await;
     write_at(&capture_file(), &[0x5a; CAPTURE_HEAD], 0).await;
-    let out = start(101, FAKE_CHUNK, SlowNetwork { ms: 100 }, false);
+    let dones_at_chunk_0 = Rc::new(std::cell::RefCell::new(None));
+    let network = RecordingNetwork {
+        dones_at_chunk_0: Rc::clone(&dones_at_chunk_0),
+    };
+    let out = start(101, FAKE_CHUNK, network, false);
     let below = need - 1;
     write_at(&capture_file(), &frames_bytes(&mix, 0, below), CAPTURE_HEAD).await;
     grow(101, Some(SESSION), below, false).await;
@@ -800,6 +831,11 @@ async fn done_0_comes_only_once_chunk_0_can_run() {
     assert!(
         dones.starts_with(&[0.0, 1.0]),
         "done 0, then done 1: {dones:?}"
+    );
+    assert_eq!(
+        *dones_at_chunk_0.borrow(),
+        Some(vec![0.0]),
+        "the dones as chunk 0 runs"
     );
     grow(101, Some(SESSION), FAKE_FRAMES, true).await;
     assert_eq!(outcome(&out, 20_000).await, Some(Ok(())));

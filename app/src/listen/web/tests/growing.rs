@@ -707,6 +707,18 @@ enum Order {
     BothBeforeAFrame,
 }
 
+/// The end of the capture of a test of the end (M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    /// The capture ends with sound.
+    Sound,
+    /// The capture ends with 5 s of exact zeros, so the stems are cut.
+    Zeros,
+    /// As `Zeros`, and the bass stem holds one frame less than `done`
+    /// states, so the write worker refuses its cut.
+    ZerosAndAShortStem,
+}
+
 /// What a test of the end reads: the app after the end, the session, the
 /// click's `SharedParams`, the song serial and the decodes at the click.
 struct Ended {
@@ -731,23 +743,24 @@ async fn end_in(
     unstored_after: bool,
 ) -> Option<Ended> {
     let failures = (unstored_before, unstored_after);
-    end_with(order, stems, failures, false, None, false).await
+    end_with(order, stems, failures, false, None, Tail::Sound).await
 }
 
 /// [`end_in`], with a decode worker that fails each decode when
 /// `decodes_fail`.  When `before_end` is given, the test waits with no
-/// frame until the end's open is in the inbox, and calls it.  With
-/// `trim`, the capture ends with 5 s of exact zeros, the job's stems hold
-/// each frame written, and the decode worker makes the stem overviews
-/// (M4).
+/// frame until the end's open is in the inbox, and calls it.  With a
+/// `tail` of zeros, the capture ends with 5 s of exact zeros, the job's
+/// stems hold each frame written, and the decode worker makes the stem
+/// overviews (M4).
 async fn end_with(
     order: Order,
     stems: usize,
     (unstored_before, unstored_after): (bool, bool),
     decodes_fail: bool,
     before_end: Option<&dyn Fn(&StemApp)>,
-    trim: bool,
+    tail: Tail,
 ) -> Option<Ended> {
+    let trim = tail != Tail::Sound;
     if held_back_by_the_browser().await {
         return None;
     }
@@ -773,6 +786,12 @@ async fn end_with(
     // The worker separates each frame written.
     let written = if trim { done.written } else { frames };
     plant_parts(&id, written).await;
+    if tail == Tail::ZerosAndAShortStem {
+        let short =
+            engine::wav::encode_pcm16(&vec![0.0; written - 1], &vec![0.0; written - 1], RATE);
+        let path = format!("sessions/{id}/stems/{}.wav.part", STEMS[0]);
+        store::test_write(&path, &short).await.expect("planted");
+    }
     for name in &STEMS[stems..] {
         store::test_remove(&format!("sessions/{id}/stems/{name}.wav.part")).await;
     }
@@ -1078,7 +1097,15 @@ fn a_cancelled_pick_names_the_session_of_a_stored_earlier_song_again() {
 /// error (review round 1 of M3, finding 1-2).
 #[wasm_bindgen_test]
 async fn a_failed_open_at_the_end_ends_the_growth_and_says_why() {
-    let Some(end) = end_with(Order::StopThenDone, 6, (false, false), true, None, false).await
+    let Some(end) = end_with(
+        Order::StopThenDone,
+        6,
+        (false, false),
+        true,
+        None,
+        Tail::Sound,
+    )
+    .await
     else {
         return;
     };
@@ -1103,7 +1130,7 @@ async fn a_failed_open_at_the_end_says_why_also_with_no_frame_before_it() {
         (false, false),
         true,
         Some(&no_check),
-        false,
+        Tail::Sound,
     )
     .await
     else {
@@ -1115,6 +1142,35 @@ async fn a_failed_open_at_the_end_says_why_also_with_no_frame_before_it() {
         "the status: {}",
         end.app.status
     );
+}
+
+/// A cut of the stems that fails, with the end's open applied first, as
+/// in a hidden tab.  The status keeps the end's text, then says that the
+/// stems are not kept (review round 2 of M4, finding 2-1).
+#[wasm_bindgen_test]
+async fn a_failed_cut_says_so_also_after_the_end() {
+    let no_check = |_: &StemApp| {};
+    let Some(end) = end_with(
+        Order::StopThenDone,
+        6,
+        (false, false),
+        false,
+        Some(&no_check),
+        Tail::ZerosAndAShortStem,
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(end.app.growing.is_none(), "the growth ended");
+    assert!(
+        end.app
+            .status
+            .contains("Stems not kept in browser storage: browser storage could not cut"),
+        "the status: {}",
+        end.app.status
+    );
+    store::test_wipe().await;
 }
 
 /// "Separate 6 stems" stays off after the stop and `done`, until the end
@@ -1135,7 +1191,7 @@ async fn separate_stays_off_until_the_end_of_a_growing_song() {
         (false, false),
         false,
         Some(&before_end),
-        false,
+        Tail::Sound,
     )
     .await
     else {
@@ -1153,7 +1209,7 @@ async fn separate_stays_off_until_the_end_of_a_growing_song() {
 #[wasm_bindgen_test]
 async fn the_trim_cuts_the_stems_in_each_order() {
     for order in [Order::StopThenDone, Order::DoneThenStop] {
-        let Some(end) = end_with(order, 6, (false, false), false, None, true).await else {
+        let Some(end) = end_with(order, 6, (false, false), false, None, Tail::Zeros).await else {
             return;
         };
         let Ended {

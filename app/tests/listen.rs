@@ -462,7 +462,8 @@ fn the_mac_steps_find_blackhole_and_a_fine_output() {
 }
 
 /// M4: the Windows steps send only the app that plays the music to the
-/// cable.
+/// cable.  Step 3 names an output that also plays on the cable, not a
+/// Multi-Output Device of macOS (finding 2-8 of review round 2).
 #[test]
 fn the_windows_steps_find_vb_cable() {
     let h = setup_harness(windows_setup());
@@ -475,11 +476,13 @@ fn the_windows_steps_find_vb_cable() {
         WINDOWS_TEXT.play_body,
         WINDOWS_TEXT.note,
         NOT_LOOPBACK_TEXT,
-        MULTI_OUTPUT_TEXT,
+        WINDOWS_TEXT.multi_output,
     ] {
         assert!(h.query_by_label(text).is_some(), "shows {text}");
     }
-    assert!(h.query_by_label(MAC_TEXT.install_title).is_none());
+    for text in [MAC_TEXT.install_title, MULTI_OUTPUT_TEXT] {
+        assert!(h.query_by_label(text).is_none(), "does not show {text}");
+    }
     assert!(start_is_on(&h));
 }
 
