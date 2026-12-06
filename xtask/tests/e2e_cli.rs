@@ -200,6 +200,21 @@ fn capture_play_with_no_driver_fails_before_a_browser_starts() {
     );
 }
 
+/// M4 of listen-along: a `capture-input` that does nothing fails this
+/// test.  So does one that runs the body of `capture`: only `run_input`
+/// says that the input route runs.
+#[test]
+fn capture_input_with_no_driver_fails_before_a_browser_starts() {
+    let dir = test_dir("capture-input");
+    let out = run_without_a_driver(&dir, "capture-input", &[]);
+    assert_fails_on_the_driver("capture-input", &out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("capture-input: the input route, with Chrome's fake input device"),
+        "the body of capture-input runs: {stderr}"
+    );
+}
+
 /// Review round 1 of the catch-up plan: a `bench` that does nothing fails
 /// this test.
 #[test]

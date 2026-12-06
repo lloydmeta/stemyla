@@ -534,6 +534,80 @@ pub const PICK_OUTPUT_TEXT: &str = "Play the stems on an output that is not the 
 /// Shown when the browser cannot choose the output of the stems
 /// (no `AudioContext.setSinkId`).
 pub const NO_SINK_TEXT: &str = "This browser plays the stems on the system output.  Keep the system output on your headphones.  Choose the loopback device as the output of the app that plays the music.";
+/// Step 3 of the setup steps: the output check cannot see an output that
+/// includes the loopback device.
+pub const MULTI_OUTPUT_TEXT: &str = "Do not choose an output that also plays on the loopback device, such as a Multi-Output Device.  The page cannot see it.";
+/// The label of the choice of the input.
+pub const INPUT_CHOICE: &str = "Stemyla listens to";
+/// The label of the choice of the output of the stems.
+pub const OUTPUT_CHOICE: &str = "Stemyla plays on";
+/// The status of step 3 when the output check gives [`OutputCheck::Fine`].
+pub const NOT_LOOPBACK_TEXT: &str = "Not the loopback device";
+/// The status of step 1 when no input names a known loopback driver.
+pub const NO_LOOPBACK_TEXT: &str = "No loopback device found";
+/// The choice of the output that follows the system's default.
+pub const DEFAULT_CHOICE: &str = "Default";
+/// The title of step 3, on each platform.
+pub const PLAY_TITLE: &str = "Play the stems on your headphones";
+
+/// The texts of the setup steps of one platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupText {
+    /// The name of the platform, next to the title.
+    pub name: &'static str,
+    pub install_title: &'static str,
+    pub install_body: &'static str,
+    /// The page of the loopback driver.
+    pub driver_url: &'static str,
+    pub send_title: &'static str,
+    pub send_body: &'static str,
+    pub play_body: &'static str,
+    /// The note under the steps.
+    pub note: &'static str,
+}
+
+/// The macOS steps when the browser can choose the output of the stems.
+pub const MAC_TEXT: SetupText = SetupText {
+    name: "macOS",
+    install_title: "Install BlackHole 2ch",
+    install_body: "BlackHole is a free loopback driver.  It adds an output and an input called BlackHole 2ch.",
+    driver_url: "https://github.com/ExistentialAudio/BlackHole",
+    send_title: "Send the sound of the Mac to BlackHole",
+    send_body: "In System Settings > Sound > Output, choose BlackHole 2ch.  Then play the music.",
+    play_body: "Stemyla must not play into BlackHole, or it hears itself.",
+    note: "macOS sends all sound to BlackHole, notifications too.  Set the output back to your speakers after you listen.  Stemyla remembers these choices.",
+};
+
+/// The macOS steps when the browser plays the stems on the system output
+/// (no `AudioContext.setSinkId`).  Step 2 keeps the system output.
+pub const MAC_NO_SINK_TEXT: SetupText = SetupText {
+    send_title: "Send the music to BlackHole",
+    send_body: NO_SINK_TEXT,
+    note: "Only the app that plays the music goes to BlackHole.  Stemyla remembers these choices.",
+    ..MAC_TEXT
+};
+
+/// The Windows steps.  The Volume mixer sends only the app that plays the
+/// music to the cable, with or without `AudioContext.setSinkId`.
+pub const WINDOWS_TEXT: SetupText = SetupText {
+    name: "Windows",
+    install_title: "Install VB-CABLE",
+    install_body: "VB-CABLE is a loopback driver.  Install it as administrator, then restart Windows.",
+    driver_url: "https://vb-audio.com/Cable/",
+    send_title: "Send only the music to the cable",
+    send_body: "In Settings > System > Sound > Volume mixer, find the app that plays the music.  Set its output device to CABLE Input.  Then play the music.",
+    play_body: "Choose any output but the cable.  The default speakers are fine.",
+    note: "Only the app that plays the music goes to the cable.  Other apps keep playing on your speakers.  Stemyla remembers these choices.",
+};
+
+/// The texts of the setup steps.  `Other` gets the macOS steps.
+pub fn setup_text(platform: Platform, has_sink_id: bool) -> SetupText {
+    match (platform, has_sink_id) {
+        (Platform::Windows, _) => WINDOWS_TEXT,
+        (_, true) => MAC_TEXT,
+        (_, false) => MAC_NO_SINK_TEXT,
+    }
+}
 
 /// The state of the setup steps of the input route (M4): the devices, the
 /// choices, the platform and the permission's error.
@@ -634,6 +708,11 @@ impl Setup {
         (!self.has_sink_id).then_some(NO_SINK_TEXT)
     }
 
+    /// The first input that names a known loopback driver, for step 1.
+    pub fn loopback_found(&self) -> Option<&Device> {
+        self.inputs.iter().find(|d| is_loopback(&d.label))
+    }
+
     /// "Start listening" is on: the list arrived with no error, an input
     /// is chosen, and the check does not refuse.
     pub fn can_start(&self) -> bool {
@@ -652,47 +731,160 @@ pub enum SetupOutcome {
     Start,
 }
 
-/// The setup steps of the input route.  Step 4 of the M4 plan draws only
-/// the chosen input, the check, "Back" and "Start listening".
+/// The width of the setup steps, in points.
+const SETUP_WIDTH: f32 = 600.0;
+/// The colour of a status that is fine (the mocks' green).
+const FINE_COLOUR: egui::Color32 = egui::Color32::from_rgb(127, 212, 146);
+
+/// The name of a device in a choice: its label, else its `deviceId`.
+fn device_name(device: &Device) -> &str {
+    if device.label.is_empty() {
+        &device.id
+    } else {
+        &device.label
+    }
+}
+
+/// One step of the setup steps: its number, its title, and what `body`
+/// draws under the title.
+fn setup_step(ui: &mut egui::Ui, number: u8, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.label(egui::RichText::new(number.to_string()).strong());
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).strong());
+                body(ui);
+            });
+        });
+    });
+}
+
+/// A choice of one device of `devices`, after the label `name`.  `first`
+/// is an entry for `None`, if any.  Gives the new choice.
+fn device_choice(
+    ui: &mut egui::Ui,
+    name: &str,
+    devices: &[Device],
+    first: Option<&str>,
+    chosen: &Option<String>,
+) -> Option<String> {
+    let mut choice = chosen.clone();
+    let shown = |choice: &Option<String>| match choice {
+        Some(id) => devices
+            .iter()
+            .find(|d| d.id == *id)
+            .map_or(id.as_str(), device_name)
+            .to_string(),
+        None => first.unwrap_or_default().to_string(),
+    };
+    ui.horizontal(|ui| {
+        ui.label(name);
+        egui::ComboBox::from_id_salt(name)
+            .selected_text(shown(&choice))
+            .show_ui(ui, |ui| {
+                if let Some(first) = first {
+                    ui.selectable_value(&mut choice, None, first);
+                }
+                for device in devices
+                    .iter()
+                    .filter(|d| first.is_none() || d.id != DEFAULT_DEVICE)
+                {
+                    ui.selectable_value(&mut choice, Some(device.id.clone()), device_name(device));
+                }
+            });
+    });
+    choice
+}
+
+/// The setup steps of the input route (M4): the platform's three steps,
+/// the choices of the input and the output, the check, the note, "Back"
+/// and "Start listening".  A choice changes `setup`.
 #[cfg_attr(mutants, mutants::skip)]
-pub fn setup(ctx: &egui::Context, setup: &Setup) -> SetupOutcome {
+pub fn setup(ctx: &egui::Context, setup: &mut Setup) -> SetupOutcome {
     let mut outcome = SetupOutcome::Open;
     let modal = egui::Modal::new(egui::Id::new("listen_setup")).show(ctx, |ui| {
-        ui.set_max_width(440.0);
-        ui.heading(SETUP_TITLE);
-        match (&setup.error, setup.listed, setup.input_device()) {
-            (Some(error), _, _) => {
-                ui.label(error.as_str());
-            }
-            (None, false, _) => {
-                ui.label(LISTING_TEXT);
-            }
-            (None, true, input) => {
-                ui.label(input.map_or("No input device", |d| d.label.as_str()));
-                match setup.check() {
-                    OutputCheck::Refuse => {
-                        ui.label(SAME_DEVICE_TEXT);
-                    }
-                    OutputCheck::Unknown => {
-                        ui.label(PICK_OUTPUT_TEXT);
-                    }
-                    OutputCheck::Fine => {}
-                }
-                if let Some(note) = setup.sink_note() {
-                    ui.label(note);
-                }
-            }
-        }
-        ui.separator();
+        ui.set_width(SETUP_WIDTH);
         ui.horizontal(|ui| {
-            if ui.button(BACK_BUTTON).clicked() {
-                outcome = SetupOutcome::Back;
+            ui.heading(SETUP_TITLE);
+            ui.add_space(12.0);
+            let shown = match setup.platform {
+                Platform::Windows => Platform::Windows,
+                Platform::Mac | Platform::Other => Platform::Mac,
+            };
+            let mut choice = shown;
+            ui.selectable_value(&mut choice, Platform::Mac, MAC_TEXT.name);
+            ui.selectable_value(&mut choice, Platform::Windows, WINDOWS_TEXT.name);
+            if choice != shown {
+                setup.platform = choice;
             }
+        });
+        let text = setup_text(setup.platform, setup.has_sink_id);
+        let ready = setup.listed && setup.error.is_none();
+        let warn = ui.visuals().warn_fg_color;
+        let error = ui.visuals().error_fg_color;
+        setup_step(ui, 1, text.install_title, |ui| {
+            ui.label(text.install_body);
+            ui.hyperlink(text.driver_url);
+            if !setup.listed {
+                ui.label(LISTING_TEXT);
+            } else if ready {
+                match setup.loopback_found() {
+                    Some(found) => {
+                        ui.colored_label(FINE_COLOUR, format!("Found {}", device_name(found)))
+                    }
+                    None => ui.colored_label(warn, NO_LOOPBACK_TEXT),
+                };
+            }
+        });
+        setup_step(ui, 2, text.send_title, |ui| {
+            ui.label(text.send_body);
+            if let Some(why) = &setup.error {
+                ui.colored_label(error, why.as_str());
+            } else if setup.listed {
+                setup.input = device_choice(ui, INPUT_CHOICE, &setup.inputs, None, &setup.input);
+            }
+        });
+        setup_step(ui, 3, PLAY_TITLE, |ui| {
+            ui.label(text.play_body);
+            if let Some(note) = setup.sink_note().filter(|note| *note != text.send_body) {
+                ui.label(note);
+            }
+            if setup.has_sink_id && ready {
+                let default = setup
+                    .outputs
+                    .iter()
+                    .find(|d| d.id == DEFAULT_DEVICE)
+                    .map_or(DEFAULT_CHOICE, device_name)
+                    .to_string();
+                setup.output = device_choice(
+                    ui,
+                    OUTPUT_CHOICE,
+                    &setup.outputs,
+                    Some(&default),
+                    &setup.output,
+                );
+            }
+            if ready {
+                match setup.check() {
+                    OutputCheck::Fine => ui.colored_label(FINE_COLOUR, NOT_LOOPBACK_TEXT),
+                    OutputCheck::Refuse => ui.colored_label(error, SAME_DEVICE_TEXT),
+                    OutputCheck::Unknown => ui.colored_label(warn, PICK_OUTPUT_TEXT),
+                };
+            }
+            ui.label(MULTI_OUTPUT_TEXT);
+        });
+        ui.label(egui::RichText::new(text.note).weak());
+        ui.separator();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(setup.can_start(), egui::Button::new(START_BUTTON))
                 .clicked()
             {
                 outcome = SetupOutcome::Start;
+            }
+            if ui.button(BACK_BUTTON).clicked() {
+                outcome = SetupOutcome::Back;
             }
         });
     });
@@ -2711,6 +2903,39 @@ mod tests {
         assert!(setup.can_start(), "the steps say to pick another output");
         setup.take_error("NotAllowedError: no".into());
         assert!(!setup.can_start(), "a refused list");
+    }
+
+    /// M4: the platform and `setSinkId` pick the texts of the steps.  Only
+    /// the macOS steps with `setSinkId` send the system output to the
+    /// loopback device.
+    #[test]
+    fn the_text_of_the_steps_follows_the_platform_and_the_sink() {
+        assert_eq!(setup_text(Platform::Mac, true), MAC_TEXT);
+        assert_eq!(setup_text(Platform::Other, true), MAC_TEXT);
+        assert_eq!(setup_text(Platform::Mac, false), MAC_NO_SINK_TEXT);
+        assert_eq!(setup_text(Platform::Other, false), MAC_NO_SINK_TEXT);
+        assert_eq!(setup_text(Platform::Windows, true), WINDOWS_TEXT);
+        assert_eq!(setup_text(Platform::Windows, false), WINDOWS_TEXT);
+        assert!(MAC_TEXT.send_body.contains("Sound > Output"));
+        assert!(!MAC_NO_SINK_TEXT.send_body.contains("Sound > Output"));
+        assert_eq!(MAC_NO_SINK_TEXT.send_body, NO_SINK_TEXT);
+        assert!(WINDOWS_TEXT.send_body.contains("Volume mixer"));
+    }
+
+    /// M4: step 1 finds the first input that names a loopback driver.
+    #[test]
+    fn step_1_finds_a_loopback_input() {
+        let mut setup = Setup::new(Platform::Windows, true);
+        let mic = named(
+            "default",
+            "Default - Microphone (Realtek(R) Audio)",
+            "g-mic",
+        );
+        let cable = named("cable", "CABLE Output (VB-Audio Virtual Cable)", "g-cable");
+        setup.take_list(vec![mic.clone()], Vec::new(), None, None);
+        assert_eq!(setup.loopback_found(), None);
+        setup.take_list(vec![mic, cable.clone()], Vec::new(), None, None);
+        assert_eq!(setup.loopback_found(), Some(&cable));
     }
 
     /// M4: the remembered output is the choice only when the browser can

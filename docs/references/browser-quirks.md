@@ -163,6 +163,19 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 * The code: `e2e capture` passes that flag, and writes the device's 16-bit WAV in the temporary folder, which macOS does not guard (`xtask/src/e2e/capture.rs`).
 * Rule: none.
 
+## Chrome's fake devices have their own labels, with no "Default - "
+
+Seen in Chrome 158 on macOS 27.2, on an Apple M2 Pro, on 2026-12-06 (Step 6 of `plans/active/listen-along-m4.md`).  With `--use-fake-device-for-media-stream` and the permission, `enumerateDevices` gave these labels in this order:
+
+* Inputs: "Fake Default Audio Input", "Fake Audio Input 1" and "Fake Audio Input 2".
+* A camera: "fake_device_0".
+* Outputs: "Fake Default Audio Output", "Fake Audio Output 1" and "Fake Audio Output 2".
+
+The label of the default entry does not start with "Default - ", as a real device's does.  No fake label names a loopback driver.  So the setup steps select the default input, and the check of the output gives `Fine`.
+
+* The code: `e2e capture-input` logs the list, and checks that the input route starts with a fine output (`xtask/src/e2e/capture.rs`).
+* Rule: none.
+
 ## A worker reads a file that another worker writes through sync access handles
 
 Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 1 of `plans/completed/listen-along-m2.md`).  No source settles whether `getFile()` fails while another worker holds a sync access handle.  MDN and a web-platform test show only that a second handle and a writable stream are refused ([createSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle/createSyncAccessHandle), [WPT lock test](https://chromium.googlesource.com/external/w3c/web-platform-tests/+/refs/tags/merge_pr_40590/fs/FileSystemFileHandle-sync-access-handle-writable-lock.https.tentative.worker.js), read on 2026-11-29).  So a test measured it.

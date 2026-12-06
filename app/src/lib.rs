@@ -4723,7 +4723,7 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_dialog(&mut self, ctx: &egui::Context) {
         self.follow_growing(ctx);
-        match &self.listen {
+        match &mut self.listen {
             ListenStage::Asking => {
                 let offer = listen::Offer {
                     no_tab_audio_before: listen::web::no_tab_audio_before(),
@@ -4888,6 +4888,13 @@ impl StemApp {
         let Some(input) = setup.input_device().filter(|_| setup.can_start()) else {
             return;
         };
+        // `e2e capture-input` reads this line.
+        log::info!(
+            "listen: the input route starts: input {:?}, output {:?}, check {:?}",
+            input.label,
+            setup.checked_output().map(|d| d.label.as_str()),
+            setup.check()
+        );
         let input = input.id.clone();
         let sink = setup.sink();
         listen::devices::remember(&input, setup.output.as_deref());

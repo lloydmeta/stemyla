@@ -231,6 +231,10 @@ jobs:
         # on the M2 Pro (M1 of docs/plans/active/listen-along.md).
         env:
           STEMYLA_REQUIRE: tab-capture
+      - run: cargo run --locked -p xtask -- e2e capture-input --browser chrome
+        # "Listen…", "An input device" and the setup steps, with Chrome's fake
+        # input device.  It took about 12 s on the M2 Pro (M4 of
+        # docs/plans/active/listen-along.md), so it fits the spare minutes.
       - run: cargo run --locked -p xtask -- e2e storage --browser chrome
       - run: cargo run --locked -p xtask -- e2e flac --browser chrome
       - run: cargo run --locked -p xtask -- e2e save --browser chrome

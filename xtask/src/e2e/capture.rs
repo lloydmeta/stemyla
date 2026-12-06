@@ -515,6 +515,19 @@ fn recovery(o: &Opts, p: &mut Page, tabs: &Tabs, session: Option<String>) -> Res
 /// page's WebAssembly memory stays flat (MEM-4).
 fn stop_listening(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
     let session = start_capture(o, p, tabs)?;
+    stop_after_8_s(o, p, tabs, session, o.stop_y)
+}
+
+/// The checks of part 2 after the first sound of a capture that writes
+/// `session`: about 8 s with the app's tab hidden, then "Stop listening".
+/// "Stop listening" is at `stop_y`, and at `o.stop_x`.
+fn stop_after_8_s(
+    o: &Opts,
+    p: &mut Page,
+    tabs: &Tabs,
+    session: Option<String>,
+    stop_y: f64,
+) -> Result<()> {
     let sound = Instant::now();
     let before = wasm_memory(p)?;
     listen_behind_another_tab(p, tabs, 8.0)?;
@@ -528,7 +541,7 @@ fn stop_listening(o: &Opts, p: &mut Page, tabs: &Tabs) -> Result<()> {
     );
     p.screenshot("capture_listening")?;
     let from = p.mark();
-    p.click_at(o.stop_x, o.stop_y, "Stop listening")?;
+    p.click_at(o.stop_x, stop_y, "Stop listening")?;
     let secs = sound.elapsed().as_secs_f64();
     let stopped = p.wait_for(from, 30, "the capture to stop", |l| {
         l.contains("listen: capture stopped (User)")
@@ -592,6 +605,97 @@ fn end_of_sharing(o: &Opts, p: &mut Page, tabs: &Tabs, route: Route) -> Result<(
         "the capture opens after the end of sharing",
     );
     Ok(())
+}
+
+/// The row of "Stop listening" in `capture-input`: a page with no song
+/// shows the status row of the capture in the second row of the top bar.
+/// Measured on 2026-12-06 (M4 of listen-along): the button spans rows 29
+/// to 44.  `--stop-x` still applies.
+pub(super) const INPUT_STOP_Y: f64 = 36.0;
+
+/// The audio devices of the browser, as `enumerateDevices` gives them:
+/// the kind and the label of each.
+const DEVICES: &str = "const list = await navigator.mediaDevices.enumerateDevices();
+    return list.map((d) => ({ kind: d.kind, label: d.label }));";
+
+/// The line of the start of the input route, which names the route, the
+/// chosen input and the check of the output.
+pub(super) fn starts_the_input_route(line: &str) -> bool {
+    line.contains("listen: the input route starts:")
+}
+
+/// The check of the output in the line of the start of the input route.
+pub(super) fn output_check_of(line: &str) -> Option<&str> {
+    line.split("check ")
+        .last()
+        .filter(|_| starts_the_input_route(line))
+}
+
+/// `capture-input` (M4 of listen-along): "Listen…", "An input device", the
+/// setup steps, "Start listening", then the checks of part 2 of `capture`.
+/// Chrome's fake input device plays the `synth` mix.  The page opens it
+/// through `getUserMedia`, with no `capture_fake.js`.
+pub(super) fn run_input(o: &Opts) -> Result<()> {
+    let source = SourceWav::write()?;
+    let base = start_server(&o.dist, vec![], &["console.js", "visibility.js"])?;
+    let args = fake_device_args(&source.wav());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Only this scenario says this, before its driver starts
+    // (`capture_input_with_no_driver_fails_before_a_browser_starts`).
+    eprintln!("capture-input: the input route, with Chrome's fake input device");
+    let mut p = Page::open(o, base.clone(), &args, "index.html")?;
+    p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
+    let app = p.session.window()?;
+    let other = p.session.new_tab()?;
+    p.session.switch_to(&other)?;
+    p.session.goto(&format!("{base}/__e2e/blank.html"))?;
+    p.session.switch_to(&app)?;
+    let tabs = Tabs {
+        app,
+        other,
+        source_url: None,
+    };
+    p.click(o.listen_x, "Listen…")?;
+    p.idle(0.5)?;
+    p.screenshot("capture_input_dialog")?;
+    let from = p.mark();
+    p.click_at(o.input_x, o.input_y, "An input device")?;
+    let listed = p.wait_for(from, 30, "the device list", |l| {
+        l.contains("listen: input ")
+    })?;
+    p.check(listed.is_some(), "the setup steps get the device list");
+    let devices = in_page(&mut p, DEVICES, json!([]), 30)?;
+    p.note(&format!("capture-input: the devices: {devices}"));
+    p.idle(0.5)?;
+    p.screenshot("capture_input_setup")?;
+    let from = p.mark();
+    p.click_at(o.start_x, o.start_y, "Start listening")?;
+    let started = p.wait_for(
+        from,
+        30,
+        "the start of the input route",
+        starts_the_input_route,
+    )?;
+    let check = started.as_deref().and_then(output_check_of);
+    p.check(
+        check == Some("Fine"),
+        &format!("the input route starts with a fine output: {started:?}"),
+    );
+    let opened = p.wait_for(from, 30, "the first sound", |l| {
+        l.contains("listen: capture file of session")
+    })?;
+    p.check(
+        opened.is_some(),
+        "the capture keeps a session at its first sound",
+    );
+    let session = opened.as_deref().and_then(session_of);
+    stop_after_8_s(o, &mut p, &tabs, session, INPUT_STOP_Y)?;
+    let errors = p.errors();
+    p.check(
+        errors.is_empty(),
+        &format!("no page errors ({})", errors.len()),
+    );
+    p.finish()
 }
 
 /// The query of `capture-separate`: a short chunk, and the same kernels in
@@ -1564,6 +1668,17 @@ mod tests {
         let page = include_str!("../../e2e/capture_source.html");
         assert!(page.contains(&format!("<title>{SOURCE_TITLE}</title>")));
         assert!(page.contains("/source/mix.wav"));
+    }
+
+    #[test]
+    fn the_line_of_the_input_route_gives_its_check() {
+        let line = "[2.0s] console.info: [app] app/src/lib.rs:4892: listen: the input route starts: input \"Fake Default Audio Input\", output Some(\"Fake Default Audio Output\"), check Fine";
+        assert!(starts_the_input_route(line));
+        assert_eq!(output_check_of(line), Some("Fine"));
+        let other = "listen: input Some(\"a\"), output None, check Unknown";
+        assert!(!starts_the_input_route(other));
+        assert_eq!(output_check_of(other), None);
+        assert_eq!(INPUT_STOP_Y, 36.0, "rows 29 to 44 of \"Stop listening\"");
     }
 
     #[test]

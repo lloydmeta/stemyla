@@ -4,12 +4,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use app::listen::{
-    BEHIND_TEXT, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, INPUT_OPTION, Listening,
-    NO_TAB_AUDIO_BEFORE, NOT_MUTED_TEXT, NOTICE, Offer, Press, SILENT_TEXT, STOP_BUTTON,
-    TAB_OPTION, VOICE_PROCESSING_TEXT, WAITING_TEXT, dialog, lane_span, paint_growing_lane, status,
+    BACK_BUTTON, BEHIND_TEXT, Device, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, INPUT_CHOICE,
+    INPUT_OPTION, Listening, MAC_NO_SINK_TEXT, MAC_TEXT, MULTI_OUTPUT_TEXT, NO_LOOPBACK_TEXT,
+    NO_SINK_TEXT, NO_TAB_AUDIO_BEFORE, NOT_LOOPBACK_TEXT, NOT_MUTED_TEXT, NOTICE, OUTPUT_CHOICE,
+    Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT, SETUP_TITLE,
+    SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION, VOICE_PROCESSING_TEXT,
+    WAITING_TEXT, WINDOWS_TEXT, dialog, lane_span, paint_growing_lane, setup, status,
     unstored_text, view_frames,
 };
-use egui_kittest::kittest::Queryable;
+use eframe::egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
 
 /// The size of the app's window in `ui.rs`.
@@ -341,4 +345,262 @@ fn the_status_says_when_the_separation_falls_behind_or_is_not_kept() {
     });
     assert!(neither.query_by_label(BEHIND_TEXT).is_none());
     assert!(neither.query_by_label(&not_kept).is_none());
+}
+
+fn device(id: &str, label: &str, group: &str) -> Device {
+    Device {
+        id: id.into(),
+        label: label.into(),
+        group: group.into(),
+    }
+}
+
+/// The devices of a Mac with BlackHole, as Chrome lists them.
+fn mac_devices() -> (Vec<Device>, Vec<Device>) {
+    let inputs = vec![
+        device(
+            "default",
+            "Default - MacBook Pro Microphone (Built-in)",
+            "g-mic",
+        ),
+        device("mic", "MacBook Pro Microphone (Built-in)", "g-mic"),
+        device("bh", "BlackHole 2ch (Virtual)", "g-bh"),
+    ];
+    let outputs = vec![
+        device(
+            "default",
+            "Default - External Headphones (Built-in)",
+            "g-hp",
+        ),
+        device("hp", "External Headphones (Built-in)", "g-hp"),
+        device("bh-out", "BlackHole 2ch (Virtual)", "g-bh"),
+        device("spk", "MacBook Pro Speakers (Built-in)", "g-spk"),
+    ];
+    (inputs, outputs)
+}
+
+/// The setup steps of a Mac with BlackHole, with the choice `output`.
+fn mac_setup(has_sink_id: bool, output: Option<&str>) -> Setup {
+    let (inputs, outputs) = mac_devices();
+    let mut s = Setup::new(Platform::Mac, has_sink_id);
+    s.take_list(inputs, outputs, None, output);
+    s
+}
+
+/// The setup steps of a Windows PC with VB-CABLE.
+fn windows_setup() -> Setup {
+    let inputs = vec![
+        device(
+            "default",
+            "Default - Microphone (Realtek(R) Audio)",
+            "g-mic",
+        ),
+        device("mic", "Microphone (Realtek(R) Audio)", "g-mic"),
+        device("cable", "CABLE Output (VB-Audio Virtual Cable)", "g-cable"),
+    ];
+    let outputs = vec![
+        device("default", "Default - Headphones (Realtek(R) Audio)", "g-hp"),
+        device("hp", "Headphones (Realtek(R) Audio)", "g-hp"),
+        device(
+            "cable-in",
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "g-cable",
+        ),
+    ];
+    let mut s = Setup::new(Platform::Windows, true);
+    s.take_list(inputs, outputs, None, None);
+    s
+}
+
+/// The setup steps and their outcome after the last frame.
+fn setup_harness(start: Setup) -> Harness<'static, (Setup, SetupOutcome)> {
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, (s, outcome): &mut (Setup, SetupOutcome)| {
+                if *outcome == SetupOutcome::Open {
+                    *outcome = setup(ui.ctx(), s);
+                }
+            },
+            (start, SetupOutcome::Open),
+        );
+    h.run();
+    h
+}
+
+fn start_is_on(h: &Harness<'_, (Setup, SetupOutcome)>) -> bool {
+    !h.get_by_label(START_BUTTON).accesskit_node().is_disabled()
+}
+
+/// M4: the macOS steps with BlackHole and a fine output.
+#[test]
+fn the_mac_steps_find_blackhole_and_a_fine_output() {
+    let h = setup_harness(mac_setup(true, None));
+    for text in [
+        SETUP_TITLE,
+        MAC_TEXT.name,
+        MAC_TEXT.install_title,
+        MAC_TEXT.install_body,
+        "Found BlackHole 2ch (Virtual)",
+        MAC_TEXT.send_title,
+        MAC_TEXT.send_body,
+        INPUT_CHOICE,
+        PLAY_TITLE,
+        MAC_TEXT.play_body,
+        OUTPUT_CHOICE,
+        NOT_LOOPBACK_TEXT,
+        MULTI_OUTPUT_TEXT,
+        MAC_TEXT.note,
+    ] {
+        assert!(h.query_by_label(text).is_some(), "shows {text}");
+    }
+    for text in [SAME_DEVICE_TEXT, PICK_OUTPUT_TEXT, NO_SINK_TEXT] {
+        assert!(h.query_by_label(text).is_none(), "does not show {text}");
+    }
+    assert!(start_is_on(&h), "\"Start listening\" is on at Fine");
+}
+
+/// M4: the Windows steps send only the app that plays the music to the
+/// cable.
+#[test]
+fn the_windows_steps_find_vb_cable() {
+    let h = setup_harness(windows_setup());
+    for text in [
+        WINDOWS_TEXT.name,
+        WINDOWS_TEXT.install_title,
+        "Found CABLE Output (VB-Audio Virtual Cable)",
+        WINDOWS_TEXT.send_title,
+        WINDOWS_TEXT.send_body,
+        WINDOWS_TEXT.play_body,
+        WINDOWS_TEXT.note,
+        NOT_LOOPBACK_TEXT,
+        MULTI_OUTPUT_TEXT,
+    ] {
+        assert!(h.query_by_label(text).is_some(), "shows {text}");
+    }
+    assert!(h.query_by_label(MAC_TEXT.install_title).is_none());
+    assert!(start_is_on(&h));
+}
+
+/// M4: an output of the loopback device turns "Start listening" off.
+#[test]
+fn the_refusal_turns_start_off() {
+    let h = setup_harness(mac_setup(true, Some("bh-out")));
+    assert!(h.query_by_label(SAME_DEVICE_TEXT).is_some());
+    assert!(h.query_by_label(NOT_LOOPBACK_TEXT).is_none());
+    assert!(!start_is_on(&h), "\"Start listening\" is off at Refuse");
+}
+
+/// M4: with no output label, the steps say to pick an output that is not
+/// the loopback device, and "Start listening" stays on.
+#[test]
+fn an_unknown_output_says_to_pick_another() {
+    let (inputs, _) = mac_devices();
+    let mut s = Setup::new(Platform::Mac, true);
+    s.take_list(inputs, vec![device("default", "", "")], None, None);
+    let h = setup_harness(s);
+    assert!(h.query_by_label(PICK_OUTPUT_TEXT).is_some());
+    assert!(start_is_on(&h), "\"Start listening\" is on at Unknown");
+}
+
+/// M4: with no `setSinkId`, the macOS step 2 keeps the system output on
+/// the headphones, and step 3 has no output choice.
+#[test]
+fn with_no_set_sink_id_the_mac_steps_keep_the_system_output() {
+    let h = setup_harness(mac_setup(false, None));
+    assert!(h.query_by_label(NO_SINK_TEXT).is_some());
+    assert!(h.query_by_label(MAC_NO_SINK_TEXT.send_title).is_some());
+    assert!(h.query_by_label(MAC_TEXT.send_body).is_none());
+    assert!(h.query_by_label(MAC_TEXT.note).is_none());
+    assert!(h.query_by_label(OUTPUT_CHOICE).is_none());
+    assert!(h.query_by_label(MULTI_OUTPUT_TEXT).is_some());
+}
+
+/// M4: with no loopback input, step 1 says so.
+#[test]
+fn step_1_says_when_no_loopback_device_is_found() {
+    let mut s = Setup::new(Platform::Mac, true);
+    s.take_list(
+        vec![device(
+            "default",
+            "Default - MacBook Pro Microphone",
+            "g-mic",
+        )],
+        Vec::new(),
+        None,
+        None,
+    );
+    let h = setup_harness(s);
+    assert!(h.query_by_label(NO_LOOPBACK_TEXT).is_some());
+}
+
+/// M4: a refused list shows the browser's error, and "Start listening"
+/// stays off.
+#[test]
+fn a_refused_list_shows_its_error() {
+    let mut s = Setup::new(Platform::Mac, true);
+    s.take_error("NotAllowedError: Permission denied".into());
+    let h = setup_harness(s);
+    assert!(
+        h.query_by_label("NotAllowedError: Permission denied")
+            .is_some()
+    );
+    assert!(!start_is_on(&h));
+}
+
+/// M4: "Back" and "Start listening" give their outcomes.
+#[test]
+fn back_and_start_give_their_outcomes() {
+    let mut h = setup_harness(mac_setup(true, None));
+    h.get_by_label(BACK_BUTTON).click();
+    h.run();
+    assert_eq!(h.state().1, SetupOutcome::Back);
+    let mut h = setup_harness(mac_setup(true, None));
+    h.get_by_label(START_BUTTON).click();
+    h.run();
+    assert_eq!(h.state().1, SetupOutcome::Start);
+}
+
+/// M4: the choice of the platform switches the text, and only the text.
+#[test]
+fn the_platform_choice_switches_the_text() {
+    let mut h = setup_harness(mac_setup(true, None));
+    h.get_by_label(WINDOWS_TEXT.name).click();
+    h.run();
+    assert_eq!(h.state().0.platform, Platform::Windows);
+    assert!(h.query_by_label(WINDOWS_TEXT.install_title).is_some());
+    assert!(h.query_by_label(MAC_TEXT.install_title).is_none());
+    assert!(start_is_on(&h));
+}
+
+/// M4: a choice of the loopback device as the output refuses the start.
+#[test]
+fn the_output_choice_changes_the_check() {
+    let mut h = setup_harness(mac_setup(true, None));
+    let boxes = h.get_all_by_role(Role::ComboBox).count();
+    assert_eq!(boxes, 2, "the choices of the input and the output");
+    h.get_all_by_role(Role::ComboBox)
+        .last()
+        .expect("the output's choice")
+        .click();
+    h.run();
+    h.get_by_label("BlackHole 2ch (Virtual)").click();
+    h.run();
+    assert_eq!(h.state().0.output.as_deref(), Some("bh-out"));
+    assert!(h.query_by_label(SAME_DEVICE_TEXT).is_some());
+    assert!(!start_is_on(&h));
+}
+
+#[test]
+fn setup_snapshots() {
+    let mut results = SnapshotResults::new();
+    let mut h = setup_harness(mac_setup(true, None));
+    results.add(h.try_snapshot("setup_mac"));
+    let mut h = setup_harness(windows_setup());
+    results.add(h.try_snapshot("setup_windows"));
+    let mut h = setup_harness(mac_setup(true, Some("bh-out")));
+    results.add(h.try_snapshot("setup_refused"));
+    let mut h = setup_harness(mac_setup(false, None));
+    results.add(h.try_snapshot("setup_mac_no_sink"));
 }

@@ -1,7 +1,7 @@
 //! `xtask e2e <scenario> [options]`: drives the built web app (`app/dist`)
 //! in Safari or Chrome through WebDriver and checks what it does.
 //!
-//! Scenarios (the first nine need no model and run in CI):
+//! Scenarios (CI runs those that need no model):
 //! * `smoke`: drop generated stems, Play (every lane from browser storage),
 //!   change the tempo.
 //! * `decode`: the decode worker writes the session files of a 44.1 kHz
@@ -35,6 +35,11 @@
 //!   with the app's tab hidden at the start.  "Go live" brings the lag
 //!   to 15 s to 22 s, and the frames that played equal the kept files (M3
 //!   of listen-along, `e2e/capture.rs`).
+//! * `capture-input`: "Listen…", "An input device", the setup steps and
+//!   "Start listening" capture Chrome's fake input device, which plays the
+//!   `synth` mix.  "Stop listening" after about 8 s opens the kept song,
+//!   with the checks of part 2 of `capture` (M4 of listen-along,
+//!   `e2e/capture.rs`).
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).
@@ -165,7 +170,8 @@
 //! positions `--play-x`,
 //! `--tempo-x`, `--download-x`, `--separate-x` (CSS pixels in the top bar).
 //! `capture` takes `--listen-x`, `--tab-x`, `--tab-y`, `--stop-x`,
-//! `--stop-y`, `--storage-x`, `--open-x` and `--open-y`.
+//! `--stop-y`, `--storage-x`, `--open-x` and `--open-y`.  `capture-input`
+//! also takes `--input-x`, `--input-y`, `--start-x` and `--start-y`.
 //!
 //! Each scenario has a time limit from its start ([`scenario_limit_secs`]).
 //! Each run of `perf` has its own limit, from when the run opens its page
@@ -222,13 +228,23 @@ const STOP_Y: f64 = 76.0;
 const STORAGE_X: f64 = 498.0;
 const OPEN_X: f64 = 676.0;
 const OPEN_Y: f64 = 82.0;
+/// `capture-input`'s clicks: "An input device" in the source dialog, under
+/// "A browser tab", and "Start listening" of the setup steps, at the
+/// bottom right of the modal.  Measured on 2026-12-06 (M4 of
+/// listen-along), in Chrome 158 with its fake devices: "An input device"
+/// spans rows 371 to 388 and columns 330 to 427, and "Start listening"
+/// spans rows 515 to 531 and columns 762 to 849.
+const INPUT_X: f64 = 378.0;
+const INPUT_Y: f64 = 380.0;
+const START_X: f64 = 806.0;
+const START_Y: f64 = 523.0;
 /// The longest wait, in seconds, for a run of the model on the GPU: 4
 /// hours, for a slow GPU or SwiftShader.  The scenario's time limit
 /// ([`scenario_limit_secs`]) can end a wait sooner.
 const MODEL_RUN_SECS: u64 = 4 * 3600;
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 19] = [
+const SCENARIOS: [&str; 20] = [
     "smoke",
     "decode",
     "playback",
@@ -237,6 +253,7 @@ const SCENARIOS: [&str; 19] = [
     "capture",
     "capture-separate",
     "capture-play",
+    "capture-input",
     "storage",
     "flac",
     "save",
@@ -251,7 +268,7 @@ const SCENARIOS: [&str; 19] = [
 ];
 
 /// The time limit of `smoke`, `decode`, `playback`, `old-session`,
-/// `audio-resume`, `capture` and `flac`, in seconds.  CI run 40894815433 ran
+/// `audio-resume`, `capture`, `capture-input` and `flac`, in seconds.  CI run 40894815433 ran
 /// these but `capture`, and `storage`, in 4.0 minutes together.
 /// `old-session` took 46 s on CI, and `flac` 26 s on the maintainer's Mac.
 /// `capture` took about 25 s on the M2 Pro (M1 of listen-along).
@@ -288,9 +305,8 @@ const WEIGHTS_LIMIT_S: u64 = 2 * 60 * 60;
 fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
     let model_run = |secs| if swiftshader { MODEL_RUN_SECS } else { secs };
     Some(match scenario {
-        "smoke" | "decode" | "playback" | "old-session" | "audio-resume" | "capture" | "flac" => {
-            NO_MODEL_LIMIT_S
-        }
+        "smoke" | "decode" | "playback" | "old-session" | "audio-resume" | "capture"
+        | "capture-input" | "flac" => NO_MODEL_LIMIT_S,
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
         "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
@@ -391,6 +407,12 @@ pub struct Opts {
     pub storage_x: f64,
     pub open_x: f64,
     pub open_y: f64,
+    /// `capture-input`: "An input device" in the source dialog, and "Start
+    /// listening" of the setup steps, in CSS pixels of the viewport.
+    pub input_x: f64,
+    pub input_y: f64,
+    pub start_x: f64,
+    pub start_y: f64,
     /// The mix lane's "Save" button, and its menu's first item (`save`),
     /// in CSS pixels of the viewport.
     pub save_x: f64,
@@ -454,6 +476,10 @@ impl Opts {
             storage_x: STORAGE_X,
             open_x: OPEN_X,
             open_y: OPEN_Y,
+            input_x: INPUT_X,
+            input_y: INPUT_Y,
+            start_x: START_X,
+            start_y: START_Y,
             // The mix lane's Save button and its menu, with a song of a
             // source and two stems shown (`save`).
             save_x: SAVE_X,
@@ -505,6 +531,10 @@ impl Opts {
                 "--storage-x" => o.storage_x = value()?.parse()?,
                 "--open-x" => o.open_x = value()?.parse()?,
                 "--open-y" => o.open_y = value()?.parse()?,
+                "--input-x" => o.input_x = value()?.parse()?,
+                "--input-y" => o.input_y = value()?.parse()?,
+                "--start-x" => o.start_x = value()?.parse()?,
+                "--start-y" => o.start_y = value()?.parse()?,
                 "--save-x" => o.save_x = value()?.parse()?,
                 "--save-y" => o.save_y = value()?.parse()?,
                 "--item-x" => o.item_x = value()?.parse()?,
@@ -572,6 +602,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "capture" => capture::run(&o),
         "capture-separate" => capture::run_separate(&o),
         "capture-play" => capture::run_play(&o),
+        "capture-input" => capture::run_input(&o),
         "storage" => storage(&o),
         "flac" => flac(&o),
         "save" => save::run(&o),
@@ -4446,6 +4477,39 @@ mod tests {
             (d.tab_x, d.tab_y),
             (374.0, 358.0),
             "the middle of the tab option"
+        );
+    }
+
+    /// `capture-input` needs no model, has the no-model limit, and takes
+    /// its clicks as options (M4 of listen-along).
+    #[test]
+    fn capture_input_has_the_no_model_limit_and_its_clicks() {
+        assert!(SCENARIOS.contains(&"capture-input"));
+        assert_eq!(
+            scenario_limit_secs("capture-input", false),
+            Some(NO_MODEL_LIMIT_S)
+        );
+        let parsed = Opts::parse(&args(
+            "capture-input --input-x 1 --input-y 2 --start-x 3 --start-y 4",
+        ));
+        assert!(parsed.is_ok(), "{:?}", parsed.err());
+        let o = parsed.unwrap_or_else(|_| unreachable!());
+        assert_eq!(
+            [o.input_x, o.input_y, o.start_x, o.start_y],
+            [1.0, 2.0, 3.0, 4.0]
+        );
+        let defaults = Opts::parse(&args("capture-input"));
+        assert!(defaults.is_ok());
+        let d = defaults.unwrap_or_else(|_| unreachable!());
+        assert_eq!(
+            (d.input_x, d.input_y),
+            (378.0, 380.0),
+            "the middle of the input option"
+        );
+        assert_eq!(
+            (d.start_x, d.start_y),
+            (806.0, 523.0),
+            "the middle of \"Start listening\""
         );
     }
 
