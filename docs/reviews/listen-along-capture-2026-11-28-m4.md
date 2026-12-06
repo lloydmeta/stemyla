@@ -106,6 +106,10 @@
 | 2026-12-06 | 9 | 55cbcea | 9-5 | cargo-mutants | should-fix | - | weak-test | VERIFY-1 | app/src/lib.rs:3706 | no test fails with this mutant: app/src/lib.rs:3706:9: replace StemApp::play_off_text -> &'static str with "xyzzy" | refuted | none | refuted |
 | 2026-12-06 | 10 | 0d22d8d | 10-1 | docs-reviewer, reviewer | should-fix | no | doc | DOC-1 | docs/tech-debt.md:635 | The body of TD-122 says that `transport` calls `play_enabled` to turn Play off for a growing song with no live stems, but the gate also turns Play off for an input capture with no `setSinkId`. | pre-existing | none | reported, not fixed |
 | 2026-12-06 | 10 | 0d22d8d | 10-2 | docs-reviewer | nit | - | doc | none | docs/plans/completed/listen-along-m4.md:300 | In the round 9 Progress line, "names the unit test by its name since the intent review" is unclear. | unvalidated | none | reported, not fixed |
+| 2026-12-06 | 11 | 605b1bc | 11-1 | docs-reviewer, reviewer | should-fix | no | doc | DOC-1 | docs/tech-debt.md:664 | The new TD-117 bullet says that the setup puts the system output on the loopback device, so a song opened during the capture plays into it, but only the macOS steps do that; the Windows steps send only the app that plays the music to the cable. | confirmed | none | reported, not fixed |
+| 2026-12-06 | 11 | 605b1bc | 11-2 | docs-reviewer, reviewer | nit | - | doc | none | docs/tech-debt.md:666 | The narrowed Fix line of TD-117 ("each output that opens while an input capture runs") no longer covers the bullet on the kept capture, which opens after the capture stops. | unvalidated | none | reported, not fixed |
+| 2026-12-06 | 11 | 605b1bc | 11-3 | docs-reviewer, reviewer | nit | - | doc | none | docs/plans/active/listen-along.md:268 | The M4 Progress line of the parent plan now covers 10 rounds, but its late-round counts (c568361, 0c79c79, 7 nits) cover only rounds 4 to 6 and do not say so. | unvalidated | none | reported, not fixed |
+| 2026-12-06 | 11 | 605b1bc | 11-4 | docs-reviewer | nit | - | doc | none | docs/plans/active/listen-along.md:320 | The parent plan says that the tab route has no part in `live_stems`, but a tab is a term of it that always gives true; also, line 148 has a description of 26 words. | unvalidated | none | reported, not fixed |
 
 ## Rounds
 
@@ -121,3 +125,4 @@
 | 8 | 4 | 157158 | 4.9 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 6 (caught 6, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 9 | 5 | 163363 | 6.8 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 3 (caught 1, missed 2, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 10 | 3 | 80165 | 1.8 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 11 | 3 | 167061 | 3.2 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
