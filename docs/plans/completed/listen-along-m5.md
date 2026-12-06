@@ -228,7 +228,9 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * Round 4 (at `1125650`, since `4c490ff`): 4 agents.  Mutants: tested 1, caught 1.  One significant should-fix finding (4-1, the selection of a dialog opened from the keyboard), fixed in `f72577f`.  Three doc nits (4-2 to 4-4) are reported, not fixed.
   * Round 5 (at `f72577f`, since `1125650`): 2 agents.  No mutants in the diff.  One doc nit (5-1) is reported, not fixed.  It was the last round before the second intent review.
   * Round 6 (at `9a58112`, since `f72577f`): 4 agents.  No mutants in the diff.  One should-fix finding on VERIFY-1 (6-1, no test that the Storage name wraps), fixed in `1205f30`.  Two nits (6-2, 6-3) are reported, not fixed.
-  * Round 7 (at `1205f30`, since `9a58112`): 1 agent.  No mutants in the diff.  No findings, so it is the last round (decision 0024).
+  * Round 7 (at `1205f30`, since `9a58112`): 1 agent.  No mutants in the diff.  No findings.  It was the last round before the third intent review.
+  * Round 8 (at `3559efb`, since `1205f30`): 3 agents.  No mutants in the diff.  One should-fix finding on VERIFY-1 (8-1, no test of the max height of the Storage list), fixed in `0f9cd8d`.  One doc nit (8-2) is reported, not fixed.
+  * Round 9 (at `0f9cd8d`, since `3559efb`): 2 agents.  Mutants: tested 5, caught 5.  One nit (9-1) is reported, not fixed.  It is the last round (decision 0024).
 
 ## Surprises and discoveries
 
