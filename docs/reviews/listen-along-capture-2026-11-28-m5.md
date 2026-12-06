@@ -68,6 +68,11 @@
 | 2026-12-07 | 2 | 5dec42d | 2-9 | cargo-mutants | should-fix | no | weak-test | VERIFY-1 | app/src/lib.rs:3777 | no test fails with this mutant: app/src/lib.rs:3777:9: replace StemApp::rename_on -> bool with true | confirmed | none | merged into 2-1; a6d311f review round 2 fixes |
 | 2026-12-07 | 2 | 5dec42d | 2-10 | cargo-mutants | should-fix | no | weak-test | VERIFY-1 | app/src/lib.rs:3777 | no test fails with this mutant: app/src/lib.rs:3777:43: replace != with == in StemApp::rename_on | confirmed | none | merged into 2-1; a6d311f review round 2 fixes |
 | 2026-12-07 | 2 | 5dec42d | 2-11 | cargo-mutants | should-fix | no | weak-test | VERIFY-1 | app/src/lib.rs:3777 | no test fails with this mutant: app/src/lib.rs:3777:9: replace StemApp::rename_on -> bool with false | confirmed | none | merged into 2-1; a6d311f review round 2 fixes |
+| 2026-12-07 | 4 | 1125650 | 4-1 | reviewer | should-fix | yes | bug | none | app/src/rename.rs:88 | the rename dialog selects the old name only if its field has focus at the first frame, so a dialog opened from the keyboard appends to the old name. | confirmed | none | f72577f review round 4 fixes |
+| 2026-12-07 | 4 | 1125650 | 4-2 | docs-reviewer | nit | - | doc | DOC-1 | docs/plans/completed/listen-along-m5.md:77 | the design gives the dialog's state as Rename { id, old, text }, with no selected field. | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 4 | 1125650 | 4-3 | docs-reviewer | nit | - | doc | none | docs/plans/active/listen-along.md:328 | the Decision log says the field selects the whole default name; it selects the whole old name. | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 4 | 1125650 | 4-4 | docs-reviewer | nit | - | rule | none | docs/plans/active/listen-along.md:273 | three new descriptions are longer than 25 words (parent Progress of M5, the I1 reason, a retrospective line). | unvalidated | none | reported, not fixed |
+| 2026-12-07 | 5 | f72577f | 5-1 | reviewer | nit | - | doc | none | app/src/rename.rs:44 | the comment of `selected` says a keyboard-opened dialog gets the focus one frame later; from the Storage menu it gets it later still. | unvalidated | none | reported, not fixed |
 
 ## Rounds
 
@@ -76,3 +81,5 @@
 | 1 | 10 | 567710 | 12.5 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 61 (caught 16, missed 44, unviable 1), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 2 | 6 | 409058 | 10.2 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 6 (caught 3, missed 3, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 3 | 2 | 185223 | 7.8 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 1 (caught 1, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
+| 4 | 4 | 197649 | 7.2 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 1 (caught 1, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
+| 5 | 2 | 82125 | 3.6 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
