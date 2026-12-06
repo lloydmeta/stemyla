@@ -149,6 +149,12 @@ pub fn live_stems(source: Source, has_sink_id: bool) -> bool {
     source == Source::Tab || has_sink_id
 }
 
+/// Whether Play is on.  `live_stems` is `None` with no growing song.  A
+/// growing song with no live stems plays only after its end (review round 3).
+pub fn play_enabled(live_stems: Option<bool>) -> bool {
+    live_stems.is_none_or(|live| live)
+}
+
 /// The status of an input capture before the first sound.
 pub const INPUT_WAITING_TEXT: &str = "Listening to the input: waiting for sound…";
 /// Shown when the last [`SILENCE_FRAMES`] of an input were all silence.
@@ -3099,6 +3105,18 @@ mod tests {
         assert!(live_stems(Source::Tab, false));
         assert!(live_stems(Source::Input, true));
         assert!(!live_stems(Source::Input, false));
+    }
+
+    /// M4, review round 5: Play is off only while a growing song has no
+    /// live stems.  A tab capture keeps Play on.
+    #[test]
+    fn play_is_off_only_for_a_growing_song_with_no_live_stems() {
+        assert!(play_enabled(None), "no growing song");
+        assert!(play_enabled(Some(true)), "a growing song with live stems");
+        assert!(
+            !play_enabled(Some(false)),
+            "a growing song with no live stems"
+        );
     }
 
     /// M4: the platform and `setSinkId` pick the texts of the steps.  With

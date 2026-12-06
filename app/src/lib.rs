@@ -3677,7 +3677,7 @@ impl StemApp {
     /// after its end (review round 3 of M4).
     #[cfg(target_arch = "wasm32")]
     fn play_enabled(&self) -> bool {
-        self.growing.as_ref().is_none_or(|link| link.live_stems())
+        listen::play_enabled(self.growing.as_ref().map(|link| link.live_stems()))
     }
 
     /// Whether Play is on.  The native app has no capture, so Play is
