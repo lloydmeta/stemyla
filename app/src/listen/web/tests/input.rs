@@ -98,7 +98,7 @@ pub(super) async fn listed_setup(app: &mut StemApp) {
 /// of the status when it does not.
 async fn start_listening(app: &mut StemApp) -> Result<Running, String> {
     app.start_input(&egui::Context::default());
-    let over = frames_until(app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    let over = frames_until(app, |a| !matches!(a.listen, ListenStage::Starting(_))).await;
     assert!(over, "the start ends");
     match &app.listen {
         ListenStage::Running(running) => {
@@ -189,7 +189,7 @@ async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
     assert_eq!(app.status, INPUT_GROWING_STATUS, "the status names no tab");
     let serial = app.song_serial;
 
-    let over = frames_until(&mut app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    let over = frames_until(&mut app, |a| !matches!(a.listen, ListenStage::Starting(_))).await;
     dv_unspy().await;
     assert!(over, "the start ends");
     let ListenStage::Running(running) = &app.listen else {
@@ -388,7 +388,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     app.start_input(&egui::Context::default());
     assert_eq!(capture_separations(&posts), 1, "the click posts the job");
     let params = app.params.clone().expect("params");
-    let over = frames_until(&mut app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    let over = frames_until(&mut app, |a| !matches!(a.listen, ListenStage::Starting(_))).await;
     dv_unspy().await;
     assert!(over, "the start ends");
     let ListenStage::Running(running) = &app.listen else {
@@ -448,6 +448,158 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     assert!(!params.growing(), "the growth ended");
     assert!(!params.playing.load(Relaxed), "the song opens paused");
     assert!(app.play_enabled(), "Play is on after the end");
+}
+
+/// What Play does while a capture runs with the model not ready, and after
+/// its end (intent review of M4, round 1).
+#[derive(Debug)]
+struct PlayGate {
+    /// Play is on while the capture runs.
+    on_while_running: bool,
+    /// The earlier song plays while the capture runs.
+    plays_while_running: bool,
+    /// The warnings of the status row while the capture runs.
+    warnings: Vec<String>,
+    /// Play is on after the end.
+    on_after_the_end: bool,
+}
+
+/// An earlier song plays, and a capture from `source` starts with the
+/// model not ready.  With `remove`, the browser has no `setSinkId`.  `None`
+/// when the browser holds the audio back.
+async fn play_while_listening(source: crate::listen::Source, remove: bool) -> Option<PlayGate> {
+    if held_back_by_the_browser().await {
+        return None;
+    }
+    store::test_wipe().await;
+    dv_unspy().await;
+    sk_unspy();
+    forget_devices();
+    if remove {
+        sk_spy(true);
+    }
+    let mut app = StemApp {
+        want_device: false,
+        ..StemApp::default()
+    };
+    app.open_memory_song(engine::Song {
+        sample_rate: RATE,
+        frames: 1_000,
+        stems: vec![engine::Stem {
+            name: "lloyd".into(),
+            left: vec![0.1; 1_000].into(),
+            right: vec![0.1; 1_000].into(),
+        }],
+    });
+    let params = app.params.clone().expect("params");
+    params.playing.store(true, Relaxed);
+    let (running, tab) = match source {
+        crate::listen::Source::Input => {
+            dv_spy_open(FINE, &JsValue::NULL, "{}");
+            listed_setup(&mut app).await;
+            let running = start_listening(&mut app).await;
+            dv_unspy().await;
+            (running, None)
+        }
+        crate::listen::Source::Tab => {
+            let silence = vec![0.0; RATE as usize];
+            let tab = running_source(&silence, &silence).await;
+            let limits = options(crate::listen::LIMIT_FRAMES, crate::listen::SILENCE_FRAMES);
+            let running = capture(&tab, limits).await;
+            app.listen = ListenStage::Running(running.clone());
+            (Ok(running), Some(tab))
+        }
+    };
+    let Ok(running) = running else {
+        sk_unspy();
+        panic!("a capture runs: {}", app.status);
+    };
+    frame(&mut app);
+    let on_while_running = app.play_enabled();
+    let plays_while_running = params.playing.load(Relaxed);
+    let warnings = app
+        .listening_row()
+        .map(|row| row.warnings())
+        .unwrap_or_default();
+    running.stop();
+    finished(&running).await;
+    let end = frames_until(&mut app, |a| matches!(a.listen, ListenStage::Closed)).await;
+    let on_after_the_end = app.play_enabled();
+    sk_unspy();
+    forget_devices();
+    if let Some(tab) = tab {
+        lt_close(&tab).await;
+    }
+    assert!(end, "the capture ends: {}", app.status);
+    Some(PlayGate {
+        on_while_running,
+        plays_while_running,
+        warnings,
+        on_after_the_end,
+    })
+}
+
+/// Intent review of M4, round 1: with no `setSinkId`, an input capture
+/// with no separation turns Play off until its end, and pauses the earlier
+/// song.  The status row says why.
+#[wasm_bindgen_test]
+async fn with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing() {
+    let Some(gate) = play_while_listening(crate::listen::Source::Input, true).await else {
+        return;
+    };
+    assert!(!gate.on_while_running, "Play is off while the capture runs");
+    assert!(
+        !gate.plays_while_running,
+        "the earlier song pauses: {gate:?}"
+    );
+    assert!(
+        gate.warnings
+            .iter()
+            .any(|w| w == crate::listen::NO_SINK_TEXT),
+        "the row says why: {:?}",
+        gate.warnings
+    );
+    assert!(gate.on_after_the_end, "Play is on after the end");
+}
+
+/// Intent review of M4, round 1: with `setSinkId`, an input capture with no
+/// separation keeps Play on, and the earlier song plays on.
+#[wasm_bindgen_test]
+async fn with_set_sink_id_an_input_capture_keeps_play_on() {
+    let Some(gate) = play_while_listening(crate::listen::Source::Input, false).await else {
+        return;
+    };
+    assert!(gate.on_while_running, "Play is on while the capture runs");
+    assert!(gate.plays_while_running, "the earlier song plays on");
+    assert!(
+        !gate
+            .warnings
+            .iter()
+            .any(|w| w == crate::listen::NO_SINK_TEXT),
+        "{:?}",
+        gate.warnings
+    );
+    assert!(gate.on_after_the_end, "Play is on after the end");
+}
+
+/// Intent review of M4, round 1: a tab capture keeps Play on, also with no
+/// `setSinkId`.
+#[wasm_bindgen_test]
+async fn a_tab_capture_keeps_play_on() {
+    let Some(gate) = play_while_listening(crate::listen::Source::Tab, true).await else {
+        return;
+    };
+    assert!(gate.on_while_running, "Play is on while the capture runs");
+    assert!(gate.plays_while_running, "the earlier song plays on");
+    assert!(
+        !gate
+            .warnings
+            .iter()
+            .any(|w| w == crate::listen::NO_SINK_TEXT),
+        "{:?}",
+        gate.warnings
+    );
+    assert!(gate.on_after_the_end, "Play is on after the end");
 }
 
 /// M4, finding 1-44 of review round 1: an input capture holds the audio

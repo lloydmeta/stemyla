@@ -571,8 +571,8 @@ enum ListenStage {
     Asking,
     /// The setup steps of the input route are open (M4).
     Setup(listen::Setup),
-    /// The browser's picker is open, or the capture starts.
-    Starting,
+    /// The browser's picker is open, or the capture from the route starts.
+    Starting(listen::Source),
     /// A capture runs, until it has stopped and its writes have ended.
     Running(listen::web::Running),
 }
@@ -584,6 +584,15 @@ impl ListenStage {
     fn session(&self) -> Option<String> {
         match self {
             ListenStage::Running(running) => running.session(),
+            _ => None,
+        }
+    }
+
+    /// The route of a capture that starts or runs.
+    fn capture_source(&self) -> Option<listen::Source> {
+        match self {
+            ListenStage::Starting(source) => Some(*source),
+            ListenStage::Running(running) => Some(running.source()),
             _ => None,
         }
     }
@@ -3673,11 +3682,15 @@ impl StemApp {
         });
     }
 
-    /// Whether Play is on.  An input capture with no live stems plays only
-    /// after its end (review round 3 of M4).
+    /// Whether Play is on ([`listen::play_enabled`]), from the growing song,
+    /// the route of the capture and the browser's `setSinkId`.
     #[cfg(target_arch = "wasm32")]
     fn play_enabled(&self) -> bool {
-        listen::play_enabled(self.growing.as_ref().map(|link| link.live_stems()))
+        listen::play_enabled(
+            self.growing.as_ref().map(|link| link.live_stems()),
+            self.listen.capture_source(),
+            listen::devices::has_sink_id(),
+        )
     }
 
     /// Whether Play is on.  The native app has no capture, so Play is
@@ -4665,13 +4678,7 @@ impl StemApp {
             ListenStage::Running(running) => Some(running),
             _ => None,
         };
-        let listening = running.map(|running| {
-            status_row(
-                running.listening(),
-                self.separating.as_ref(),
-                self.capture_unstored.as_deref(),
-            )
-        });
+        let listening = self.listening_row();
         // A growing song keeps its row after the stop, until its end (M3).
         let growing = self.growing_row();
         if listening.is_none() && growing.is_none() {
@@ -4694,6 +4701,25 @@ impl StemApp {
         self.separator
             .as_ref()
             .map_or(listen::step_frames(None, None), |sep| sep.step_frames())
+    }
+
+    /// What the status row says of the running capture, if one runs.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn listening_row(&self) -> Option<listen::Listening> {
+        let ListenStage::Running(running) = &self.listen else {
+            return None;
+        };
+        let row = status_row(
+            running.listening(),
+            self.separating.as_ref(),
+            self.capture_unstored.as_deref(),
+        );
+        // The row of a growing song says why Play is off, if one grows.
+        Some(listen::Listening {
+            no_sink: self.growing.is_none() && !self.play_enabled(),
+            ..row
+        })
     }
 
     /// What the status row says of the growing song, if one grows.
@@ -4816,7 +4842,7 @@ impl StemApp {
                     }
                 }
             }
-            ListenStage::Closed | ListenStage::Starting => {}
+            ListenStage::Closed | ListenStage::Starting(_) => {}
         }
     }
 
@@ -4826,9 +4852,9 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn start_listening(&mut self, ctx: &egui::Context) {
-        self.listen = ListenStage::Starting;
-        let audio = listen::web::context();
         let source = listen::Source::Tab;
+        self.listen = ListenStage::Starting(source);
+        let audio = listen::web::context();
         let name = listen::web::name_now(source);
         // In the click's frame, while the app's tab is in front.  A pick
         // that fails drops the feed, which cancels the separation.
@@ -4937,9 +4963,16 @@ impl StemApp {
         let input = input.id.clone();
         let sink = setup.sink();
         listen::devices::remember(&input, setup.output.as_deref());
-        self.listen = ListenStage::Starting;
-        let audio = listen::web::context();
         let source = listen::Source::Input;
+        self.listen = ListenStage::Starting(source);
+        // Play is off from now to the end, so the earlier song stops too:
+        // nothing plays into the capture (intent review of M4, round 1).
+        if !self.play_enabled()
+            && let Some(params) = &self.params
+        {
+            params.playing.store(false, Relaxed);
+        }
+        let audio = listen::web::context();
         let name = listen::web::name_now(source);
         let feed = self.begin_capture_separation(&name, source);
         // After the open or the reuse of the live output, in the click's

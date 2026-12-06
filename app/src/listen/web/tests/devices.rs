@@ -403,7 +403,7 @@ fn live_context(app: &StemApp) -> Option<JsValue> {
 
 /// Frames until the start ends.  Whether a capture runs.
 async fn started_capture(app: &mut StemApp) -> bool {
-    let over = frames_until(app, |a| !matches!(a.listen, ListenStage::Starting)).await;
+    let over = frames_until(app, |a| !matches!(a.listen, ListenStage::Starting(_))).await;
     assert!(over, "the start ends");
     matches!(app.listen, ListenStage::Running(_))
 }
@@ -445,7 +445,7 @@ async fn the_click_sets_the_sink_of_the_live_output_before_the_input_opens() {
         frame(&mut app);
         lt_sleep(20).await;
     }
-    let waits = matches!(app.listen, ListenStage::Starting);
+    let waits = matches!(app.listen, ListenStage::Starting(_));
     let opened_before = input_opened();
     sk_settle(None);
     let runs = started_capture(&mut app).await;

@@ -618,6 +618,8 @@ It concerns VERIFY-1 and M3 of `plans/active/listen-along.md`.  `e2e capture-pla
 
 It concerns VERIFY-1 and M4 of `plans/active/listen-along.md`.  CI installs no loopback driver.  On 2026-12-06, a person ran BlackHole 2ch by hand in Safari on the maintainer's Mac (finding 1-44 of review round 1 of M4).  On the same day, the maintainer ran build 22bf9a6 in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro.  "Start listening" opened the input, and music played into BlackHole for about 15 s.  "Stop listening" ended the capture, and the capture opened as a kept song and separated (finding 2-6 of review round 2).  That run logged the default output's label, "Default - BlackHole 2ch" (`docs/references/browser-quirks.md`).  No automated run lists a real BlackHole or VB-CABLE device, or captures from one.  The labels in the tests come from the pages of the drivers, not from a browser.
 
+No person and no automated run has used the `setSinkId` path with a real loopback device.  That path is the live stems on a chosen output, and the refusal against Chrome's real BlackHole labels.  Every hand check was in Safari.
+
 * What guards it: the unit tests of `core_name`, `is_loopback` and `output_check` (`app/src/listen.rs`), with the labels of the drivers' pages.  `e2e capture-input` runs the input route with Chrome's fake input device.  A person checks a loopback input by hand, once, in the PR.
 * Fix: a CI runner with BlackHole, or a person's run that records the labels that the browser gave.
 

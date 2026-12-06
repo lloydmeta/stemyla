@@ -180,7 +180,7 @@ async fn capture_with_feed(app: &mut StemApp, frames: usize) -> (Running, Finish
 #[wasm_bindgen_test]
 fn the_click_posts_the_capture_separation_only_with_the_model_and_room() {
     let (mut app, posts) = ready_app();
-    app.listen = ListenStage::Starting;
+    app.listen = ListenStage::Starting(crate::listen::Source::Tab);
     let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(feed.is_some());
     assert_eq!(capture_separations(&posts), 1, "{:?}", requests(&posts));
@@ -685,7 +685,7 @@ fn a_progress_carries_behind_to_the_capture_job() {
 fn unstored_of_a_capture_says_the_reason_of_the_worker() {
     let why = "the capture file could not be read: NotReadableError: x";
     let (mut app, _posts) = ready_app();
-    app.listen = ListenStage::Starting;
+    app.listen = ListenStage::Starting(crate::listen::Source::Tab);
     let feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     deliver(&app, Reply::Unstored { text: why.into() });
     frame(&mut app);

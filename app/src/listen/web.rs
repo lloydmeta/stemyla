@@ -551,7 +551,13 @@ impl Running {
             mono: s.mono,
             behind: false,
             unstored: None,
+            no_sink: false,
         }
+    }
+
+    /// The route of the capture.
+    pub fn source(&self) -> Source {
+        self.state.borrow().source
     }
 
     /// The session that the capture writes, from its first sound.

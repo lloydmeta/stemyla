@@ -149,10 +149,14 @@ pub fn live_stems(source: Source, has_sink_id: bool) -> bool {
     source == Source::Tab || has_sink_id
 }
 
-/// Whether Play is on.  `live_stems` is `None` with no growing song.  A
-/// growing song with no live stems plays only after its end (review round 3).
-pub fn play_enabled(live_stems: Option<bool>) -> bool {
-    live_stems.is_none_or(|live| live)
+/// Whether Play is on.  `growing` is the [`live_stems`] of the growing
+/// song, if one grows.  `capture` is the route of a capture that starts or
+/// runs, if one does.  A growing song with no live stems plays only after
+/// its end (review round 3 of M4).  An input capture with no `setSinkId`
+/// keeps Play off until its end, with or without a growing song: the
+/// system output can be the loopback device (intent review of M4, round 1).
+pub fn play_enabled(growing: Option<bool>, capture: Option<Source>, has_sink_id: bool) -> bool {
+    growing.is_none_or(|live| live) && capture.is_none_or(|source| live_stems(source, has_sink_id))
 }
 
 /// The status of an input capture before the first sound.
@@ -1183,6 +1187,9 @@ pub struct Listening {
     pub behind: bool,
     /// Why browser storage failed the stems of the capture, if it did.
     pub unstored: Option<String>,
+    /// The page plays nothing while the capture runs ([`play_enabled`]),
+    /// and no growing song says why.
+    pub no_sink: bool,
 }
 
 impl Listening {
@@ -1199,6 +1206,7 @@ impl Listening {
     pub fn warnings(&self) -> Vec<String> {
         let unstored = self.unstored.as_deref().map(|why| unstored_text(why, true));
         [
+            (self.no_sink, NO_SINK_TEXT),
             (self.silent, self.source.silent_text()),
             (self.not_muted, NOT_MUTED_TEXT),
             (self.voice_processing, self.source.voice_processing_text()),
@@ -2938,6 +2946,7 @@ mod tests {
             mono: false,
             behind: false,
             unstored: None,
+            no_sink: false,
         };
         assert_eq!(all.line(), "Listening to a tab: 1:01 captured.");
         assert_eq!(
@@ -3039,6 +3048,20 @@ mod tests {
             all.warnings(),
             [INPUT_SILENT_TEXT, INPUT_VOICE_PROCESSING_TEXT, MONO_TEXT]
         );
+        let no_sink = Listening {
+            no_sink: true,
+            ..all.clone()
+        };
+        assert_eq!(
+            no_sink.warnings(),
+            [
+                NO_SINK_TEXT,
+                INPUT_SILENT_TEXT,
+                INPUT_VOICE_PROCESSING_TEXT,
+                MONO_TEXT
+            ],
+            "intent review of M4, round 1: the row says why Play is off"
+        );
     }
 
     fn named(id: &str, label: &str, group: &str) -> Device {
@@ -3107,15 +3130,42 @@ mod tests {
         assert!(!live_stems(Source::Input, false));
     }
 
-    /// M4, review round 5: Play is off only while a growing song has no
-    /// live stems.  A tab capture keeps Play on.
+    /// M4, review round 5: Play is off while a growing song has no live
+    /// stems.  Intent review of M4, round 1: an input capture with no
+    /// `setSinkId` turns Play off too, with or without a growing song.  A
+    /// tab capture keeps Play on.
     #[test]
-    fn play_is_off_only_for_a_growing_song_with_no_live_stems() {
-        assert!(play_enabled(None), "no growing song");
-        assert!(play_enabled(Some(true)), "a growing song with live stems");
+    fn play_is_off_for_no_live_stems_and_for_an_input_with_no_set_sink_id() {
+        for has_sink_id in [true, false] {
+            assert!(play_enabled(None, None, has_sink_id), "no capture");
+            assert!(
+                play_enabled(None, Some(Source::Tab), has_sink_id),
+                "a tab capture"
+            );
+            assert!(
+                play_enabled(Some(true), Some(Source::Tab), has_sink_id),
+                "a tab capture with live stems"
+            );
+            assert!(
+                !play_enabled(Some(false), None, has_sink_id),
+                "a growing song with no live stems after the capture"
+            );
+        }
         assert!(
-            !play_enabled(Some(false)),
-            "a growing song with no live stems"
+            play_enabled(None, Some(Source::Input), true),
+            "an input capture with setSinkId"
+        );
+        assert!(
+            play_enabled(Some(true), Some(Source::Input), true),
+            "an input capture with setSinkId and live stems"
+        );
+        assert!(
+            !play_enabled(None, Some(Source::Input), false),
+            "an input capture with no setSinkId and no growing song"
+        );
+        assert!(
+            !play_enabled(Some(false), Some(Source::Input), false),
+            "an input capture with no setSinkId and a growing song"
         );
     }
 
