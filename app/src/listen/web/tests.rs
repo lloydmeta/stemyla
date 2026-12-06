@@ -1730,4 +1730,5 @@ fn the_page_writes_the_capture_layout_that_the_worker_reads() {
 mod devices;
 mod growing;
 mod input;
+mod rename;
 mod separate;

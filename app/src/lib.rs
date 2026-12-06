@@ -424,6 +424,36 @@ pub struct Inbox {
     /// Classic drums of the song `serial`, made in the decode worker or
     /// from a read of browser storage (D8 of the M7 plan).
     classic: Option<ClassicMade>,
+    /// Renames of kept songs that ended, in the order they ended (M5 of
+    /// listen-along).
+    renamed: Vec<Renamed>,
+    /// Saves of the stems of memory-path separations that ended.
+    memory_saved: Vec<MemorySaved>,
+}
+
+/// A rename of a kept song that ended (M5 of listen-along): its session,
+/// the name before it, and the new name or why it failed.  Web only.
+#[cfg(target_arch = "wasm32")]
+struct Renamed {
+    id: String,
+    old: String,
+    new: Result<String, String>,
+}
+
+/// The save of the stems of a memory-path separation, after it ended.
+/// The page makes the status line from it, with the name of a rename that
+/// came meanwhile.  Web only.
+#[cfg(target_arch = "wasm32")]
+struct MemorySaved {
+    session: String,
+    /// The name of the separation's click.
+    name: Option<String>,
+    count: usize,
+    secs: f64,
+    /// The song was not shown or being opened when its stems arrived, so
+    /// the status line says where they are kept.
+    show_kept: bool,
+    saved: Result<(), String>,
 }
 
 /// Classic drums that arrived for the song `serial` and the lanes of
@@ -1612,6 +1642,12 @@ pub struct StemApp {
     /// Songs kept in browser storage (id, meta), newest first.
     #[cfg(target_arch = "wasm32")]
     sessions: Vec<(String, store_meta::Meta)>,
+    /// The name of each session that this page renamed or opened since a
+    /// rename, with the token of the newest open when it applied (M5 of
+    /// listen-along).  An open with a token up to it can have read the old
+    /// name.
+    #[cfg(target_arch = "wasm32")]
+    renamed: std::collections::HashMap<String, (String, u64)>,
     /// `?streamtest`: the state of the storage playback test.
     #[cfg(target_arch = "wasm32")]
     streamtest: Option<std::rc::Rc<std::cell::RefCell<streamtest::Status>>>,
@@ -2395,6 +2431,8 @@ impl Default for StemApp {
             #[cfg(target_arch = "wasm32")]
             sessions: Vec::new(),
             #[cfg(target_arch = "wasm32")]
+            renamed: std::collections::HashMap::new(),
+            #[cfg(target_arch = "wasm32")]
             streamtest: None,
             #[cfg(target_arch = "wasm32")]
             separator: None,
@@ -2596,21 +2634,27 @@ impl StemApp {
                 .opening
                 .as_ref()
                 .is_some_and(|(_, opening)| *opening == id);
-            let kept = (destination == StemsGo::Kept && !being_opened)
-                .then(|| kept_text(&job, stems.len(), secs));
+            let show_kept = destination == StemsGo::Kept && !being_opened;
+            let (name, count) = (job.name.clone(), stems.len());
             let (to_save, pending) = (stems.clone(), self.pending.clone());
+            // M5 of listen-along: the inbox makes the text, so a rename
+            // while the stems are saved shows in it.
             wasm_bindgen_futures::spawn_local(async move {
-                let status = match store::save_stems(&id, SEPARATION_RATE, &to_save).await {
-                    Ok(()) => kept,
-                    Err(e) => Some(format!("Stems not kept in browser storage: {e:#}")),
-                };
-                if let Some(status) = status {
-                    pending.borrow_mut().status = Some(status);
-                }
+                let saved = store::save_stems(&id, SEPARATION_RATE, &to_save)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                pending.borrow_mut().memory_saved.push(MemorySaved {
+                    session: id,
+                    name,
+                    count,
+                    secs,
+                    show_kept,
+                    saved,
+                });
                 refresh_storage(&pending).await;
             });
         }
-        let name = song_name(&job);
+        let name = self.job_name(&job);
         let kept_status = format!(
             "Separated \"{name}\" into {} stems; keeping them in this browser…",
             stems.len()
@@ -2625,6 +2669,27 @@ impl StemApp {
             kept_status,
             note,
         );
+    }
+
+    /// The name of `job`'s song for its end text: the name that this page
+    /// last gave its session, by a rename or an open since one, else the
+    /// name of its click (M5 of listen-along).  The job leaves the job
+    /// slot at `done`, before its end text shows, so a rename meanwhile
+    /// does not reach it.
+    fn job_name(&self, job: &SeparationJob) -> String {
+        self.name_for(job.session.as_deref(), job.name.clone())
+    }
+
+    /// [`Self::job_name`] of a separation of `session` whose click named
+    /// its song `name`.
+    fn name_for(&self, session: Option<&str>, name: Option<String>) -> String {
+        #[cfg(target_arch = "wasm32")]
+        if let Some((renamed, _)) = session.and_then(|id| self.renamed.get(id)) {
+            return renamed.clone();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = session;
+        song_name(name)
     }
 
     /// Shows separated stems on the song they belong to, if it is shown.
@@ -2649,7 +2714,7 @@ impl StemApp {
         #[cfg(not(target_arch = "wasm32"))]
         let shown_session = None;
         let destination = job.destination(self.song_serial, shown_session);
-        let name = song_name(&job);
+        let name = self.job_name(&job);
         #[cfg(target_arch = "wasm32")]
         if destination == StemsGo::Kept
             && let Some(id) = job.session.clone()
@@ -2657,7 +2722,7 @@ impl StemApp {
         {
             // The open may have read the session before these stems.  If
             // they are not kept, a failed open says so (finding 3-9).
-            let kept = note.clone().unwrap_or_else(|| kept_text(&job, n, secs));
+            let kept = note.clone().unwrap_or_else(|| kept_text(&name, n, secs));
             self.stems_for_opening = Some(HeldStems {
                 session: id,
                 stems,
@@ -2730,7 +2795,8 @@ impl StemApp {
                 None => log::info!("listen: the stems are kept; the end already gave the status"),
             },
             None => {
-                self.status = not_kept.unwrap_or_else(|| kept_text(&job, count, secs));
+                let name = self.job_name(&job);
+                self.status = not_kept.unwrap_or_else(|| kept_text(&name, count, secs));
             }
             Some(Err(e)) => {
                 log::error!("separator: could not open the stored stems: {e:#}");
@@ -2740,9 +2806,10 @@ impl StemApp {
                 }
             }
             Some(Ok((stems, mix_overview))) => {
+                let name = self.job_name(&job);
                 let kept_status = not_kept
                     .clone()
-                    .unwrap_or_else(|| kept_text(&job, stems.len(), secs));
+                    .unwrap_or_else(|| kept_text(&name, stems.len(), secs));
                 self.show_separated(job, stems, (mix, mix_overview), secs, kept_status, not_kept);
             }
         }
@@ -3640,6 +3707,109 @@ impl StemApp {
             }
             refresh_storage(&pending).await;
         });
+    }
+
+    /// Renames the kept song of session `id` to `text`, as
+    /// [`store_meta::new_name`] cleans it (M5 of listen-along).  An empty
+    /// name does nothing, and the old name stays.  The result applies
+    /// through the inbox, after the write.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    pub fn rename_song(&mut self, id: &str, text: &str) {
+        let Some(name) = store_meta::new_name(text) else {
+            return;
+        };
+        let old = self
+            .sessions
+            .iter()
+            .find(|(listed, _)| listed == id)
+            .map(|(_, meta)| meta.name.clone())
+            .or_else(|| self.renamed.get(id).map(|(name, _)| name.clone()))
+            .or_else(|| {
+                (self.session.as_deref() == Some(id))
+                    .then(|| self.song_name.clone())
+                    .flatten()
+            })
+            .unwrap_or_default();
+        let (pending, repaint, id) = (self.pending.clone(), self.ctx.clone(), id.to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            let new = match store::rename(&id, &name).await {
+                Ok(()) => Ok(name),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            pending.borrow_mut().renamed.push(Renamed { id, old, new });
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint();
+            }
+            refresh_storage(&pending).await;
+        });
+    }
+
+    /// A rename that ended: on success, the shown song, the job in the
+    /// slot and [`Self::renamed`] take the new name, and the status line
+    /// says so.  Earlier status lines keep the name of their click.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn rename_arrived(&mut self, Renamed { id, old, new }: Renamed) {
+        let name = match new {
+            Ok(name) => name,
+            Err(e) => {
+                self.status = format!("Not renamed: {e}.");
+                return;
+            }
+        };
+        if self.session.as_deref() == Some(id.as_str()) {
+            self.song_name = Some(name.clone());
+        }
+        if let Some(job) = &mut self.separating {
+            job.take_capture_session();
+            if job.session.as_deref() == Some(id.as_str()) {
+                job.name = Some(name.clone());
+            }
+        }
+        self.status = renamed_text(&old, &name);
+        self.renamed.insert(id, (name, self.opens.get()));
+    }
+
+    /// The name of the open `token` of `session` that lands with `name`, the
+    /// name that it read from `meta` with no lock.  An open that started
+    /// before a rename applied can have read the old name, so it takes the
+    /// rename's.  A later open read `meta` after the rename, also a rename
+    /// of another tab, so its name goes into [`Self::renamed`].
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn name_of_open(
+        &mut self,
+        session: Option<&str>,
+        name: Option<String>,
+        token: u64,
+    ) -> Option<String> {
+        let Some(entry) = session.and_then(|id| self.renamed.get_mut(id)) else {
+            return name;
+        };
+        if entry.1 >= token {
+            return Some(entry.0.clone());
+        }
+        if let Some(name) = &name {
+            *entry = (name.clone(), token);
+        }
+        name
+    }
+
+    /// The save of a memory-path separation's stems ended: the status line
+    /// says where they are kept, with the name of a rename meanwhile, or
+    /// why they are not.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn memory_stems_saved(&mut self, saved: MemorySaved) {
+        match saved.saved {
+            Ok(()) if saved.show_kept => {
+                let name = self.name_for(Some(&saved.session), saved.name);
+                self.status = kept_text(&name, saved.count, saved.secs);
+            }
+            Ok(()) => {}
+            Err(e) => self.status = format!("Stems not kept in browser storage: {e}"),
+        }
     }
 
     /// Whether the shown song has stored lanes and there is no read-ahead
@@ -5449,8 +5619,8 @@ impl StemApp {
                         }
                         None => song,
                     };
+                    self.song_name = self.name_of_open(session.as_deref(), name, token);
                     self.session = session;
-                    self.song_name = name;
                     if self.take_growing_end(&song) {
                         self.keep_growing(song);
                     } else {
@@ -5490,6 +5660,14 @@ impl StemApp {
             if shown_silent {
                 self.status = format!("{}  {PLAYS_SILENT}", self.status);
             }
+        }
+        // M5 of listen-along: after the open's text, so it does not hide
+        // the rename's, and before the end texts of separations.
+        for renamed in inbox.renamed {
+            self.rename_arrived(renamed);
+        }
+        for saved in inbox.memory_saved {
+            self.memory_stems_saved(saved);
         }
         if let Some(token) = inbox.open_done
             && self.opening.as_ref().is_some_and(|(t, _)| *t == token)
@@ -6649,21 +6827,25 @@ impl eframe::App for StemApp {
     }
 }
 
-/// The name of a separation's song, for the status line.
-fn song_name(job: &SeparationJob) -> String {
-    job.name
-        .clone()
-        .unwrap_or_else(|| "the separated song".into())
+/// The name of a separation's song, for the status line, from the name of
+/// its click.
+fn song_name(name: Option<String>) -> String {
+    name.unwrap_or_else(|| "the separated song".into())
 }
 
-/// The status line for stems kept with a song that is not shown.
+/// The status line for stems kept with the song `name` that is not shown.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
-fn kept_text(job: &SeparationJob, n: usize, secs: f64) -> String {
+fn kept_text(name: &str, n: usize, secs: f64) -> String {
     format!(
-        "Separated \"{}\" into {n} stems in {secs:.0} s and kept them in this browser; open it from Storage to play them.",
-        song_name(job)
+        "Separated \"{name}\" into {n} stems in {secs:.0} s and kept them in this browser; open it from Storage to play them."
     )
+}
+
+/// The status line after a rename of a kept song (M5 of listen-along).
+#[cfg(target_arch = "wasm32")]
+pub fn renamed_text(old: &str, new: &str) -> String {
+    format!("Renamed \"{old}\" to \"{new}\".")
 }
 
 /// [`clock`] of `frames` rounded up to a whole second.  A refusal gives
@@ -8362,8 +8544,9 @@ mod tests {
             name: Some("lloyd - tune".into()),
             ..job(1, None)
         };
-        assert_eq!(song_name(&named), "lloyd - tune");
-        assert_eq!(song_name(&job(1, None)), "the separated song");
+        let app = StemApp::default();
+        assert_eq!(app.job_name(&named), "lloyd - tune");
+        assert_eq!(app.job_name(&job(1, None)), "the separated song");
     }
 
     /// A short song shown in a new app, and a job for it that keeps its
@@ -8879,18 +9062,18 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         fn deliver(worker: &web_sys::Worker, data: &JsValue);
         fn stub_estimate(usage: f64, quota: f64);
         fn unstub_estimate();
-        async fn sleep(ms: u32);
-        fn wav_blob(bytes: &[u8]) -> web_sys::Blob;
+        pub(super) async fn sleep(ms: u32);
+        pub(super) fn wav_blob(bytes: &[u8]) -> web_sys::Blob;
         fn refuse_writes();
         fn allow_writes();
     }
 
     /// Two seconds: short for the memory path's limit, long for a limit of
     /// one second.
-    const FRAMES: usize = 2 * 44_100;
+    pub(super) const FRAMES: usize = 2 * 44_100;
     const ONE_SECOND: usize = 44_100;
 
-    fn tone(frames: usize) -> Vec<f32> {
+    pub(super) fn tone(frames: usize) -> Vec<f32> {
         (0..frames)
             .map(|i| 0.25 * (0.01 * i as f32).sin())
             .collect()
@@ -8898,7 +9081,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 
     /// A stored song of [`FRAMES`] shown with its session, the model
     /// loaded, and the page's posts kept in the returned array.
-    async fn app_with_a_stored_song() -> (StemApp, js_sys::Array, String) {
+    pub(super) async fn app_with_a_stored_song() -> (StemApp, js_sys::Array, String) {
         let wav = engine::wav::encode_pcm16(&tone(FRAMES), &tone(FRAMES), 44_100);
         let id = store::save_sources(&[("acme.wav".into(), wav_blob(&wav))], 44_100)
             .await
@@ -8941,7 +9124,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 
     /// Presses Separate and waits for the browser's estimate, and for the
     /// mix write if the page writes the mix (D3 of M4).
-    async fn press_separate(app: &mut StemApp) {
+    pub(super) async fn press_separate(app: &mut StemApp) {
         app.start_separation(&egui::Context::default());
         settle(app).await;
         if app.separating.as_ref().map(|j| j.stage) == Some(JobStage::WritingMix) {
@@ -8976,7 +9159,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// Session `id`'s `meta`.
-    async fn meta_of(id: &str) -> store_meta::Meta {
+    pub(super) async fn meta_of(id: &str) -> store_meta::Meta {
         store::list()
             .await
             .into_iter()
@@ -9019,10 +9202,10 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The stems that the worker writes, in its order.
-    const NAMES: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
+    pub(super) const NAMES: [&str; 6] = ["bass", "drums", "other", "vocals", "guitar", "piano"];
 
     /// Stem `k`'s samples: a different tone for each stem.
-    fn stem_wave(k: usize) -> Vec<f32> {
+    pub(super) fn stem_wave(k: usize) -> Vec<f32> {
         let f = 0.002 * (k + 1) as f32;
         (0..FRAMES)
             .map(|i| 0.1 * (k + 1) as f32 * (f * i as f32).sin())
@@ -9037,7 +9220,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The worker's finished `.part` file of each stem in `names`.
-    async fn plant_parts(id: &str, names: &[&str]) {
+    pub(super) async fn plant_parts(id: &str, names: &[&str]) {
         for (k, name) in NAMES.iter().enumerate().filter(|(_, n)| names.contains(n)) {
             let wave = stem_wave(k);
             let negated: Vec<f32> = wave.iter().map(|v| -v).collect();
@@ -9048,7 +9231,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The worker's last `stored` reply and its `done`, then a frame.
-    fn deliver_stored_and_done(app: &mut StemApp) {
+    pub(super) fn deliver_stored_and_done(app: &mut StemApp) {
         let sep = app.separator.as_ref().expect("a separator");
         let (stored, _) = Reply::Stored {
             frames: FRAMES,
@@ -9711,7 +9894,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// Ends the test's worker and session.
-    async fn finish(mut app: StemApp, id: &str) {
+    pub(super) async fn finish(mut app: StemApp, id: &str) {
         if let Some(sep) = &mut app.separator {
             sep.stop();
         }
@@ -10392,6 +10575,11 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 /// worker's part files and delivers its replies.
 #[cfg(all(test, target_arch = "wasm32"))]
 mod decode_tests;
+
+/// Browser tests of the rename of a kept song on the page (M5 of
+/// `plans/active/listen-along.md`).
+#[cfg(all(test, target_arch = "wasm32"))]
+mod rename_tests;
 
 /// Browser tests of the stored lanes (D7 to D10 of
 /// `plans/completed/stream-from-storage-m6.md`): the reader fills the read-ahead

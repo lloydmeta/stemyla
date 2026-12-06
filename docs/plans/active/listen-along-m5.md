@@ -182,7 +182,13 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * `rename` that writes nothing: `the_list_gives_the_new_name_after_a_rename` (the list gave "acme").
   * `a_renamed_song_opens_and_lists_with_its_new_name` failed first on an `expect` with the first stub (the `meta` lost its `file` line), and then had an assert put before it.  It failed on that assert ("the renamed song opens") with the same stub; it passed with the second stub.
   * Then `cargo test -p app --lib store_meta`, and `web-test` with `store::` and with `decode_tests`, pass in Chrome and in Safari.
-* [ ] Step 2: the rename on the page.
+* [x] Step 2: the rename on the page (2026-12-07).  First failures, each on an assert:
+  * `apply_inbox` that ignores the renames: six of the eight tests of `rename_tests` (for example `a_rename_of_the_open_song_names_its_entry_and_a_later_save`, "song_name" gave `Some("acme")`, and `a_failed_rename_says_why_and_keeps_the_name`, the status was the song's text).
+  * `rename_song` that skips `new_name`: `an_empty_name_is_refused_and_writes_nothing` ("no write" gave "whole whole").
+  * An open that leaves the entry: `a_rename_of_another_tab_wins_after_an_open` (the end text named "lloyd") and `an_open_takes_the_newest_name` ("job_name gives the open song's name").
+  * `store::rename` that writes nothing: `listen::web::tests::rename::a_rename_between_the_stop_and_done_stays_through_the_end` ("StopThenDone: the name in meta").
+  * The other stubs of the plan, each in its own run, fail the tests that they aim at: a `job_name` that gives `job.name` (three tests), an open that takes `Opened::name` (two), a job's name that does not change (`BeforeDone: the job's name`), and an inbox that keeps one result (`two_rename_results_in_one_inbox_both_apply`).
+  * Then `web-test` with `rename_tests` and with `listen::web::tests::rename` passes in Chrome and in Safari.  In Safari, the capture test skips, as each capture test does there: the browser holds the audio context back (TD-96).
 * [ ] Step 3: the name of a capture's click.
 * [ ] Step 4: the controls.
 * [ ] Step 5: the docs and the debt.
@@ -198,6 +204,9 @@ None yet.
 * 2026-12-07, agent: the page applies a rename to `song_name` and to the job only after the write succeeds.  An open that started before the result applied takes the renamed name.  The end texts of a separation take the name through `job_name`.  Reason: an open reads `meta` with no lock, and a job leaves `self.separating` at `done`, before its end text shows (plan review round 1).
 * 2026-12-07, agent (plan review round 2): an open that lands after the rename's entry writes its own name into the entry.  A forget does not touch `renamed`.  Reason: `job_name` must not give an older name than the open song's; and no reader uses the entry of a forgotten id, since ids are never used again (`store::new_id`).
 * 2026-12-07, agent: a capture with no separation leaves the earlier song and its `song_name` at the click.  Reason: `song_name` names the song that shows, and the earlier song shows until the end's open (plan review round 1).
+* 2026-12-07, agent (Step 2): a rename's result in the inbox holds the old name too, as `rename_song` read it.  Reason: `renamed_text` needs it, and the list that the inbox applies first can already hold the new name.
+* 2026-12-07, agent (Step 2): the memory path's text and `job_name` use one lookup, `StemApp::name_for`.  Reason: one stub then covers both, and the two cannot drift.
+* 2026-12-07, agent (Step 2): the capture test of a rename between the stop and `done` runs through `end_around` in `growing.rs`, which is `end_with` with a hook after the capture's stop.  The hook waits for the saves into the session (`store::test_settled`).  Reason: the end of a growing song has one harness, and the hook keeps it.
 * 2026-12-07, agent: the controls are a modal dialog, opened from a "Rename…" button in each Storage row and from "Name it…" in the status row.  Reason: the other dialogs of the page are modals in pure functions, which the native snapshots draw.
 
 ## Outcomes and retrospective

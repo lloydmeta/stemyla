@@ -740,7 +740,7 @@ fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
 
 /// The order of the stop and `done` (Step 5 of the M3 plan).
 #[derive(Clone, Copy, Debug)]
-enum Order {
+pub(super) enum Order {
     StopThenDone,
     DoneThenStop,
     BothBeforeAFrame,
@@ -748,7 +748,7 @@ enum Order {
 
 /// The end of the capture of a test of the end (M4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tail {
+pub(super) enum Tail {
     /// The capture ends with sound.
     Sound,
     /// The capture ends with 5 s of exact zeros, so the stems are cut.
@@ -768,9 +768,9 @@ const TAIL_ZEROS_AUDIO_MS: u32 = 6_000;
 
 /// What a test of the end reads: the app after the end, the session, the
 /// click's `SharedParams`, the song serial and the decodes at the click.
-struct Ended {
-    app: StemApp,
-    id: String,
+pub(super) struct Ended {
+    pub(super) app: StemApp,
+    pub(super) id: String,
     params: Arc<engine::SharedParams>,
     serial: u64,
     decodes: u32,
@@ -802,10 +802,29 @@ async fn end_in(
 async fn end_with(
     order: Order,
     stems: usize,
+    failures: (bool, bool),
+    decodes_fail: bool,
+    before_end: Option<&dyn Fn(&StemApp)>,
+    tail: Tail,
+) -> Option<Ended> {
+    end_around(order, stems, failures, decodes_fail, before_end, tail, None).await
+}
+
+/// What a test does to the app and the capture's session between the
+/// capture's stop and the app's view of it (M5).
+pub(super) type Between = dyn Fn(&mut StemApp, &str);
+
+/// [`end_with`], with `between`, which runs after the capture's stop and
+/// before the app takes the stop or `done` (M5).  The test then waits for
+/// the saves into the session to end, and runs a frame.
+pub(super) async fn end_around(
+    order: Order,
+    stems: usize,
     (unstored_before, unstored_after): (bool, bool),
     decodes_fail: bool,
     before_end: Option<&dyn Fn(&StemApp)>,
     tail: Tail,
+    between: Option<&Between>,
 ) -> Option<Ended> {
     let trim = tail != Tail::Sound;
     if held_back_by_the_browser().await {
@@ -877,6 +896,11 @@ async fn end_with(
                 text: "full".into(),
             },
         );
+    }
+    if let Some(between) = between {
+        between(&mut app, &id);
+        store::test_settled(&id).await;
+        frame(&mut app);
     }
     let stop = |app: &mut StemApp| app.listen = ListenStage::Running(grown.running.clone());
     match order {
