@@ -614,7 +614,21 @@ It concerns VERIFY-1 and M3 of `plans/active/listen-along.md`.  `e2e capture-pla
 * What guards it: in Safari 27.2, a read of a `.part` file gives its bytes with no flush.  The test is `a_part_file_reads_with_its_bytes_after_each_segment_with_no_flush` (Step 2 of the M3 plan).  The page's code of a growing song is the same in each browser.
 * Fix: a Safari route for `e2e capture-play`, with a source that Safari can capture.
 
+### TD-118: no automated run meets a real loopback driver
+
+It concerns VERIFY-1 and M4 of `plans/active/listen-along.md`.  No loopback driver is installed on this Mac, and CI installs none.  So no automated run lists a real BlackHole or VB-CABLE device, or captures from one.  The labels in the tests come from the pages of the drivers, not from a browser.
+
+* What guards it: the unit tests of `core_name`, `is_loopback` and `output_check` (`app/src/listen.rs`), with the labels of the drivers' pages.  `e2e capture-input` runs the input route with Chrome's fake input device.  A person checks a loopback input by hand, once, in the PR.
+* Fix: a CI runner with BlackHole, or a person's run that records the labels that the browser gave.
+
 ## Known breaches
+
+### TD-119: an output that includes the loopback device passes the check of the output
+
+It breaks no rule.  It concerns M4 of `plans/active/listen-along.md`.  A macOS Multi-Output Device can include the loopback device.  Its label does not name the driver, so `listen::output_check` cannot see the loopback device in it.  Then the stems play into the loopback input, and the capture holds them.
+
+* What guards it: step 3 of the setup steps says `MULTI_OUTPUT_TEXT` on each platform.  `the_mac_steps_find_blackhole_and_a_fine_output` and `the_windows_steps_find_vb_cable` check that it shows.
+* Fix: none in view.  The browser gives no list of the devices in an output.
 
 ### TD-117: the sink of the stems applies only to the output of the capture's click
 

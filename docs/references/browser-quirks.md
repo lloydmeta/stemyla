@@ -176,6 +176,15 @@ The label of the default entry does not start with "Default - ", as a real devic
 * The code: `e2e capture-input` logs the list, and checks that the input route starts with a fine output (`xtask/src/e2e/capture.rs`).
 * Rule: none.
 
+## Chrome chooses the output of an `AudioContext`; Safari cannot
+
+Read on 2026-12-06, for M4 of `plans/active/listen-along.md`.  `AudioContext.setSinkId` is in Chrome 110 and later ([Chrome blog](https://developer.chrome.com/blog/audiocontext-setsinkid)).  A device other than the default needs the permission of `getUserMedia` first ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/setSinkId)).  Can I use lists no support in Safari ([caniuse](https://caniuse.com/mdn-api_audiocontext_setsinkid)).  `enumerateDevices` gives labels only after a permission ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/enumerateDevices)).  Two devices with the same `groupId` belong to the same physical device ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/MediaDeviceInfo/groupId)).
+
+* The entry of the system's default output has the `deviceId` "default".  Its label names the real device, with "Default - " at its start.  No run on this Mac measured that label for a real device: the runs use Chrome's fake devices (above), and no loopback driver is installed (TD-118).  So `listen::core_name` removes "Default - " and "Communications - ", and the check also compares the `groupId`.
+* A sink of "default" follows a later change of the system output.  So the page sets the concrete `deviceId` of the default entry's `groupId` (`listen::sink_id`).
+* The code: `app/src/listen/devices.rs` checks `"setSinkId" in AudioContext.prototype`, and sets the sink of the live output (`StemApp::set_sink`).  Without it, the setup steps say `NO_SINK_TEXT`.
+* Rule: none.
+
 ## A worker reads a file that another worker writes through sync access handles
 
 Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 1 of `plans/completed/listen-along-m2.md`).  No source settles whether `getFile()` fails while another worker holds a sync access handle.  MDN and a web-platform test show only that a second handle and a writable stream are refused ([createSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle/createSyncAccessHandle), [WPT lock test](https://chromium.googlesource.com/external/w3c/web-platform-tests/+/refs/tags/merge_pr_40590/fs/FileSystemFileHandle-sync-access-handle-writable-lock.https.tentative.worker.js), read on 2026-11-29).  So a test measured it.
