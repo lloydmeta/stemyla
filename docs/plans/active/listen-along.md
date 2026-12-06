@@ -198,6 +198,7 @@ A capture gets a name from its route and its time, such as "Input capture 2026-1
 * By hand, once, in the PR: Chrome with BlackHole 2ch as the input, from the start to the stop, with live stems on the headphones.  The page refuses the output "Default - BlackHole 2ch".
 * By hand, once, in the PR: Safari with BlackHole 2ch as the input, from the start to the kept and separated song (done by the maintainer on 2026-12-06).
 * By hand, once, in the PR: VB-CABLE on Windows.
+* By hand, once, in the PR: rename a kept song in Chrome and in Safari, then reload.  The Storage list and "Save" give the new name.
 * Each hand check that no person did goes under "Not verified".
 
 ## Idempotence and recovery
@@ -324,6 +325,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-12-06, agent (intent review of M4, round 2): "The delay" ties the stems after the stop to an input capture with no `setSinkId`, and M5's test case names the places that show the name.  Reason: `live_stems` is false only for an input capture with no `setSinkId`, and the page has no title of the open song.
 
 * 2026-12-06, agent (intent review of M4, round 3): M5 gets the window from the stop to the end's open, and the old `song_name` of a growing capture, as facts and test cases.  Reason: a rename in that window races `keep_growing_stems`, and Save after a failed end's open uses the earlier song's name.
+* 2026-12-07, agent (intent review of M5, round 1): Validation lists the hand check of a rename, and the rename field selects the whole default name when it opens.  Reason: the PR's "Not verified" list comes from Validation, and "Name it…" exists because a person replaces the default name.
 
 ## Outcomes and retrospective
 
