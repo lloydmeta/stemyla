@@ -330,32 +330,41 @@ async fn an_input_with_voice_processing_says_so() {
 /// The page refuses to start when the stems would play into the loopback
 /// input: the check is `Refuse`, "Start listening" is off, and no capture
 /// starts.  The same list with the speakers as the default output is fine.
+/// The spy of `setSinkId` gives each browser a `setSinkId`: with none, the
+/// page never refuses.  No capture starts, so no call waits for the spy.
 #[wasm_bindgen_test]
 async fn the_page_refuses_an_output_that_is_the_loopback_input() {
     dv_unspy().await;
+    sk_unspy();
     forget_devices();
+    sk_spy(false);
     let (mut app, posts) = ready_app();
     dv_spy(REFUSED, false);
     listed_setup(&mut app).await;
-    let setup = setup_of(&app).cloned().expect("the setup steps");
-    assert_eq!(setup.input.as_deref(), Some("bh"));
-    assert_eq!(setup.check(), OutputCheck::Refuse);
-    assert!(!setup.can_start(), "\"Start listening\" is off");
+    let refused = setup_of(&app).cloned().expect("the setup steps");
     app.start_input(&egui::Context::default());
     drawn_frame(&mut app);
-    assert!(setup_of(&app).is_some(), "the setup steps stay open");
-    assert_eq!(capture_separations(&posts), 0, "no capture starts");
-    assert!(app.growing.is_none(), "no growing song");
+    let stays_open = setup_of(&app).is_some();
+    let separations = capture_separations(&posts);
+    let grows = app.growing.is_some();
     dv_unspy().await;
 
     dv_spy(FINE, false);
     app.listen = ListenStage::Asking;
     listed_setup(&mut app).await;
     dv_unspy().await;
-    let setup = setup_of(&app).cloned().expect("the setup steps");
-    assert_eq!(setup.check(), OutputCheck::Fine);
-    assert!(setup.can_start(), "\"Start listening\" is on");
+    sk_unspy();
+    let fine = setup_of(&app).cloned().expect("the setup steps");
     app.listen = ListenStage::Closed;
+    assert!(refused.has_sink_id, "the spy gives setSinkId");
+    assert_eq!(refused.input.as_deref(), Some("bh"));
+    assert_eq!(refused.check(), OutputCheck::Refuse);
+    assert!(!refused.can_start(), "\"Start listening\" is off");
+    assert!(stays_open, "the setup steps stay open");
+    assert_eq!(separations, 0, "no capture starts");
+    assert!(!grows, "no growing song");
+    assert_eq!(fine.check(), OutputCheck::Fine);
+    assert!(fine.can_start(), "\"Start listening\" is on");
 }
 
 /// The maintainer's decision in review round 3 of M4: with no `setSinkId`,
@@ -481,8 +490,10 @@ struct PlayGate {
 }
 
 /// An earlier song plays, and a capture from `source` starts with the
-/// model not ready.  With `remove`, the browser has no `setSinkId`.  `None`
-/// when the browser holds the audio back.
+/// model not ready.  The spy of `setSinkId` runs, so each browser has a
+/// `setSinkId`.  With `remove`, the browser has none.  The app opens no
+/// live output, so no call of `setSinkId` waits for the spy.  `None` when
+/// the browser holds the audio back.
 async fn play_while_listening(source: crate::listen::Source, remove: bool) -> Option<PlayGate> {
     if held_back_by_the_browser().await {
         return None;
@@ -491,9 +502,7 @@ async fn play_while_listening(source: crate::listen::Source, remove: bool) -> Op
     dv_unspy().await;
     sk_unspy();
     forget_devices();
-    if remove {
-        sk_spy(true);
-    }
+    sk_spy(remove);
     let mut app = StemApp {
         want_device: false,
         ..StemApp::default()

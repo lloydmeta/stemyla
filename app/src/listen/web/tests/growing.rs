@@ -719,6 +719,14 @@ enum Tail {
     ZerosAndAShortStem,
 }
 
+/// The frames of zeros that a capture with a tail of zeros counts before
+/// its stop: 5 s.
+const TAIL_ZEROS: usize = 5 * RATE as usize;
+
+/// The most time that a test of the end waits for [`TAIL_ZEROS`].  A clock
+/// that runs at a third of real time still gives them.
+const TAIL_ZEROS_BOUND_MS: u32 = 15_000;
+
 /// What a test of the end reads: the app after the end, the session, the
 /// click's `SharedParams`, the song serial and the decodes at the click.
 struct Ended {
@@ -775,8 +783,22 @@ async fn end_with(
     let decodes = crate::decoder::test_decodes();
     let ended = lt_ended(&grown.source, 10_000).await;
     assert!(ended, "the source ended");
-    // The capture lags the source by a few ms, so 5.5 s give 5 s of zeros.
-    lt_sleep(if trim { 5_500 } else { 200 }).await;
+    if trim {
+        // The capture can lag the source by more than 0.5 s: 4.88 s of zeros
+        // came in 5.5 s in Safari (CI run 47650324004).  So the test waits
+        // for the zeros that the capture counts, not for a time.
+        let zeros = || grown.running.state.borrow().capture.trailing_zeros();
+        let enough = wait_until(|| zeros() >= TAIL_ZEROS, TAIL_ZEROS_BOUND_MS).await;
+        assert!(
+            enough,
+            "{TAIL_ZEROS} frames of zeros within {TAIL_ZEROS_BOUND_MS} ms: {} came, capture context {:?}, source {}",
+            zeros(),
+            grown.running.context_state(),
+            lt_clock(&grown.source)
+        );
+    } else {
+        lt_sleep(200).await;
+    }
     grown.running.stop();
     let done = finished(&grown.running).await;
     lt_close(&grown.source).await;
