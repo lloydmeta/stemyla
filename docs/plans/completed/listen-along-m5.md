@@ -220,6 +220,9 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * Round 3 (at `4c490ff`): 2 agents.  Mutants: tested 1, caught 1.  No findings, so it is the last round (decision 0024).
 * [x] Intent review fix I1 (2026-12-07).  The rename dialog selects the whole text of its field when the field first has the focus, so typing replaces the old name.  `typing_replaces_the_old_name_then_adds_to_the_new_one` failed first on its assert: the outcome was "Input capture 2026-12-06 16-51lloyd acme", not "lloyd acme".  It also checks that a later frame does not select again, and that an arrow key ends the selection.  The snapshot `rename_dialog.png` changed: it shows the selection.  `cargo test -p app --test rename` and `cargo test -p app --lib` pass.
 * [x] Review round 4 fixes (2026-12-07).  Finding 4-1: a dialog opened from the keyboard (Tab, then Enter on the button) did not select the old name, since the button kept the focus at the dialog's first frame.  `a_dialog_opened_from_the_keyboard_selects_the_old_name` failed first on its assert: the outcome was "Input capture 2026-12-06 16-51lloyd", not "lloyd".  Now the dialog selects once the field has the focus.  No snapshot changed.  `cargo test -p app --test rename` (12 tests) and `cargo test -p app --lib` pass.
+* [x] Review rounds after the intent review (2026-12-07), in the same run:
+  * Round 4 (at `1125650`, since `4c490ff`): 4 agents.  Mutants: tested 1, caught 1.  One significant should-fix finding (4-1, the selection of a dialog opened from the keyboard), fixed in `f72577f`.  Three doc nits (4-2 to 4-4) are reported, not fixed.
+  * Round 5 (at `f72577f`, since `1125650`): 2 agents.  No mutants in the diff.  One doc nit (5-1) is reported, not fixed.  It is the last round (decision 0024).
 
 ## Surprises and discoveries
 
