@@ -166,7 +166,7 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 
 ## Chrome's fake devices have their own labels, with no "Default - "
 
-Seen in Chrome 158 on macOS 27.2, on an Apple M2 Pro, on 2026-12-06 (Step 6 of `plans/active/listen-along-m4.md`).  With `--use-fake-device-for-media-stream` and the permission, `enumerateDevices` gave these labels in this order:
+Seen in Chrome 158 on macOS 27.2, on an Apple M2 Pro, on 2026-12-06 (Step 6 of `plans/completed/listen-along-m4.md`).  With `--use-fake-device-for-media-stream` and the permission, `enumerateDevices` gave these labels in this order:
 
 * Inputs: "Fake Default Audio Input", "Fake Audio Input 1" and "Fake Audio Input 2".
 * A camera: "fake_device_0".

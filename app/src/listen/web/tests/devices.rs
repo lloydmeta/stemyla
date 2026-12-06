@@ -1,5 +1,5 @@
 //! Browser tests of the device glue of the input route (Step 3 of
-//! `plans/active/listen-along-m4.md`).  A spy replaces `enumerateDevices`
+//! `plans/completed/listen-along-m4.md`).  A spy replaces `enumerateDevices`
 //! and `getUserMedia` of `navigator.mediaDevices`.  Its `getUserMedia`
 //! records the constraints, and gives the stream of a
 //! `MediaStreamAudioDestinationNode`.

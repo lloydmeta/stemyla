@@ -1548,6 +1548,16 @@ pub const KNOWN_MISSED: &[Known] = &[
         code: "let state = p",
         offset: 1,
     },
+    // M4 of `docs/plans/completed/listen-along-m4.md`, review round 1
+    // (finding 1-26): `stop_after_8_s` clicks the page of a live WebDriver
+    // session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace stop_after_8_s -> Result<()> with Ok(())",
+        code: "let sound = Instant::now();",
+        offset: 1,
+    },
     // M1, round 3 (findings 3-23, 3-25 and 3-34).
     Known {
         debt: "TD-39",

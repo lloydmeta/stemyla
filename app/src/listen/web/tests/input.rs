@@ -1,5 +1,5 @@
 //! Browser tests of the input route (Step 4 of
-//! `plans/active/listen-along-m4.md`): the click of "Start listening", the
+//! `plans/completed/listen-along-m4.md`): the click of "Start listening", the
 //! growing song of an input capture, its monitor, its warnings and the
 //! refusal of the output.  The spy of `devices.rs` replaces
 //! `navigator.mediaDevices`, and the test delivers the worker's replies.
