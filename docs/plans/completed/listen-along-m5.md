@@ -224,7 +224,9 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
 * [x] Review round 6 fixes (2026-12-07).  Finding 6-1: `an_entry_with_a_long_name_fits_a_phone` now also checks that the name ends at or before 390 points, and that it takes more than one line (more than 1.5 times the height of "Forget").  With a stub that does not wrap the name (`Label::extend`), it failed first on its assert: "the name ends at 412.1875, past 390".  With the code of I2-1 it passes.  No product code changed.  `cargo test -p app --test rename` passes (13 tests).
 * [x] Review rounds after the intent review (2026-12-07), in the same run:
   * Round 4 (at `1125650`, since `4c490ff`): 4 agents.  Mutants: tested 1, caught 1.  One significant should-fix finding (4-1, the selection of a dialog opened from the keyboard), fixed in `f72577f`.  Three doc nits (4-2 to 4-4) are reported, not fixed.
-  * Round 5 (at `f72577f`, since `1125650`): 2 agents.  No mutants in the diff.  One doc nit (5-1) is reported, not fixed.  It is the last round (decision 0024).
+  * Round 5 (at `f72577f`, since `1125650`): 2 agents.  No mutants in the diff.  One doc nit (5-1) is reported, not fixed.  It was the last round before the second intent review.
+  * Round 6 (at `9a58112`, since `f72577f`): 4 agents.  No mutants in the diff.  One should-fix finding on VERIFY-1 (6-1, no test that the Storage name wraps), fixed in `1205f30`.  Two nits (6-2, 6-3) are reported, not fixed.
+  * Round 7 (at `1205f30`, since `9a58112`): 1 agent.  No mutants in the diff.  No findings, so it is the last round (decision 0024).
 
 ## Surprises and discoveries
 
