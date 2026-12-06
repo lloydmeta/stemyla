@@ -1,0 +1,175 @@
+//! The controls of the rename of a kept song (M5 of
+//! `plans/active/listen-along.md`): the dialog, one entry of the Storage
+//! list, and the status row with "Name it…".  They are pure functions, so
+//! the native snapshot tests draw them (`tests/rename.rs`).
+
+use crate::store_meta::new_name;
+use eframe::egui;
+
+/// The title of the dialog.
+pub const RENAME_TITLE: &str = "Rename the song";
+/// The button of the dialog that renames.
+pub const RENAME_BUTTON: &str = "Rename";
+/// The button of each entry of the Storage list that opens the dialog.
+pub const RENAME_ENTRY: &str = "Rename…";
+/// The button of the status row after the stop of a capture.
+pub const NAME_IT_BUTTON: &str = "Name it…";
+/// The hover text of "Rename" while the name is empty.
+pub const EMPTY_NAME_TEXT: &str = "A name needs at least one character that is not a space.";
+/// The hover text of "Rename…".
+pub const RENAME_HOVER: &str = "Give this song a new name in this browser";
+/// The hover text of "Rename…" while a reset runs.
+pub const RESETTING_HOVER: &str = "Wait for the reset to end";
+/// The hover text of "Name it…".
+pub const NAME_IT_HOVER: &str = "Give the kept song a name of your own";
+
+/// The state of the dialog: the session, its name now, and the text of the
+/// field, which starts as the name now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rename {
+    pub id: String,
+    pub old: String,
+    pub text: String,
+}
+
+impl Rename {
+    /// The dialog for the session `id`, named `old` now.
+    pub fn new(id: &str, old: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            old: old.to_string(),
+            text: old.to_string(),
+        }
+    }
+}
+
+/// What the dialog gave in its last frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameOutcome {
+    /// "Rename", or Enter in the field, with the text of the field.
+    Rename(String),
+    /// "Cancel", Escape, or a click outside the dialog.
+    Cancelled,
+}
+
+/// The dialog: the title, a one-line field, "Rename" and "Cancel".  Enter
+/// in the field is the same as "Rename".  While the field holds no name
+/// ([`new_name`]), "Rename" is off and Enter does nothing.  `None` while it
+/// stays open.
+#[cfg_attr(mutants, mutants::skip)]
+pub fn dialog(ctx: &egui::Context, rename: &mut Rename) -> Option<RenameOutcome> {
+    let mut outcome = None;
+    let modal = egui::Modal::new(egui::Id::new("rename_dialog")).show(ctx, |ui| {
+        ui.set_max_width(440.0);
+        ui.heading(RENAME_TITLE);
+        ui.label(format!("A new name for \"{}\":", rename.old));
+        // The field takes the focus when the dialog opens, and after a
+        // refused Enter.  The check comes before the field: Enter gives up
+        // the focus inside it, and `lost_focus` must then stay true.
+        let unfocused = ui.memory(|m| m.focused().is_none());
+        let field = ui.add(egui::TextEdit::singleline(&mut rename.text).desired_width(420.0));
+        if unfocused {
+            field.request_focus();
+        }
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let named = new_name(&rename.text).is_some();
+        ui.horizontal(|ui| {
+            let pressed = ui
+                .add_enabled(named, egui::Button::new(RENAME_BUTTON))
+                .on_disabled_hover_text(EMPTY_NAME_TEXT)
+                .clicked();
+            if named && (pressed || enter) {
+                outcome = Some(RenameOutcome::Rename(rename.text.clone()));
+            }
+            if ui.button("Cancel").clicked() {
+                outcome = Some(RenameOutcome::Cancelled);
+            }
+        });
+    });
+    match outcome {
+        None if modal.should_close() => Some(RenameOutcome::Cancelled),
+        outcome => outcome,
+    }
+}
+
+/// One entry of the Storage list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub name: &'a str,
+    /// The song has stems.
+    pub separated: bool,
+    /// The song is the open song.
+    pub current: bool,
+    pub can_open: bool,
+    /// Off only while a reset runs.
+    pub can_rename: bool,
+    pub can_forget: bool,
+    /// Why "Forget" is off, when it is.
+    pub forget_off: &'a str,
+}
+
+/// A press of a button of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowPress {
+    Open,
+    Rename,
+    Forget,
+}
+
+/// An entry of the Storage list: the name, ", separated", "Open" (not for
+/// the open song), "Rename…" and "Forget".
+#[cfg_attr(mutants, mutants::skip)]
+pub fn storage_row(ui: &mut egui::Ui, row: &Row) -> Option<RowPress> {
+    ui.horizontal(|ui| {
+        let mut press = None;
+        let stems = if row.separated { ", separated" } else { "" };
+        let label = format!("{}{stems}", row.name);
+        if row.current {
+            ui.strong(label);
+        } else {
+            ui.label(label);
+        }
+        if !row.current
+            && ui
+                .add_enabled(row.can_open, egui::Button::new("Open").small())
+                .clicked()
+        {
+            press = Some(RowPress::Open);
+        }
+        if ui
+            .add_enabled(row.can_rename, egui::Button::new(RENAME_ENTRY).small())
+            .on_hover_text(RENAME_HOVER)
+            .on_disabled_hover_text(RESETTING_HOVER)
+            .clicked()
+        {
+            press = Some(RowPress::Rename);
+        }
+        if ui
+            .add_enabled(row.can_forget, egui::Button::new("Forget").small())
+            .on_hover_text("Delete this song and its stems from the browser")
+            .on_disabled_hover_text(row.forget_off)
+            .clicked()
+        {
+            press = Some(RowPress::Forget);
+        }
+        press
+    })
+    .inner
+}
+
+/// The status line under the transport, with "Name it…" after it when
+/// `offer` is true.  True at the click of "Name it…".
+#[cfg_attr(mutants, mutants::skip)]
+pub fn status_row(ui: &mut egui::Ui, status: &str, offer: bool) -> bool {
+    if !offer {
+        ui.label(status);
+        return false;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(status);
+        ui.button(NAME_IT_BUTTON)
+            .on_hover_text(NAME_IT_HOVER)
+            .clicked()
+    })
+    .inner
+}

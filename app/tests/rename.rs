@@ -1,0 +1,244 @@
+//! The controls of the rename of a kept song: the dialog, an entry of the
+//! Storage list, and the status row with "Name it…" (M5 of
+//! `plans/active/listen-along.md`).  Native only: egui_kittest renders
+//! through wgpu.
+#![cfg(not(target_arch = "wasm32"))]
+
+use app::rename::{
+    NAME_IT_BUTTON, RENAME_BUTTON, RENAME_ENTRY, RENAME_TITLE, Rename, RenameOutcome, Row,
+    RowPress, dialog, status_row, storage_row,
+};
+use eframe::egui;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, SnapshotResults};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The lock that each snapshot test takes before it renders.
+static RENDER: Mutex<()> = Mutex::new(());
+
+/// Lets one snapshot test render through wgpu at a time, as in
+/// `tests/listen.rs` (TD-110).
+fn one_render_at_a_time() -> MutexGuard<'static, ()> {
+    RENDER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The size of the app's window in `ui.rs`.
+const SIZE: [f32; 2] = [1100.0, 600.0];
+
+/// The name of a capture from its route and its time.
+const CAPTURE: &str = "Input capture 2026-12-06 16-51";
+
+/// The dialog's state, and its outcome after the last frame.
+type DialogState = (Rename, Option<RenameOutcome>);
+
+/// The dialog for the capture, with `text` in its field.
+fn dialog_harness(text: &str) -> Harness<'static, DialogState> {
+    let rename = Rename {
+        text: text.to_string(),
+        ..Rename::new("1792640000000", CAPTURE)
+    };
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, (rename, outcome): &mut DialogState| {
+                if outcome.is_none() {
+                    *outcome = dialog(ui.ctx(), rename);
+                }
+            },
+            (rename, None),
+        );
+    h.run();
+    h
+}
+
+fn outcome(h: &Harness<'static, DialogState>) -> Option<RenameOutcome> {
+    h.state().1.clone()
+}
+
+fn rename_is_off(h: &Harness<'static, DialogState>) -> bool {
+    h.get_by_label(RENAME_BUTTON).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_dialog_starts_with_the_old_name() {
+    let h = dialog_harness(&Rename::new("1792640000000", CAPTURE).text);
+    assert!(h.query_by_label(RENAME_TITLE).is_some());
+    assert!(
+        h.query_by_label(&format!("A new name for \"{CAPTURE}\":"))
+            .is_some()
+    );
+    assert!(!rename_is_off(&h), "the old name is a name");
+    assert_eq!(outcome(&h), None);
+}
+
+#[test]
+fn rename_gives_the_text_of_the_field() {
+    let mut h = dialog_harness("lloyd at acme");
+    h.get_by_label(RENAME_BUTTON).click();
+    h.run();
+    assert_eq!(
+        outcome(&h),
+        Some(RenameOutcome::Rename("lloyd at acme".into()))
+    );
+}
+
+#[test]
+fn enter_in_the_field_gives_the_text_of_the_field() {
+    let mut h = dialog_harness("beachape");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(outcome(&h), Some(RenameOutcome::Rename("beachape".into())));
+}
+
+#[test]
+fn an_empty_name_turns_rename_off_and_enter_does_nothing() {
+    for text in ["", "   "] {
+        let mut h = dialog_harness(text);
+        assert!(rename_is_off(&h), "{text:?}: Rename is off");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(outcome(&h), None, "{text:?}: Enter gives no outcome");
+    }
+}
+
+#[test]
+fn cancel_and_escape_close_the_dialog() {
+    let mut h = dialog_harness("lloyd");
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert_eq!(outcome(&h), Some(RenameOutcome::Cancelled));
+
+    let mut h = dialog_harness("lloyd");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(outcome(&h), Some(RenameOutcome::Cancelled));
+}
+
+/// Which song an entry of the Storage list shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Entry {
+    /// A song that is not open.
+    Kept,
+    /// The open song.
+    Open,
+    /// A song whose stems a separation writes now.
+    Separating,
+}
+
+fn row_of(entry: Entry) -> Row<'static> {
+    Row {
+        name: CAPTURE,
+        separated: entry != Entry::Kept,
+        current: entry == Entry::Open,
+        can_open: true,
+        can_rename: true,
+        can_forget: entry != Entry::Separating,
+        forget_off: "A separation is writing this song's stems; forget it once the separation ends",
+    }
+}
+
+/// The entries of the Storage list, one for each of `entries`; the state is
+/// the last press, with its entry.
+fn rows_harness(entries: &'static [Entry]) -> Harness<'static, Option<(Entry, RowPress)>> {
+    let mut h = Harness::builder()
+        .with_size([700.0, 160.0])
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            move |ui, pressed: &mut Option<(Entry, RowPress)>| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    for entry in entries {
+                        if let Some(press) = storage_row(ui, &row_of(*entry)) {
+                            *pressed = Some((*entry, press));
+                        }
+                    }
+                });
+            },
+            None,
+        );
+    h.run();
+    h
+}
+
+#[test]
+fn each_button_of_an_entry_gives_its_press() {
+    for (label, press) in [
+        ("Open", RowPress::Open),
+        (RENAME_ENTRY, RowPress::Rename),
+        ("Forget", RowPress::Forget),
+    ] {
+        let mut h = rows_harness(&[Entry::Kept]);
+        h.get_by_label(label).click();
+        h.run();
+        assert_eq!(*h.state(), Some((Entry::Kept, press)), "{label}");
+    }
+}
+
+#[test]
+fn the_open_song_has_no_open_and_a_separating_song_cannot_be_forgotten() {
+    let h = rows_harness(&[Entry::Open]);
+    assert!(
+        h.query_by_label("Open").is_none(),
+        "no Open for the open song"
+    );
+    assert!(h.query_by_label(RENAME_ENTRY).is_some());
+    let mut h = rows_harness(&[Entry::Separating]);
+    let forget = h.get_by_label("Forget").accesskit_node().is_disabled();
+    assert!(forget, "Forget is off while a separation writes the stems");
+    h.get_by_label(RENAME_ENTRY).click();
+    h.run();
+    assert_eq!(
+        *h.state(),
+        Some((Entry::Separating, RowPress::Rename)),
+        "a rename is on while a separation writes the stems"
+    );
+}
+
+/// The status row; the state is true after a click of "Name it…".
+fn status_harness(offer: bool) -> Harness<'static, bool> {
+    let mut h = Harness::builder()
+        .with_size([1100.0, 80.0])
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            move |ui, clicked: &mut bool| {
+                egui::Frame::central_panel(ui.style()).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    let status = "7 stems, 12.0 s at 44100 Hz";
+                    if status_row(ui, status, offer) {
+                        *clicked = true;
+                    }
+                });
+            },
+            false,
+        );
+    h.run();
+    h
+}
+
+#[test]
+fn name_it_shows_only_with_the_offer_and_gives_its_click() {
+    let h = status_harness(false);
+    assert!(h.query_by_label("7 stems, 12.0 s at 44100 Hz").is_some());
+    assert!(h.query_by_label(NAME_IT_BUTTON).is_none());
+    let mut h = status_harness(true);
+    assert!(h.query_by_label("7 stems, 12.0 s at 44100 Hz").is_some());
+    h.get_by_label(NAME_IT_BUTTON).click();
+    h.run();
+    assert!(*h.state(), "the click of Name it");
+}
+
+#[test]
+fn snapshots() {
+    let _render = one_render_at_a_time();
+    let mut results = SnapshotResults::new();
+    let mut h = dialog_harness(CAPTURE);
+    results.add(h.try_snapshot("rename_dialog"));
+    let mut h = dialog_harness("");
+    results.add(h.try_snapshot("rename_dialog_empty"));
+    let mut h = rows_harness(&[Entry::Kept, Entry::Open, Entry::Separating]);
+    results.add(h.try_snapshot("rename_storage_rows"));
+    let mut h = status_harness(false);
+    results.add(h.try_snapshot("rename_status"));
+    let mut h = status_harness(true);
+    results.add(h.try_snapshot("rename_status_name_it"));
+}

@@ -194,12 +194,18 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * A `show_earlier` that keeps the capture's name: `the_click_names_the_capture_and_a_cancelled_pick_names_the_earlier_song` ("the earlier song's name").
   * A click that sets `song_name` before it checks the model: `with_no_model_the_earlier_name_stays_until_the_end_opens_the_capture` ("the earlier song shows").
   * Then `web-test --browser chrome listen::web::tests` passes (102 tests), and `listen::web::tests::rename` passes in Safari.  In Safari, the three tests that capture skip (TD-96); the test of the click runs.
-* [ ] Step 4: the controls.
+* [x] Step 4: the controls (2026-12-07).  First failures, each on an assert:
+  * Native (`cargo test -p app --test rename`), with a dialog whose button is always on, a Storage row that gives no press, and a status row with no button: `an_empty_name_turns_rename_off_and_enter_does_nothing` ("Rename is off"), `each_button_of_an_entry_gives_its_press` ("Open"), `the_open_song_has_no_open_and_a_separating_song_cannot_be_forgotten` ("a rename is on while a separation writes the stems") and `name_it_shows_only_with_the_offer_and_gives_its_click`.  `enter_in_the_field_gives_the_text_of_the_field` failed too, on a real fault (see Surprises).  `snapshots` failed with no PNG.
+  * Native, with a dialog whose field starts empty, which gives the old name, and which ignores "Cancel" and Escape: `the_dialog_starts_with_the_old_name`, `rename_gives_the_text_of_the_field` and `cancel_and_escape_close_the_dialog`.
+  * Browser, with a menu that never asks for the refresh: `a_rename_in_another_tab_shows_when_the_list_opens_again` ("the open of the list asks for the sessions").  With a `name_offer` that is never set: `the_stop_of_a_capture_offers_to_name_it_until_another_song_opens` and `a_rename_through_the_offer_ends_it` ("the offer").
+  * Then `cargo test -p app --test rename` passes with 5 snapshots (`rename_dialog`, `rename_dialog_empty`, `rename_storage_rows`, `rename_status`, `rename_status_name_it`).  `web-test` with `rename_tests` and with `listen::web::tests::rename` passes in Chrome and in Safari; in Safari the capture tests skip (TD-96).  After `trunk build --release`, `e2e playback`, `e2e capture`, `e2e capture-input` and `e2e capture-play --weights` pass in Chrome, each with exit code 0.  No click position missed, so the layout and the scenarios do not change.
+  * The command and the list of snapshot tests now name `app/tests/rename.rs`: VERIFY-1 in `docs/invariants.md`, `docs/working-with-agents.md`, and the hint of `no_build_file_updates_snapshots` (`xtask/src/rules.rs`).
 * [ ] Step 5: the docs and the debt.
 
 ## Surprises and discoveries
 
-None yet.
+* 2026-12-07 (Step 4): the first dialog asked for the focus of its field after the field, whenever no widget had it.  Enter in a one-line field gives up the focus inside the field, so the dialog took it back in the same frame, and `lost_focus` stayed false.  So Enter did nothing.  `enter_in_the_field_gives_the_text_of_the_field` found it.  Now the dialog reads the focus before it draws the field.
+* 2026-12-07 (Step 2): in Safari, `web-test` holds back each audio context, so each test that runs a capture skips there (TD-96).  The rename tests of a capture run in Chrome only.  The tests of the click and of the page run in both browsers.
 
 ## Decision log
 

@@ -330,3 +330,25 @@ async fn two_rename_results_in_one_inbox_both_apply() {
     assert_eq!(name.as_deref(), Some("lloyd"));
     assert_eq!(entries, (Some("lloyd".into()), Some("acme".into())));
 }
+
+/// M5: a rename in another tab shows in this page's Storage list when the
+/// list opens again.  The list asks for the sessions once at each open.
+#[wasm_bindgen_test]
+async fn a_rename_in_another_tab_shows_when_the_list_opens_again() {
+    let (mut app, _posts, id) = app_with_a_stored_song().await;
+    app.sessions = store::list().await;
+    app.storage_shown(false);
+    // Another tab renames the song.
+    store::rename(&id, "lloyd").await.expect("renamed");
+    app.storage_shown(true);
+    let came = inbox_holds(&app, |inbox| inbox.sessions.is_some()).await;
+    app.apply_inbox(&egui::Context::default());
+    let listed = listed_name(&app, &id);
+    app.storage_shown(true);
+    sleep(300).await;
+    let again = app.pending.borrow().sessions.is_some();
+    finish(app, &id).await;
+    assert!(came, "the open of the list asks for the sessions");
+    assert_eq!(listed.as_deref(), Some("lloyd"));
+    assert!(!again, "a list that stays open asks for no refresh");
+}

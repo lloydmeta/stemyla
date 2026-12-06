@@ -156,3 +156,95 @@ async fn with_no_model_the_earlier_name_stays_until_the_end_opens_the_capture() 
     assert_eq!(app.song_name.as_deref(), Some(done.name.as_str()));
     store::test_wipe().await;
 }
+
+/// M5: after the stop of a capture with no separation, the status line
+/// offers to name it, once its song shows.  An open of another song hides
+/// the offer.
+#[wasm_bindgen_test]
+async fn the_stop_of_a_capture_offers_to_name_it_until_another_song_opens() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    if let Some(sep) = &mut app.separator {
+        sep.model_ready = false;
+    }
+    let (left, right) = tone(RATE as usize, 0.25);
+    let Some((running, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await
+    else {
+        return;
+    };
+    let id = done.session.clone().expect("the capture is kept");
+    app.listen = ListenStage::Running(running);
+    frame(&mut app);
+    let at_the_stop = app.name_offer.clone();
+    let opened = frames_until(&mut app, |a| a.session.as_deref() == Some(id.as_str())).await;
+    assert!(opened, "the end opens the capture: {}", app.status);
+    let offered = app.name_offered();
+    let token = app.next_open();
+    let other = crate::Opened::in_memory(
+        engine::Song {
+            sample_rate: RATE,
+            frames: 1_000,
+            stems: vec![engine::Stem {
+                name: "beachape".into(),
+                left: vec![0.1; 1_000].into(),
+                right: vec![0.1; 1_000].into(),
+            }],
+        },
+        None,
+        Some("beachape".into()),
+    );
+    app.pending.borrow_mut().put_song(token, Ok(other));
+    frame(&mut app);
+    let after_another = (app.name_offered(), app.name_offer.clone());
+    store::test_wipe().await;
+    assert_eq!(at_the_stop.as_deref(), Some(id.as_str()), "the offer");
+    assert!(offered, "the offer shows with the capture's song");
+    assert_eq!(after_another, (false, None), "another song hides it");
+}
+
+/// M5: after the stop of a growing capture, the status line offers to name
+/// it.  "Name it…" opens the dialog with the capture's name, and a rename
+/// through it ends the offer.
+#[wasm_bindgen_test]
+async fn a_rename_through_the_offer_ends_it() {
+    let Some(end) = end_around(
+        Order::StopThenDone,
+        6,
+        (false, false),
+        false,
+        None,
+        Tail::Sound,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    let Ended { mut app, id, .. } = end;
+    let offer = app.name_offer.clone();
+    let offered = app.name_offered();
+    app.name_it();
+    let dialog = app.rename.clone();
+    let kept_name = meta_of(&id).await.name;
+    app.rename_song(&id, "lloyd");
+    for _ in 0..100 {
+        if app.name_offer.is_none() {
+            break;
+        }
+        frame(&mut app);
+        lt_sleep(20).await;
+    }
+    let after = (app.name_offered(), app.name_offer.clone());
+    store::test_wipe().await;
+    assert_eq!(offer.as_deref(), Some(id.as_str()), "the offer");
+    assert!(offered, "the offer shows after the end");
+    assert_eq!(
+        dialog.map(|d| (d.id, d.text)),
+        Some((id.clone(), kept_name)),
+        "the dialog starts with the capture's name"
+    );
+    assert_eq!(after, (false, None), "the rename ends the offer");
+}

@@ -22,6 +22,7 @@ pub mod listen;
 pub mod picker;
 #[cfg(target_arch = "wasm32")]
 pub mod playback;
+pub mod rename;
 pub mod reset;
 pub mod save_task;
 #[cfg(target_arch = "wasm32")]
@@ -1648,6 +1649,16 @@ pub struct StemApp {
     /// name.
     #[cfg(target_arch = "wasm32")]
     renamed: std::collections::HashMap<String, (String, u64)>,
+    /// The rename dialog, while it is open (M5 of listen-along).
+    #[cfg(target_arch = "wasm32")]
+    rename: Option<rename::Rename>,
+    /// The session of a capture after its stop: the status line offers to
+    /// name it while it is the open song (M5 of listen-along).
+    #[cfg(target_arch = "wasm32")]
+    name_offer: Option<String>,
+    /// The Storage menu showed in the last frame.
+    #[cfg(target_arch = "wasm32")]
+    storage_open: bool,
     /// `?streamtest`: the state of the storage playback test.
     #[cfg(target_arch = "wasm32")]
     streamtest: Option<std::rc::Rc<std::cell::RefCell<streamtest::Status>>>,
@@ -2432,6 +2443,12 @@ impl Default for StemApp {
             sessions: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             renamed: std::collections::HashMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            rename: None,
+            #[cfg(target_arch = "wasm32")]
+            name_offer: None,
+            #[cfg(target_arch = "wasm32")]
+            storage_open: false,
             #[cfg(target_arch = "wasm32")]
             streamtest: None,
             #[cfg(target_arch = "wasm32")]
@@ -3719,18 +3736,7 @@ impl StemApp {
         let Some(name) = store_meta::new_name(text) else {
             return;
         };
-        let old = self
-            .sessions
-            .iter()
-            .find(|(listed, _)| listed == id)
-            .map(|(_, meta)| meta.name.clone())
-            .or_else(|| self.renamed.get(id).map(|(name, _)| name.clone()))
-            .or_else(|| {
-                (self.session.as_deref() == Some(id))
-                    .then(|| self.song_name.clone())
-                    .flatten()
-            })
-            .unwrap_or_default();
+        let old = self.name_now(id);
         let (pending, repaint, id) = (self.pending.clone(), self.ctx.clone(), id.to_string());
         wasm_bindgen_futures::spawn_local(async move {
             let new = match store::rename(&id, &name).await {
@@ -3743,6 +3749,81 @@ impl StemApp {
             }
             refresh_storage(&pending).await;
         });
+    }
+
+    /// The name of the kept song of session `id` as this page knows it: in
+    /// the Storage list, from a rename, or as the open song.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn name_now(&self, id: &str) -> String {
+        self.sessions
+            .iter()
+            .find(|(listed, _)| listed == id)
+            .map(|(_, meta)| meta.name.clone())
+            .or_else(|| self.renamed.get(id).map(|(name, _)| name.clone()))
+            .or_else(|| {
+                (self.session.as_deref() == Some(id))
+                    .then(|| self.song_name.clone())
+                    .flatten()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether the status line offers "Name it…": the capture of
+    /// [`Self::name_offer`] is the open song, and no capture starts or runs.
+    pub fn name_offered(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.name_offer.is_some()
+            && self.name_offer == self.session
+            && matches!(self.listen, ListenStage::Closed);
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
+    /// "Name it…": the rename dialog for the capture of the offer.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn name_it(&mut self) {
+        if let Some(id) = self.name_offer.clone() {
+            self.rename = Some(rename::Rename::new(&id, &self.name_now(&id)));
+        }
+    }
+
+    /// The rename dialog, while it is open.  "Rename" renames the song.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some(open) = &mut self.rename else {
+            return;
+        };
+        match rename::dialog(ctx, open) {
+            None => {}
+            Some(rename::RenameOutcome::Cancelled) => self.rename = None,
+            Some(rename::RenameOutcome::Rename(text)) => {
+                let id = open.id.clone();
+                self.rename = None;
+                self.rename_song(&id, &text);
+            }
+        }
+    }
+
+    /// Whether the Storage menu shows in this frame.  When it opens, the
+    /// page asks for the stored songs again, so a rename or a forget of
+    /// another tab shows (M5 of listen-along).  The first frame shows the
+    /// last list, and a later frame the new one.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    pub fn storage_shown(&mut self, open_now: bool) {
+        if open_now && !self.storage_open {
+            let (pending, repaint) = (self.pending.clone(), self.ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                refresh_storage(&pending).await;
+                if let Some(ctx) = &repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        self.storage_open = open_now;
     }
 
     /// A rename that ended: on success, the shown song, the job in the
@@ -3760,6 +3841,9 @@ impl StemApp {
         };
         if self.session.as_deref() == Some(id.as_str()) {
             self.song_name = Some(name.clone());
+        }
+        if self.name_offer.as_deref() == Some(id.as_str()) {
+            self.name_offer = None;
         }
         if let Some(job) = &mut self.separating {
             job.take_capture_session();
@@ -3986,7 +4070,13 @@ impl StemApp {
             }
         });
         if self.params.is_some() {
-            ui.label(&self.status);
+            let name_it = rename::status_row(ui, &self.status, self.name_offered());
+            #[cfg(target_arch = "wasm32")]
+            if name_it {
+                self.name_it();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = name_it;
         }
     }
 
@@ -4713,7 +4803,8 @@ impl StemApp {
         let (used, quota) = self.usage;
         let mut open = None;
         let mut forget = None;
-        ui.menu_button("Storage", |ui| {
+        let mut rename_of = None;
+        let shown = ui.menu_button("Storage", |ui| {
             ui.label(format!(
                 "This browser keeps {:.0} MB for this page ({:.0} MB allowed): the model, and these songs with their stems.",
                 used / 1e6,
@@ -4727,43 +4818,33 @@ impl StemApp {
             // forgotten while it grows.
             let capturing = self.listen.session();
             for (id, meta) in listen::listed(&self.sessions, capturing.as_deref()) {
-                ui.horizontal(|ui| {
-                    let current = self.session.as_deref() == Some(id.as_str());
-                    let stems = if meta.stems.is_empty() { "" } else { ", separated" };
-                    let label = format!("{}{stems}", meta.name);
-                    if current {
-                        ui.strong(label);
-                    } else {
-                        ui.label(label);
-                    }
-                    if !current
-                        && ui
-                            .add_enabled(
-                                self.opening.is_none() && self.allowed().open,
-                                egui::Button::new("Open").small(),
-                            )
-                            .clicked()
-                    {
-                        open = Some(id.clone());
-                        ui.close();
-                    }
-                    let protected = store::protected(id);
-                    let can_forget = forget_enabled(id, self.separating.as_ref(), protected);
-                    let why_not = if protected {
+                let protected = store::protected(id);
+                let row = rename::Row {
+                    name: &meta.name,
+                    separated: !meta.stems.is_empty(),
+                    current: self.session.as_deref() == Some(id.as_str()),
+                    can_open: self.opening.is_none() && self.allowed().open,
+                    // M5: on also while a separation writes the stems.
+                    can_rename: self.reset == ResetStage::Closed,
+                    can_forget: forget_enabled(id, self.separating.as_ref(), protected),
+                    forget_off: if protected {
                         "This song plays from browser storage; open another song first"
                     } else {
                         "A separation is writing this song's stems; forget it once the separation ends"
-                    };
-                    if ui
-                        .add_enabled(can_forget, egui::Button::new("Forget").small())
-                        .on_hover_text("Delete this song and its stems from the browser")
-                        .on_disabled_hover_text(why_not)
-                        .clicked()
-                    {
-                        forget = Some(id.clone());
-                        ui.close();
+                    },
+                };
+                let pressed = rename::storage_row(ui, &row);
+                match pressed {
+                    Some(rename::RowPress::Open) => open = Some(id.clone()),
+                    Some(rename::RowPress::Rename) => {
+                        rename_of = Some(rename::Rename::new(id, &meta.name));
                     }
-                });
+                    Some(rename::RowPress::Forget) => forget = Some(id.clone()),
+                    None => {}
+                }
+                if pressed.is_some() {
+                    ui.close();
+                }
             }
             ui.separator();
             let model = self
@@ -4785,6 +4866,10 @@ impl StemApp {
                 ui.close();
             }
         });
+        self.storage_shown(shown.inner.is_some());
+        if rename_of.is_some() {
+            self.rename = rename_of;
+        }
         let pending = self.pending.clone();
         if let Some(id) = open {
             let _ = pending;
@@ -4792,6 +4877,9 @@ impl StemApp {
         } else if let Some(id) = forget {
             if self.session.as_deref() == Some(id.as_str()) {
                 self.session = None;
+            }
+            if self.name_offer.as_deref() == Some(id.as_str()) {
+                self.name_offer = None;
             }
             if let Some(job) = &mut self.separating
                 && job.session.as_deref() == Some(id.as_str())
@@ -4985,6 +5073,10 @@ impl StemApp {
             ListenStage::Running(running) => {
                 if let Some(finished) = running.finished() {
                     self.listen = ListenStage::Closed;
+                    // M5: the status line offers to name a kept capture.
+                    if finished.session.is_some() {
+                        self.name_offer = finished.session.clone();
+                    }
                     match (self.growing.clone(), finished.session.clone()) {
                         // A capture that keeps nothing shows the earlier
                         // song again (M3).
@@ -5625,6 +5717,9 @@ impl StemApp {
                     };
                     self.song_name = self.name_of_open(session.as_deref(), name, token);
                     self.session = session;
+                    if self.name_offer != self.session {
+                        self.name_offer = None;
+                    }
                     if self.take_growing_end(&song) {
                         self.keep_growing(song);
                     } else {
@@ -6822,6 +6917,8 @@ impl eframe::App for StemApp {
         self.reset_dialog(&ctx);
         #[cfg(target_arch = "wasm32")]
         self.listen_dialog(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.rename_dialog(&ctx);
         if self.is_playing() {
             ctx.request_repaint();
         }
