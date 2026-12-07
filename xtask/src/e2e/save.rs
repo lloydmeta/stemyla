@@ -89,8 +89,15 @@ const FORMATS: [(&str, &str, usize); 5] = [
     ("aac", "m4a", 4),
 ];
 /// D10: how much more the 10-minute save's JS heap measure may be than
-/// the 1-minute save's, in MB.
-pub(super) const PAGE_BOUND_MB: f64 = 4.0;
+/// the 1-minute save's, in MB.  The bound is the save's peak by design (two
+/// write arrays and the reads in flight, 5.77 MB) and 1 MB more.  The
+/// 1-minute save gets few readings, so its measure can be about 0, while
+/// the 10-minute save's reaches the peak.  CI's Chrome measured 0.03 MB and
+/// 5.27 MB (run 47669287702), and 3 of 204 saves under 0.1 MB.  The bound
+/// still fails a save that keeps 0.75 MB of each minute in the JS heap:
+/// about 1/14 of the song's 16-bit audio.
+pub(super) const PAGE_BOUND_MB: f64 =
+    (2 * SAVE_WRITE_BYTES + READS_IN_FLIGHT_BYTES) as f64 / MB + 1.0;
 /// D10: how much more a FLAC, an ALAC or an AAC encode of 10 minutes may
 /// grow the worker's memory than one of 1 minute, in bytes.
 pub(super) const ENCODE_BOUND_BYTES: f64 = ONE_MIB;
@@ -1765,6 +1772,23 @@ mod tests {
         let mut wrong = good();
         wrong[2].offered = Some(("lloyd - mix.wav".into(), 1.0, String::new()));
         assert_eq!(failing(&wrong).len(), 1);
+    }
+
+    /// D10: the 1-minute save's measure can read about 0, while the
+    /// 10-minute save's reaches the save's whole peak.  CI's Chrome measured
+    /// 0.03 MB and 5.84 MB.  A growth past the bound still fails.
+    #[test]
+    fn the_heap_growth_check_takes_a_short_save_that_reads_zero() {
+        let mut noisy = good();
+        noisy[0].heap = Some(0.03 * MB);
+        noisy[1].heap = Some(5.84 * MB);
+        assert!(failing(&noisy).is_empty(), "{:?}", failing(&noisy));
+        let mut over = good();
+        over[0].heap = Some(0.0);
+        over[1].heap = Some((PAGE_BOUND_MB + 0.01) * MB);
+        let failed = failing(&over);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].starts_with("wav: the 10-minute save's JS heap"));
     }
 
     /// D11: a 10-minute save may grow the page's WebAssembly memory by at
