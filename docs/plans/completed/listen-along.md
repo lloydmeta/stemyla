@@ -194,12 +194,12 @@ A capture gets a name from its route and its time, such as "Input capture 2026-1
 * `cargo run -p xtask -- check --tier push` passes at the end of each milestone.
 * `xtask web-test` and `xtask e2e capture` pass in Chrome on this Mac.  The GPU scenarios of M2 and M3 pass with the local model file.
 * `xtask e2e capture-input` passes in Chrome on this Mac and in CI.
-* By hand, once, in the PR: a tab of a web music player in Chrome, listen-along from the start to "Stop listening", with the drums muted.
-* By hand, once, in the PR: Chrome with BlackHole 2ch as the input, from the start to the stop, with live stems on the headphones.  The page refuses the output "Default - BlackHole 2ch".
+* By hand, once, in the PR: a tab of a web music player in Chrome, listen-along from the start to "Stop listening", with the drums muted.  (2026-12-07: the maintainer ran a tab capture in Chrome from "Listen…" to "Stop listening".)
+* By hand, once, in the PR: Chrome with BlackHole 2ch as the input, from the start to the stop, with live stems on the headphones.  The page refuses the output "Default - BlackHole 2ch".  (Done by the maintainer on 2026-12-07.)
 * By hand, once, in the PR: Safari with BlackHole 2ch as the input, from the start to the kept and separated song (done by the maintainer on 2026-12-06).
-* By hand, once, in the PR: VB-CABLE on Windows.
-* By hand, once, in the PR: rename a kept song in Chrome and in Safari, then reload.  The Storage list and "Save" give the new name.
-* By hand, once, in the PR: on a phone, rename a kept song.  Typing replaces the old name, and the Storage list shows each button.
+* By hand, once, in the PR: VB-CABLE on Windows.  (Not done: the maintainer has no Windows machine, TD-118.)
+* By hand, once, in the PR: rename a kept song in Chrome and in Safari, then reload.  The Storage list and "Save" give the new name.  (Done by the maintainer on 2026-12-07, with reloads.)
+* By hand, once, in the PR: on a phone, rename a kept song.  Typing replaces the old name, and the Storage list shows each button.  (2026-12-07, iPhone: the keyboard shows only after a second tap on the field, TD-124.)
 * Each hand check that no person did goes under "Not verified".
 
 ## Idempotence and recovery
@@ -260,7 +260,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 6. Which browsers.  Options: Chrome and Edge only; the input route in other browsers too.  Answer (2026-11-28): find what each browser can do by probes, never by the browser's name.
 7. The loopback input in this plan?  Recommendation: yes, as the last milestone.  Answer (2026-11-28): yes, last.
 8. May the run push the branch and keep a draft PR into `main`?  Recommendation: yes, as in earlier plans.  Answer (2026-11-28): yes, the branch and a draft PR into `main`.
-9. Keep `app/src/listen/holding.rs`, the compare of the demo test?  It is a module that M1 added to make a test pass, and CLAUDE.md ("Proportion") asks for the maintainer's choice first.  Option 1: keep it.  Its rule held from round 9 to round 13, and CI passed in Chrome and Safari.  Option 2: use a smaller check.  The longest run of equal frames at one shift covers most of the source, and the length holds.  This check lets more of a broken capture pass.  Option 3: keep it until a browser breaks it again, then use the smaller check.  Recommendation and default: option 1, with TD-111.  Open.
+9. Keep `app/src/listen/holding.rs`, the compare of the demo test?  It is a module that M1 added to make a test pass, and CLAUDE.md ("Proportion") asks for the maintainer's choice first.  Option 1: keep it.  Its rule held from round 9 to round 13, and CI passed in Chrome and Safari.  Option 2: use a smaller check.  The longest run of equal frames at one shift covers most of the source, and the length holds.  This check lets more of a broken capture pass.  Option 3: keep it until a browser breaks it again, then use the smaller check.  Recommendation and default: option 1, with TD-111.  Answer (2026-12-07): option 1, keep it.
 10. A browser with no `setSinkId` and a loopback input.  Answer (2026-12-06): never refuse; the stems play only after the stop (M4).
 11. Rename a kept song.  Answer (2026-12-06): yes, as M5 after M4.
 
@@ -329,6 +329,7 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * 2026-12-07, agent (intent review of M5, round 1): Validation lists the hand check of a rename, and the rename field selects the whole default name when it opens.  Reason: the PR's "Not verified" list comes from Validation, and "Name it…" exists because a person replaces the default name.
 * 2026-12-07, agent (intent review of M5, round 2): each Storage entry puts its buttons on a line under the name, and Validation adds a rename on a phone.  Reason: on a phone the row was wider than the screen, and a tap can clear the selection of the old name.
 * 2026-12-07, agent (intent review of M5, round 3): the entries of the Storage menu scroll, and a small space separates two entries.  Reason: two-line entries halve the number that fit, and the menu clipped the entries below the screen.
+* 2026-12-07, maintainer: accepts the default of each review comment on the PR, among them decision 9 (keep `holding`), the delay, the bound of `e2e save` and the layout of the Storage list.
 
 ## Outcomes and retrospective
 
@@ -336,9 +337,9 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 * The stems play while the capture grows.  In Chrome on this Mac, `e2e capture-play` measured a start 21.0 s after the first sound, and a lag of 18.8 s after "Go live".
 * After the stop, the capture is a normal kept song, with loop, tempo and saves.  M5 lets a person rename it, from the Storage list or from "Name it…" after the stop.
 * The review rounds of M1 to M5: 53 rounds, 354 agents, 21,488,866 tokens, 627.4 wall minutes and 7 interventions.  The 7 interventions were the maintainer's hand checks of M4.
-* Not done: no person ran the tab route of a web player in Chrome by hand (TD-109).  No person ran Chrome with BlackHole, or VB-CABLE on Windows (TD-118).
-* Not done: no person renamed a song by hand in Chrome, in Safari or on a phone.  "Not verified" in the PR lists each hand check.
-* Not done: decision 9 (`holding`, TD-111) is still open.  The default is to keep the module.
+* Done by hand on 2026-12-07, by the maintainer: a tab capture in Chrome, Chrome with BlackHole as the input, and a rename in Chrome and Safari with reloads.
+* Not done: VB-CABLE on Windows (TD-118).  On an iPhone, the rename field needs a second tap before the keyboard shows (TD-124).
+* Decision 9: the maintainer kept `holding` (TD-111) on 2026-12-07.
 * Open debt from this plan: TD-109 to TD-123.  TD-110 (a SIGSEGV on lavapipe in CI) has a probe: the GPU tests run one at a time.
 * What went well: each intent review found a gap that the code review rounds did not look for.  Examples are the Play gate with no `setSinkId` (M4) and the phone width of the Storage list (M5).
 * What went well: a browser test that stubs a browser feature (for example `setSinkId`) runs the same path in Chrome and in Safari.

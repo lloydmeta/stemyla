@@ -639,6 +639,13 @@ It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 5-2 of
 
 ## Known breaches
 
+### TD-124: on an iPhone, the rename field needs a second tap before the keyboard shows
+
+It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  iOS Safari shows the keyboard only for a focus inside a tap that it turns into a click.  eframe 0.36.2 cancels each touch on the canvas, so no click comes, and its focus of the hidden text input from `pointerup` and `touchend` shows no keyboard.  A tap that lands on that input (17 by 9 px, at the text cursor) shows it, so a second tap often works.  The maintainer saw this on an iPhone on 2026-12-07, with Web Inspector logs.
+
+* What guards it: nothing.  No automated run has an iOS keyboard.
+* Fix: let iOS turn a tap into a click (no `preventDefault` of a touch's start and end, with `touch-action: none` on the canvas), and focus the text input in that click while the dialog is open.  A console test on the iPhone showed the keyboard on the tap of "Rename…".  Its cost: it changes the touch handling of the whole canvas, so it waits for a check on a phone, in its own PR.
+
 ### TD-123: a rename in another tab can race a write of `meta` in this tab
 
 It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  `store::lock_meta` holds the `meta` of a session for this page only (`META_HELD` is `thread_local`).  A rename in a second tab of the same browser can come between a read of `meta` and its write in the first tab.  Such writers are `keep_stored_now`, `save_stems_now`, `keep_decoded`, `write_mix_now`, `forget_mix`, `keep_stem_overviews` and `clear_decoded`.  Then the last write wins.  The rename is lost, or a line of the other tab goes back to its old value.  The next open or separation writes that line again.  The window is the time between one read of `meta` and its write.  TD-112 is a near case.
