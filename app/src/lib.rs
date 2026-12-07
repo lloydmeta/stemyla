@@ -6995,6 +6995,9 @@ impl eframe::App for StemApp {
         self.reset_dialog(&ctx);
         #[cfg(target_arch = "wasm32")]
         self.listen_dialog(&ctx);
+        // After the top panel, where the Storage menu and "Name it…" open
+        // the dialog: the keyboard flag must be on at the end of the frame
+        // of the tap (TD-125).
         #[cfg(target_arch = "wasm32")]
         self.rename_dialog(&ctx);
         if self.is_playing() {
@@ -7152,8 +7155,9 @@ pub struct TapEnd {
 pub const TAP_MOUSE_SECS: f64 = 1.0;
 
 /// The largest distance, in points, between a touch's end and the mouse
-/// events of that tap.  eframe reads each point as whole CSS pixels, since
-/// web-sys gives `clientX` and `clientY` as `i32`.
+/// events of that tap.  eframe reads `clientX` and `clientY` as whole CSS
+/// pixels (`i32` in web-sys), so the points of one tap differ by whole
+/// pixels.
 pub const TAP_MOUSE_POINTS: f32 = 2.0;
 
 /// Removes from `input` each `PointerMoved` of the mouse events that a
