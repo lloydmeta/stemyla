@@ -654,6 +654,13 @@ It concerns VERIFY-1 and the rename dialog of M5 of `plans/completed/listen-alon
 
 ## Known breaches
 
+### TD-126: CI's macOS job can fail when Trunk's download of `wasm-opt` is cut short
+
+It breaks no rule.  It concerns CI's `browser tests (macOS)` job.  `trunk build --release` downloads `wasm-opt` (binaryen `version_131`) into the runner's Trunk cache.  Twice the job failed with "Library not loaded: @rpath/libbinaryen.dylib ... extends beyond end of file": CI run 43314717211 on 2026-11-13 (`plans/completed/gpu-speed.md`), and run 47805137113 on 2026-12-07 (PR 51).  Runs after the first passed with no change.  So the download was cut short; the code was not at fault.
+
+* What guards it: nothing.  A rerun of the job passes.
+* Fix: download `wasm-opt` in a setup step with a pinned SHA-256, as `.github/actions/setup-trunk` does for Trunk, and give Trunk its path.
+
 ### TD-124: on an iPhone, the rename field needs a second tap before the keyboard shows
 
 It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  iOS Safari shows the keyboard only for a focus inside a tap that it turns into a click.  The maintainer saw the problem on an iPhone on 2026-12-07, with Web Inspector logs, on the build at 2f2ee9a.  In that build, eframe 0.36.2 canceled each touch on the canvas, so no click came.  Its focus of the hidden text input from `pointerup` and `touchend` showed no keyboard.  A tap that landed on that input (17 by 9 px, at the text cursor) showed it, so a second tap often worked.  The app now keeps the default of a touch's start and end, so a click comes (TD-125).
