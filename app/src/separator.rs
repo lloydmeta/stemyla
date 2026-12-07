@@ -776,7 +776,8 @@ impl Feed {
         self.ended = true;
     }
 
-    /// The capture kept nothing, or its session is gone.
+    /// The capture kept nothing, its session is gone, or the write worker
+    /// wrote a block in part.
     pub fn cancel(mut self) {
         self.post(0, true, false);
         self.ended = true;

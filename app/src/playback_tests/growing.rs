@@ -460,6 +460,32 @@ async fn the_automatic_start_waits_for_its_time_while_the_reader_idles() {
     fresh().await;
 }
 
+/// Review round 10, finding 10-4: a failure of the stems before the start's
+/// time sets the ready count to 0, as `Link::fail` does.  Block 0 stays
+/// held, but the edge is then 0, so no start comes after that time.
+#[wasm_bindgen_test]
+async fn a_failure_before_the_start_time_gives_no_start() {
+    fresh().await;
+    plant(3 * B as usize, 0).await;
+    let song = Grown::start(0, true, 10);
+    pb_test_sleep(100).await;
+    let at = pb_test_now() + 1_000.0;
+    song.growth.set_start_at(at);
+    song.params.set_ready(2 * B);
+    song.growth.wake();
+    let held = song.until(800.0, |s| s.holds(0)).await;
+    assert!(held, "block 0 before the start's time");
+    song.params.set_ready(0);
+    song.growth.wake();
+    while pb_test_now() < at + 500.0 {
+        assert!(!song.playing(), "a start after the failure");
+        pb_test_sleep(10).await;
+    }
+    assert!(song.holds(0), "block 0 stays held");
+    assert_eq!(song.growth.start(), Start::Armed);
+    fresh().await;
+}
+
 #[wasm_bindgen_test]
 async fn a_press_before_the_automatic_start_cancels_it() {
     fresh().await;

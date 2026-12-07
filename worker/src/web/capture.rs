@@ -31,7 +31,8 @@ use super::stems::{MAX_WAV_FRAMES, StemError, StemWriter};
 use super::{Network, STEMS, Stop, emit, log, now_s, send, wasm_mb};
 
 /// The error of a capture's separation that the page cancelled: the
-/// capture kept nothing, or its session is gone.
+/// capture kept nothing, its session is gone, or the write worker wrote a
+/// block in part.
 pub(super) const KEPT_NOTHING: &str = stem_protocol::CAPTURE_KEPT_NOTHING;
 
 /// The tries of one span of a capture file, each with a new `File`: the

@@ -165,8 +165,8 @@ impl AacEncoderConfig {
 }
 
 /// The text of the `error` of a capture's separation that the page
-/// cancelled: the capture kept nothing, or its session is gone.  The page
-/// shows no text for it.
+/// cancelled: the capture kept nothing, its session is gone, or the write
+/// worker wrote a block in part.  The page shows no text for it.
 pub const CAPTURE_KEPT_NOTHING: &str = "the capture kept nothing";
 
 /// The `type` of each message.

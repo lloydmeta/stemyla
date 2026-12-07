@@ -364,6 +364,68 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     store::test_wipe().await;
 }
 
+/// Review round 10, finding 10-7: a part-written block of a growing song
+/// cancels the capture's separation.  The worker's error of the cancel
+/// fails the link.  Then the stop opens the kept song by M2's path, with
+/// no stems.
+#[wasm_bindgen_test]
+async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (_guard, _seen) = scripted(Script::PartAt(3), Rc::new(Cell::new(false)));
+    let (mut app, posts) = ready_app();
+    let (left, right) = tone(RATE as usize, 0.25);
+    let mut with_feed = options(usize::MAX, usize::MAX);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    // M3: the page gives a growing song's capture its link.
+    with_feed.link = app.growing.clone();
+    let link = super::growing::link(&app);
+    let shown = app.song_serial;
+    let Some((running, done)) = play_through(&left, &right, with_feed).await else {
+        return;
+    };
+    assert_eq!(done.stop, Stop::WriteFailed);
+    let session = kept(&done);
+    let all = grows(&posts);
+    assert_eq!(
+        all.last().cloned(),
+        Some((None, 0, true)),
+        "a part-written block cancels the separation: {all:?}"
+    );
+    assert!(!link.failed(), "a failure before the worker's error");
+    deliver(
+        &app,
+        Reply::Error {
+            of: stem_protocol::kind::SEPARATE.into(),
+            text: stem_protocol::CAPTURE_KEPT_NOTHING.into(),
+        },
+    );
+    assert!(link.failed(), "the worker's error fails the link");
+    app.listen = ListenStage::Running(running);
+    let opened = frames_until(&mut app, |a| {
+        a.growing.is_none()
+            && a.opening.is_none()
+            && a.separating.is_none()
+            && a.session.as_deref() == Some(session.as_str())
+    })
+    .await;
+    assert!(opened, "the kept song opens: {}", app.status);
+    assert_ne!(
+        app.song_serial, shown,
+        "M2's open replaces the growing song"
+    );
+    let lanes = super::growing::names(&app);
+    assert!(!lanes.is_empty(), "the kept song's lanes");
+    assert!(
+        !lanes.contains(&"bass".to_string()),
+        "no stem lanes: {lanes:?}"
+    );
+    crate::writer::end_test_client();
+    store::test_wipe().await;
+}
+
 /// The stop while the app's tab is hidden: the start of the capture, its
 /// end and the capture's `done` all come before the first egui frame
 /// after the stop.  That frame writes the stems into the capture's `meta`,
