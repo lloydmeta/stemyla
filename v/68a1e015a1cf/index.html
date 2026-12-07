@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <!-- Trunk sets href to the public URL (a build's own folder when published), so relative URLs such as the worker's resolve there. -->
-  <base href="/stemyla/v/2f2ee9a11906/" />
+  <base href="/stemyla/v/68a1e015a1cf/" />
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- Search and share tags.  `xtask brand` draws the icons and og.png into assets/.  `xtask publish` puts og.png at the site's root.  The test `the_head_tags_agree` keeps each repeated value equal. -->
   <title>Stemyla: split any song into stems in your browser</title>
@@ -30,8 +30,8 @@
   
   
 <script type="module">
-import init, * as bindings from '/stemyla/v/2f2ee9a11906/app.js';
-const wasm = await init({ module_or_path: '/stemyla/v/2f2ee9a11906/app_bg.wasm' });
+import init, * as bindings from '/stemyla/v/68a1e015a1cf/app.js';
+const wasm = await init({ module_or_path: '/stemyla/v/68a1e015a1cf/app_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -78,11 +78,17 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       addEventListener("pageshow", playback);
     })();
   </script>
+  <!-- The app lets a touch's start and end keep their default, so iOS
+       Safari sends a click, and a focus in it opens the keyboard (TD-125).
+       So the canvas itself stops the page's pan, pinch-zoom and
+       double-tap zoom, the text selection, the callout and the tap
+       highlight.  The test `the_canvas_keeps_each_touch_for_the_app`
+       keeps each line. -->
   <style>
     html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1b1b; }
-    canvas { width: 100%; height: 100%; display: block; }
+    canvas { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   </style>
-<link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/app.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline9.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/stem-worker-2138b2cf792743e3/inline2.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/stem-worker-2138b2cf792743e3/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline7.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/decode-worker-d83cf4844f503581/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline10.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline6.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline4.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline3.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/stem-worker-2138b2cf792743e3/inline3.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline8.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/stem-worker-2138b2cf792743e3/inline4.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/write-worker-e43b1ea9b0b0bc4b/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline2.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline1.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/stem-worker-2138b2cf792743e3/inline1.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/2f2ee9a11906/snippets/app-0cd1cead3f0174fd/inline5.js" crossorigin="anonymous"><link rel="preload" href="/stemyla/v/2f2ee9a11906/app_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/app.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline8.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline5.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/decode-worker-d83cf4844f503581/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline4.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/stem-worker-2138b2cf792743e3/inline3.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline7.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline2.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline1.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline6.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline10.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/write-worker-e43b1ea9b0b0bc4b/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/stem-worker-2138b2cf792743e3/inline4.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/stem-worker-2138b2cf792743e3/inline0.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline3.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/stem-worker-2138b2cf792743e3/inline2.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/app-0cd1cead3f0174fd/inline9.js" crossorigin="anonymous"><link rel="modulepreload" href="/stemyla/v/68a1e015a1cf/snippets/stem-worker-2138b2cf792743e3/inline1.js" crossorigin="anonymous"><link rel="preload" href="/stemyla/v/68a1e015a1cf/app_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="stem_explorer"></canvas>
 </body>
