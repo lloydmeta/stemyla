@@ -463,12 +463,15 @@ fn the_keyboard_flag_follows_the_rename_dialog() {
     assert_eq!(closed, (true, false), "Escape closes the dialog");
 }
 
-/// The click listener of the keyboard focuses the `<input>` after the
-/// canvas only while the flag is on.  The test canvas and input have the
-/// DOM shape of eframe's canvas and text agent.  A synthetic click is not a
-/// user gesture: this test pins the wiring, not the iOS keyboard (TD-125).
-#[wasm_bindgen_test]
-fn a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on() {
+/// The DOM shape of eframe's canvas and text agent, in the page's body: a
+/// parent with a canvas, then an element of `next_tag` after it.
+fn canvas_then(
+    next_tag: &str,
+) -> (
+    web_sys::Element,
+    web_sys::HtmlCanvasElement,
+    web_sys::HtmlElement,
+) {
     use wasm_bindgen::JsCast;
     let document = web_sys::window().unwrap().document().unwrap();
     let parent = document.create_element("div").unwrap();
@@ -477,30 +480,43 @@ fn a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on() {
         .unwrap()
         .dyn_into::<web_sys::HtmlCanvasElement>()
         .unwrap();
-    let agent = document
-        .create_element("input")
+    let next = document
+        .create_element(next_tag)
         .unwrap()
-        .dyn_into::<web_sys::HtmlInputElement>()
+        .dyn_into::<web_sys::HtmlElement>()
         .unwrap();
     parent.append_child(&canvas).unwrap();
-    parent.append_child(&agent).unwrap();
+    parent.append_child(&next).unwrap();
     document.body().unwrap().append_child(&parent).unwrap();
+    (parent, canvas, next)
+}
+
+/// Whether `element` has the page's focus.
+fn has_focus(element: &web_sys::HtmlElement) -> bool {
+    let document = web_sys::window().unwrap().document().unwrap();
+    document
+        .active_element()
+        .is_some_and(|active| active == **element)
+}
+
+/// The click listener of the keyboard focuses the `<input>` after the
+/// canvas only while the flag is on.  The test canvas and input have the
+/// DOM shape of eframe's canvas and text agent.  A synthetic click is not a
+/// user gesture: this test pins the wiring, not the iOS keyboard (TD-125).
+#[wasm_bindgen_test]
+fn a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on() {
+    let (parent, canvas, agent) = canvas_then("input");
     let wanted = std::rc::Rc::new(std::cell::Cell::new(false));
     focus_agent_on_click(&canvas, wanted.clone()).expect("the listener is added");
-    let agent_focused = || {
-        document
-            .active_element()
-            .is_some_and(|active| active == **agent)
-    };
     canvas.click();
-    let focused_while_off = agent_focused();
+    let focused_while_off = has_focus(&agent);
     wanted.set(true);
     canvas.click();
-    let focused_while_on = agent_focused();
+    let focused_while_on = has_focus(&agent);
     agent.blur().unwrap();
     wanted.set(false);
     canvas.click();
-    let focused_after_off = agent_focused();
+    let focused_after_off = has_focus(&agent);
     parent.remove();
     assert!(!focused_while_off, "no focus while the flag is off");
     assert!(
@@ -508,4 +524,61 @@ fn a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on() {
         "a click focuses the agent while the flag is on"
     );
     assert!(!focused_after_off, "no focus after the flag goes off");
+}
+
+/// The click listener focuses only an `<input>` after the canvas: a
+/// focusable element of another kind there keeps its focus state.
+#[wasm_bindgen_test]
+fn a_click_focuses_no_element_after_the_canvas_but_an_input() {
+    let (parent, canvas, next) = canvas_then("div");
+    next.set_tab_index(-1);
+    let wanted = std::rc::Rc::new(std::cell::Cell::new(true));
+    focus_agent_on_click(&canvas, wanted).expect("the listener is added");
+    canvas.click();
+    let focused = has_focus(&next);
+    next.focus().unwrap();
+    let focusable = has_focus(&next);
+    next.blur().unwrap();
+    parent.remove();
+    assert!(focusable, "the test element can take the focus");
+    assert!(!focused, "a click does not focus a div after the canvas");
+}
+
+/// The page's options keep the default of a touch's start and end, and
+/// the click listener reads the flag of the app that gets it: a click
+/// focuses the text agent only while the app's rename dialog is open
+/// (TD-125).
+#[wasm_bindgen_test]
+fn the_page_options_keep_a_touch_default_and_the_app_flag_drives_the_click() {
+    let (parent, canvas, agent) = canvas_then("input");
+    let (options, keyboard_wanted) = web_options(&canvas);
+    let press = egui::Event::PointerButton {
+        pos: egui::pos2(10.0, 20.0),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let keeps_press = !(options.should_prevent_default)(&press);
+    let keeps_gone = !(options.should_prevent_default)(&egui::Event::PointerGone);
+    let mut app = StemApp::default().with_keyboard_flag(keyboard_wanted);
+    let ctx = egui::Context::default();
+    dialog_frame(&mut app, &ctx, Vec::new());
+    canvas.click();
+    let focused_while_closed = has_focus(&agent);
+    app.rename = Some(rename::Rename::new("1792640000000", "beachape"));
+    dialog_frame(&mut app, &ctx, Vec::new());
+    canvas.click();
+    let focused_while_open = has_focus(&agent);
+    agent.blur().unwrap();
+    parent.remove();
+    assert!(keeps_press, "a touch's start and end keep their default");
+    assert!(
+        keeps_gone,
+        "the PointerGone of a touch's end keeps its default"
+    );
+    assert!(!focused_while_closed, "no focus with no rename dialog");
+    assert!(
+        focused_while_open,
+        "a click focuses the agent while the app's dialog is open"
+    );
 }

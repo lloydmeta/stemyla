@@ -1660,6 +1660,9 @@ pub struct StemApp {
     /// reads it, so that a tap opens the phone keyboard (TD-125).
     #[cfg(target_arch = "wasm32")]
     keyboard_wanted: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The end of the last touch, while the browser can still send the
+    /// mouse events of that tap ([`drop_tap_mouse_moves`], TD-125).
+    tap_end: Option<TapEnd>,
     /// The session of a capture after its stop: the status line offers to
     /// name it while it is the open song (M5 of listen-along).
     #[cfg(target_arch = "wasm32")]
@@ -2455,6 +2458,7 @@ impl Default for StemApp {
             rename: None,
             #[cfg(target_arch = "wasm32")]
             keyboard_wanted: Default::default(),
+            tap_end: None,
             #[cfg(target_arch = "wasm32")]
             name_offer: None,
             #[cfg(target_arch = "wasm32")]
@@ -2516,6 +2520,18 @@ pub fn stem_color(name: &str) -> Color32 {
 }
 
 impl StemApp {
+    /// The app, with the keyboard flag that [`web_options`] gave to the
+    /// click listener.  The app sets it while the rename dialog is open
+    /// (TD-125).
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    pub fn with_keyboard_flag(self, keyboard_wanted: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        Self {
+            keyboard_wanted,
+            ..self
+        }
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // Same look everywhere (the browser would otherwise follow the OS).
         cc.egui_ctx.set_theme(egui::Theme::Dark);
@@ -6935,6 +6951,10 @@ fn draw_wave(painter: &egui::Painter, rect: Rect, lane: &Lane, color: Color32) {
 }
 
 impl eframe::App for StemApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.tap_end = drop_tap_mouse_moves(self.tap_end, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // On a click, eframe runs this frame inside the browser's pointer
@@ -7103,9 +7123,9 @@ fn log_separation_end() {
 /// `event`.  It does not for a press or release of the primary button, or
 /// for `PointerGone`.  So a touch's start and end keep their default
 /// action, and iOS Safari sends its own `click` after a tap.  Only in that
-/// click does a `focus()` open the phone keyboard (TD-125).  It does for
-/// each other event, as eframe's default does: keys, the wheel, and each
-/// move, so a drag on the canvas does not scroll the page.
+/// click does a `focus()` open the phone keyboard (TD-125).  It calls
+/// `preventDefault` for each other event, as eframe's default does: keys,
+/// the wheel and each move.
 pub fn prevent_default_of(event: &egui::Event) -> bool {
     !matches!(
         event,
@@ -7114,6 +7134,56 @@ pub fn prevent_default_of(event: &egui::Event) -> bool {
             ..
         } | egui::Event::PointerGone
     )
+}
+
+/// Where and when a touch on the canvas ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TapEnd {
+    /// The point of the touch's end.
+    pub pos: egui::Pos2,
+    /// The time of the input that held the touch's end, in seconds.
+    pub time: f64,
+}
+
+/// The seconds after a touch's end in which a browser sends the mouse
+/// events of that tap.  Chrome sends them in the same task as `touchend`.
+pub const TAP_MOUSE_SECS: f64 = 1.0;
+
+/// The largest distance, in points, between a touch's end and the mouse
+/// events of that tap.  The browser rounds each to whole CSS pixels.
+pub const TAP_MOUSE_POINTS: f32 = 2.0;
+
+/// Removes from `input` each `PointerMoved` of the mouse events that a
+/// browser sends after a tap, and gives the touch end to keep for the next
+/// input.  `last` is the touch end that the last input gave.  The page keeps
+/// the default of a touch's end (TD-125), so a tap now gives a `mousemove`.
+/// Without this, the tapped widget stays hovered after the touch's
+/// `PointerGone`.  A touch's start forgets the touch end.
+pub fn drop_tap_mouse_moves(last: Option<TapEnd>, input: &mut egui::RawInput) -> Option<TapEnd> {
+    let time = input.time.unwrap_or_default();
+    let mut tap_end = last;
+    input.events.retain(|event| match event {
+        egui::Event::Touch {
+            phase: egui::TouchPhase::Start,
+            ..
+        } => {
+            tap_end = None;
+            true
+        }
+        egui::Event::Touch {
+            phase: egui::TouchPhase::End,
+            pos,
+            ..
+        } => {
+            tap_end = Some(TapEnd { pos: *pos, time });
+            true
+        }
+        egui::Event::PointerMoved(pos) => !tap_end.is_some_and(|end| {
+            time - end.time <= TAP_MOUSE_SECS && end.pos.distance(*pos) <= TAP_MOUSE_POINTS
+        }),
+        _ => true,
+    });
+    tap_end
 }
 
 /// Adds one `click` listener, in the capture phase, to the parent of
@@ -7160,6 +7230,25 @@ pub fn focus_agent_on_click(
     Ok(())
 }
 
+/// eframe's options for the page's `canvas`, and the keyboard flag that
+/// the click listener of [`focus_agent_on_click`] reads.  Give the flag to
+/// the app with [`StemApp::with_keyboard_flag`] (TD-125).
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+pub fn web_options(
+    canvas: &web_sys::HtmlCanvasElement,
+) -> (eframe::WebOptions, std::rc::Rc<std::cell::Cell<bool>>) {
+    let keyboard_wanted = std::rc::Rc::new(std::cell::Cell::new(false));
+    if let Err(e) = focus_agent_on_click(canvas, keyboard_wanted.clone()) {
+        log::error!("failed to add the click listener of the keyboard: {e:?}");
+    }
+    let options = eframe::WebOptions {
+        should_prevent_default: Box::new(prevent_default_of),
+        ..Default::default()
+    };
+    (options, keyboard_wanted)
+}
+
 /// Web entry point, called from `main` on wasm32.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
@@ -7174,22 +7263,15 @@ pub fn start_web() {
             .expect("canvas #stem_explorer")
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .unwrap();
-        let keyboard_wanted = std::rc::Rc::new(std::cell::Cell::new(false));
-        if let Err(e) = focus_agent_on_click(&canvas, keyboard_wanted.clone()) {
-            log::error!("failed to add the click listener of the keyboard: {e:?}");
-        }
-        let options = eframe::WebOptions {
-            should_prevent_default: Box::new(prevent_default_of),
-            ..Default::default()
-        };
+        let (options, keyboard_wanted) = web_options(&canvas);
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
                 options,
                 Box::new(|cc| {
-                    let mut app = StemApp::new(cc);
-                    app.keyboard_wanted = keyboard_wanted;
-                    Ok(Box::new(app))
+                    Ok(Box::new(
+                        StemApp::new(cc).with_keyboard_flag(keyboard_wanted),
+                    ))
                 }),
             )
             .await;
@@ -7242,6 +7324,133 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
         }));
+    }
+
+    /// The input of one tap at `pos`: its start at 1.0 s, and its end at
+    /// 1.0625 s with the release and `PointerGone` that eframe gives.
+    fn tap_inputs(pos: egui::Pos2) -> [egui::RawInput; 2] {
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = |time, events| egui::RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        [
+            input(1.0, vec![button(true), touch(egui::TouchPhase::Start)]),
+            input(
+                1.0625,
+                vec![
+                    button(false),
+                    egui::Event::PointerGone,
+                    touch(egui::TouchPhase::End),
+                ],
+            ),
+        ]
+    }
+
+    /// The events left of a `PointerMoved` to `pos` at `time`, after the
+    /// inputs of one tap at (10, 20).
+    fn moves_left_after_a_tap(pos: egui::Pos2, time: f64) -> Vec<egui::Event> {
+        let [mut start, mut end] = tap_inputs(egui::pos2(10.0, 20.0));
+        let after_start = drop_tap_mouse_moves(None, &mut start);
+        let after_end = drop_tap_mouse_moves(after_start, &mut end);
+        let mut moved = egui::RawInput {
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        drop_tap_mouse_moves(after_end, &mut moved);
+        moved.events
+    }
+
+    /// The `mousemove` that a browser sends after a tap does not reach egui,
+    /// up to `TAP_MOUSE_SECS` after the touch's end and `TAP_MOUSE_POINTS`
+    /// from it (TD-125).  A later or farther move does.
+    #[test]
+    fn the_mouse_move_of_a_tap_is_dropped() {
+        let at = egui::pos2(10.0, 20.0);
+        let edge = egui::pos2(10.0, 20.0 + TAP_MOUSE_POINTS);
+        let end = 1.0625;
+        assert_eq!(moves_left_after_a_tap(at, end + 0.0078125), vec![]);
+        assert_eq!(moves_left_after_a_tap(edge, end + TAP_MOUSE_SECS), vec![]);
+        let far = egui::pos2(10.0, 20.5 + TAP_MOUSE_POINTS);
+        assert_eq!(
+            moves_left_after_a_tap(far, end + 0.0078125),
+            vec![egui::Event::PointerMoved(far)]
+        );
+        let late = end + TAP_MOUSE_SECS + 0.0078125;
+        assert_eq!(
+            moves_left_after_a_tap(at, late),
+            vec![egui::Event::PointerMoved(at)]
+        );
+    }
+
+    /// A tap's end and its `mousemove` in one input: the move goes, and each
+    /// event of the touch stays.
+    #[test]
+    fn the_mouse_move_in_the_input_of_the_tap_end_is_dropped() {
+        let at = egui::pos2(10.0, 20.0);
+        let [_, mut end] = tap_inputs(at);
+        let touch_events = end.events.clone();
+        end.events.push(egui::Event::PointerMoved(at));
+        let tap_end = drop_tap_mouse_moves(None, &mut end);
+        assert_eq!(end.events, touch_events);
+        assert_eq!(
+            tap_end,
+            Some(TapEnd {
+                pos: at,
+                time: 1.0625
+            })
+        );
+    }
+
+    /// A touch's start forgets the last tap's end, so the moves of a drag
+    /// from the same point reach egui.
+    #[test]
+    fn a_touch_start_keeps_the_moves_of_its_drag() {
+        let at = egui::pos2(10.0, 20.0);
+        let [_, mut end] = tap_inputs(at);
+        let [mut start, _] = tap_inputs(at);
+        start.time = Some(1.125);
+        start.events.push(egui::Event::PointerMoved(at));
+        let after_end = drop_tap_mouse_moves(None, &mut end);
+        let after_start = drop_tap_mouse_moves(after_end, &mut start);
+        assert_eq!(start.events.last(), Some(&egui::Event::PointerMoved(at)));
+        assert_eq!(after_start, None);
+    }
+
+    /// The app drops the mouse move of a tap in its input hook, so egui shows
+    /// no hover at the tapped point.
+    #[test]
+    fn the_app_drops_the_mouse_move_of_a_tap() {
+        use eframe::App as _;
+        let at = egui::pos2(10.0, 20.0);
+        let mut app = StemApp::default();
+        let ctx = egui::Context::default();
+        let [start, end] = tap_inputs(at);
+        let moved = egui::RawInput {
+            time: Some(1.0703125),
+            events: vec![egui::Event::PointerMoved(at)],
+            ..Default::default()
+        };
+        for mut input in [start, end, moved] {
+            app.raw_input_hook(&ctx, &mut input);
+            let mut output = ctx.run_ui(input, |_| {});
+            output.textures_delta.clear();
+        }
+        assert_eq!(ctx.input(|i| i.pointer.hover_pos()), None);
     }
 
     /// The page does not cancel a touch's start and end (TD-125), so the
