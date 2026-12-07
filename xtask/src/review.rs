@@ -1180,6 +1180,44 @@ pub struct Known {
 /// statement in front of a body mutant.  Then the entry goes stale, and its
 /// mutant goes to the validator, so nothing is hidden.
 pub const KNOWN_MISSED: &[Known] = &[
+    // Round 7 of the review of ios-rename-keyboard: the steps of `e2e
+    // touch` and `Session::touch` run only in a browser (TD-39).  CI's
+    // Chrome job runs the scenario, which fails on each of them.
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/touch.rs",
+        mutation: "replace keep_a_song -> Result<()> with Ok(())",
+        code: "let names = [\"drums\", \"bass\"];",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/touch.rs",
+        mutation: "replace touch -> Result<Value> with Ok(Default::default())",
+        code: "p.session.touch(fingers)?;",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/touch.rs",
+        mutation: "replace == with != in run",
+        code: "clicks(&tap) == [false],",
+        offset: 14,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/touch.rs",
+        mutation: "replace == with != in run",
+        code: "clicks(&rename) == [true],",
+        offset: 17,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/webdriver.rs",
+        mutation: "replace Session::touch -> Result<()> with Ok(())",
+        code: "self.call(\"POST\", \"/actions\", Some(json!({ \"actions\": fingers })))?;",
+        offset: 1,
+    },
     // M8, round 2, finding 2-15.  Since Step 6 of M4 of
     // `docs/plans/completed/m4a.md`, `restore` gives the mark of the log at
     // its reload, so its body has two mutants (TD-39).

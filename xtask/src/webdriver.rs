@@ -533,7 +533,11 @@ pub fn start_with<T>(
 /// Starts a driver and a browser session, as [`start_plan`] tells.  A
 /// failed try stops its driver before the next try starts a new one.  It
 /// tries nothing else again (Q8 of the tech debt rungs).
-pub fn start_session(browser: Browser, args: &[String]) -> Result<(Driver, Session)> {
+pub fn start_session(
+    browser: Browser,
+    args: &[String],
+    phone: Option<Phone>,
+) -> Result<(Driver, Session)> {
     start_with(
         start_plan(browser),
         || {
@@ -544,15 +548,85 @@ pub fn start_session(browser: Browser, args: &[String]) -> Result<(Driver, Sessi
                 },
             )
         },
-        || session_on(Driver::start(browser)?, browser, args),
+        || session_on(Driver::start(browser)?, browser, args, phone),
     )
 }
 
 /// Starts a session on `driver`.  If it fails, it drops the driver, which
 /// stops it and removes its run's Chrome folder.
-fn session_on(driver: Driver, browser: Browser, args: &[String]) -> Result<(Driver, Session)> {
-    let session = Session::new(&driver, browser, args)?;
+fn session_on(
+    driver: Driver,
+    browser: Browser,
+    args: &[String],
+    phone: Option<Phone>,
+) -> Result<(Driver, Session)> {
+    let session = Session::new(&driver, browser, args, phone)?;
     Ok((driver, session))
+}
+
+/// A phone that Chrome emulates: its viewport in CSS pixels and its
+/// pixel ratio.  The page then gets touch input, and a phone's viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phone {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_ratio: f64,
+}
+
+/// The `alwaysMatch` capabilities of a new session.  Only Chrome can
+/// emulate a phone, so Safari with `phone` is an error.
+pub fn capabilities(browser: Browser, args: &[String], phone: Option<Phone>) -> Result<Value> {
+    match (browser, phone) {
+        (Browser::Chrome, None) => Ok(json!({
+            "browserName": "chrome",
+            "goog:chromeOptions": { "args": args },
+        })),
+        (Browser::Chrome, Some(phone)) => Ok(json!({
+            "browserName": "chrome",
+            "goog:chromeOptions": {
+                "args": args,
+                "mobileEmulation": { "deviceMetrics": {
+                    "width": phone.width,
+                    "height": phone.height,
+                    "pixelRatio": phone.pixel_ratio,
+                    "mobile": true,
+                    "touch": true,
+                }},
+            },
+        })),
+        (Browser::Safari, None) => Ok(json!({ "browserName": "safari" })),
+        (Browser::Safari, Some(_)) => bail!("only Chrome can emulate a phone"),
+    }
+}
+
+/// One finger's steps of a touch: it starts at `from`, moves through
+/// `path` with `step_ms` for each move, holds for `hold_ms`, and ends.
+/// `id` names the finger.  WebDriver gives each finger its own pointer.
+pub fn finger(
+    id: &str,
+    from: (f64, f64),
+    path: &[(f64, f64)],
+    step_ms: u64,
+    hold_ms: u64,
+) -> Value {
+    let at = |(x, y): (f64, f64)| (x.round() as i64, y.round() as i64);
+    let (x, y) = at(from);
+    let mut steps = vec![
+        json!({ "type": "pointerMove", "duration": 0, "origin": "viewport", "x": x, "y": y }),
+        json!({ "type": "pointerDown", "button": 0 }),
+    ];
+    steps.extend(path.iter().map(|&point| {
+        let (x, y) = at(point);
+        json!({ "type": "pointerMove", "duration": step_ms, "origin": "viewport", "x": x, "y": y })
+    }));
+    steps.push(json!({ "type": "pause", "duration": hold_ms }));
+    steps.push(json!({ "type": "pointerUp", "button": 0 }));
+    json!({
+        "type": "pointer",
+        "id": id,
+        "parameters": { "pointerType": "touch" },
+        "actions": steps,
+    })
 }
 
 /// A browser session, ended when dropped.
@@ -574,16 +648,15 @@ fn browser_version(reply: &Value) -> String {
 
 impl Session {
     /// Starts a browser; `args` are Chrome command-line flags (Safari
-    /// takes none).
-    pub fn new(driver: &Driver, browser: Browser, args: &[String]) -> Result<Self> {
-        let always = match browser {
-            Browser::Chrome => json!({
-                "browserName": "chrome",
-                "goog:chromeOptions": { "args": args },
-            }),
-            Browser::Safari => json!({ "browserName": "safari" }),
-        };
-        let caps = json!({ "capabilities": { "alwaysMatch": always } });
+    /// takes none).  Chrome emulates `phone` when it is given.
+    pub fn new(
+        driver: &Driver,
+        browser: Browser,
+        args: &[String],
+        phone: Option<Phone>,
+    ) -> Result<Self> {
+        let caps =
+            json!({ "capabilities": { "alwaysMatch": capabilities(browser, args, phone)? } });
         let (status, body) = http(
             driver.port,
             "POST",
@@ -700,6 +773,14 @@ impl Session {
             ]))),
         )?;
         self.call("DELETE", "/actions", None).map(drop)
+    }
+
+    /// Trusted touches: each item is one finger of [`finger`], and the
+    /// fingers move together.  The page draws two frames after them.
+    pub fn touch(&self, fingers: Vec<Value>) -> Result<()> {
+        self.call("POST", "/actions", Some(json!({ "actions": fingers })))?;
+        self.call("DELETE", "/actions", None)?;
+        self.frames(2)
     }
 
     /// Waits until the page has drawn `n` more frames.
@@ -1053,6 +1134,65 @@ mod viewport_tests {
              window 1100x886: viewport 1100x657 at once, 1100x657 settled; \
              window 1100x929: viewport 1100x657 at once, 1100x657 settled; \
              window 1100x972: viewport 1100x657 at once, 1100x657 settled"
+        );
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+
+    const PHONE: Phone = Phone {
+        width: 390,
+        height: 844,
+        pixel_ratio: 1.0,
+    };
+
+    /// Chrome as a phone gets the phone's metrics with touch and a mobile
+    /// viewport.  Chrome as a desktop gets no emulation, and Safari cannot
+    /// emulate a phone.
+    #[test]
+    fn only_chrome_emulates_a_phone() {
+        let args = vec![String::from("--headless=new")];
+        let phone = capabilities(Browser::Chrome, &args, Some(PHONE)).unwrap();
+        let metrics = &phone["goog:chromeOptions"]["mobileEmulation"]["deviceMetrics"];
+        assert_eq!(
+            metrics,
+            &json!({ "width": 390, "height": 844, "pixelRatio": 1.0, "mobile": true, "touch": true })
+        );
+        assert_eq!(
+            phone["goog:chromeOptions"]["args"],
+            json!(["--headless=new"])
+        );
+        let desktop = capabilities(Browser::Chrome, &args, None).unwrap();
+        assert!(
+            desktop["goog:chromeOptions"]
+                .get("mobileEmulation")
+                .is_none()
+        );
+        assert!(capabilities(Browser::Safari, &[], Some(PHONE)).is_err());
+        assert_eq!(
+            capabilities(Browser::Safari, &[], None).unwrap(),
+            json!({ "browserName": "safari" })
+        );
+    }
+
+    /// A finger is a touch pointer: it goes down at its start, moves
+    /// through its path, holds, and goes up.  Points round to whole pixels.
+    #[test]
+    fn a_finger_presses_moves_holds_and_lifts() {
+        let drag = finger("one", (10.4, 20.6), &[(30.0, 40.0)], 100, 250);
+        assert_eq!(drag["id"], "one");
+        assert_eq!(drag["parameters"]["pointerType"], "touch");
+        assert_eq!(
+            drag["actions"],
+            json!([
+                { "type": "pointerMove", "duration": 0, "origin": "viewport", "x": 10, "y": 21 },
+                { "type": "pointerDown", "button": 0 },
+                { "type": "pointerMove", "duration": 100, "origin": "viewport", "x": 30, "y": 40 },
+                { "type": "pause", "duration": 250 },
+                { "type": "pointerUp", "button": 0 },
+            ])
         );
     }
 }
@@ -1427,7 +1567,7 @@ mod tests {
             port,
             _chrome_folder: Some(folder),
         };
-        let error = session_on(driver, Browser::Chrome, &[])
+        let error = session_on(driver, Browser::Chrome, &[], None)
             .err()
             .expect("no session");
         assert!(

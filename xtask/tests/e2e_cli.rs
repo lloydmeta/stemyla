@@ -243,6 +243,36 @@ fn flac_with_no_driver_fails_before_a_browser_starts() {
     fails_before_a_browser_starts("flac", "flac", false);
 }
 
+/// A `run` of `e2e touch` that does nothing fails this test (TD-125).
+#[test]
+fn touch_with_no_driver_fails_before_a_browser_starts() {
+    fails_before_a_browser_starts("touch", "touch", false);
+}
+
+/// `e2e touch` in Safari fails at once, with its reason: only Chrome
+/// emulates a phone.  No driver starts.
+#[test]
+fn touch_in_safari_is_refused() {
+    let dir = test_dir("touch-safari");
+    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["e2e", "touch", "--browser", "safari", "--dist"])
+        .arg(dir.join("dist"))
+        .arg("--out")
+        .arg(dir.join("out"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "e2e touch passed in Safari: {stderr}"
+    );
+    assert!(
+        stderr.contains("e2e touch needs Chrome"),
+        "e2e touch in Safari fails for another reason: {stderr}"
+    );
+}
+
 /// Finding 4-21 of review round 4 of M3: a `storage` that does nothing
 /// fails this test.
 #[test]

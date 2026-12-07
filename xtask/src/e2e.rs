@@ -47,6 +47,10 @@
 //!   two arrays and from a stored 16-bit WAV in `saves/` (M8).  The stored
 //!   case's file equals the arrays case's file, byte for byte, and the
 //!   worker removes the WAV.  Logs the times.
+//! * `touch`: WebDriver touches in Chrome's emulation of a phone (TD-125).
+//!   A tap keeps the default of its start and end, and gives a `click`.  A
+//!   pinch does not zoom the page.  A tap on "Rename…" focuses the text
+//!   agent inside its `click`.  Chrome only.
 //! * `save`: saves the mix of a stored song of 1 and of 10 minutes as WAV,
 //!   FLAC, M4A (ALAC) and MP3 through the Save menu.  It also saves M4A
 //!   (AAC) where the page offers it.  The page's JS heap during a save must
@@ -200,6 +204,7 @@ mod old_session;
 mod perf;
 mod playback;
 mod save;
+mod touch;
 mod weights;
 
 /// The viewport the click positions are measured in.
@@ -248,7 +253,7 @@ const START_Y: f64 = 523.0;
 const MODEL_RUN_SECS: u64 = 4 * 3600;
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 20] = [
+const SCENARIOS: [&str; 21] = [
     "smoke",
     "decode",
     "playback",
@@ -260,6 +265,7 @@ const SCENARIOS: [&str; 20] = [
     "capture-input",
     "storage",
     "flac",
+    "touch",
     "save",
     "bench",
     "selftest",
@@ -272,7 +278,8 @@ const SCENARIOS: [&str; 20] = [
 ];
 
 /// The time limit of `smoke`, `decode`, `playback`, `old-session`,
-/// `audio-resume`, `capture`, `capture-input` and `flac`, in seconds.  CI
+/// `audio-resume`, `capture`, `capture-input`, `flac` and `touch`, in
+/// seconds.  `touch` took about 5 s on the M2 Pro.  CI
 /// run 40894815433 ran these but `capture` and `capture-input`, and
 /// `storage`, in 4.0 minutes together.  `old-session` took 46 s on CI, and
 /// `flac` 26 s on the maintainer's Mac.  `capture` took about 25 s on the
@@ -312,7 +319,7 @@ fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
     let model_run = |secs| if swiftshader { MODEL_RUN_SECS } else { secs };
     Some(match scenario {
         "smoke" | "decode" | "playback" | "old-session" | "audio-resume" | "capture"
-        | "capture-input" | "flac" => NO_MODEL_LIMIT_S,
+        | "capture-input" | "flac" | "touch" => NO_MODEL_LIMIT_S,
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
         "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
@@ -552,6 +559,7 @@ impl Opts {
         }
         o.limit_secs = scenario_limit_secs(&o.scenario, o.swiftshader)
             .with_context(|| format!("unknown scenario {}", o.scenario))?;
+        touch::needs_chrome(&o.scenario, o.browser)?;
         Ok(o)
     }
 
@@ -611,6 +619,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "capture-input" => capture::run_input(&o),
         "storage" => storage(&o),
         "flac" => flac(&o),
+        "touch" => touch::run(&o),
         "save" => save::run(&o),
         "bench" => bench(&o),
         "selftest" => selftest(&o),
@@ -660,6 +669,26 @@ struct Page {
 impl Page {
     /// Starts the browser and opens `path` (relative to the server).
     fn open(o: &Opts, base: String, chrome_args: &[&str], path: &str) -> Result<Self> {
+        Self::open_as(o, base, chrome_args, path, None)
+    }
+
+    /// Starts Chrome as `phone`, with touch input, and opens `path`.
+    fn open_phone(
+        o: &Opts,
+        base: String,
+        path: &str,
+        phone: crate::webdriver::Phone,
+    ) -> Result<Self> {
+        Self::open_as(o, base, &[], path, Some(phone))
+    }
+
+    fn open_as(
+        o: &Opts,
+        base: String,
+        chrome_args: &[&str],
+        path: &str,
+        phone: Option<crate::webdriver::Phone>,
+    ) -> Result<Self> {
         let mut args: Vec<String> = chrome_args.iter().map(|s| s.to_string()).collect();
         if o.swiftshader {
             args.extend(SWIFTSHADER.iter().map(|s| s.to_string()));
@@ -670,10 +699,19 @@ impl Page {
         // Without a usable GPU (CI), Chrome refuses WebGL, which the app
         // draws with, unless it may fall back to SwiftShader.
         args.push("--enable-unsafe-swiftshader".into());
-        args.push(format!("--window-size={},{}", VIEWPORT.0, VIEWPORT.1));
+        // A phone's viewport comes from Chrome's emulation, not the window.
+        if phone.is_none() {
+            args.push(format!("--window-size={},{}", VIEWPORT.0, VIEWPORT.1));
+        }
         let deadline = o.deadline(Instant::now())?;
-        let (driver, session) = start_session(o.browser, &args)?;
-        let tries = session.set_viewport(VIEWPORT.0, VIEWPORT.1)?;
+        let (driver, session) = start_session(o.browser, &args, phone)?;
+        let tries = match phone {
+            Some(phone) => vec![format!(
+                "{}x{} from the phone's emulation",
+                phone.width, phone.height
+            )],
+            None => session.set_viewport(VIEWPORT.0, VIEWPORT.1)?,
+        };
         let mut page = Self {
             session,
             _driver: Some(driver),
@@ -3794,6 +3832,21 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// `e2e touch` refuses Safari as it parses its options, before the
+    /// check of a locked screen and the `caffeinate` of a Safari run.
+    #[test]
+    fn touch_refuses_safari_as_it_parses() {
+        let error = Opts::parse(&args("touch --browser safari"))
+            .err()
+            .expect("e2e touch refuses Safari");
+        assert!(
+            format!("{error:#}").contains("e2e touch needs Chrome"),
+            "{error:#}"
+        );
+        assert!(Opts::parse(&args("touch --browser chrome")).is_ok());
+        assert!(Opts::parse(&args("smoke --browser safari")).is_ok());
     }
 
     #[test]

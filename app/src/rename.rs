@@ -58,6 +58,17 @@ impl Rename {
     }
 }
 
+/// The widest the dialog's content gets, in points.
+const DIALOG_WIDTH: f32 = 440.0;
+
+/// The widest the field gets, in points.
+const FIELD_WIDTH: f32 = 420.0;
+
+/// The room, in points, between the dialog's content and the sides of a
+/// narrow screen: the modal's frame and a margin.  On a phone the dialog
+/// is narrower than [`DIALOG_WIDTH`], so all of it shows.
+const SCREEN_MARGIN: f32 = 48.0;
+
 /// What the dialog gave in its last frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenameOutcome {
@@ -75,14 +86,15 @@ pub enum RenameOutcome {
 pub fn dialog(ctx: &egui::Context, rename: &mut Rename) -> Option<RenameOutcome> {
     let mut outcome = None;
     let modal = egui::Modal::new(egui::Id::new("rename_dialog")).show(ctx, |ui| {
-        ui.set_max_width(440.0);
+        ui.set_max_width(DIALOG_WIDTH.min(ui.ctx().content_rect().width() - SCREEN_MARGIN));
         ui.heading(RENAME_TITLE);
         ui.label(format!("A new name for \"{}\":", rename.old));
         // The field takes the focus when the dialog opens, and after a
         // refused Enter.  The check comes before the field: Enter gives up
         // the focus inside it, and `lost_focus` must then stay true.
         let unfocused = ui.memory(|m| m.focused().is_none());
-        let field = ui.add(egui::TextEdit::singleline(&mut rename.text).desired_width(420.0));
+        let field_width = ui.available_width().min(FIELD_WIDTH);
+        let field = ui.add(egui::TextEdit::singleline(&mut rename.text).desired_width(field_width));
         if unfocused {
             field.request_focus();
         }
