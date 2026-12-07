@@ -219,3 +219,16 @@ Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, 
 
 * The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_removes_nothing` in `worker/src/web/tests/capture.rs` asserts this result.
 * Rule: none.
+
+## iOS Safari opens the keyboard only for a focus in a click
+
+Seen on an iPhone, iOS Safari, 2026-12-07, by the maintainer, on the published site at 2f2ee9a.  iOS Safari opens the keyboard only for a `focus()` inside a user gesture ([WebKit bug 195884](https://bugs.webkit.org/show_bug.cgi?id=195884)).  The maintainer's console tests gave these results:
+
+* A focus of eframe's text agent from a frame, after the tap of "Rename…", moved the focus to the agent.  No keyboard showed.
+* eframe 0.36.2 calls `preventDefault` on each touch's start and end.  It focuses the agent again inside the tap on the field: in `pointerup`, and in `touchend` (blur, then focus).  No keyboard showed.
+* A capture listener stopped eframe's `touchend`, so the default stayed, and focused the agent in `touchend`.  No keyboard showed.
+* With eframe's `touchstart` and `touchend` stopped, iOS sent its own `click` to the canvas.  A capture `click` listener focused the agent: the keyboard showed on one tap of "Rename…".  A tap on the field showed it too.
+* At the `touchend` and the `click` of the tap of "Rename…", egui had not yet focused the field.  The dialog's `request_focus` applies in a later frame.  So the `click` listener does not read `document.activeElement`.
+* The code: `prevent_default_of` (`app/src/lib.rs`) keeps the default of a touch's start and end, so iOS sends its `click`.  `focus_agent_on_click` focuses the agent at each `click` while the rename dialog is open.  The CSS of the canvas in `app/index.html` stops the page's pan, zoom, text selection, callout and tap highlight (TD-125).
+* The tests: `the_keyboard_flag_follows_the_rename_dialog` and `a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on` in `app/src/rename_tests.rs`.  A synthetic click is not a user gesture, so only an iPhone shows the keyboard.
+* Rule: none.

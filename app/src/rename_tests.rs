@@ -425,3 +425,87 @@ async fn held_stems_of_a_failed_open_name_the_new_name() {
         "{status}"
     );
 }
+
+/// One frame of the rename dialog alone, with `events`.
+fn dialog_frame(app: &mut StemApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.rename_dialog(ui.ctx()));
+    output.textures_delta.clear();
+}
+
+/// The flag of the keyboard follows the rename dialog: true while it is
+/// open, false after Escape closes it (TD-125).
+#[wasm_bindgen_test]
+fn the_keyboard_flag_follows_the_rename_dialog() {
+    let mut app = StemApp::default();
+    let ctx = egui::Context::default();
+    app.keyboard_wanted.set(true);
+    dialog_frame(&mut app, &ctx, Vec::new());
+    let closed_at_start = app.keyboard_wanted.get();
+    app.rename = Some(rename::Rename::new("1792640000000", "beachape"));
+    dialog_frame(&mut app, &ctx, Vec::new());
+    dialog_frame(&mut app, &ctx, Vec::new());
+    let open = app.keyboard_wanted.get();
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    dialog_frame(&mut app, &ctx, vec![escape]);
+    let closed = (app.rename.is_none(), app.keyboard_wanted.get());
+    assert!(!closed_at_start, "no dialog, no keyboard");
+    assert!(open, "the open dialog wants the keyboard");
+    assert_eq!(closed, (true, false), "Escape closes the dialog");
+}
+
+/// The click listener of the keyboard focuses the `<input>` after the
+/// canvas only while the flag is on.  The test canvas and input have the
+/// DOM shape of eframe's canvas and text agent.  A synthetic click is not a
+/// user gesture: this test pins the wiring, not the iOS keyboard (TD-125).
+#[wasm_bindgen_test]
+fn a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on() {
+    use wasm_bindgen::JsCast;
+    let document = web_sys::window().unwrap().document().unwrap();
+    let parent = document.create_element("div").unwrap();
+    let canvas = document
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .unwrap();
+    let agent = document
+        .create_element("input")
+        .unwrap()
+        .dyn_into::<web_sys::HtmlInputElement>()
+        .unwrap();
+    parent.append_child(&canvas).unwrap();
+    parent.append_child(&agent).unwrap();
+    document.body().unwrap().append_child(&parent).unwrap();
+    let wanted = std::rc::Rc::new(std::cell::Cell::new(false));
+    focus_agent_on_click(&canvas, wanted.clone()).expect("the listener is added");
+    let agent_focused = || {
+        document
+            .active_element()
+            .is_some_and(|active| active == **agent)
+    };
+    canvas.click();
+    let focused_while_off = agent_focused();
+    wanted.set(true);
+    canvas.click();
+    let focused_while_on = agent_focused();
+    agent.blur().unwrap();
+    wanted.set(false);
+    canvas.click();
+    let focused_after_off = agent_focused();
+    parent.remove();
+    assert!(!focused_while_off, "no focus while the flag is off");
+    assert!(
+        focused_while_on,
+        "a click focuses the agent while the flag is on"
+    );
+    assert!(!focused_after_off, "no focus after the flag goes off");
+}
