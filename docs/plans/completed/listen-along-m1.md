@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M1 of `plans/active/listen-along.md`.  The parent's M1 section stays the criteria.  After M1, the user presses "Listen…", picks a browser tab, and plays a song in it.  The page captures the tab's sound until the user presses "Stop listening", or until the tab's sharing stops.  The capture becomes a kept song, which opens as a dropped file does.  The user then presses "Separate 6 stems" as today.
+This is the milestone plan for M1 of `plans/completed/listen-along.md`.  The parent's M1 section stays the criteria.  After M1, the user presses "Listen…", picks a browser tab, and plays a song in it.  The page captures the tab's sound until the user presses "Stop listening", or until the tab's sharing stops.  The capture becomes a kept song, which opens as a dropped file does.  The user then presses "Separate 6 stems" as today.
 
 M1 adds no separation while the capture runs (M2), and no playback of stems behind the music (M3).
 
@@ -69,7 +69,7 @@ All are in the parent's "Decisions for the maintainer" and Decision log.
 
 Each step is one signed commit, after `cargo run -p xtask -- check --tier commit` (GIT-2).  Each new test fails first on an assert, then passes.  A stub that gives a wrong value, such as an empty `Vec`, makes the first run fail on an assert, not on `todo!()`.  Record each first failure in the Progress line of its step.  Stage each new file by name with `git add <path>`.  Never run `git add -A`.
 
-The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/active/listen-along.md`.  It gives each change there to the team leader as text.
+The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/completed/listen-along.md`.  It gives each change there to the team leader as text.
 
 ### Step 1: the float WAV header, and a decode bit for bit
 

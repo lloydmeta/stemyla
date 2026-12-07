@@ -1648,7 +1648,7 @@ pub async fn clear_decoded(id: &str) -> Result<()> {
 }
 
 /// Writes `name` into the `name` line of the `meta` of session `id` (M5 of
-/// `plans/active/listen-along.md`).  Each other line stays, also the
+/// `plans/completed/listen-along.md`).  Each other line stays, also the
 /// `file` line, since the lanes take their names from it.  It holds the
 /// session as a save, so [`forget`] waits for it.  It never makes a
 /// forgotten session again.  The caller gives a name of

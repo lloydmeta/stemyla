@@ -18,7 +18,7 @@
 //!
 //! [`CaptureMix`] reads a capture file while the page writes it, from byte
 //! [`stem_protocol::CAPTURE_HEAD_BYTES`], with no check of its size.  The
-//! page gives the known frames (M2 of `plans/active/listen-along.md`).
+//! page gives the known frames (M2 of `plans/completed/listen-along.md`).
 
 use roformer::demix::{MixSource, Stereo};
 use wasm_bindgen::prelude::*;

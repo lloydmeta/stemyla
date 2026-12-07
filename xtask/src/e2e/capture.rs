@@ -1,4 +1,4 @@
-//! `e2e capture` (M1 of `docs/plans/active/listen-along.md`): "Listen…",
+//! `e2e capture` (M1 of `docs/plans/completed/listen-along.md`): "Listen…",
 //! "A browser tab", a capture, "Stop listening", and the kept song.
 //!
 //! The scenario writes the `synth` mix as a WAV in the temporary folder at
@@ -719,7 +719,7 @@ pub(super) const MODEL_STOP_Y: f64 = PLAY_ROW_Y;
 
 /// The seconds that the capture runs, while the source still plays: the
 /// fake device plays the 30 s `synth` mix, so the capture has no zeros at
-/// its end (M2 of `plans/active/listen-along.md`).
+/// its end (M2 of `plans/completed/listen-along.md`).
 pub(super) const SEPARATE_LISTEN_SECS: f64 = 8.0;
 
 /// The sizes of the `.part` files of `args[0]`'s stems, by name; an empty
@@ -882,7 +882,7 @@ fn stems_kept(p: &mut Page, session: &str, after: f64, secs: u64) -> Result<Valu
     }
 }
 
-/// `e2e capture-separate` (M2 of `plans/active/listen-along.md`): with the
+/// `e2e capture-separate` (M2 of `plans/completed/listen-along.md`): with the
 /// model loaded, a capture on the fake route separates while it grows.
 /// While the app's tab is hidden, a `.part` file grows.  After the stop,
 /// the capture opens with its stems.  Then "Separate 6 stems" separates
@@ -1311,7 +1311,7 @@ const SLICE_HASHES: &str = "const [slices] = args;
     }
     return out;";
 
-/// `e2e capture-play` (M3 of `plans/active/listen-along.md`): with the
+/// `e2e capture-play` (M3 of `plans/completed/listen-along.md`): with the
 /// model loaded and the default chunk, a capture on the fake route is the
 /// open song from the click.  The app's tab is hidden from the click.  The
 /// stems start by themselves within [`MOST_START_SECS`] of the first

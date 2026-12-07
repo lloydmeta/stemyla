@@ -197,7 +197,7 @@ jobs:
     # the spare minutes first.  A hung browser must not hold the runner for
     # GitHub's 6 h default.  `the_ci_job_limit_holds_its_save_steps`
     # (xtask/src/e2e/save.rs) checks that the limit holds the save step.
-    # M1 of docs/plans/active/listen-along.md adds `e2e capture`, about 25 s
+    # M1 of docs/plans/completed/listen-along.md adds `e2e capture`, about 25 s
     # on the M2 Pro, and 23 capture tests to `web-test`, about 20 s; both
     # fit the spare minutes.
     timeout-minutes: 85
@@ -232,13 +232,13 @@ jobs:
         # "Listen…" on the tab route here, off macOS; on macOS the scenario
         # takes Chrome's fake input device (TD-109).  tab-capture fails a run
         # that does not take the tab route.  The fake route took about 25 s
-        # on the M2 Pro (M1 of docs/plans/active/listen-along.md).
+        # on the M2 Pro (M1 of docs/plans/completed/listen-along.md).
         env:
           STEMYLA_REQUIRE: tab-capture
       - run: cargo run --locked -p xtask -- e2e capture-input --browser chrome
         # "Listen…", "An input device" and the setup steps, with Chrome's fake
         # input device.  It took about 12 s on the M2 Pro (M4 of
-        # docs/plans/active/listen-along.md), so it fits the spare minutes.
+        # docs/plans/completed/listen-along.md), so it fits the spare minutes.
       - run: cargo run --locked -p xtask -- e2e storage --browser chrome
       - run: cargo run --locked -p xtask -- e2e flac --browser chrome
       - run: cargo run --locked -p xtask -- e2e save --browser chrome

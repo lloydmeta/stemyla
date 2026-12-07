@@ -2,11 +2,11 @@
 
 Status: accepted (2026-11-28, by the maintainer)
 
-The maintainer chose this in decision 2 of `plans/active/listen-along.md` ("Decisions for the maintainer") on 2026-11-28.  That answer accepts this record.
+The maintainer chose this in decision 2 of `plans/completed/listen-along.md` ("Decisions for the maintainer") on 2026-11-28.  That answer accepts this record.
 
 ## Context
 
-"Listen…" captures the sound of another browser tab (M1 of `plans/active/listen-along.md`).  Loop, tempo and the separation need the capture's samples after the capture ends.  A capture can be a song that the user has no right to keep.
+"Listen…" captures the sound of another browser tab (M1 of `plans/completed/listen-along.md`).  Loop, tempo and the separation need the capture's samples after the capture ends.  A capture can be a song that the user has no right to keep.
 
 ## Options
 

@@ -1,5 +1,5 @@
 //! The controls of the rename of a kept song (M5 of
-//! `plans/active/listen-along.md`): the dialog, one entry of the Storage
+//! `plans/completed/listen-along.md`): the dialog, one entry of the Storage
 //! list, and the status row with "Name it…".  They are pure functions, so
 //! the native snapshot tests draw them (`tests/rename.rs`).
 

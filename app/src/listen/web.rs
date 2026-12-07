@@ -1,6 +1,6 @@
 //! The browser glue of "Listen…": the capture context, the worklet, the
 //! monitor and the writes of the capture file (M1 of
-//! `docs/plans/active/listen-along.md`).  Web only.
+//! `docs/plans/completed/listen-along.md`).  Web only.
 //!
 //! The capture context is an `AudioContext` at 44,100 Hz.  The stream
 //! feeds an `AudioWorkletNode` of two channels, so Web Audio mixes a mono
@@ -323,9 +323,9 @@ pub struct Options {
     /// when `None`.  A test gives a node that it reads.
     pub monitor: Option<JsValue>,
     /// The growth of the capture's separation, when the model was ready at
-    /// the start (M2 of `plans/active/listen-along.md`).
+    /// the start (M2 of `plans/completed/listen-along.md`).
     pub feed: Option<Feed>,
-    /// The link of a growing song (M3 of `plans/active/listen-along.md`):
+    /// The link of a growing song (M3 of `plans/completed/listen-along.md`):
     /// the first sound gives it the session.
     pub link: Option<Rc<Link>>,
 }

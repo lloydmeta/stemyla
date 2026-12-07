@@ -1,5 +1,5 @@
 //! The separation of a capture that grows (M2 of
-//! `plans/active/listen-along.md`).  The page posts `separate` with the
+//! `plans/completed/listen-along.md`).  The page posts `separate` with the
 //! capture's number when the user starts to listen.  Then it posts
 //! `capture_grow` after each block that it writes to the capture file, and
 //! once at the end.  `capture_grow` waits for no turn, so it reaches a

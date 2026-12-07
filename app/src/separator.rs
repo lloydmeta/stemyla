@@ -685,7 +685,7 @@ impl Separator {
     }
 
     /// Starts the separation of a capture that grows, by a new number, on
-    /// the storage path (M2 of `plans/active/listen-along.md`).  `session`
+    /// the storage path (M2 of `plans/completed/listen-along.md`).  `session`
     /// is the cell that the capture sets to its session id at its first
     /// sound.  The [`Feed`] posts the capture's growth and its end.  `None`
     /// if the request could not be sent.

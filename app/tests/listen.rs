@@ -372,7 +372,7 @@ fn snapshots() {
     results.add(s.try_snapshot("listening"));
 }
 
-/// M2 of `plans/active/listen-along.md`: the status row says when the
+/// M2 of `plans/completed/listen-along.md`: the status row says when the
 /// capture's separation falls behind, and when browser storage refused its
 /// stems, which wins over falling behind.
 #[test]

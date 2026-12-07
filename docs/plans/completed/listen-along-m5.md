@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M5 of `plans/active/listen-along.md`.  The parent's M5 section stays the criteria.  A capture gets a name from its route and its time, such as "Input capture 2026-12-06 16-51".  After M5, the user can rename each kept song from the Storage menu.  After the stop of a capture, the status line offers to name it.  The new name is the `name` line of the song's `meta`, so the Storage list, a reload and the file names of "Save" use it.
+This is the milestone plan for M5 of `plans/completed/listen-along.md`.  The parent's M5 section stays the criteria.  A capture gets a name from its route and its time, such as "Input capture 2026-12-06 16-51".  After M5, the user can rename each kept song from the Storage menu.  After the stop of a capture, the status line offers to name it.  The new name is the `name` line of the song's `meta`, so the Storage list, a reload and the file names of "Save" use it.
 
 Readers: the implementer, the review agents of M5's rounds, the orchestrator, and the person who reads the PR.
 
@@ -86,7 +86,7 @@ Each fact below was read at `41c63f3`.
 
 Each step is one signed commit, after `cargo run -p xtask -- check --tier commit` (GIT-2).  Each new test fails first on an assert, then passes.  A stub that gives a wrong value makes the first run fail on an assert, not on `todo!()`.  Record each first failure in the Progress line of its step.  Stage each new file by name with `git add <path>`.  Never run `git add -A`.
 
-The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/active/listen-along.md`.  It gives each change there to the team leader as text.
+The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/completed/listen-along.md`.  It gives each change there to the team leader as text.
 
 Run one browser at a time across all agents (TD-105), and filter each `web-test` run (TD-104).  Never quit Safari, close a person's window, or delete Safari's swap files (TD-103).  Never run `Safari --version`.  Run one cargo build or test at a time in the main tree.  For each e2e and web-test run, set `STEMYLA_PERF_WEIGHTS` to `third_party/models/bs_roformer_sw.f16.safetensors` and `CHROMEDRIVER` to the driver of Chrome for Testing 158.  Check the exit code of each run.  `xtask e2e` serves `app/dist` and does not build it: run `(cd app && trunk build --release)` before each e2e run that must see a change.  A polling loop must not match its own command line, and each wait has a timeout.  Run each new or changed browser test in Chrome and in Safari before the commit, one browser run at a time.  A browser test must not depend on the browser that runs it, and never skips to get past a browser (TD-96).
 

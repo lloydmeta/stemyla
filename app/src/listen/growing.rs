@@ -1,4 +1,4 @@
-//! The link of a growing song (M3 of `docs/plans/active/listen-along.md`).
+//! The link of a growing song (M3 of `docs/plans/completed/listen-along.md`).
 //! Web only.
 //!
 //! A capture whose separation starts at the click of "A browser tab" is

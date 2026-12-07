@@ -1,5 +1,5 @@
 //! The browser glue of the input route (M4 of
-//! `docs/plans/active/listen-along.md`): the audio devices, the open of an
+//! `docs/plans/completed/listen-along.md`): the audio devices, the open of an
 //! input device, its settings, the platform's strings and the feature
 //! checks.  Web only.
 //!

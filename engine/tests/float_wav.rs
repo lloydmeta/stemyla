@@ -1,5 +1,5 @@
 //! A 32-bit float stereo WAV, the form of a tab capture (M1 of
-//! `docs/plans/active/listen-along.md`), decodes bit for bit.  Both the
+//! `docs/plans/completed/listen-along.md`), decodes bit for bit.  Both the
 //! whole-file decode and the block decode of the decode worker are checked,
 //! with the final header and with the streaming header.
 

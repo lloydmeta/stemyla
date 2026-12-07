@@ -1841,7 +1841,7 @@ pub struct SeparationJob {
     /// memory path ([`lanes_of`]), for the memory path's checks.
     pub lanes: usize,
     /// The session cell of a capture's job (M2 of
-    /// `plans/active/listen-along.md`).  The capture sets it at its first
+    /// `plans/completed/listen-along.md`).  The capture sets it at its first
     /// sound, outside egui frames, and [`SeparationJob::take_capture_session`]
     /// copies it into `session`.
     capture_session: Option<std::rc::Rc<std::cell::RefCell<Option<String>>>>,
@@ -10729,7 +10729,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 mod decode_tests;
 
 /// Browser tests of the rename of a kept song on the page (M5 of
-/// `plans/active/listen-along.md`).
+/// `plans/completed/listen-along.md`).
 #[cfg(all(test, target_arch = "wasm32"))]
 mod rename_tests;
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M3 of `plans/active/listen-along.md`.  The parent's M3 section stays the criteria.  After M3, a capture that separates while it grows is the open song from the click of "A browser tab".  Its stems start to play by themselves about 21 s after the first sound, also while the app's tab is hidden.  They play with no gaps while the capture and the separation continue.  "Go live" brings the lag to about 19 s.  The user does not hear the song twice.  At the end, the song is a normal kept song, and the same player plays on.
+This is the milestone plan for M3 of `plans/completed/listen-along.md`.  The parent's M3 section stays the criteria.  After M3, a capture that separates while it grows is the open song from the click of "A browser tab".  Its stems start to play by themselves about 21 s after the first sound, also while the app's tab is hidden.  They play with no gaps while the capture and the separation continue.  "Go live" brings the lag to about 19 s.  The user does not hear the song twice.  At the end, the song is a normal kept song, and the same player plays on.
 
 M3 does not add the loopback input, the setup steps or the zero trim (M4).
 
@@ -193,7 +193,7 @@ The capture's stop and the job's `done` can come in either order of egui frames,
 
 Each step is one signed commit, after `cargo run -p xtask -- check --tier commit` (GIT-2).  Each new test fails first on an assert, then passes.  A stub that gives a wrong value makes the first run fail on an assert, not on `todo!()`.  Record each first failure in the Progress line of its step.  Stage each new file by name with `git add <path>`.  Never run `git add -A`.
 
-The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/active/listen-along.md`.  It gives each change there to the team leader as text.
+The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/completed/listen-along.md`.  It gives each change there to the team leader as text.
 
 Run one browser at a time (TD-105), and filter each `web-test` run (TD-104).  Never quit Safari (TD-103).  Run one cargo build or test at a time in the main tree.  For each e2e and web-test run, set `STEMYLA_PERF_WEIGHTS=third_party/models/bs_roformer_sw.f16.safetensors` and `CHROMEDRIVER` to the driver of Chrome for Testing 158.
 

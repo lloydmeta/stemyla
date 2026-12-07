@@ -20,7 +20,7 @@
 //!
 //! [`Demixer::growing`] separates a song whose frames are known only at
 //! its end, such as a capture that grows (M2 of
-//! `plans/active/listen-along.md`).  It runs a chunk only when the known
+//! `plans/completed/listen-along.md`).  It runs a chunk only when the known
 //! frames reach [`Demixer::needs`], and gives the stems of
 //! [`Demixer::new`] bit for bit.
 
@@ -1326,7 +1326,7 @@ mod tests {
         }
     }
 
-    /// M2 of `plans/active/listen-along.md`: for each case that can grow,
+    /// M2 of `plans/completed/listen-along.md`: for each case that can grow,
     /// and each pattern of growth, the growing demixer gives each stem bit
     /// for bit as `reference` and as `Demixer::new`.  `fake` gives each
     /// output sample from its input sample alone, so the trim hides an

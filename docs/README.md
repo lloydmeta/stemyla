@@ -17,12 +17,12 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `harness.md`: the parts of the agent harness (map, rules, checks, reviews), the failure each one addresses, and the baseline it is measured against, and the numbers of phases 2 and 3b.
 * `plans/PLANS.md`: how to write and keep an execution plan.  Plans in progress are in `plans/active/`, finished ones in `plans/completed/`.
 * `plans/active/harness-engineering.md`: the phased adoption of harness engineering in this repo.
-* `plans/active/listen-along.md`: capture the audio of a tab or a loopback input, separate it while it plays, and play the stems about 21 s behind, or about 19 s after "Go live".
-* `plans/completed/listen-along-m5.md`: M5 of `plans/active/listen-along.md`, done on 2026-12-07: rename a kept song from the Storage menu, and name a capture after its stop.
-* `plans/completed/listen-along-m4.md`: M4 of `plans/active/listen-along.md`, done on 2026-12-06.  It captures any app through a loopback input, with setup steps and the output of the stems.  It also trims the zeros at the end, and covers slower chunks.
-* `plans/completed/listen-along-m3.md`: M3 of `plans/active/listen-along.md`, done on 2026-12-05: play the stems while the capture grows, about 21 s behind, and keep the same player at the end.
-* `plans/completed/listen-along-m2.md`: M2 of `plans/active/listen-along.md`, done on 2026-11-29: separate a capture while it grows, and keep its stems with it.
-* `plans/completed/listen-along-m1.md`: M1 of `plans/active/listen-along.md`, done on 2026-11-29: capture a tab, keep the capture as a song, then separate it.
+* `plans/completed/listen-along.md`: done on 2026-12-07: capture the audio of a tab or a loopback input, separate it while it plays, and play the stems about 21 s behind, or about 19 s after "Go live".
+* `plans/completed/listen-along-m5.md`: M5 of `plans/completed/listen-along.md`, done on 2026-12-07: rename a kept song from the Storage menu, and name a capture after its stop.
+* `plans/completed/listen-along-m4.md`: M4 of `plans/completed/listen-along.md`, done on 2026-12-06.  It captures any app through a loopback input, with setup steps and the output of the stems.  It also trims the zeros at the end, and covers slower chunks.
+* `plans/completed/listen-along-m3.md`: M3 of `plans/completed/listen-along.md`, done on 2026-12-05: play the stems while the capture grows, about 21 s behind, and keep the same player at the end.
+* `plans/completed/listen-along-m2.md`: M2 of `plans/completed/listen-along.md`, done on 2026-11-29: separate a capture while it grows, and keep its stems with it.
+* `plans/completed/listen-along-m1.md`: M1 of `plans/completed/listen-along.md`, done on 2026-11-29: capture a tab, keep the capture as a song, then separate it.
 * `plans/completed/share-metadata.md`: done on 2026-11-17: the head tags for search and link previews, the icons that `xtask brand` draws, and the share image at the site's root.
 * `plans/completed/gpu-speed.md`: done on 2026-11-15: faster separation on Apple GPUs, in Safari first, with no loss on other GPUs.  A perf gate, and `memory-budget` at the default chunk.
 * `plans/completed/gpu-speed-m6.md`: M6 of `plans/completed/gpu-speed.md`, done on 2026-11-15: the worker keeps 2 GPU steps in flight, a separation 3.6 % to 4.3 % faster.  The CPU work under the GPU was measured and not built.

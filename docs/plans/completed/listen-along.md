@@ -240,7 +240,7 @@ Decision 0024, through the `review-rounds` skill.  M0 has no review rounds.
 #### Kick-off prompt
 
 ```text
-/orchestrate docs/plans/active/listen-along.md.  Weights: third_party/models/bs_roformer_sw.f16.safetensors.  CHROMEDRIVER: $CHROMEDRIVER, the driver of Chrome for Testing 158 (mac-arm64).
+/orchestrate docs/plans/completed/listen-along.md.  Weights: third_party/models/bs_roformer_sw.f16.safetensors.  CHROMEDRIVER: $CHROMEDRIVER, the driver of Chrome for Testing 158 (mac-arm64).
 ```
 
 #### Extra stop conditions
@@ -332,4 +332,16 @@ None beyond the skill's.  The orchestrator decides these cases, records them in 
 
 ## Outcomes and retrospective
 
-Not started.
+* 2026-12-07: M0 to M5 are done.  "Listen…" captures a browser tab where the browser shares a tab's sound, or any app through a loopback input.  The page keeps the capture as a song and separates it while it grows.
+* The stems play while the capture grows.  In Chrome on this Mac, `e2e capture-play` measured a start 21.0 s after the first sound, and a lag of 18.8 s after "Go live".
+* After the stop, the capture is a normal kept song, with loop, tempo and saves.  M5 lets a person rename it, from the Storage list or from "Name it…" after the stop.
+* The review rounds of M1 to M5: 50 rounds, 337 agents, 20,306,039 tokens, 600.5 wall minutes and 7 interventions.  The 7 interventions were the maintainer's hand checks of M4.
+* Not done: no person ran the tab route of a web player in Chrome by hand (TD-109).  No person ran Chrome with BlackHole, or VB-CABLE on Windows (TD-118).
+* Not done: no person renamed a song by hand in Chrome, in Safari or on a phone.  "Not verified" in the PR lists each hand check.
+* Not done: decision 9 (`holding`, TD-111) is still open.  The default is to keep the module.
+* Open debt from this plan: TD-109 to TD-123.  TD-110 (a SIGSEGV on lavapipe in CI) has a probe: the GPU tests run one at a time.
+* What went well: each intent review found a gap that the code review rounds did not look for.  Examples are the Play gate with no `setSinkId` (M4) and the phone width of the Storage list (M5).
+* What went well: a browser test that stubs a browser feature (for example `setSinkId`) runs the same path in Chrome and in Safari.
+* To do differently: run each new browser test in Safari before the first push.  In M4, CI's Safari found tests that assumed `setSinkId`, and a slow clock.
+* To do differently: test the layout of a new control at a phone's width from the start.  The intent review of M5 found two phone gaps late, after the code review rounds ended.
+* To do differently: watch CI job by job and act on the first failed job.  The orchestrator first waited for whole runs, so failures came later than they could.

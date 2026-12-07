@@ -1,6 +1,6 @@
 //! The controls of the rename of a kept song: the dialog, an entry of the
 //! Storage list, and the status row with "Name it…" (M5 of
-//! `plans/active/listen-along.md`).  Native only: egui_kittest renders
+//! `plans/completed/listen-along.md`).  Native only: egui_kittest renders
 //! through wgpu.
 #![cfg(not(target_arch = "wasm32"))]
 

@@ -1,5 +1,5 @@
 //! "Listen…": the page captures the sound of another browser tab, and keeps
-//! it as a song (M1 of `docs/plans/active/listen-along.md`).
+//! it as a song (M1 of `docs/plans/completed/listen-along.md`).
 //!
 //! This module compiles natively, so the tests of the capture and its UI
 //! need no browser.  [`Capture`] keeps the frames from the first sound to
@@ -88,7 +88,7 @@ pub const VOICE_PROCESSING_TEXT: &str =
 /// Shown when a capture stops before its first sound.
 pub const NOTHING_CAPTURED_TEXT: &str = "Nothing was captured: the tab shared only silence.";
 /// The hover text of a disabled [`LISTEN_BUTTON`] while a separation runs
-/// (M2 of `plans/active/listen-along.md`).
+/// (M2 of `plans/completed/listen-along.md`).
 pub const LISTEN_BUSY_HOVER: &str = "A separation runs.  Listen after it ends.";
 /// The hover text of a disabled "Separate 6 stems" while the page listens.
 pub const SEPARATE_LISTENING_HOVER: &str = "Stop listening first.";

@@ -337,7 +337,7 @@ fn clean(s: &str) -> String {
 }
 
 /// The name that a rename of a kept song writes, from the text that the
-/// user gave (M5 of `plans/active/listen-along.md`).  It is cleaned as the
+/// user gave (M5 of `plans/completed/listen-along.md`).  It is cleaned as the
 /// `name` line is, and trimmed at each end.  `None` refuses an empty name.
 pub fn new_name(text: &str) -> Option<String> {
     let name = clean(text).trim().to_string();

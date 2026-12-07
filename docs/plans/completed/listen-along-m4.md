@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M4 of `plans/active/listen-along.md`.  The parent's M4 section stays the criteria.  After M4, the user can capture any app through a loopback input device: BlackHole on macOS, VB-CABLE on Windows.  The page shows setup steps for the platform.  It plays the stems on an output that is not the loopback device, and it refuses to start when the stems would play into the loopback input.  A capture keeps no exact zeros at its end.  The start of the stems and "Go live" hold when each chunk takes about 5.4 s.
+This is the milestone plan for M4 of `plans/completed/listen-along.md`.  The parent's M4 section stays the criteria.  After M4, the user can capture any app through a loopback input device: BlackHole on macOS, VB-CABLE on Windows.  The page shows setup steps for the platform.  It plays the stems on an output that is not the loopback device, and it refuses to start when the stems would play into the loopback input.  A capture keeps no exact zeros at its end.  The start of the stems and "Go live" hold when each chunk takes about 5.4 s.
 
 Readers: the implementer, the review agents of M4's rounds, the orchestrator, and the person who reads the PR.
 
@@ -144,7 +144,7 @@ The maintainer's decision in review round 3 replaces the refusal and the text of
 
 Each step is one signed commit, after `cargo run -p xtask -- check --tier commit` (GIT-2).  Each new test fails first on an assert, then passes.  A stub that gives a wrong value makes the first run fail on an assert, not on `todo!()`.  Record each first failure in the Progress line of its step.  Stage each new file by name with `git add <path>`.  Never run `git add -A`.
 
-The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/active/listen-along.md`.  It gives each change there to the team leader as text.
+The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/completed/listen-along.md`.  It gives each change there to the team leader as text.
 
 Run one browser at a time across all agents (TD-105), and filter each `web-test` run (TD-104).  Never quit Safari, close a person's window, or delete Safari's swap files (TD-103).  Run one cargo build or test at a time in the main tree.  For each e2e and web-test run, set `STEMYLA_PERF_WEIGHTS` to `third_party/models/bs_roformer_sw.f16.safetensors` and `CHROMEDRIVER` to the driver of Chrome for Testing 158.  `xtask e2e` serves `app/dist` and does not build it: run `(cd app && trunk build --release)` before each e2e run that must see a change.  A polling loop must not match its own command line, and each wait has a timeout.
 

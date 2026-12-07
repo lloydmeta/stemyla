@@ -1771,7 +1771,7 @@ fn each_write_message_names_its_kind() {
     );
 }
 
-/// M2 of `plans/active/listen-along.md`: the separation of a capture names
+/// M2 of `plans/completed/listen-along.md`: the separation of a capture names
 /// it by its number, and transfers nothing.  Each `capture_grow` keeps its
 /// number, its session, its frames and its end.
 #[wasm_bindgen_test]

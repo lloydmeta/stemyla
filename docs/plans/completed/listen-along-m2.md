@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M2 of `plans/active/listen-along.md`.  The parent's M2 section stays the criteria.  After M2, a capture with the model loaded separates while it grows.  The worker writes the stems into the capture's own session.  When the user stops, the last chunks finish, and the capture opens with its stems.  The stems are the same as a separation of the whole capture file.
+This is the milestone plan for M2 of `plans/completed/listen-along.md`.  The parent's M2 section stays the criteria.  After M2, a capture with the model loaded separates while it grows.  The worker writes the stems into the capture's own session.  When the user stops, the last chunks finish, and the capture opens with its stems.  The stems are the same as a separation of the whole capture file.
 
 M2 does not play the stems while the capture grows (M3).  The capture is still not the open song while it grows (M3).  M2 does not trim the zeros at the end of a capture (M4).
 
@@ -73,7 +73,7 @@ The state at the start, on 2026-11-29, at commit `b401588` on branch `listen-alo
 
 Each step is one signed commit, after `cargo run -p xtask -- check --tier commit` (GIT-2).  Each new test fails first on an assert, then passes.  A stub that gives a wrong value makes the first run fail on an assert, not on `todo!()`.  Record each first failure in the Progress line of its step.  Stage each new file by name with `git add <path>`.  Never run `git add -A`.
 
-The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/active/listen-along.md`.  It gives each change there to the team leader as text.
+The implementer does not edit `CLAUDE.md`, `.claude/**` or `plans/completed/listen-along.md`.  It gives each change there to the team leader as text.
 
 Run one browser at a time (TD-105), and filter each `web-test` run (TD-104).  Never quit Safari (TD-103).  Run one cargo build or test at a time in the main tree.
 
@@ -281,7 +281,7 @@ Each step is a commit.  A session that picks the work up reads Progress, then `g
 * 2026-11-29, agent (review round 1): the worker keeps the number of each capture whose task ended, and drops a later `capture_grow` of it.  The set grows by one number for each capture.  The worker tests now use a number for each capture, also in a loop (finding 1-10).
 * 2026-11-29, agent (review round 1): a worker's log line goes to the console from the separator's `onmessage`, with no event, and the queue keeps the last `progress` only.  `Event::Log` is gone (finding 1-14).
 * 2026-11-29, agent (review round 1): the predicates and waits of `run_separate` and `stems_kept` are pure functions with a unit test, as M1 did for `capture`.  `run_separate` says its page query before its driver starts, so the CLI test fails a dispatch to `capture::run` (findings 1-13 and 1-21 to 1-70).
-* 2026-11-29, agent (review round 1): the two sentences of more than 25 words in the M3 section of `plans/active/listen-along.md` go to the team leader as a diff (finding 1-19).
+* 2026-11-29, agent (review round 1): the two sentences of more than 25 words in the M3 section of `plans/completed/listen-along.md` go to the team leader as a diff (finding 1-19).
 * 2026-11-29, agent (Step 6): the click positions with the model loaded are constants of `capture.rs` (`MODEL_LISTEN_X`, `MODEL_STOP_X`, `MODEL_STOP_Y`), not new fields of `Opts`.  Reason: only this scenario uses them, and fields would add options to the usage text with no use.  A unit test pins them.
 * 2026-11-29, agent (Step 6): the page logs "song: N lanes shown" in `load_song`.  Reason: no log line gave the lanes of a shown song, and the plan's check "the capture opened with 6 stem lanes" needs one.
 * 2026-11-29, agent (Step 6): the scenario checks that the worker took the growing path ("it separates while the capture grows").  Reason: on the whole path after the end, the compare with a second separation of the same file would pass with no growth.
