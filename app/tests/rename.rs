@@ -33,12 +33,18 @@ type DialogState = (Rename, Option<RenameOutcome>);
 
 /// The dialog for the capture, with `text` in its field.
 fn dialog_harness(text: &str) -> Harness<'static, DialogState> {
+    dialog_harness_at(text, SIZE)
+}
+
+/// The dialog for the capture, with `text` in its field, on a screen of
+/// `size` points.
+fn dialog_harness_at(text: &str, size: [f32; 2]) -> Harness<'static, DialogState> {
     let rename = Rename {
         text: text.to_string(),
         ..Rename::new("1792640000000", CAPTURE)
     };
     let mut h = Harness::builder()
-        .with_size(SIZE)
+        .with_size(size)
         .with_pixels_per_point(1.0)
         .build_ui_state(
             |ui, (rename, outcome): &mut DialogState| {
@@ -58,6 +64,24 @@ fn outcome(h: &Harness<'static, DialogState>) -> Option<RenameOutcome> {
 
 fn rename_is_off(h: &Harness<'static, DialogState>) -> bool {
     h.get_by_label(RENAME_BUTTON).accesskit_node().is_disabled()
+}
+
+/// On a phone's screen, 390 points wide, the whole dialog shows: its
+/// title, its field and its buttons stay inside the screen.
+#[test]
+fn the_dialog_fits_the_screen_of_a_phone() {
+    let phone = [390.0, 844.0];
+    let h = dialog_harness_at(CAPTURE, phone);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(phone[0], phone[1]));
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    let title = h.get_by_label(RENAME_TITLE).rect();
+    let cancel = h.get_by_label("Cancel").rect();
+    for (what, rect) in [("title", title), ("field", field), ("Cancel", cancel)] {
+        assert!(
+            screen.contains_rect(rect),
+            "the {what} at {rect:?} is off the screen"
+        );
+    }
 }
 
 #[test]
