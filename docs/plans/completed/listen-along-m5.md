@@ -236,6 +236,13 @@ Each step is one commit on the branch.  A step can stop after any commit, and th
   * Round 7 (at `1205f30`, since `9a58112`): 1 agent.  No mutants in the diff.  No findings.  It was the last round before the third intent review.
   * Round 8 (at `3559efb`, since `1205f30`): 3 agents.  No mutants in the diff.  One should-fix finding on VERIFY-1 (8-1, no test of the max height of the Storage list), fixed in `0f9cd8d`.  One doc nit (8-2) is reported, not fixed.
   * Round 9 (at `0f9cd8d`, since `3559efb`): 2 agents.  Mutants: tested 5, caught 5.  One nit (9-1) is reported, not fixed.  It is the last round (decision 0024).
+* [x] Review round 10 fixes (2026-12-07).  Finding 10-1: the docs of the cancel of a capture's separation now give its third cause, a block written in part.  Finding 10-4: `a_failure_before_the_start_time_gives_no_start` (`app/src/playback_tests/growing.rs`) checks that a failure before the start's time gives no start.  With no edge term in `start_if_due`, it failed first on its assert ("a start after the failure").  Finding 10-7: `a_part_written_block_of_a_growing_song_opens_it_with_no_stems` checks the cancel of a growing song and the failure of its link.  It failed first on its asserts with two stubs: no cancel of a part-written block, and no `link.fail()` at the cancel's error.  Both tests pass in Chrome and in Safari.
+* [x] Review round 11 fixes (2026-12-07).  Finding 11-1: the test of 10-7 now checks that the stop takes M2's path.  After the stop's frame, the growing song has ended and the open has started.  After the open, the status line says why the capture stopped.  With no `!link.failed()` guard on M3's stop path, it failed first on its assert ("M2's path ends the growing song").  It passes in Chrome and in Safari.
+* [x] Review rounds after the outside review (2026-12-07), in the same run:
+  * Round 10 (at `013ad6c`, since `0f9cd8d`): 10 agents.  Mutants: tested 3, missed 2, unviable 1.  Both missed mutants are refuted: the code runs on wasm32 only, and browser tests catch them.  One significant should-fix (10-1) and two findings on VERIFY-1 (10-4, pre-existing, and 10-7) are fixed in `8a681b1`.  Four nits (10-2, 10-3, 10-5, 10-6) are reported, not fixed.
+  * Round 11 (at `8a681b1`, since `013ad6c`): 5 agents.  No mutants in the diff.  One finding on VERIFY-1 (11-1) is fixed in `9ad81ae`.  Two nits (11-2, 11-3) are reported, not fixed.
+  * Round 12 (at `9ad81ae`, since `8a681b1`): 2 agents.  No mutants in the diff.  No findings.  It is the last round (decision 0024).
+  * Rounds 10 to 12: 17 agents, 1,182,827 tokens, 26.9 wall minutes, 0 interventions.
 
 ## Surprises and discoveries
 
