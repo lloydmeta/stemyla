@@ -614,19 +614,25 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let running = begun.unwrap();
     started(&running);
     lt_play(&source);
-    lt_sleep(1_000).await;
-    let monitor_peak = lt_peak(&analyser);
+    // The monitor's sound comes in audio time: a fixed 1 s of wall time was
+    // not always enough in Safari (CI run 47741702087).
+    let monitor_sounded = audio_within(
+        &source,
+        wall_cap_ms(1_000),
+        || lt_peak(&analyser) > 0.0,
+        || format!("the monitor plays no sound: peak {}", lt_peak(&analyser)),
+    )
+    .await;
     let ended = source_ended(&source, frames).await;
     lt_sleep(200).await;
     running.stop();
     let done = finished(&running).await;
     lt_close(&source).await;
-    if !ended.came() {
+    if !(monitor_sounded.came() && ended.came()) {
         return;
     }
     assert_eq!(done.stop, Stop::User);
     assert_eq!(done.text, None);
-    assert!(monitor_peak > 0.0, "the monitor plays the capture");
     let (posts, detached) = running.posts();
     assert!(posts > 1, "{posts} blocks");
     assert!(detached, "MEM-2: each posted block's buffer moved");
