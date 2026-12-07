@@ -268,6 +268,16 @@ impl Drop for ClientGuard {
     }
 }
 
+/// Ends the client of the page's writes that a failed test left, as its
+/// guard would: each request that waits fails.  The next write makes the
+/// default client again.
+#[cfg(any(test, feature = "fake-writer"))]
+pub fn end_test_client() {
+    if let Some(client) = CLIENT.with_borrow_mut(Option::take) {
+        client.stopped("an earlier test ended");
+    }
+}
+
 /// Makes `client` the client of the page's writes, until the guard drops;
 /// then the next write makes the default one again.
 #[cfg(any(test, feature = "fake-writer"))]

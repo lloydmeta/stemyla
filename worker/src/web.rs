@@ -20,6 +20,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{Blob, DedicatedWorkerGlobalScope, MessageEvent};
 
 mod aac;
+mod capture;
 mod encode;
 mod mix;
 mod stems;
@@ -565,8 +566,23 @@ async fn serve(request: Request, s: &Settings) -> Result<(), String> {
         Request::Download => with_storage(download(s)).await,
         Request::ForgetModel => with_storage(forget_model()).await,
         Request::Separate { mix, session } => {
+            // A capture's entry goes with its task, also when no model
+            // is loaded.
+            let _entry = match &mix {
+                Mix::Capture { capture } => Some(capture::CaptureEntry(*capture)),
+                _ => None,
+            };
             let (gpu, net) = loaded()?;
             run(&gpu, &net, mix, session.as_deref(), s).await
+        }
+        Request::CaptureGrow {
+            capture,
+            session,
+            frames,
+            end,
+        } => {
+            capture::capture_grow(capture, session, frames, end);
+            Ok(())
         }
         Request::Selftest { base } => selftest(base, s).await,
         Request::Bench => bench(s).await,
@@ -1288,6 +1304,9 @@ async fn separate_mix<N: Network>(
             let mut net = network(d.num_chunks());
             separate_song(&mut net, d, session, t0).await
         }
+        Mix::Capture { capture } => {
+            capture::separate_capture(capture, chunk, overlap, network, t0).await
+        }
     }
 }
 
@@ -1307,6 +1326,15 @@ trait Network {
     fn so_far(&self) -> String;
     /// Logs a summary after the song.
     fn finish(&self);
+}
+
+/// The start of the log line of a separation of `total` chunks.  A capture
+/// that grows has no count of chunks yet: its network has a `total` of 0.
+fn separating_text(total: usize) -> String {
+    if total == 0 {
+        return "separating a capture that grows".into();
+    }
+    format!("separating {total} chunks")
 }
 
 /// The GPU half of a chunk's separation: the network, from a chunk's
@@ -1374,8 +1402,8 @@ impl GpuHalf for GpuNetwork<'_> {
             drop(self.job.take());
             self.job = Some(Job::new(self.gpu, self.net, frames));
             log(&format!(
-                "separating {} chunks; {}",
-                self.total,
+                "{}; {}",
+                separating_text(self.total),
                 memory_text(self.net, self.job.as_ref())
             ));
         }
@@ -1507,7 +1535,7 @@ async fn separate_song<S: MixSource<Error: Display> + MixCheck>(
         failed => failed,
     };
     let finished = match (separated, writer.as_mut()) {
-        (Ok(()), Some(w)) => w.finish().await.map_err(Stop::from),
+        (Ok(()), Some(w)) => w.finish(song_len).await.map_err(Stop::from),
         (other, _) => other,
     };
     match finished {
@@ -1548,6 +1576,7 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
         done: 0,
         total: total as u32,
         secs: 0.0,
+        behind: false,
     });
     while let Some(x) = d.next_input().map_err(|e| Stop::Storage(e.to_string()))? {
         let tc = now_s();
@@ -1569,6 +1598,7 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
             done,
             total: total as u32,
             secs: now_s() - t0,
+            behind: false,
         });
     }
     if let Some(seg) = d.take_ready() {

@@ -1472,6 +1472,165 @@ pub const KNOWN_MISSED: &[Known] = &[
         code: "* s.per_chunk as f64;",
         offset: 1,
     },
+    // M1 of `docs/plans/completed/listen-along-m1.md`, review round 4
+    // (findings 4-15 and 4-17 to 4-21): `pick` reads the tabs of a live
+    // WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace pick -> Result<(usize, Option<String>)> with Ok((0, None))",
+        code: "if let Some(url) = &tabs.source_url {",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace pick -> Result<(usize, Option<String>)> with Ok((0, Some(String::new())))",
+        code: "if let Some(url) = &tabs.source_url {",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace pick -> Result<(usize, Option<String>)> with Ok((0, Some(\"xyzzy\".into())))",
+        code: "if let Some(url) = &tabs.source_url {",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace pick -> Result<(usize, Option<String>)> with Ok((1, None))",
+        code: "if let Some(url) = &tabs.source_url {",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace pick -> Result<(usize, Option<String>)> with Ok((1, Some(String::new())))",
+        code: "if let Some(url) = &tabs.source_url {",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace pick -> Result<(usize, Option<String>)> with Ok((1, Some(\"xyzzy\".into())))",
+        code: "if let Some(url) = &tabs.source_url {",
+        offset: 1,
+    },
+    // M1, rounds 2 and 3 (findings 2-22, 2-27, 2-35, 3-21, 3-27 and 3-31):
+    // `start_capture` clicks the page of a live WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace start_capture -> Result<Option<String>> with Ok(None)",
+        code: "let (from, picked) = pick(o, p, tabs)?;",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace start_capture -> Result<Option<String>> with Ok(Some(String::new()))",
+        code: "let (from, picked) = pick(o, p, tabs)?;",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace start_capture -> Result<Option<String>> with Ok(Some(\"xyzzy\".into()))",
+        code: "let (from, picked) = pick(o, p, tabs)?;",
+        offset: 1,
+    },
+    // M1, rounds 2 and 3 (findings 2-23 and 3-35).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace listen_behind_another_tab -> Result<()> with Ok(())",
+        code: "let state = p",
+        offset: 1,
+    },
+    // M4 of `docs/plans/completed/listen-along-m4.md`, review round 1
+    // (finding 1-26): `stop_after_8_s` clicks the page of a live WebDriver
+    // session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace stop_after_8_s -> Result<()> with Ok(())",
+        code: "let sound = Instant::now();",
+        offset: 1,
+    },
+    // M1, round 3 (findings 3-23, 3-25 and 3-34).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace wasm_memory -> Result<f64> with Ok(0.0)",
+        code: "Ok(memory_of(&in_page(p, WASM_MEMORY, json!([]), 60)?))",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace wasm_memory -> Result<f64> with Ok(1.0)",
+        code: "Ok(memory_of(&in_page(p, WASM_MEMORY, json!([]), 60)?))",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace wasm_memory -> Result<f64> with Ok(-1.0)",
+        code: "Ok(memory_of(&in_page(p, WASM_MEMORY, json!([]), 60)?))",
+        offset: 1,
+    },
+    // M1, round 2 (finding 2-34).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace recovery -> Result<()> with Ok(())",
+        code: "listen_behind_another_tab(p, tabs, 3.0)?;",
+        offset: 1,
+    },
+    // M1, rounds 2 and 3 (findings 2-25 and 3-36).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace stop_listening -> Result<()> with Ok(())",
+        code: "let session = start_capture(o, p, tabs)?;",
+        offset: 1,
+    },
+    // M1, rounds 2 and 3 (findings 2-29 and 3-20).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace end_of_sharing -> Result<()> with Ok(())",
+        code: "let session = start_capture(o, p, tabs)?;",
+        offset: 1,
+    },
+    // M1, round 1 (finding 1-66) and round 14 (finding 14-1): `file_of`
+    // reads the page of a live WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace file_of -> Result<Value> with Ok(Default::default())",
+        code: "in_page(p, FILE_OF, json!([session]), 60)",
+        offset: 1,
+    },
+    // M1, round 14 (finding 14-1).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "delete ! in recovery",
+        code: "p.check(!restored, \"after the reload, no song shows\");",
+        offset: 9,
+    },
+    // M2 of `docs/plans/completed/listen-along-m2.md`, review rounds 1 and 2
+    // (findings 1-70 and 2-12): `stems_kept` reads the page of a live
+    // WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace stems_kept -> Result<Value> with Ok(Default::default())",
+        code: "let end = deadline(Instant::now(), secs);",
+        offset: 1,
+    },
 ];
 
 /// The missed lines of a run, split in two.  Each list keeps the order of

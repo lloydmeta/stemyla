@@ -1272,7 +1272,15 @@ mod tests {
             (
                 "xtask",
                 "xtask",
-                &["dsp", "engine", "m4a", "roformer", "synth"],
+                &[
+                    "dsp",
+                    "engine",
+                    "m4a",
+                    "roformer",
+                    "stem-protocol",
+                    "synth",
+                    "test-support",
+                ],
             ),
         ])
     }

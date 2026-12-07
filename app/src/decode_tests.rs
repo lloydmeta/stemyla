@@ -103,14 +103,14 @@ extern "C" {
 
 /// A decode worker with no script, which said `decode-alive`, and a spy
 /// on what the page posts to it.
-struct Fake {
-    client: decoder::DecodeClient,
+pub(crate) struct Fake {
+    pub(crate) client: decoder::DecodeClient,
     worker: web_sys::Worker,
-    posts: js_sys::Array,
+    pub(crate) posts: js_sys::Array,
 }
 
 impl Fake {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let client = decoder::DecodeClient::new("./no-such-decode-worker.js");
         let worker = client.worker().expect("a worker");
         worker.set_onerror(None);
@@ -135,7 +135,7 @@ impl Fake {
         DecodeRequest::from_js(&self.posts.get(n)).expect("a decode request")
     }
 
-    fn reply(&self, reply: DecodeReply) {
+    pub(crate) fn reply(&self, reply: DecodeReply) {
         dt_deliver(&self.worker, &reply.to_js().0);
     }
 }
@@ -211,7 +211,11 @@ fn interleaved(left: &[f32], right: &[f32]) -> Vec<u8> {
 
 /// The samples that the worker decodes for each source of `req`, in its
 /// order: a tone for each, with the right side alike for `mono`.
-fn planted(req: &DecodeRequest, frames: usize, mono: &[bool]) -> Vec<(Vec<f32>, Vec<f32>)> {
+pub(crate) fn planted(
+    req: &DecodeRequest,
+    frames: usize,
+    mono: &[bool],
+) -> Vec<(Vec<f32>, Vec<f32>)> {
     req.sources
         .iter()
         .zip(mono)
@@ -230,7 +234,7 @@ fn planted(req: &DecodeRequest, frames: usize, mono: &[bool]) -> Vec<(Vec<f32>, 
 /// Plants the part files of a decode of `req`: each source's samples in
 /// its session file, and overviews of the right size.  With `new_mix`
 /// false, no `mix.f32` part (D8).
-async fn plant_parts(
+pub(crate) async fn plant_parts(
     req: &DecodeRequest,
     frames: usize,
     samples: &[(Vec<f32>, Vec<f32>)],
@@ -1111,6 +1115,8 @@ fn the_page_names_the_session_of_its_separation_for_d7() {
         stage,
         keeps_stems: true,
         lanes: LANE_BUDGET,
+        capture_session: None,
+        behind: false,
     };
     let mut named = Vec::new();
     for stage in [
@@ -1644,6 +1650,28 @@ async fn rebuild_shows_complete_stems_as_stored_lanes() {
         song.lanes[2].audio.samples().is_some(),
         "the source, decoded on the page"
     );
+}
+
+/// M5 of listen-along: a renamed song opens with its new name.  The page's
+/// start-up reads `store::list` and `restore_stored`, so a rename stays
+/// after a reload.
+#[wasm_bindgen_test]
+async fn a_renamed_song_opens_and_lists_with_its_new_name() {
+    store::test_wipe().await;
+    let id = saved(&vec![wav_file("acme.wav", 3_000, 0)]).await;
+    store::rename(&id, "lloyd").await.expect("renamed");
+    let failing = decoder::DecodeClient::new("./no-such-decode-worker.js");
+    let restored = restore_stored(&id, &failing, MEMORY_PATH_MAX_FRAMES).await;
+    let listed = store::list().await;
+    store::test_wipe().await;
+    let opened = restored.and_then(Result::ok);
+    assert!(opened.is_some(), "the renamed song opens");
+    let (opened, meta, _) = opened.expect("opened");
+    assert_eq!(opened.name.as_deref(), Some("lloyd"));
+    assert_eq!(meta.name, "lloyd");
+    assert_eq!(meta.files[0].0, "acme.wav", "the file line stays");
+    let names: Vec<&str> = listed.iter().map(|(_, m)| m.name.as_str()).collect();
+    assert_eq!(names, ["lloyd"]);
 }
 
 /// D2 of the M7 plan: a song whose lanes do not fit the read-ahead buffer

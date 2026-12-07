@@ -28,7 +28,11 @@
 //! * `<file>.decode.part`: a file of the list above that the decode worker
 //!   wrote.  [`keep_decoded`] moves it onto its name (D7 of M5).  An
 //!   overview of the stems is `<file>.<generation>.decode.part`.
-//! * `sessions/<id>/src/<n>.<ext>`: the files as dropped.
+//! * `sessions/<id>/src/<n>.<ext>`: the files as dropped.  A tab capture is
+//!   `src/0.wav` ([`CAPTURE_FILE`]), a 32-bit float stereo WAV that the
+//!   write worker writes block by block while the page listens
+//!   ([`capture_open`], M1 of listen-along).  A capture that stopped with no
+//!   final header keeps its streaming header, and opens as it is.
 //! * `sessions/<id>/mix.f32`: the mix that the worker separates on the
 //!   storage path (M4): raw 32-bit little-endian floats, interleaved
 //!   stereo, no header, at 44.1 kHz.  [`write_mix`] writes it in blocks
@@ -53,8 +57,8 @@
 //!   removes it after [`OFFERED_MS`].  [`clean_saves`] removes old ones at
 //!   the page's start.
 //!
-//! The song-sized files (the files as dropped, the mix, the stems of the
-//! memory path and the save files) go through the write worker
+//! The song-sized files (the files as dropped, a tab capture, the mix, the
+//! stems of the memory path and the save files) go through the write worker
 //! (`crate::writer`), which writes with sync access handles: Safari keeps
 //! a swap file of each write stream that closes (TD-103).  The small files
 //! (`meta`, `current`) stay on write streams, which replace a file in one
@@ -763,10 +767,58 @@ pub struct StoredStems {
 /// mixes two separations.  This holds also when the page stops part of
 /// the way.  If the first write of `meta` fails, nothing moves.
 pub async fn keep_stored_stems(id: &str, names: &[String]) -> StoredStems {
-    saving(id, keep_stored_now(id, names)).await
+    saving(id, keep_stored_now(id, names, None)).await
 }
 
-async fn keep_stored_now(id: &str, names: &[String]) -> StoredStems {
+/// The cut of the stems of a trimmed capture (M4 of listen-along): each
+/// header states `frames`, and each file keeps the bytes of `len` frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StemCut {
+    /// The frames of the kept song.
+    pub frames: usize,
+    /// The frames that the worker wrote.
+    pub len: usize,
+}
+
+/// [`keep_stored_stems`] of a growing song (M3 of listen-along): the
+/// reader of `growth` pauses only for the moves.  Then it reads each stem
+/// from its new path, and the original from the capture file.  With a
+/// `cut`, the page writes the header of each moved stem for the frames of
+/// the kept song, in the same pause (M4).
+pub async fn keep_stored_stems_paused(
+    id: &str,
+    names: &[String],
+    growth: &crate::playback::Growth,
+    cut: Option<StemCut>,
+) -> StoredStems {
+    saving(id, keep_stored_now(id, names, Some((growth, cut)))).await
+}
+
+/// Writes the header of the stem `rel` of the session folder `base` for
+/// `cut.frames`: 40 bytes from byte 4, as a whole array (MEM-5).  Then the
+/// write worker checks that the file holds the bytes of `cut.len` frames.
+async fn cut_stem(base: &str, rel: &str, cut: StemCut) -> bool {
+    let header = engine::wav::header(cut.frames, CAPTURE_RATE);
+    let tail = Uint8Array::from(&header[4..]);
+    let size = (engine::wav::HEADER_BYTES + cut.len * engine::wav::FRAME_BYTES) as u64;
+    let (put, _) = write_block(base, rel, 4, &tail).await;
+    if !matches!(put, Ok(Outcome::Written)) {
+        log::warn!("browser storage refused the header of {base}/{rel}: {put:?}");
+        return false;
+    }
+    let ended = write_end(base, rel, Some(size)).await;
+    if !matches!(ended, Ok(Outcome::Written)) {
+        log::warn!("browser storage could not finish {base}/{rel}: {ended:?}");
+        return false;
+    }
+    true
+}
+
+async fn keep_stored_now(
+    id: &str,
+    names: &[String],
+    growing: Option<(&crate::playback::Growth, Option<StemCut>)>,
+) -> StoredStems {
     // Held from the first read of `meta` to its last write; the moves are
     // short.
     let _meta = lock_meta(id).await;
@@ -795,17 +847,42 @@ async fn keep_stored_now(id: &str, names: &[String]) -> StoredStems {
     }
     let mut paths = Vec::with_capacity(names.len());
     let mut unmoved = Vec::new();
+    if let Some((growth, _)) = growing {
+        growth.pause_reads().await;
+    }
+    let cut = growing.and_then(|(_, cut)| cut);
+    let mut uncut = Vec::new();
     for name in names {
         let file = stem_file(name);
         let part = format!("{file}.part");
-        if move_file(&folder, &part, &file).await {
-            paths.push(format!("{folder}/{file}"));
-        } else {
+        if !move_file(&folder, &part, &file).await {
             paths.push(format!("{folder}/{part}"));
             unmoved.push(part);
+            continue;
+        }
+        paths.push(format!("{folder}/{file}"));
+        // Chrome refuses a read of a `File` after a later write, so the
+        // header is written while the reader pauses.
+        if let Some(cut) = cut
+            && !cut_stem(&base, &format!("stems/{file}"), cut).await
+        {
+            uncut.push(file);
         }
     }
-    let kept = if unmoved.is_empty() {
+    if let Some((growth, _)) = growing {
+        // A move that failed keeps its `.part` path.  The reader takes each
+        // stem by its name, in its own lane order.
+        let part = |name: &str| format!("{folder}/{}.part", stem_file(name));
+        let capture = stem_protocol::capture_path(&base);
+        growth.set_paths(crate::listen::kept_lane_paths(names, &paths, part, capture));
+        growth.resume_reads();
+    }
+    let kept = if !uncut.is_empty() {
+        Err(anyhow!(
+            "browser storage could not cut {} to the kept song",
+            uncut.join(", ")
+        ))
+    } else if unmoved.is_empty() {
         #[expect(
             clippy::disallowed_methods,
             reason = "MEM-1: the stem names, a few bytes"
@@ -1570,6 +1647,22 @@ pub async fn clear_decoded(id: &str) -> Result<()> {
     .await
 }
 
+/// Writes `name` into the `name` line of the `meta` of session `id` (M5 of
+/// `plans/completed/listen-along.md`).  Each other line stays, also the
+/// `file` line, since the lanes take their names from it.  It holds the
+/// session as a save, so [`forget`] waits for it.  It never makes a
+/// forgotten session again.  The caller gives a name of
+/// [`crate::store_meta::new_name`].
+pub async fn rename(id: &str, name: &str) -> Result<()> {
+    saving(id, async {
+        let _meta = lock_meta(id).await;
+        let mut meta = meta_now(id).await?;
+        meta.name = name.to_string();
+        write_bytes(&session_folder(id), "meta", meta.to_text().as_bytes()).await
+    })
+    .await
+}
+
 /// Whether a mix write ([`write_mix`]) into session `id` runs now.
 pub fn mix_writing(id: &str) -> bool {
     MIX_WRITING.with_borrow(|w| w.contains_key(id))
@@ -2069,6 +2162,195 @@ pub async fn save_abort(w: &SaveStream, path: &str) {
     WRITES.set(WRITES.get() - 1);
 }
 
+/// The capture file of a session, from its folder (M1 of listen-along).
+pub const CAPTURE_FILE: &str = stem_protocol::CAPTURE_FILE;
+
+/// A tab capture that the write worker writes, block by block, into the
+/// capture file of its own session (M1 of listen-along).  The capture
+/// counts in the writes that [`close`] waits for, from [`capture_open`] to
+/// its end.
+pub struct CaptureFile {
+    id: String,
+    /// The bytes written so far, the header included.
+    at: Cell<u64>,
+    /// The capture no longer counts in the writes of [`close`].
+    ended: Cell<bool>,
+}
+
+/// Why a capture write failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    /// The session folder is gone: a forget or a reset removed it.
+    Gone,
+    /// Browser storage refused the write, or the write worker stopped.
+    Failed(String),
+}
+
+impl CaptureFile {
+    /// The session id.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The bytes written so far, the header included.
+    pub fn bytes(&self) -> u64 {
+        self.at.get()
+    }
+
+    /// The frames written so far.
+    pub fn frames(&self) -> usize {
+        ((self.at.get() - engine::wav::HEADER_BYTES as u64) / engine::wav::F32_FRAME_BYTES as u64)
+            as usize
+    }
+
+    /// The capture no longer counts in the writes of [`close`].  Once
+    /// only.
+    fn end_count(&self) {
+        if !self.ended.replace(true) {
+            WRITES.set(WRITES.get() - 1);
+        }
+    }
+}
+
+/// Starts the capture `name` at `rate` Hz, at its first sound: a new
+/// session, its `meta` with one `file` line, and the streaming header at
+/// byte 0 of [`CAPTURE_FILE`].  So a capture that a closed tab stops is a
+/// kept song that opens.  A failure removes the session.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_open(name: &str, rate: u32) -> Result<CaptureFile, String> {
+    if CLOSED.get() {
+        return Err(RESETTING.into());
+    }
+    WRITES.set(WRITES.get() + 1);
+    let id = new_id().await;
+    let file = CaptureFile {
+        id,
+        at: Cell::new(0),
+        ended: Cell::new(false),
+    };
+    let base = session_folder(&file.id);
+    let meta = Meta {
+        name: name.into(),
+        rate,
+        files: vec![(format!("{name}.wav"), "0.wav".into())],
+        ..Default::default()
+    };
+    let opened = match write(&format!("{base}/meta"), meta.to_text().as_bytes()).await {
+        Ok(()) => {
+            let header = Uint8Array::from(&engine::wav::header_f32(None, rate)[..]);
+            capture_put(&file, &header).await.map_err(|e| match e {
+                CaptureError::Gone => "the new session is gone".to_string(),
+                CaptureError::Failed(text) => text,
+            })
+        }
+        Err(e) => Err(format!("{e:#}")),
+    };
+    match opened {
+        Ok(()) => Ok(file),
+        Err(e) => {
+            let _ = write_end(&base, CAPTURE_FILE, None).await;
+            st_remove(&base).await;
+            file.end_count();
+            Err(e)
+        }
+    }
+}
+
+/// Writes `bytes`, a whole array (MEM-5), after the bytes that the capture
+/// wrote, through the write worker.  The write is within the session
+/// folder, so a forget or a reset in another tab gives
+/// [`CaptureError::Gone`], and the folder is not made again.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_put(file: &CaptureFile, bytes: &Uint8Array) -> Result<(), CaptureError> {
+    if CLOSED.get() {
+        return Err(CaptureError::Failed(RESETTING.into()));
+    }
+    let len = u64::from(bytes.length());
+    let base = session_folder(&file.id);
+    let (put, _) = write_block(&base, CAPTURE_FILE, file.at.get(), bytes).await;
+    match put {
+        Ok(Outcome::Written) => {
+            file.at.set(file.at.get() + len);
+            Ok(())
+        }
+        Ok(Outcome::Gone) => Err(CaptureError::Gone),
+        Ok(Outcome::Failed(error)) | Err(error) => Err(CaptureError::Failed(format!(
+            "browser storage refused a write ({error})"
+        ))),
+    }
+}
+
+/// Ends the capture.  With `Some(frames)`, it first writes the 40 bytes of
+/// the final header from byte 4, for `frames`: a write at byte 4 does not
+/// cut the file.  `frames` is less than the frames written after the trim
+/// of the zeros at the end (M4), and never more.  With `None`, as after a
+/// failed write, the streaming header stays, and the file opens as it is.
+/// Then the write worker checks the size of the bytes written, so a lost
+/// last block fails.  A failure keeps the file and the session: the
+/// capture is the user's only copy.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_close(file: &CaptureFile, header_frames: Option<usize>) -> Result<(), String> {
+    let closed = capture_close_now(file, header_frames).await;
+    file.end_count();
+    closed
+}
+
+async fn capture_close_now(file: &CaptureFile, header_frames: Option<usize>) -> Result<(), String> {
+    if CLOSED.get() {
+        return Err(RESETTING.into());
+    }
+    let base = session_folder(&file.id);
+    let size = file.at.get();
+    if let Some(frames) = header_frames {
+        let header = engine::wav::header_f32(Some(frames.min(file.frames())), CAPTURE_RATE);
+        let tail = Uint8Array::from(&header[4..]);
+        let (put, _) = write_block(&base, CAPTURE_FILE, 4, &tail).await;
+        match put {
+            Ok(Outcome::Written) => {}
+            Ok(Outcome::Gone) => return Err("the session is gone".into()),
+            Ok(Outcome::Failed(error)) | Err(error) => {
+                let _ = write_end(&base, CAPTURE_FILE, Some(size)).await;
+                return Err(format!("browser storage refused the header ({error})"));
+            }
+        }
+    }
+    match write_end(&base, CAPTURE_FILE, Some(size)).await {
+        Ok(Outcome::Written) => Ok(()),
+        Ok(Outcome::Gone) => Err("the session is gone".into()),
+        Ok(Outcome::Failed(error)) | Err(error) => Err(format!(
+            "browser storage could not finish the capture ({error})"
+        )),
+    }
+}
+
+/// Ends a capture whose session is gone: it sends nothing more.
+pub fn capture_gone(file: &CaptureFile) {
+    file.end_count();
+}
+
+/// Ends the capture with nothing kept, and forgets its session, for a
+/// reset.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_abort(file: &CaptureFile) {
+    let base = session_folder(&file.id);
+    let _ = write_end(&base, CAPTURE_FILE, None).await;
+    st_remove(&base).await;
+    file.end_count();
+}
+
+/// The capture file of session `id` as a `File`, which holds no bytes
+/// until it is read, or `None` if there is none.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn capture_source(id: &str) -> Option<web_sys::File> {
+    st_file(&format!("{}/{CAPTURE_FILE}", session_folder(id)))
+        .await
+        .dyn_into()
+        .ok()
+}
+
+/// The rate of a capture file.
+const CAPTURE_RATE: u32 = crate::listen::CAPTURE_RATE;
+
 /// Removes the file at `path` from the root: whether it is gone.
 pub async fn remove_file(path: &str) -> bool {
     st_remove(path).await.as_bool() == Some(true)
@@ -2157,6 +2439,13 @@ pub(crate) fn test_reopen() {
 #[cfg(test)]
 pub(crate) async fn test_remove(path: &str) -> bool {
     st_remove(path).await.as_bool() == Some(true)
+}
+
+/// Moves the file `from` onto `to` in `folder`, as `keep_stored_stems`
+/// moves a stem, for a test.
+#[cfg(test)]
+pub(crate) async fn test_move(folder: &str, from: &str, to: &str) -> bool {
+    move_file(folder, from, to).await
 }
 
 /// Waits until no save into session `id` runs, a mix removal included, for
@@ -2272,14 +2561,26 @@ export function stop_spy() {
   real = null;
   return record.join(" ");
 }
+// The real `createWritable` while a refusal waits for its call.
+let unrefused = null;
 // The next `createWritable` is refused, after the file is made.
 export function refuse_next_writable() {
   const proto = FileSystemFileHandle.prototype;
-  const real = proto.createWritable;
+  if (!unrefused) unrefused = proto.createWritable;
   proto.createWritable = function () {
-    proto.createWritable = real;
+    end_refusal();
     return Promise.reject(new DOMException("refused by the test", "NoModificationAllowedError"));
   };
+}
+// Whether a refusal waits for its call.
+export function refusal_waits() { return unrefused !== null; }
+// Puts back the real `createWritable`: true when a refusal still waited
+// for its call.
+export function end_refusal() {
+  if (!unrefused) return false;
+  FileSystemFileHandle.prototype.createWritable = unrefused;
+  unrefused = null;
+  return true;
 }
 // The names in the folder `path`, sorted, joined by spaces; null if there
 // is no such folder.
@@ -2304,6 +2605,11 @@ export function lloyd_in_a_larger_buffer(at) {
         pub(crate) fn stop_spy() -> String;
         fn lloyd_in_a_larger_buffer(at: u32) -> Uint8Array;
         pub(crate) fn refuse_next_writable();
+        /// Puts back the real `createWritable`: true when a refusal of
+        /// [`refuse_next_writable`] still waited for its call.
+        pub(crate) fn end_refusal() -> bool;
+        /// Whether a refusal of [`refuse_next_writable`] waits for its call.
+        pub(crate) fn refusal_waits() -> bool;
         /// The names in the folder `path`, sorted, joined by spaces, or
         /// `None` if there is no such folder.
         pub(crate) async fn names_in(path: &str) -> Option<String>;
@@ -2494,6 +2800,110 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         ));
         assert_eq!(meta.stems, names);
         assert_eq!((meta.files, meta.name), (before.files, before.name));
+        st_remove(ROOT).await;
+    }
+
+    /// After the moves, the reader of a growing song reads each stem by its
+    /// name, in its own lane order, then the capture file.  The worker
+    /// names the stems in another order here (review round 3 of M3,
+    /// finding 3-5).
+    #[wasm_bindgen_test]
+    async fn the_paused_keep_gives_the_reader_each_stem_by_its_name() {
+        st_remove(ROOT).await;
+        let id = "1792640000002";
+        plant_session(id, &[]).await;
+        let stems = format!("{ROOT}/{id}/stems");
+        for (k, name) in stem_protocol::STEMS.iter().enumerate() {
+            write(&format!("{stems}/{name}.wav.part"), &[k as u8])
+                .await
+                .expect("written");
+        }
+        let names: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .rev()
+            .map(|name| name.to_string())
+            .collect();
+        let growth = crate::playback::Growth::new();
+        let stored = keep_stored_stems_paused(id, &names, &growth, None).await;
+        stored.kept.expect("kept");
+        let expected: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .map(|name| format!("{stems}/{name}.wav"))
+            .chain(std::iter::once(stem_protocol::capture_path(
+                &session_folder(id),
+            )))
+            .collect();
+        assert_eq!(growth.paths(), expected, "the reader's paths");
+        st_remove(ROOT).await;
+    }
+
+    /// M4: the cut of the stems of a trimmed capture writes each header as
+    /// a whole array (MEM-5), while the reader of the growing song pauses
+    /// and has no read in flight.  Each stem keeps its bytes, and its
+    /// header states the frames of the kept song.
+    #[wasm_bindgen_test]
+    async fn the_cut_writes_each_stem_header_whole_while_the_reader_pauses() {
+        st_remove(ROOT).await;
+        let id = "1792640000003";
+        plant_session(id, &[]).await;
+        let stems = format!("{ROOT}/{id}/stems");
+        let (frames, len) = (1_000, 1_500);
+        let wave: Vec<f32> = (0..len).map(|i| 0.25 * (0.01 * i as f32).sin()).collect();
+        let wav = engine::wav::encode_pcm16(&wave, &wave, 44_100);
+        for name in stem_protocol::STEMS {
+            write(&format!("{stems}/{name}.wav.part"), &wav)
+                .await
+                .expect("written");
+        }
+        let names: Vec<String> = stem_protocol::STEMS.iter().map(|n| n.to_string()).collect();
+        let growth = crate::playback::Growth::new();
+        let held_at_each_header = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let serve = {
+            let (growth, held) = (growth.clone(), held_at_each_header.clone());
+            Closure::<dyn FnMut(JsValue) -> js_sys::Promise>::new(move |data: JsValue| {
+                if let Ok(WriteRequest::Block { at: 4, .. }) = WriteRequest::from_js(&data) {
+                    held.borrow_mut().push(growth.reads_held());
+                }
+                wasm_bindgen_futures::future_to_promise(async move {
+                    Ok(crate::writer::fake::serve(data).await)
+                })
+            })
+        };
+        let serve: js_sys::Function = serve.into_js_value().unchecked_into();
+        let start = move || Ok(crate::writer::fake::port_with(&serve));
+        let guard = crate::writer::use_client(crate::writer::WriteClient::new(start));
+        spy();
+        let stored =
+            keep_stored_stems_paused(id, &names, &growth, Some(StemCut { frames, len })).await;
+        let record = stop_spy();
+        drop(guard);
+        stored.kept.expect("kept");
+        assert_eq!(
+            *held_at_each_header.borrow(),
+            vec![true; stem_protocol::STEMS.len()],
+            "the reader pauses through each header write"
+        );
+        assert!(!growth.reads_held(), "the reads resume");
+        let writes: Vec<&str> = record.split(' ').collect();
+        assert_eq!(
+            writes.len(),
+            stem_protocol::STEMS.len() + 2,
+            "the two meta writes and a header for each stem: {record}"
+        );
+        assert!(writes.iter().all(|w| *w == "whole"), "MEM-5: {record}");
+        for name in stem_protocol::STEMS {
+            let path = format!("{stems}/{name}.wav");
+            let bytes = read(&path).await.unwrap_or_default();
+            assert_eq!(bytes.len(), wav.len(), "{name} keeps its bytes");
+            assert_eq!(bytes[44..], wav[44..], "{name} keeps its samples");
+            let lane = crate::store_meta::stem_lane_file(&path, &bytes, bytes.len() as u64, frames);
+            assert_eq!(lane.map(|l| l.data_frames), Some(frames as u64), "{name}");
+            assert_eq!(
+                bytes[..44],
+                engine::wav::header(frames, 44_100),
+                "the header of {name}"
+            );
+        }
         st_remove(ROOT).await;
     }
 
@@ -2956,6 +3366,37 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         st_remove(ROOT).await;
         assert!(error.contains("NoModificationAllowedError"), "{error}");
         assert_eq!(part, None, "no .part file is left");
+    }
+
+    /// A refusal that no write used stays for the next test, which then
+    /// fails (CI run 47654817583).  `end_refusal` ends it, and a refusal
+    /// ends at its use.
+    #[wasm_bindgen_test]
+    async fn an_unused_refusal_ends_and_a_used_one_is_gone() {
+        st_remove(ROOT).await;
+        let path = format!("{ROOT}/lloyd");
+        end_refusal();
+        // A second refusal before a call keeps the real `createWritable`.
+        refuse_next_writable();
+        refuse_next_writable();
+        let waited = refusal_waits();
+        let ended = end_refusal();
+        let again = end_refusal();
+        let after_the_end = write(&path, b"passw0rd").await;
+        refuse_next_writable();
+        let refused = write(&path, b"passw0rd").await;
+        let after_the_use = (refusal_waits(), write(&path, b"passw0rd").await);
+        let read = test_read(&path).await;
+        st_remove(ROOT).await;
+        assert!(waited, "a refusal waits for its call");
+        assert!(ended, "end_refusal ends a refusal that waits");
+        assert!(!again, "no refusal waits after its end");
+        assert!(after_the_end.is_ok(), "{after_the_end:?}");
+        let refused = refused.expect_err("refused").to_string();
+        assert!(refused.contains("NoModificationAllowedError"), "{refused}");
+        assert!(!after_the_use.0, "the use ends the refusal");
+        assert!(after_the_use.1.is_ok(), "{:?}", after_the_use.1);
+        assert_eq!(read.as_deref(), Some(&b"passw0rd"[..]));
     }
 
     /// MEM-1, MEM-4: the mix of a 4-minute song, of three sources or of
@@ -3478,6 +3919,152 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
                 "delay {delay}: the decoded line stays"
             );
         }
+    }
+
+    /// A `meta` with each kind of line, named "acme".
+    fn full_meta() -> Meta {
+        Meta {
+            name: "acme".into(),
+            rate: 44_100,
+            files: vec![("acme.wav".into(), "0.wav".into())],
+            stems: vec!["bass".into(), "drums".into()],
+            mix: Some((2_000, MIX_FORMAT.into())),
+            decoded: Some(Decoded {
+                frames: 2_000,
+                format: MIX_FORMAT.into(),
+                channels: vec![(0, 2)],
+            }),
+            stems_generation: 3,
+            stem_overviews: Some(crate::store_meta::StemOverviews {
+                frames: 2_000,
+                format: MIX_FORMAT.into(),
+                generation: 3,
+            }),
+        }
+    }
+
+    /// M5 of listen-along: a rename changes only the `name` line.  The
+    /// `file` line keeps the original name, since the lanes take their
+    /// names from it.  MEM-5: the spy sees one write, of a whole array.
+    #[wasm_bindgen_test]
+    async fn a_rename_keeps_each_other_line_of_meta() {
+        st_remove(ROOT).await;
+        let id = "1792640000080";
+        let before = full_meta();
+        write(&format!("{ROOT}/{id}/meta"), before.to_text().as_bytes())
+            .await
+            .expect("planted");
+        spy();
+        let renamed = rename(id, "lloyd").await;
+        let record = stop_spy();
+        let meta = meta_now(id).await;
+        st_remove(ROOT).await;
+        renamed.expect("renamed");
+        assert_eq!(
+            record, "whole",
+            "MEM-5: one write of meta, as a whole array"
+        );
+        let want = Meta {
+            name: "lloyd".into(),
+            ..before
+        };
+        assert_eq!(meta.expect("meta"), want, "only the name changes");
+    }
+
+    /// M5 of listen-along: the Storage list reads the new name.
+    #[wasm_bindgen_test]
+    async fn the_list_gives_the_new_name_after_a_rename() {
+        st_remove(ROOT).await;
+        let (id, other) = ("1792640000081", "1792640000082");
+        plant_session(id, &[]).await;
+        plant_session(other, &[]).await;
+        let renamed = rename(id, "beachape").await;
+        let listed = list().await;
+        st_remove(ROOT).await;
+        renamed.expect("renamed");
+        let names: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|(id, meta)| (id.as_str(), meta.name.as_str()))
+            .collect();
+        assert_eq!(names, [(other, "acme"), (id, "beachape")]);
+    }
+
+    /// M5 of listen-along: a rename of a forgotten session fails, and does
+    /// not make its folder again.
+    #[wasm_bindgen_test]
+    async fn a_rename_of_a_forgotten_session_fails_and_makes_no_folder() {
+        st_remove(ROOT).await;
+        let id = "1792640000083";
+        plant_session(id, &[]).await;
+        assert!(forget(id).await, "forgotten");
+        let renamed = rename(id, "lloyd").await;
+        let folder = st_exists(&format!("{ROOT}/{id}")).await.as_bool();
+        st_remove(ROOT).await;
+        assert!(renamed.is_err(), "the rename fails");
+        assert_eq!(folder, Some(false), "no folder");
+    }
+
+    /// M5 of listen-along: a rename waits while this page holds the lock
+    /// of the session's `meta`.  The holder writes a `stem` line, and the
+    /// rename keeps it.
+    #[wasm_bindgen_test]
+    async fn a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line() {
+        st_remove(ROOT).await;
+        let id = "1792640000084";
+        plant_session(id, &[]).await;
+        let held = lock_meta(id).await;
+        let mut meta = meta_now(id).await.expect("meta");
+        let done = std::rc::Rc::new(Cell::new(false));
+        let flag = done.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            flag.set(rename("1792640000084", "lloyd").await.is_ok());
+        });
+        store_sleep(200).await;
+        let waited = !done.get();
+        meta.stems.push("bass".into());
+        write_bytes(&session_folder(id), "meta", meta.to_text().as_bytes())
+            .await
+            .expect("written");
+        drop(held);
+        let ended = set_within(3_000, &done).await;
+        let meta = meta_now(id).await.expect("meta");
+        st_remove(ROOT).await;
+        assert!(waited, "the rename waits for the lock");
+        assert!(ended, "the rename ends after the lock");
+        assert_eq!(meta.name, "lloyd", "the new name");
+        assert_eq!(meta.stems, ["bass"], "the holder's line stays");
+    }
+
+    /// Review round 1 of M5, nit 1-2: a forget waits for a rename in
+    /// flight, so the rename never writes into a folder that the forget
+    /// removes meanwhile.  Then both end, and the folder is gone.
+    #[wasm_bindgen_test]
+    async fn a_forget_waits_for_a_rename_in_flight() {
+        st_remove(ROOT).await;
+        let id = "1792640000085";
+        plant_session(id, &[]).await;
+        let held = lock_meta(id).await;
+        let renamed = in_background(async { rename("1792640000085", "lloyd").await.is_ok() });
+        store_sleep(20).await;
+        let forgotten = in_background(forget("1792640000085"));
+        store_sleep(300).await;
+        let waited = forgotten.borrow().is_none();
+        let meta_kept = read(&format!("{ROOT}/{id}/meta")).await.is_some();
+        drop(held);
+        let mut waits = 0;
+        while (renamed.borrow().is_none() || forgotten.borrow().is_none()) && waits < 150 {
+            store_sleep(20).await;
+            waits += 1;
+        }
+        let folder = st_exists(&format!("{ROOT}/{id}")).await.as_bool();
+        st_remove(ROOT).await;
+        assert!(
+            waited && meta_kept,
+            "the forget waits while the rename runs"
+        );
+        assert_eq!(*renamed.borrow(), Some(true), "the rename ends");
+        assert_eq!(*forgotten.borrow(), Some(true), "the forget ends");
+        assert_eq!(folder, Some(false), "the folder is gone");
     }
 
     /// Finding 1-22 of review round 1: a `mix` line whose file has the

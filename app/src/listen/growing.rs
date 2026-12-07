@@ -1,0 +1,466 @@
+//! The link of a growing song (M3 of `docs/plans/completed/listen-along.md`).
+//! Web only.
+//!
+//! A capture whose separation starts at the click of "A browser tab" is
+//! the open song from the click: a growing song.  The link is the state
+//! that the capture glue, the separator's `onmessage` and `StemApp` share.
+//! Each of them runs outside egui frames too, so a hidden tab keeps the
+//! ready count and the reader going.
+
+use crate::lane_store::LaneStore;
+use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
+use crate::playback::Growth;
+use crate::store_meta::LaneFile;
+use engine::SharedParams;
+use engine::readahead::LaneFormat;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use stem_protocol::STEMS;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(inline_js = r#"
+// The monitor's gain node in the capture context, to its output.
+export function lg_gain(ctx, value) {
+  const gain = new GainNode(ctx, { gain: value });
+  gain.connect(ctx.destination);
+  return gain;
+}
+export function lg_set_gain(node, value) {
+  if (node) node.gain.value = value;
+}
+export function lg_now() { return performance.now(); }
+export function lg_gain_value(node) { return node ? node.gain.value : NaN; }
+"#)]
+extern "C" {
+    fn lg_gain(ctx: &JsValue, value: f32) -> JsValue;
+    fn lg_set_gain(node: &JsValue, value: f32);
+    fn lg_now() -> f64;
+    #[cfg(test)]
+    fn lg_gain_value(node: &JsValue) -> f64;
+}
+
+/// The name of the original lane, as `with_original_files` gives it.
+const ORIGINAL: &str = "original";
+/// The lane names of a growing song, in the order of
+/// `with_original_files`: the stems in the worker's order
+/// (`stem_protocol::STEMS`), then the original.
+pub const LANES: [&str; 7] = {
+    let s = STEMS;
+    [s[0], s[1], s[2], s[3], s[4], s[5], ORIGINAL]
+};
+
+/// The path of each lane file of session `id`, in the order of
+/// [`LANES`]: each stem's `.part` file, then the capture file.
+pub fn lane_paths(id: &str) -> Vec<String> {
+    let folder = crate::store::session_folder(id);
+    STEMS
+        .iter()
+        .map(|name| format!("{folder}/stems/{}.part", stem_protocol::stem_file(name)))
+        .chain(std::iter::once(stem_protocol::capture_path(&folder)))
+        .collect()
+}
+
+/// The shown song of a growing capture, at the click: 7 stored lanes of
+/// [`super::LIMIT_FRAMES`] frames with no waveform.  The reader takes each
+/// lane's path from the link.
+pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
+    let frames = super::LIMIT_FRAMES;
+    let lane = |name: &str| {
+        let (format, data_offset) = if name == ORIGINAL {
+            (LaneFormat::F32, stem_protocol::CAPTURE_HEAD_BYTES as u64)
+        } else {
+            (LaneFormat::Pcm16, stem_protocol::STEM_HEAD_BYTES as u64)
+        };
+        ShownLane {
+            name: name.to_string(),
+            audio: LaneAudio::Stored {
+                file: LaneFile {
+                    path: String::new(),
+                    format,
+                    data_offset,
+                    data_frames: frames as u64,
+                },
+                overview: Rc::new(Overview {
+                    columns: Vec::new(),
+                    scale: 1.0,
+                }),
+                store: Rc::clone(store),
+            },
+        }
+    };
+    Shown {
+        sample_rate: super::CAPTURE_RATE,
+        frames,
+        lanes: LANES.iter().map(|name| lane(name)).collect(),
+        mix_overview: None,
+    }
+}
+
+/// A gain node at 0 in the capture context `ctx`, to its output: a
+/// monitor that plays nothing.
+pub fn silent_gain(ctx: &JsValue) -> JsValue {
+    lg_gain(ctx, 0.0)
+}
+
+/// The time now, `performance.now()` in ms.
+pub fn now_ms() -> f64 {
+    lg_now()
+}
+
+/// The link of one growing song.  See the module doc.
+pub struct Link {
+    /// The growing song's controls, with `growing` true.
+    pub params: Arc<SharedParams>,
+    /// The reader's path list, waker and automatic start.
+    pub growth: Rc<Growth>,
+    /// The song shown before the click, to show again if the capture keeps
+    /// nothing.
+    pub earlier: Option<Rc<Shown>>,
+    /// The session of the song shown before the click, which the page
+    /// names again with it, so Forget stays off for it.
+    pub earlier_session: Option<String>,
+    /// The name of the song shown before the click, which the page gives
+    /// again to "Save" with it (M5).
+    pub earlier_name: Option<String>,
+    session: RefCell<Option<String>>,
+    /// The route of the capture (M4).
+    source: super::Source,
+    /// The stems play while the song grows ([`super::live_stems`]).
+    live_stems: bool,
+    gain: RefCell<JsValue>,
+    first_sound_ms: Cell<Option<f64>>,
+    /// The live edge: the frames that the capture accepted.
+    live: Cell<u64>,
+    /// The frames of the music at the stop, from the stop on.
+    music_at_stop: Cell<Option<u64>>,
+    last_stored_ms: Cell<Option<f64>>,
+    /// The demixer's step, in frames.
+    step: u64,
+    /// The times of the `progress` of `done` 0 and of `done` 1 of the job,
+    /// `performance.now()` in ms (M4).  Their difference is chunk 0's time.
+    chunk_0: Cell<(Option<f64>, Option<f64>)>,
+    failed: Cell<bool>,
+    /// The frames of the kept song after the trim of the zeros at its end
+    /// (M4), from the stop on.  The ready count never passes it.
+    limit: Cell<Option<u64>>,
+    /// The reason of an `unstored` of the job, for the status of the end.
+    unstored: RefCell<Option<String>>,
+    ended: Cell<bool>,
+    /// The end (Step 5 of the M3 plan): the stop, the end of the stop's
+    /// decode, the move of the stems, and the open of the kept song.
+    stopped: Cell<bool>,
+    decoded: Cell<bool>,
+    kept: Cell<bool>,
+    ending: Cell<bool>,
+    /// The token of the end's open, so a failed open ends the growth.
+    end_token: Cell<Option<u64>>,
+}
+
+impl Link {
+    /// The link of the song whose controls are `params`, and whose reader
+    /// shares `growth`.  `earlier` is the song shown before the click, with
+    /// its session and its name.  `step` is the demixer's step in frames.  It sets the
+    /// ready count to 0 and `growing`.  With no `live_stems`, the automatic
+    /// start never comes, and Play stays off until the end.
+    pub fn new(
+        params: Arc<SharedParams>,
+        growth: Rc<Growth>,
+        earlier: Option<Rc<Shown>>,
+        earlier_session: Option<String>,
+        earlier_name: Option<String>,
+        step: u64,
+        (source, live_stems): (super::Source, bool),
+    ) -> Self {
+        params.set_ready(0);
+        params.set_growing(true);
+        if !live_stems {
+            growth.cancel_start();
+        }
+        Self {
+            params,
+            growth,
+            earlier,
+            earlier_session,
+            earlier_name,
+            session: RefCell::new(None),
+            source,
+            live_stems,
+            gain: RefCell::new(JsValue::NULL),
+            first_sound_ms: Cell::new(None),
+            live: Cell::new(0),
+            music_at_stop: Cell::new(None),
+            last_stored_ms: Cell::new(None),
+            step,
+            chunk_0: Cell::new((None, None)),
+            failed: Cell::new(false),
+            limit: Cell::new(None),
+            unstored: RefCell::new(None),
+            ended: Cell::new(false),
+            stopped: Cell::new(false),
+            decoded: Cell::new(false),
+            kept: Cell::new(false),
+            ending: Cell::new(false),
+            end_token: Cell::new(None),
+        }
+    }
+
+    /// Makes the monitor's gain node in the capture context `ctx`, with
+    /// gain 0, and gives it, for `Options::monitor`.
+    pub fn monitor(&self, ctx: &JsValue) -> JsValue {
+        let gain = silent_gain(ctx);
+        self.gain.replace(gain.clone());
+        gain
+    }
+
+    /// The first sound: the capture file of session `id` is open.  The
+    /// reader gets the path of each lane.  `at` is the time of the first
+    /// sound ([`super::first_sound_ms`]), or now when it is not known.
+    pub fn first_sound(&self, id: &str, at: Option<f64>) {
+        self.session.replace(Some(id.to_string()));
+        let at = at.unwrap_or_else(lg_now);
+        self.first_sound_ms.set(Some(at));
+        self.growth.set_first_sound(at);
+        self.growth.set_paths(lane_paths(id));
+    }
+
+    /// The capture accepted `frames` frames from the worklet, which it
+    /// writes to the capture file in order.
+    pub fn grow(&self, frames: usize) {
+        self.live.set(frames as u64);
+    }
+
+    /// The live edge: the frames that the capture accepted.
+    pub fn live(&self) -> u64 {
+        self.live.get()
+    }
+
+    /// The session of the capture, from its first sound.
+    pub fn session(&self) -> Option<String> {
+        self.session.borrow().clone()
+    }
+
+    /// The stop trimmed the zeros at the end of the capture: the kept song
+    /// has `frames` frames (M4).  It lowers the ready count to them, and
+    /// each later `stored` and `done` keeps it there.  The capture glue
+    /// calls it before the end of the job, outside egui frames.
+    pub fn trim(&self, frames: usize) {
+        self.limit.set(Some(frames as u64));
+        if !self.failed.get() {
+            self.params
+                .set_ready(self.params.ready().min(frames as u64));
+        }
+    }
+
+    /// The frames of the kept song after the trim, from the stop on.
+    pub fn limit(&self) -> Option<usize> {
+        self.limit.get().map(|frames| frames as usize)
+    }
+
+    /// The ready count of `frames` of the worker: at most the limit.
+    fn ready_of(&self, frames: usize) -> u64 {
+        let frames = frames as u64;
+        self.limit.get().map_or(frames, |limit| frames.min(limit))
+    }
+
+    /// A `progress` of the capture's job, with `done` chunks, at `at`
+    /// (`performance.now()` in ms).  The separator's `onmessage` calls it
+    /// at once, also in a hidden tab.  The link keeps the first times of
+    /// `done` 0 and `done` 1 (M4).
+    pub fn progress(&self, done: u32, at: f64) {
+        let (t0, t1) = self.chunk_0.get();
+        match done {
+            0 if t0.is_none() => self.chunk_0.set((Some(at), t1)),
+            1 if t1.is_none() => self.chunk_0.set((t0, Some(at))),
+            _ => {}
+        }
+    }
+
+    /// The time of chunk 0, in seconds ([`super::chunk_secs`]).
+    pub fn chunk_secs(&self) -> Option<f64> {
+        let (t0, t1) = self.chunk_0.get();
+        super::chunk_secs(t0, t1)
+    }
+
+    /// The seconds until the stems start, from chunk 0's time (M4).  After
+    /// the first `stored`, the time that the start waits for.  `None`
+    /// before `done` 1: the status row then keeps M3's estimate.
+    pub fn first_part_secs(&self) -> Option<f64> {
+        let now = lg_now();
+        if let Some(at) = self.growth.start_at() {
+            return Some((at - now) / 1_000.0);
+        }
+        let c = self.chunk_secs()?;
+        let since_t1 = self.chunk_0.get().1.map_or(0.0, |t1| (now - t1) / 1_000.0);
+        let delay = super::start_delay(Some(c), self.step, super::first_edge(self.step));
+        Some(super::first_part_estimate(c, since_t1, delay))
+    }
+
+    /// A `stored` of the capture's job: the stems hold `frames` frames.
+    /// The first sets the time of the automatic start: now, plus the start
+    /// delay of chunk 0's time (M4).
+    pub fn stored(&self, frames: usize) {
+        if self.failed.get() {
+            return;
+        }
+        self.params.set_ready(self.ready_of(frames));
+        let now = lg_now();
+        if self.growth.start_at().is_none() {
+            let edge = engine::source::playable_edge(u64::MAX, frames as u64, true);
+            let c = self.chunk_secs();
+            let delay = super::start_delay(c, self.step, edge);
+            log::info!("{}", super::start_delay_line(c, delay));
+            self.growth.set_start_at(now + 1_000.0 * delay);
+        }
+        self.last_stored_ms.set(Some(now));
+        // `e2e capture-play` reads it.
+        let after = self.first_sound_ms.get().map(|at| now - at);
+        log::info!("{}", super::stored_line(frames, after));
+        self.growth.wake();
+    }
+
+    /// `done` of the capture's job, with its last `stored` as
+    /// `(frames, len)`.  The song stops growing at the final frames.  A
+    /// short last `stored` is a failure.  Gives whether the stems are kept.
+    pub fn done(&self, last: Option<(usize, usize)>) -> bool {
+        match last {
+            Some((frames, len)) if frames == len && !self.failed.get() => {
+                self.params.set_ready(self.ready_of(frames));
+                self.params.set_growing(false);
+                self.ended.set(true);
+                self.growth.wake();
+                true
+            }
+            _ => {
+                self.fail();
+                false
+            }
+        }
+    }
+
+    /// A failure of the stems: the player pauses and reads no more.  The
+    /// user hears a tab capture again.  The monitor of an input capture
+    /// stays at 0, since the output can be the loopback device (M4).
+    pub fn fail(&self) {
+        self.failed.set(true);
+        self.params.playing.store(false, Relaxed);
+        self.params.set_ready(0);
+        if self.source == super::Source::Tab {
+            lg_set_gain(&self.gain.borrow(), 1.0);
+        }
+    }
+
+    /// The route of the capture.
+    pub fn source(&self) -> super::Source {
+        self.source
+    }
+
+    /// Whether the stems play while the song grows.
+    pub fn live_stems(&self) -> bool {
+        self.live_stems
+    }
+
+    /// `unstored` of the job, with its reason: a failure.
+    pub fn unstored(&self, reason: &str) {
+        self.unstored.replace(Some(reason.to_string()));
+        self.fail();
+    }
+
+    /// The status of the end after `unstored`, as M2's open says it.
+    pub fn unstored_note(&self) -> Option<String> {
+        self.unstored
+            .borrow()
+            .as_deref()
+            .map(|why| super::unstored_text(why, false))
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
+    /// Whether `done` came, with the stems kept.
+    pub fn ended(&self) -> bool {
+        self.ended.get()
+    }
+
+    /// The monitor's gain, or `None` with no gain node, for a test.
+    #[cfg(test)]
+    pub fn gain_value(&self) -> Option<f64> {
+        Some(lg_gain_value(&self.gain.borrow())).filter(|v| !v.is_nan())
+    }
+
+    /// The capture stopped, with a session.  The music stops at its frames
+    /// now, and at most at the live edge, since a hidden tab can give the
+    /// frame of the stop late.
+    pub fn stop(&self) {
+        self.stopped.set(true);
+        let music = self.music_frames().min(self.live());
+        self.music_at_stop.set(Some(music));
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    /// The stop's decode ended: `meta` has its `decoded` line, or the
+    /// decode failed and the open decodes again.
+    pub fn set_decoded(&self) {
+        self.decoded.set(true);
+    }
+
+    /// The stems moved into place, and their overviews are made.
+    pub fn set_kept(&self) {
+        self.kept.set(true);
+    }
+
+    /// Whether the kept song opens now: the stop's decode ended, and the
+    /// stems moved or failed.  It gives true once.
+    pub fn end_due(&self) -> bool {
+        let due = self.stopped.get()
+            && self.decoded.get()
+            && (self.kept.get() || self.failed.get())
+            && !self.ending.get();
+        if due {
+            self.ending.set(true);
+        }
+        due
+    }
+
+    /// The end's open has the token `token`.
+    pub fn set_end_token(&self, token: u64) {
+        self.end_token.set(Some(token));
+    }
+
+    /// Whether the open of `token` is the end's open.
+    pub fn ends_with(&self, token: u64) -> bool {
+        self.end_token.get() == Some(token)
+    }
+
+    /// The time of the first sound, `performance.now()` in ms.
+    pub fn first_sound_ms(&self) -> Option<f64> {
+        self.first_sound_ms.get()
+    }
+
+    /// The frames of the music since the first sound
+    /// ([`super::music_frames`]), or the live edge before it.  After the
+    /// stop, the frames at the stop.
+    pub fn music_frames(&self) -> u64 {
+        if let Some(music) = self.music_at_stop.get() {
+            return music;
+        }
+        self.first_sound_ms
+            .get()
+            .map_or(self.live(), |at| super::music_frames(lg_now() - at))
+    }
+
+    /// The seconds since the last `stored`, or `None` before the first.
+    pub fn secs_since_stored(&self) -> Option<f64> {
+        self.last_stored_ms.get().map(|at| (lg_now() - at) / 1000.0)
+    }
+
+    /// The time of the last `stored`, `performance.now()` in ms.
+    pub fn last_stored_ms(&self) -> Option<f64> {
+        self.last_stored_ms.get()
+    }
+}

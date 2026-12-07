@@ -9,7 +9,7 @@ use app::lanes::{LaneAudio, Overview, Shown, ShownLane};
 use app::store_meta::LaneFile;
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Pos2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
 use engine::Song;
 use std::rc::Rc;
@@ -640,6 +640,55 @@ fn separated_stems_never_join_another_song() {
         "status: {}",
         h.state().status
     );
+}
+
+/// "Spectrograms" in the top bar is one line high at each window width, as
+/// "Play" is.  A wrapped label makes the top bar taller and moves each
+/// lane down (CI run 47527162685, `e2e playback`).
+#[test]
+fn the_spectrograms_toggle_never_wraps_its_label() {
+    let mut h = harness(true);
+    for width in (500..=1100).step_by(10) {
+        h.set_size(egui::vec2(width as f32, SIZE[1]));
+        h.run();
+        let play = h.get_by_label("Play").rect().height();
+        let toggle = h.get_by_label("Spectrograms").rect().height();
+        assert!(
+            toggle < play * 1.5,
+            "at {width} px, Spectrograms is {toggle} px high, Play {play} px"
+        );
+    }
+}
+
+/// The "Classic drums" button is off while classic drums runs (review
+/// round 1 of M3, the missed mutants of `StemApp::transport`).
+#[test]
+fn the_classic_drums_button_is_off_while_it_runs() {
+    let mut h = harness(true);
+    let on_before = !h
+        .get_by_label("Classic drums")
+        .accesskit_node()
+        .is_disabled();
+    h.get_by_label("Classic drums").click();
+    h.step();
+    h.step();
+    assert!(on_before, "the button is on before");
+    assert!(h.state().classic_running(), "classic drums runs");
+    assert!(
+        h.get_by_label("Classic drums")
+            .accesskit_node()
+            .is_disabled(),
+        "the button is off while it runs"
+    );
+    let start = std::time::Instant::now();
+    while h.state().classic_running() {
+        assert!(
+            start.elapsed().as_secs() < 120,
+            "classic drums never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.step();
+    }
 }
 
 #[test]

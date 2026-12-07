@@ -20,6 +20,10 @@ log = "0.4.34"
 # The app only needs the default stretcher; the others stay in the bench.
 engine = { path = "../engine", default-features = false, features = ["stretch-wsola"] }
 synth = { path = "../synth" }
+# The messages of the workers.  `listen` compiles natively for its tests and
+# names constants of this crate, such as `DEFAULT_CHUNK` and `STEMS`.  So the
+# native app builds it too, with wasm-bindgen, js-sys and web-sys.
+stem-protocol = { path = "../protocol" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Native: eframe's defaults (wgpu renderer, x11, wayland, accesskit).
@@ -31,7 +35,6 @@ eframe = "0.36.2"
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
 # cpal's Web Audio backend needs its wasm-bindgen feature.
 cpal = { version = "0.18.2", features = ["wasm-bindgen"] }
-stem-protocol = { path = "../protocol" }
 console_error_panic_hook = "0.1.7"
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
