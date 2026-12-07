@@ -17,7 +17,7 @@
 //! `contextmenu`.  TD-125 lists them for the iPhone.  The emulation has a
 //! pixel ratio of 1: at 3, Chrome gives the canvas a backing store of the
 //! CSS size, and egui lays out a third of the screen.  Neither Chrome nor
-//! this scenario shows a keyboard (TD-124).
+//! this scenario shows a keyboard (TD-125).
 
 use super::{Opts, Page, start_server, synth_stems};
 use crate::drivers::Browser;
