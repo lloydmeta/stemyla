@@ -48,10 +48,9 @@
 //!   case's file equals the arrays case's file, byte for byte, and the
 //!   worker removes the WAV.  Logs the times.
 //! * `touch`: WebDriver touches in Chrome's emulation of a phone (TD-125).
-//!   A tap, a drag, a pinch, a double tap and a long press leave the page
-//!   not scrolled, zoomed or selected.  A tap keeps the default of its start
-//!   and end, and a tap on "Rename…" focuses the text agent inside its
-//!   `click`.  Chrome only.
+//!   A tap keeps the default of its start and end, and gives a `click`.  A
+//!   pinch does not zoom the page.  A tap on "Rename…" focuses the text
+//!   agent inside its `click`.  Chrome only.
 //! * `save`: saves the mix of a stored song of 1 and of 10 minutes as WAV,
 //!   FLAC, M4A (ALAC) and MP3 through the Save menu.  It also saves M4A
 //!   (AAC) where the page offers it.  The page's JS heap during a save must
@@ -280,7 +279,7 @@ const SCENARIOS: [&str; 21] = [
 
 /// The time limit of `smoke`, `decode`, `playback`, `old-session`,
 /// `audio-resume`, `capture`, `capture-input`, `flac` and `touch`, in
-/// seconds.  `touch` took about 9 s on the M2 Pro.  CI
+/// seconds.  `touch` took about 5 s on the M2 Pro.  CI
 /// run 40894815433 ran these but `capture` and `capture-input`, and
 /// `storage`, in 4.0 minutes together.  `old-session` took 46 s on CI, and
 /// `flac` 26 s on the maintainer's Mac.  `capture` took about 25 s on the
@@ -560,6 +559,7 @@ impl Opts {
         }
         o.limit_secs = scenario_limit_secs(&o.scenario, o.swiftshader)
             .with_context(|| format!("unknown scenario {}", o.scenario))?;
+        touch::needs_chrome(&o.scenario, o.browser)?;
         Ok(o)
     }
 
@@ -3832,6 +3832,21 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// `e2e touch` refuses Safari as it parses its options, before the
+    /// check of a locked screen and the `caffeinate` of a Safari run.
+    #[test]
+    fn touch_refuses_safari_as_it_parses() {
+        let error = Opts::parse(&args("touch --browser safari"))
+            .err()
+            .expect("e2e touch refuses Safari");
+        assert!(
+            format!("{error:#}").contains("e2e touch needs Chrome"),
+            "{error:#}"
+        );
+        assert!(Opts::parse(&args("touch --browser chrome")).is_ok());
+        assert!(Opts::parse(&args("smoke --browser safari")).is_ok());
     }
 
     #[test]

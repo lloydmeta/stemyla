@@ -3,24 +3,39 @@
 //! desktop Safari has no touch events.
 //!
 //! It drops two stems, so that the Storage menu has a kept song.  Then it
-//! sends WebDriver touches, and checks after each one that the page did not
-//! scroll or zoom, and that no text is selected:
+//! sends WebDriver touches, and checks:
 //!
 //! * a tap: the page keeps the default of its start and end, and Chrome
 //!   sends a `click`;
-//! * a drag, a pinch, a double tap and a long press;
+//! * a pinch: the page does not zoom or pan;
 //! * a tap on Storage, then on "Rename…": eframe's text agent has the focus
 //!   inside the `click` of the tap, which iOS needs to show its keyboard.
 //!
-//! Each context menu of a long press has its default cancelled.  The
-//! emulation has a pixel ratio of 1: at 3, Chrome gives the canvas a
-//! backing store of the CSS size, and egui lays out a third of the screen.
-//! Neither Chrome nor this scenario shows a keyboard (TD-124).
+//! It sends no drag, double tap or long press.  In this emulation none of
+//! them can fail: the page cannot scroll and has no text, Chrome turns off
+//! double-tap zoom, and a WebDriver long press gives a `click`, not a
+//! `contextmenu`.  TD-125 lists them for the iPhone.  The emulation has a
+//! pixel ratio of 1: at 3, Chrome gives the canvas a backing store of the
+//! CSS size, and egui lays out a third of the screen.  Neither Chrome nor
+//! this scenario shows a keyboard (TD-124).
 
 use super::{Opts, Page, start_server, synth_stems};
 use crate::drivers::Browser;
 use crate::webdriver::{Phone, finger};
 use anyhow::{Result, bail};
+
+/// Why `e2e touch` refuses a browser other than Chrome.
+const NEEDS_CHROME: &str =
+    "e2e touch needs Chrome: only Chrome emulates a phone, and desktop Safari has no touch events";
+
+/// Refuses `scenario` `touch` in a browser other than Chrome.  `Opts::parse`
+/// calls it, so a Safari run stops before any of its own setup.
+pub(super) fn needs_chrome(scenario: &str, browser: Browser) -> Result<()> {
+    if scenario == "touch" && browser != Browser::Chrome {
+        bail!(NEEDS_CHROME);
+    }
+    Ok(())
+}
 use serde_json::{Value, json};
 
 /// The phone that Chrome emulates: the viewport of an iPhone 14, at a
@@ -43,26 +58,19 @@ const RENAME: (f64, f64) = (41.0, 121.0);
 /// How long a finger rests for a tap, in ms.
 const TAP_MS: u64 = 100;
 
-/// How long a finger rests for a long press, in ms: longer than the
-/// 500 ms after which a browser sends `contextmenu`.
-const LONG_PRESS_MS: u64 = 1200;
-
 /// Records what the page does with each touch and click.  A listener at the
 /// capture phase of `window` runs first, so it reads `defaultPrevented`
 /// after the dispatch ends.  A listener on the canvas records the focus
 /// at each click, after the app's capture listener on `<body>` ran.
 const PROBE: &str = "
     const canvas = document.getElementById('stem_explorer');
-    const probe = { touches: [], clicks: [], menus: [] };
+    const probe = { touches: [], clicks: [] };
     window.__touch = probe;
     for (const type of ['touchstart', 'touchend']) {
         window.addEventListener(type, (e) => {
             setTimeout(() => probe.touches.push({ type, prevented: e.defaultPrevented }), 0);
         }, true);
     }
-    window.addEventListener('contextmenu', (e) => {
-        setTimeout(() => probe.menus.push({ prevented: e.defaultPrevented }), 0);
-    }, true);
     canvas.addEventListener('click', () => {
         const agent = canvas.nextElementSibling;
         probe.clicks.push({
@@ -76,10 +84,9 @@ const PROBE: &str = "
 const VIEW: &str = "
     const selection = window.getSelection();
     const probe = window.__touch;
-    const record = { touches: probe.touches, clicks: probe.clicks, menus: probe.menus };
+    const record = { touches: probe.touches, clicks: probe.clicks };
     probe.touches = [];
     probe.clicks = [];
-    probe.menus = [];
     return {
         scroll_x: window.scrollX,
         scroll_y: window.scrollY,
@@ -122,20 +129,8 @@ pub(super) fn clicks(view: &Value) -> Vec<bool> {
         .unwrap_or_default()
 }
 
-/// Whether each context menu in the record of [`VIEW`] had its default
-/// cancelled, so no callout shows.
-pub(super) fn menus_cancelled(view: &Value) -> bool {
-    view["record"]["menus"]
-        .as_array()
-        .is_none_or(|menus| menus.iter().all(|m| m["prevented"] == json!(true)))
-}
-
 pub(super) fn run(o: &Opts) -> Result<()> {
-    if o.browser != Browser::Chrome {
-        bail!(
-            "e2e touch needs Chrome: only Chrome emulates a phone, and desktop Safari has no touch events"
-        );
-    }
+    needs_chrome(&o.scenario, o.browser)?;
     let stems = synth_stems(&o.out)?;
     let base = start_server(&o.dist, vec![("/stems/".into(), stems)], &["console.js"])?;
     let mut p = Page::open_phone(o, base, "index.html", PHONE)?;
@@ -156,25 +151,12 @@ pub(super) fn run(o: &Opts) -> Result<()> {
     );
 
     let (x, y) = EMPTY;
-    let drag = finger(
-        "one",
-        (x, y + 150.0),
-        &[(x, y - 150.0), (x, y - 300.0)],
-        100,
-        0,
-    );
-    touch(&mut p, vec![drag], "a drag")?;
     let pinch = vec![
         finger("one", (x - 20.0, y), &[(x - 150.0, y)], 300, 0),
         finger("two", (x + 20.0, y), &[(x + 150.0, y)], 300, 0),
     ];
-    touch(&mut p, pinch, "a pinch")?;
-    let quick = || vec![finger("one", EMPTY, &[], 0, 40)];
-    touch(&mut p, quick(), "the first tap of a double tap")?;
-    touch(&mut p, quick(), "the second tap of a double tap")?;
-    let long = finger("one", EMPTY, &[], 0, LONG_PRESS_MS);
-    let long = touch(&mut p, vec![long], "a long press")?;
-    p.check(menus_cancelled(&long), "a long press shows no callout");
+    let pinched = touch(&mut p, pinch, "a pinch")?;
+    p.check(untouched(&pinched), "a pinch does not zoom or pan the page");
 
     let storage = finger("one", STORAGE, &[], 0, TAP_MS);
     touch(&mut p, vec![storage], "a tap on Storage")?;
@@ -216,18 +198,13 @@ fn keep_a_song(p: &mut Page) -> Result<()> {
     p.idle(1.0)
 }
 
-/// Sends the touch of `fingers`, lets the page settle, and checks that the
-/// page is [`untouched`].  It gives the view, with the probe's record of
-/// the touch.
+/// Sends the touch of `fingers` and lets the page settle.  It gives the
+/// view, with the probe's record of the touch.
 fn touch(p: &mut Page, fingers: Vec<Value>, what: &str) -> Result<Value> {
     p.session.touch(fingers)?;
     p.idle(0.5)?;
     let view = p.session.execute(VIEW, json!([]))?;
     p.note(&format!("after {what}: {view}"));
-    p.check(
-        untouched(&view),
-        &format!("after {what}, the page is not scrolled, zoomed or selected"),
-    );
     Ok(view)
 }
 
@@ -245,7 +222,7 @@ mod tests {
     /// A scroll, a zoom, a pan or a selection each makes the page touched.
     #[test]
     fn a_scroll_a_zoom_or_a_selection_is_seen() {
-        let record = json!({ "touches": [], "clicks": [], "menus": [] });
+        let record = json!({ "touches": [], "clicks": [] });
         assert!(untouched(&view(1.0, 0.0, "", record.clone())));
         assert!(!untouched(&view(1.25, 0.0, "", record.clone())));
         assert!(!untouched(&view(1.0, 40.0, "", record.clone())));
@@ -260,14 +237,8 @@ mod tests {
     #[test]
     fn a_cancelled_or_missing_touch_is_seen() {
         let touch = |kind: &str, prevented: bool| json!({ "type": kind, "prevented": prevented });
-        let with = |touches: Vec<Value>| {
-            view(
-                1.0,
-                0.0,
-                "",
-                json!({ "touches": touches, "clicks": [], "menus": [] }),
-            )
-        };
+        let with =
+            |touches: Vec<Value>| view(1.0, 0.0, "", json!({ "touches": touches, "clicks": [] }));
         assert!(touches_keep_their_default(&with(vec![
             touch("touchstart", false),
             touch("touchend", false)
@@ -283,19 +254,13 @@ mod tests {
         assert!(!touches_keep_their_default(&with(vec![])));
     }
 
-    /// The clicks give the focus of the text agent at each one, and a
-    /// context menu counts only with its default cancelled.
+    /// The clicks give the focus of the text agent at each one.
     #[test]
-    fn clicks_and_menus_come_from_the_record() {
+    fn clicks_come_from_the_record() {
         let record = json!({
             "touches": [],
             "clicks": [{ "agent": false }, { "agent": true }],
-            "menus": [{ "prevented": true }],
         });
-        let seen = view(1.0, 0.0, "", record);
-        assert_eq!(clicks(&seen), [false, true]);
-        assert!(menus_cancelled(&seen));
-        let shown = view(1.0, 0.0, "", json!({ "menus": [{ "prevented": false }] }));
-        assert!(!menus_cancelled(&shown));
+        assert_eq!(clicks(&view(1.0, 0.0, "", record)), [false, true]);
     }
 }

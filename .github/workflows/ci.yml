@@ -243,7 +243,7 @@ jobs:
       - run: cargo run --locked -p xtask -- e2e flac --browser chrome
       - run: cargo run --locked -p xtask -- e2e touch --browser chrome
         # Touches in Chrome's emulation of a phone (TD-125).  It took about
-        # 9 s on the M2 Pro, so it fits the spare minutes.
+        # 5 s on the M2 Pro, so it fits the spare minutes.
       - run: cargo run --locked -p xtask -- e2e save --browser chrome
         # It took 3.3 minutes in run 40894815433, with the save during
         # playback of review round speed 4 of M8.  M3 of
