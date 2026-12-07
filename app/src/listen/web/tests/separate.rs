@@ -404,6 +404,11 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
     );
     assert!(link.failed(), "the worker's error fails the link");
     app.listen = ListenStage::Running(running);
+    // Review round 11, finding 11-1: M2's path ends the growing song and
+    // starts the open in the stop's frame.  M3's path decodes first.
+    frame(&mut app);
+    assert!(app.growing.is_none(), "M2's path ends the growing song");
+    assert!(app.opening.is_some(), "M2's path opens the kept song");
     let opened = frames_until(&mut app, |a| {
         a.growing.is_none()
             && a.opening.is_none()
@@ -421,6 +426,11 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
     assert!(
         !lanes.contains(&"bass".to_string()),
         "no stem lanes: {lanes:?}"
+    );
+    assert!(
+        app.status.contains(WRITE_FAILED_TEXT),
+        "the status says why the capture stopped: {}",
+        app.status
     );
     crate::writer::end_test_client();
     store::test_wipe().await;
