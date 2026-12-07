@@ -544,8 +544,33 @@ fn a_click_focuses_no_element_after_the_canvas_but_an_input() {
     assert!(!focused, "a click does not focus a div after the canvas");
 }
 
-/// The page's options keep the default of a touch's start and end, and
-/// the click listener reads the flag of the app that gets it: a click
+/// The click listener is in the capture phase, so it runs before a
+/// listener on the canvas can stop the click.
+#[wasm_bindgen_test]
+fn the_click_listener_runs_before_the_canvas_can_stop_the_click() {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let (parent, canvas, agent) = canvas_then("input");
+    let stop = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
+        event.stop_propagation();
+    });
+    canvas
+        .add_event_listener_with_callback("click", stop.as_ref().unchecked_ref())
+        .unwrap();
+    let wanted = std::rc::Rc::new(std::cell::Cell::new(true));
+    focus_agent_on_click(&canvas, wanted).expect("the listener is added");
+    canvas.click();
+    let focused = has_focus(&agent);
+    agent.blur().unwrap();
+    parent.remove();
+    assert!(
+        focused,
+        "the click focuses the agent before the canvas stops it"
+    );
+}
+
+/// The page's options keep the default of a touch's start and end.  The
+/// click listener reads the flag of the app that gets it.  So a click
 /// focuses the text agent only while the app's rename dialog is open
 /// (TD-125).
 #[wasm_bindgen_test]

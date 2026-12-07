@@ -637,20 +637,26 @@ It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 5-2 of
 * What guards it: `with_no_set_sink_id_the_stems_wait_for_the_stop` and `with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing` read `StemApp::play_enabled` and `StemApp::play_off_text` in a browser.  The unit test `play_is_off_for_no_live_stems_and_for_an_input_with_no_set_sink_id` checks `listen::play_enabled`.
 * Fix: a wasm test that runs `transport` in an egui pass and reads the Play button.
 
-## Known breaches
-
 ### TD-125: the app works around eframe 0.36.2's touch handling for the phone keyboard
 
 It concerns VERIFY-1 and the rename dialog of M5 of `plans/completed/listen-along.md`.  eframe 0.36.2 calls `preventDefault` on each touch's start and end (src/web/events.rs of eframe, lines 697-804).  Its focus of the text agent in `touchend` (lines 799-803) opens no keyboard on iOS Safari.  So `web_options` gives eframe `prevent_default_of`, which keeps the default of a touch's start and end.  iOS then sends a `click`, and `focus_agent_on_click` focuses the agent in it while the rename dialog is open (`docs/references/browser-quirks.md`).  A tap now also gives the browser's `mousemove`, which eframe sends to egui after the touch's `PointerGone`.  So `drop_tap_mouse_moves`, in the app's `raw_input_hook`, drops it, and the tapped widget does not stay hovered.
 
-* What guards it: `only_a_primary_press_release_and_pointer_gone_keep_their_default`, `the_canvas_keeps_each_touch_for_the_app`, `the_mouse_move_of_a_tap_is_dropped` and `the_app_drops_the_mouse_move_of_a_tap` in `app/src/lib.rs`.  `the_page_options_keep_a_touch_default_and_the_app_flag_drives_the_click`, `the_keyboard_flag_follows_the_rename_dialog` and `a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on` in `app/src/rename_tests.rs` run in Chrome and Safari.
-* The gap: a synthetic click is not a user gesture, so only an iPhone shows the keyboard (TD-124).  No test runs `start_web`, which only joins `web_options` and `StemApp::with_keyboard_flag`.  Desktop Safari has no touch events, so the mouse events of a real tap come only from a phone or from Chrome's touch emulation.
+* What guards it: `only_a_primary_press_release_and_pointer_gone_keep_their_default`, `the_canvas_keeps_each_touch_for_the_app`, `the_mouse_move_of_a_tap_is_dropped`, `the_mouse_move_in_the_input_of_the_tap_end_is_dropped`, `a_touch_start_keeps_the_moves_of_its_drag` and `the_app_drops_the_mouse_move_of_a_tap` in `app/src/lib.rs`.  `the_page_options_keep_a_touch_default_and_the_app_flag_drives_the_click`, `the_keyboard_flag_follows_the_rename_dialog`, `a_click_focuses_the_text_agent_only_while_the_keyboard_flag_is_on`, `a_click_focuses_no_element_after_the_canvas_but_an_input` and `the_click_listener_runs_before_the_canvas_can_stop_the_click` in `app/src/rename_tests.rs` run in Chrome and Safari.
+* The gap: no automated run sends a real touch to the page.  These behaviours have only a hand check on a phone:
+  * A synthetic click is not a user gesture, so only an iPhone shows the keyboard (TD-124).
+  * The page does not pan, zoom, select text or show a callout on a touch.  `the_canvas_keeps_each_touch_for_the_app` checks only that the CSS declarations are in `app/index.html`.
+  * A tap, a drag and a long press on the canvas work as before.  The tests of `drop_tap_mouse_moves` give egui events made by hand, in the order that Chrome's touch emulation showed (`docs/references/browser-quirks.md`).  When iOS sends its `mousemove` after a tap is not measured.
+  * No test runs `start_web`, which only joins `web_options` and `StemApp::with_keyboard_flag`.
+  * Desktop Safari has no touch events.  An automated touch check needs Chrome's mobile emulation in `xtask e2e`, which it does not have.
+* An eframe update can move the text agent, which `focus_agent_on_click` finds as the `<input>` after the canvas.  Each eframe update checks where the agent is, and repeats the check on an iPhone.
 * Only the rename dialog sets `keyboard_wanted`.  A new text field must set it too.
 * Fix: remove `prevent_default_of`, `focus_agent_on_click`, `keyboard_wanted`, `drop_tap_mouse_moves` and the touch lines of the canvas CSS when eframe opens the keyboard on a tap.  Check it on an iPhone first.
 
+## Known breaches
+
 ### TD-124: on an iPhone, the rename field needs a second tap before the keyboard shows
 
-It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  iOS Safari shows the keyboard only for a focus inside a tap that it turns into a click.  eframe 0.36.2 cancels each touch on the canvas, so no click comes, and its focus of the hidden text input from `pointerup` and `touchend` shows no keyboard.  A tap that lands on that input (17 by 9 px, at the text cursor) shows it, so a second tap often works.  The maintainer saw this on an iPhone on 2026-12-07, with Web Inspector logs.
+It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  iOS Safari shows the keyboard only for a focus inside a tap that it turns into a click.  The maintainer saw the problem on an iPhone on 2026-12-07, with Web Inspector logs, on the build at 2f2ee9a.  In that build, eframe 0.36.2 canceled each touch on the canvas, so no click came.  Its focus of the hidden text input from `pointerup` and `touchend` showed no keyboard.  A tap that landed on that input (17 by 9 px, at the text cursor) showed it, so a second tap often worked.  The app now keeps the default of a touch's start and end, so a click comes (TD-125).
 
 * What guards it: nothing.  No automated run has an iOS keyboard.
 * Fix: the workaround of TD-125 is in the code.  It follows the maintainer's console test on the published site at 2f2ee9a, but nobody has run it on an iPhone.  Close TD-124 when a tap on "Rename…" shows the keyboard on an iPhone, with the build's commit and the date.

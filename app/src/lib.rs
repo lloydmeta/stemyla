@@ -7146,16 +7146,19 @@ pub struct TapEnd {
 }
 
 /// The seconds after a touch's end in which a browser sends the mouse
-/// events of that tap.  Chrome sends them in the same task as `touchend`.
+/// events of that tap.  Chrome's touch emulation sends them in the same
+/// task as `touchend`.  For iOS, 1 s is a guess until a phone run measures
+/// it.  A later `mousemove` only leaves a hover (TD-125).
 pub const TAP_MOUSE_SECS: f64 = 1.0;
 
 /// The largest distance, in points, between a touch's end and the mouse
-/// events of that tap.  The browser rounds each to whole CSS pixels.
+/// events of that tap.  eframe reads each point as whole CSS pixels, since
+/// web-sys gives `clientX` and `clientY` as `i32`.
 pub const TAP_MOUSE_POINTS: f32 = 2.0;
 
 /// Removes from `input` each `PointerMoved` of the mouse events that a
-/// browser sends after a tap, and gives the touch end to keep for the next
-/// input.  `last` is the touch end that the last input gave.  The page keeps
+/// browser sends after a tap.  It gives the touch end to keep for the next
+/// input, and `last` is the touch end of the last input.  The page keeps
 /// the default of a touch's end (TD-125), so a tap now gives a `mousemove`.
 /// Without this, the tapped widget stays hovered after the touch's
 /// `PointerGone`.  A touch's start forgets the touch end.
