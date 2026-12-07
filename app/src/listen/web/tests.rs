@@ -981,6 +981,10 @@ enum Script {
     /// Says that block `n` and each later block are written, and writes
     /// none of them: the last blocks are lost.
     LoseFrom(usize),
+    /// Writes the first half of block `n`, in whole frames, then fails it
+    /// with a full disk: a part-written block (outside review of the PR,
+    /// O1).
+    PartAt(usize),
 }
 
 /// A write client whose port records each request, then serves it with
@@ -998,7 +1002,12 @@ fn scripted(
             let request = WriteRequest::from_js(&data).expect("a write request");
             let mut answer = None;
             match &request {
-                WriteRequest::Block { at, bytes, .. } => {
+                WriteRequest::Block {
+                    within,
+                    rel,
+                    at,
+                    bytes,
+                } => {
                     record.borrow_mut().push(Seen::Block {
                         at: *at,
                         len: bytes.length(),
@@ -1012,6 +1021,20 @@ fn scripted(
                             }
                             Script::GoneAt(at) if n == at => Some(Outcome::Gone),
                             Script::LoseFrom(at) if n >= at => Some(Outcome::Written),
+                            Script::PartAt(part) if n == part => {
+                                // Half the block, in whole frames of 8 bytes.
+                                let half = bytes.length() / 16 * 8;
+                                let head = js_sys::Uint8Array::new_with_length(half);
+                                head.set(&bytes.subarray(0, half), 0);
+                                let part = WriteRequest::Block {
+                                    within: within.clone(),
+                                    rel: rel.clone(),
+                                    at: *at,
+                                    bytes: head,
+                                };
+                                crate::writer::fake::serve(part.to_js().0.into()).await;
+                                Some(Outcome::Failed("QuotaExceededError".into()))
+                            }
                             Script::Hold if n == 0 => {
                                 while !release.get() {
                                     lt_sleep(20).await;

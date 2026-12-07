@@ -699,7 +699,8 @@ impl ToWorker {
             kind::SEPARATE => {
                 let mix = mix(msg).map_err(bad)?;
                 let session = string(msg, field::SESSION);
-                if matches!(mix, Mix::Capture { .. }) && session.is_some() {
+                // A capture refuses a `session` of any type, also `null`.
+                if matches!(mix, Mix::Capture { .. }) && !get(msg, field::SESSION).is_undefined() {
                     return Err(bad(
                         "a capture's separation names no session: its capture_grow does".into(),
                     ));

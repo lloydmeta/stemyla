@@ -411,6 +411,26 @@ async fn the_automatic_start_comes_once_after_the_run_from_zero_is_held() {
     fresh().await;
 }
 
+/// Outside review of the PR, O2: a capture shorter than one block starts
+/// by itself after its end.  Its edge stays under one block, since the
+/// song no longer grows.
+#[wasm_bindgen_test]
+async fn a_capture_shorter_than_one_block_starts_after_its_end() {
+    fresh().await;
+    plant(B as usize / 2, 0).await;
+    let song = Grown::start(0, true, 10);
+    song.params.set_ready(B / 2);
+    song.params.set_growing(false);
+    song.growth.wake();
+    assert!(
+        song.until(3_000.0, Grown::playing).await,
+        "no start within 3 s"
+    );
+    assert_eq!(song.growth.start(), Start::Started);
+    song.assert_no_failure();
+    fresh().await;
+}
+
 /// M4: the automatic start waits for the time that the link sets at the
 /// first `stored`.  The reader holds each ready block before that time,
 /// then idles, as no later `stored` comes.  So it checks the start while

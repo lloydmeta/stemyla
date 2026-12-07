@@ -339,6 +339,28 @@ async fn a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames() {
     );
     assert!(done.frames > 0, "blocks before the failure");
     crate::writer::end_test_client();
+
+    // Outside review of the PR, O1: a part-written block makes the file
+    // longer than its whole blocks, so the stems would be shorter than the
+    // kept song.  The separation is cancelled.
+    store::test_wipe().await;
+    let (_guard, _seen) = scripted(Script::PartAt(3), Rc::new(Cell::new(false)));
+    let (mut app, posts) = ready_app();
+    let (left, right) = tone(RATE as usize, 0.25);
+    let mut with_feed = options(usize::MAX, usize::MAX);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let Some((_, done)) = play_through(&left, &right, with_feed).await else {
+        return;
+    };
+    assert_eq!(done.stop, Stop::WriteFailed);
+    kept(&done);
+    let all = grows(&posts);
+    assert_eq!(
+        all.last().cloned(),
+        Some((None, 0, true)),
+        "a part-written block cancels the separation: {all:?}"
+    );
+    crate::writer::end_test_client();
     store::test_wipe().await;
 }
 

@@ -593,11 +593,14 @@ impl Reader {
 
     /// The automatic start: once, when the buffer holds the run from frame
     /// 0 after the first `stored`, and the start delay has passed (M4),
-    /// unless Play or Pause came first.
+    /// unless Play or Pause came first.  While the song grows, its edge is
+    /// a whole number of blocks.  After its end, a capture shorter than one
+    /// block has an edge under one block, and starts too (outside review
+    /// of the PR, O2).
     fn start_if_due(&self, growth: &Growth, ahead: &ReadAhead) {
         let due = growth.start() == Start::Armed
             && growth.start_at.get().is_none_or(|at| pb_now() >= at)
-            && ahead.edge() >= BLOCK_FRAMES
+            && ahead.edge() > 0
             && ahead.holds(0)
             && !self
                 .params

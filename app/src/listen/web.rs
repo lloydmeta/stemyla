@@ -882,6 +882,10 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
     };
     let written = file.frames();
     let session = Some(file.id().to_string());
+    // A block that the write worker wrote in part leaves the file longer
+    // than its whole blocks, which the open decodes.  The stems would then
+    // be shorter than the kept song (outside review of the PR, O1).
+    let mut part_written = false;
     let (text, frames) = match stop {
         Stop::Gone => {
             store::capture_gone(&file);
@@ -898,8 +902,11 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
             };
         }
         Stop::WriteFailed => {
+            // `write-end` fails when the file's size is not that of the
+            // whole blocks: the failed block was written in part.
             if let Err(e) = store::capture_close(&file, None).await {
-                log::warn!("listen: {e}");
+                log::warn!("listen: {e}; the capture's separation is cancelled");
+                part_written = true;
             }
             (Some(WRITE_FAILED_TEXT), written)
         }
@@ -932,11 +939,12 @@ async fn finish(state: &Rc<RefCell<State>>) -> Finished {
         link.trim(frames);
     }
     // After the header, so the worker's last reads meet no write.  A
-    // capture that wrote no frame kept nothing, so it cancels.  The end
-    // takes each frame written: an end with fewer frames than the last
-    // grow cancels the separation.
+    // capture that wrote no frame kept nothing, so it cancels, as does a
+    // capture with a block written in part.  The end takes each frame
+    // written: an end with fewer frames than the last grow cancels the
+    // separation.
     if let Some(feed) = feed {
-        if written == 0 {
+        if written == 0 || part_written {
             feed.cancel();
         } else {
             feed.end(written);

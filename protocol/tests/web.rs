@@ -1900,6 +1900,19 @@ fn a_capture_message_with_a_missing_or_wrong_field_is_refused() {
         ),
         "the first capture_grow names the session"
     );
+    // Outside review of the PR, O3: a `session` of any type is refused.
+    for session in ["5", "null"] {
+        assert_eq!(
+            err(&format!(
+                r#"{{"type": "separate", "capture": 1, "session": {session}}}"#
+            )),
+            (
+                "separate".to_string(),
+                "a capture's separation names no session: its capture_grow does".to_string()
+            ),
+            "a capture with session {session}"
+        );
+    }
 }
 
 /// TD-16: a `progress` of an older worker, with no `behind`, decodes as not
