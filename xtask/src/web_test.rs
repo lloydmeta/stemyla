@@ -614,12 +614,18 @@ fn chrome_capabilities(root: &std::path::Path, extra: &[String]) -> Result<std::
 
 /// A `webdriver.json` that lets Chrome play audio without a click, so an
 /// audio context runs and its clock moves (`app/tests/web_output.rs`).
+/// It also gives the page `gc()`, so a test can make a full garbage
+/// collection (`dv_collect` in `app/src/listen/web/tests/devices.rs`).
 /// `extra` holds the arguments of `--chrome-arg`, such as
 /// `--disable-gpu`.  The runner adds its own arguments (headless).
 fn chrome_capabilities_json(extra: &[String]) -> String {
-    let args: Vec<&str> = std::iter::once("--autoplay-policy=no-user-gesture-required")
-        .chain(extra.iter().map(String::as_str))
-        .collect();
+    let args: Vec<&str> = [
+        "--autoplay-policy=no-user-gesture-required",
+        "--js-flags=--expose-gc",
+    ]
+    .into_iter()
+    .chain(extra.iter().map(String::as_str))
+    .collect();
     serde_json::json!({"goog:chromeOptions": {"args": args}}).to_string()
 }
 
@@ -1014,7 +1020,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     }
 
     #[test]
-    fn a_chrome_arg_goes_after_the_autoplay_policy() {
+    fn a_chrome_arg_goes_after_the_autoplay_policy_and_the_gc_flag() {
         let json: serde_json::Value =
             serde_json::from_str(&chrome_capabilities_json(&["--disable-gpu".to_string()]))
                 .unwrap();
@@ -1022,6 +1028,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             json["goog:chromeOptions"]["args"],
             serde_json::json!([
                 "--autoplay-policy=no-user-gesture-required",
+                "--js-flags=--expose-gc",
                 "--disable-gpu"
             ])
         );
@@ -1029,7 +1036,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             serde_json::from_str(&chrome_capabilities_json(&[])).unwrap();
         assert_eq!(
             plain["goog:chromeOptions"]["args"],
-            serde_json::json!(["--autoplay-policy=no-user-gesture-required"])
+            serde_json::json!([
+                "--autoplay-policy=no-user-gesture-required",
+                "--js-flags=--expose-gc"
+            ])
         );
     }
 

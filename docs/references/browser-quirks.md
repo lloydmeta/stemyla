@@ -151,10 +151,13 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 * The samples arrive bit for bit.
 * In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
 * The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
-* Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).
+* Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).  The next two bullets show that load is not needed.
+* Chrome 158.0.8127.108 on the same Mac, on 2026-12-08, with no other load: a capture of a constant source held one chunk of 441 silent frames, at frame 7,938 or 8,308.  It did so in 4 of 5 runs of `peaks_above_full_scale_stay`.  Each other frame after frame 4,410 was the source.
+* `a_capture_keeps_the_demo_song_bit_for_bit` in the same Chrome, with no other load, in 8 of 8 runs: a glitch spoiled 441 frames.  Then the alignment moved by 441 frames, from shift 370 to -71 in 6 runs.  So the track put in one chunk, as `holding` allows.
 * Safari on CI's macOS runner, in runs 46109890366 and 46130399204, at shift 0: 1,584 frames differed, from 2,025 frames before the end of the source.  The last 441 frames of the source matched again.
 * Safari on CI's macOS runner, in run 46141913726, at shift 0: the last 2,025 frames of the source differed.  So each span in Safari started 2,025 frames before the end, and 2,025 is the most frames that differed.
 * The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410 to the last 2,205 frames of the source, through `holding` (`app/src/listen/holding.rs`).  It allows one new alignment after a glitch of at most 882 frames.  The new alignment moves the shift, as each measured glitch did, and uses no frame of the last 2,205 frames.  In the last 2,205 frames, only the length counts: the capture can lack at most 2,025 frames of the source, the most that a run gave.  Each browser changes those frames in its own way, so no frame there or after the source is compared.
+* `peaks_above_full_scale_stay` allows the same glitch.  From frame 4,410 to 8,820, each frame is the peak, but for one span of silence of at most 882 frames.
 * Rule: VERIFY-1.
 
 ## Chrome's fake input device cannot read its file in the sandboxed audio service
@@ -218,6 +221,20 @@ Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, 
 Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, on 2026-11-29 (Step 4 of `plans/completed/listen-along-m2.md`).  A worker held a sync access handle on each of six files in `sessions/<id>/stems/`.  A recursive `removeEntry` of `sessions/<id>` then failed with NoModificationAllowedError in both browsers.  It removed nothing: the folder, the capture file in `src/` and the six files stayed, and a later write through each handle succeeded.
 
 * The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_removes_nothing` in `worker/src/web/tests/capture.rs` asserts this result.
+* Rule: none.
+
+## Safari drops a property on `navigator.mediaDevices` or a track when no script holds it
+
+Seen in CI's `browser tests (macOS)` job on 2026-12-07: run 47811229538, and attempts 2 and 3 of run 47926380112.  Seen again in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro, on 2026-12-08.  A test replaced `getUserMedia` on `navigator.mediaDevices` with a spy.  Some input tests then got "OverconstrainedError: Invalid constraint" from the real `getUserMedia`, for the spy's device id.  A different test failed in each run.
+
+* The cause: WebKit can collect the JS wrapper of `navigator.mediaDevices` while its C++ object lives on.  `MediaDevices::virtualHasPendingActivity()` is true only while the object has a `devicechange` listener ([MediaDevices.cpp](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/mediastream/MediaDevices.cpp), read on 2026-12-08).  The next read of `navigator.mediaDevices` makes a new wrapper, with no property that a script added.  [WebKit bug 226898](https://bugs.webkit.org/show_bug.cgi?id=226898) shows the same for `navigator.xr`.
+* A track's wrapper is the same: `MediaStreamTrack::virtualHasPendingActivity()` needs a listener or a keeper.  A script that holds the stream does not keep the wrapper of its track.  The `Navigator` wrapper stays: `Navigator.idl` has `GenerateIsReachable=ReachableFromDOMWindow`.
+* The code: each spy in `app/src/listen/web/tests/devices.rs` holds the objects whose methods it replaces.  `dv_spy` holds `navigator.mediaDevices`, `dv_spy_open` holds each opened track, and `sc_spy` holds `navigator.mediaDevices`.  The app adds no property to `navigator.mediaDevices` or to a track.
+* The tests: `the_device_spy_stays_through_garbage_collections` and `the_constraints_spy_stays_through_garbage_collections` make garbage until 5 collections.  Each runs one spy only, so no other hold keeps its wrapper.  Safari runs on 2026-12-08:
+  * With each hold, both tests passed in 3 of 3 runs.  They passed in Chrome 158 too.
+  * With no hold of `navigator.mediaDevices` in `dv_spy`, the spy of `getUserMedia` was gone in 3 of 3 runs.
+  * With no hold of the track, the track's `getSettings` was the real one in 3 of 3 runs.
+  * With no hold in `sc_spy`, the spy of `getSupportedConstraints` was gone in 3 of 3 runs.
 * Rule: none.
 
 ## iOS Safari opens the keyboard only for a focus in a click

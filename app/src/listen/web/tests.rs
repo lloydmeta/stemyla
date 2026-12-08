@@ -189,7 +189,7 @@ extern "C" {
 
 const RATE: u32 = CAPTURE_RATE;
 
-use crate::listen::holding::{SETTLE_FRAMES, holding};
+use crate::listen::holding::{MOST_GLITCH_FRAMES, SETTLE_FRAMES, holding};
 
 /// Options for a test: small blocks, so a block ends soon after a stop.
 fn options(limit_frames: usize, silence_frames: usize) -> Options {
@@ -640,9 +640,9 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let (got_left, got_right) = decoded(&session).await;
     assert_eq!(got_left.len(), done.frames);
     // The audio track between two audio contexts repeats or drops part of a
-    // chunk of 10 ms while it starts, can drop or repeat a chunk once more
-    // under load, and changes the end of the source in each browser's own
-    // way (Surprises of `plans/completed/listen-along-m1.md`, and
+    // chunk of 10 ms while it starts, can glitch for a chunk once more, also
+    // with no other load, and changes the end of the source in each
+    // browser's own way (Surprises of `plans/completed/listen-along-m1.md`, and
     // `references/browser-quirks.md`).
     // `holding` (`listen/holding.rs`) gives the bounds that the capture
     // keeps.
@@ -659,7 +659,12 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     store::test_wipe().await;
 }
 
-/// Samples above full scale stay in the capture file.
+/// Samples above full scale stay in the capture file.  After Chrome's track
+/// settles, each frame is the peak, but for one glitch of the track at
+/// most: one span of silence of at most `MOST_GLITCH_FRAMES` frames, as
+/// `holding` allows.  Chrome 158 gave a chunk of 441 silent frames there
+/// in 4 of 5 runs (`references/browser-quirks.md`).  A clipped sample is
+/// not silence, so it fails.
 #[wasm_bindgen_test]
 async fn peaks_above_full_scale_stay() {
     if held_back_by_the_browser().await {
@@ -677,15 +682,19 @@ async fn peaks_above_full_scale_stay() {
         "{} frames",
         got_left.len()
     );
-    // After Chrome's track settles.
     let settled = SETTLE_FRAMES..2 * SETTLE_FRAMES;
-    let wrong = settled
-        .clone()
-        .find(|&i| got_left[i] != 1.5 || got_right[i] != -1.5);
-    assert_eq!(
-        wrong.map(|i| (i, got_left[i], got_right[i])),
-        None,
-        "the first frame that is not the peak, of {} frames",
+    let off: Vec<usize> = settled
+        .filter(|&i| got_left[i] != 1.5 || got_right[i] != -1.5)
+        .collect();
+    let silent = off
+        .iter()
+        .all(|&i| got_left[i] == 0.0 && got_right[i] == 0.0);
+    let one_span = off.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    let first = off.first().map(|&i| (i, got_left[i], got_right[i]));
+    assert!(
+        silent && one_span && off.len() <= MOST_GLITCH_FRAMES,
+        "{} frames are not the peak, from {first:?}, of {} frames",
+        off.len(),
         got_left.len()
     );
     store::test_wipe().await;

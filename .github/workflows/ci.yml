@@ -24,8 +24,8 @@ env:
   # Pinned so CI matches the local toolchain and clippy/rustfmt results do
   # not drift when a new stable is released.  Bump deliberately.
   RUST_VERSION: "1.99.0"
-  TRUNK_VERSION: "0.22.1"
-  TRUNK_SHA256: "2ab8d548fd5ed9cda50906f61fd8654204e7893bd52ebbfd90533862b7d71ee1"
+  TRUNK_VERSION: "0.22.2"
+  TRUNK_SHA256: "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f"
 
 jobs:
   fmt:

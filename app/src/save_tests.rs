@@ -284,6 +284,15 @@ async fn reset_waits_for_a_wav_save_and_leaves_no_file() {
     sv_sleep(0).await;
     let waited = !closed.get();
     run_job(&mut job).await;
+    // A failed write sets `failed` after its abort ends, and the job can end
+    // first.  So wait for the write, as the save's end stage does.  In CI,
+    // the job ended first once (PR 52).
+    for _ in 0..500 {
+        if !job.sink().in_flight() {
+            break;
+        }
+        sv_sleep(10).await;
+    }
     let failed = job.sink().failed();
     for _ in 0..500 {
         if closed.get() {
