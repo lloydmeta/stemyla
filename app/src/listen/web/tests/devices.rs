@@ -110,7 +110,8 @@ export function dv_spied() {
     || Object.prototype.hasOwnProperty.call(md, "enumerateDevices");
 }
 // Makes garbage until the browser has collected `n` objects that nothing
-// holds, for at most `ms`.  Gives the count of collections.  V8 clears
+// holds, for at most `ms`.  Gives the count of collected objects, at most
+// the count of collections, since a check can miss one.  V8 clears
 // a WeakRef only in a full collection.  So the last 16 arrays of garbage
 // stay, move to the old space and cause full collections.
 export async function dv_collect(n, ms) {
@@ -262,17 +263,18 @@ async fn listed(refuse: bool) -> (Result<Devices, String>, String, bool) {
     (listed, asked, ended)
 }
 
-/// The count of garbage collections, up to 5, in at most 20 s.
+/// The count of collected objects of `dv_collect`, up to 5, in at most
+/// 20 s.  Each one shows at least one garbage collection.
 async fn collections() -> f64 {
     dv_collect(5, 20_000).await.as_f64().unwrap_or(0.0)
 }
 
-/// The spy of `getUserMedia` and of the track's `getSettings` stays
+/// The spies of `getUserMedia` and of the track's `getSettings` stay
 /// through garbage collections.  WebKit collects the wrapper of
 /// `navigator.mediaDevices` or of a track when no script holds it.  The
 /// spy's methods go with it.  The real `getUserMedia` then refused the
 /// spy's device: "OverconstrainedError: Invalid constraint".  No other spy
-/// runs, so only the holds of `dv_spy_open` keep the wrappers.
+/// runs, so only the holds of `dv_spy` and `dv_spy_open` keep the wrappers.
 #[wasm_bindgen_test]
 async fn the_device_spy_stays_through_garbage_collections() {
     dv_unspy().await;
