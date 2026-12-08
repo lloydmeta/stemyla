@@ -25,6 +25,7 @@
 | 2026-12-08 | 6 | 145d623 | 6-4 | docs-reviewer | nit | - | rule | none | app/src/listen/holding.rs:5 | The edited sentence has 46 words. | unvalidated | 5-2 | reported, not fixed |
 | 2026-12-08 | 6 | 145d623 | 6-5 | docs-reviewer | nit | - | doc | none | app/src/listen/holding.rs:5 | The comments give the glitch after the start as a property of any browser; only Chrome shows it. | unvalidated | none | reported, not fixed |
 | 2026-12-08 | 6 | 145d623 | 6-6 | docs-reviewer | nit | - | doc | TD-21 | docs/references/browser-quirks.md:155 | "Each other frame after frame 4,410 was the source" has no upper bound. | unvalidated | 4-3 | reported, not fixed |
+| 2026-12-08 | 7 | a8335e7 | 7-1 | reviewer, memory-reviewer | nit | - | weak-test | none | app/src/save_tests.rs:290 | The new wait gives up after 5 s with no message, so a hung write fails with "None", as the old race did. | unvalidated | none | reported, not fixed |
 
 ## Rounds
 
@@ -36,3 +37,4 @@
 | 4 | 4 | 207422 | 3.9 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 2 (caught 2, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 5 | 4 | 157273 | 12.1 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
 | 6 | 3 | 145788 | 5.1 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 7 | 2 | 112797 | 8.7 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
