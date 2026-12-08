@@ -655,13 +655,6 @@ It concerns VERIFY-1 and the rename dialog of M5 of `plans/completed/listen-alon
 
 ## Known breaches
 
-### TD-126: CI's macOS job can fail when Trunk's download of `wasm-opt` is cut short
-
-It breaks no rule.  It concerns CI's `browser tests (macOS)` job.  `trunk build --release` downloads `wasm-opt` (binaryen `version_131`) into the runner's Trunk cache.  Twice the job failed with "Library not loaded: @rpath/libbinaryen.dylib ... extends beyond end of file": CI run 43314717211 on 2026-11-13 (`plans/completed/gpu-speed.md`), and run 47805137113 on 2026-12-07 (PR 51).  Runs after the first passed with no change.  So the download was cut short; the code was not at fault.
-
-* What guards it: nothing.  A rerun of the job passes.
-* Fix: download `wasm-opt` in a setup step with a pinned SHA-256, as `.github/actions/setup-trunk` does for Trunk, and give Trunk its path.
-
 ### TD-123: a rename in another tab can race a write of `meta` in this tab
 
 It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  `store::lock_meta` holds the `meta` of a session for this page only (`META_HELD` is `thread_local`).  A rename in a second tab of the same browser can come between a read of `meta` and its write in the first tab.  Such writers are `keep_stored_now`, `save_stems_now`, `keep_decoded`, `write_mix_now`, `forget_mix`, `keep_stem_overviews` and `clear_decoded`.  Then the last write wins.  The rename is lost, or a line of the other tab goes back to its old value.  The next open or separation writes that line again.  The window is the time between one read of `meta` and its write.  TD-112 is a near case.
@@ -982,6 +975,7 @@ The `gh-pages history` ruleset (id 25544673, since 2026-10-21) blocks force push
 
 ## Closed
 
+* TD-126: closed by Trunk 0.22.2.  The cause was a race in the Trunk of the earlier pin, not a cut download.  `tools::get_info` checks that `wasm-opt` is executable before it takes the lock of the install.  On macOS, the install writes the library `libbinaryen.dylib` after `wasm-opt`.  So a second Rust pipeline ran `wasm-opt` before its library was whole: "segment '__TEXT' load command content extends beyond end of file" (CI runs 47805137113 and 47926380112, 2026-12-07).  Trunk 0.22.2 holds a lock of the target folder over the cargo build, `wasm-bindgen` and `wasm-opt` of each Rust pipeline ([`acquire_build_lock`](https://github.com/trunk-rs/trunk/blob/v0.22.2/src/pipelines/rust/mod.rs#L406)).  The 4 pipelines of `app/index.html` share one target folder, so the first install ends before the next pipeline looks.  A local build with no `wasm-opt` in Trunk's cache, on 2026-12-08, downloaded it once, while the 3 other pipelines waited for the lock.
 * TD-1: closed by `every_kernel_fits_the_default_limits` (harness phase 2, M2).  It checks every shader against the default limits with naga (GPU-1).
 * TD-2: closed by four `#![expect]`s in `dsp/src/lib.rs`, one for each lint, with a reason (harness phase 2, M6).  Every other clippy lint keeps its workspace level in `dsp`.  With `-D warnings`, an `expect` whose lint stops firing fails clippy (DSP-1).
 * TD-4: closed by `crates_depend_only_downwards` (harness phase 2, M5).  It compares the dependencies between crates in `cargo metadata` with the layers table in `ARCHITECTURE.md` (LAYER-1).
