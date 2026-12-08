@@ -220,14 +220,18 @@ Seen in Chrome 158.0.8127.88 and Safari 27.2 on macOS 27.2, on an Apple M2 Pro, 
 * The code: a forget or a reset in another tab of the app fails while a separation writes its stems (TD-112).  `a_removal_of_the_session_while_the_stems_are_written_removes_nothing` in `worker/src/web/tests/capture.rs` asserts this result.
 * Rule: none.
 
-## Safari drops a property on `navigator.mediaDevices` when no script holds it
+## Safari drops a property on `navigator.mediaDevices` or a track when no script holds it
 
-Seen in CI's `browser tests (macOS)` job on 2026-12-07, runs 47811229538 and 47926380112, and in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro, on 2026-12-08.  A test replaced `getUserMedia` on `navigator.mediaDevices` with a spy.  Some input tests then got "OverconstrainedError: Invalid constraint" from the real `getUserMedia`, for the spy's device id.  A different test failed in each run.
+Seen in CI's `browser tests (macOS)` job on 2026-12-07: run 47811229538, and attempts 2 and 3 of run 47926380112.  Seen again in Safari 27.2 on macOS 27.2.1, on an Apple M2 Pro, on 2026-12-08.  A test replaced `getUserMedia` on `navigator.mediaDevices` with a spy.  Some input tests then got "OverconstrainedError: Invalid constraint" from the real `getUserMedia`, for the spy's device id.  A different test failed in each run.
 
 * The cause: WebKit can collect the JS wrapper of `navigator.mediaDevices` while its C++ object lives on.  `MediaDevices::virtualHasPendingActivity()` is true only while the object has a `devicechange` listener ([MediaDevices.cpp](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/mediastream/MediaDevices.cpp), read on 2026-12-08).  The next read of `navigator.mediaDevices` makes a new wrapper, with no property that a script added.  [WebKit bug 226898](https://bugs.webkit.org/show_bug.cgi?id=226898) shows the same for `navigator.xr`.
-* A track's wrapper is the same: `MediaStreamTrack::virtualHasPendingActivity()` needs a listener or a keeper.  The `Navigator` wrapper stays: `Navigator.idl` has `GenerateIsReachable=ReachableFromDOMWindow`.
-* `each_spy_stays_through_garbage_collections` makes garbage until 5 collections.  With no hold, the spy of `getUserMedia` was gone in 6 of 6 Safari runs.  With the holds, it passed in 5 of 5 Safari runs and in Chrome 158.
-* The code: each spy in `app/src/listen/web/tests/devices.rs` holds the objects whose methods it replaces.  `dv_spy` holds `navigator.mediaDevices` and each opened track, and `sc_spy` holds `navigator.mediaDevices`.  The app adds no property to `navigator.mediaDevices` or to a track.
+* A track's wrapper is the same: `MediaStreamTrack::virtualHasPendingActivity()` needs a listener or a keeper.  A script that holds the stream does not keep the wrapper of its track.  The `Navigator` wrapper stays: `Navigator.idl` has `GenerateIsReachable=ReachableFromDOMWindow`.
+* The code: each spy in `app/src/listen/web/tests/devices.rs` holds the objects whose methods it replaces.  `dv_spy` holds `navigator.mediaDevices`, `dv_spy_open` holds each opened track, and `sc_spy` holds `navigator.mediaDevices`.  The app adds no property to `navigator.mediaDevices` or to a track.
+* The tests: `the_device_spy_stays_through_garbage_collections` and `the_constraints_spy_stays_through_garbage_collections` make garbage until 5 collections.  Each runs one spy only, so no other hold keeps its wrapper.  Safari runs on 2026-12-08:
+  * With each hold, both tests passed in 3 of 3 runs.  They passed in Chrome 158 too.
+  * With no hold of `navigator.mediaDevices` in `dv_spy`, the spy of `getUserMedia` was gone in 3 of 3 runs.
+  * With no hold of the track, the track's `getSettings` was the real one in 3 of 3 runs.
+  * With no hold in `sc_spy`, the spy of `getSupportedConstraints` was gone in 3 of 3 runs.
 * Rule: none.
 
 ## iOS Safari opens the keyboard only for a focus in a click

@@ -109,8 +109,8 @@ export function dv_spied() {
   return Object.prototype.hasOwnProperty.call(md, "getUserMedia")
     || Object.prototype.hasOwnProperty.call(md, "enumerateDevices");
 }
-// Makes garbage until the browser collects an object that nothing holds
-// `n` times, for at most `ms`.  Gives the count of collections.  V8 clears
+// Makes garbage until the browser has collected `n` objects that nothing
+// holds, for at most `ms`.  Gives the count of collections.  V8 clears
 // a WeakRef only in a full collection.  So the last 16 arrays of garbage
 // stay, move to the old space and cause full collections.
 export async function dv_collect(n, ms) {
@@ -262,37 +262,53 @@ async fn listed(refuse: bool) -> (Result<Devices, String>, String, bool) {
     (listed, asked, ended)
 }
 
-/// Each spy stays through garbage collections.  WebKit collects the
-/// wrapper of `navigator.mediaDevices` or of a track when no script holds
-/// it, and the spy's properties go with it.  The real `getUserMedia` then
-/// refused the spy's device: "OverconstrainedError: Invalid constraint".
+/// The count of garbage collections, up to 5, in at most 20 s.
+async fn collections() -> f64 {
+    dv_collect(5, 20_000).await.as_f64().unwrap_or(0.0)
+}
+
+/// The spy of `getUserMedia` and of the track's `getSettings` stays
+/// through garbage collections.  WebKit collects the wrapper of
+/// `navigator.mediaDevices` or of a track when no script holds it.  The
+/// spy's methods go with it.  The real `getUserMedia` then refused the
+/// spy's device: "OverconstrainedError: Invalid constraint".  No other spy
+/// runs, so only the holds of `dv_spy_open` keep the wrappers.
 #[wasm_bindgen_test]
-async fn each_spy_stays_through_garbage_collections() {
+async fn the_device_spy_stays_through_garbage_collections() {
     dv_unspy().await;
     sc_unspy();
     dv_spy_open(LIST, &JsValue::NULL, r#"{"channelCount":1}"#);
-    sc_spy("absent");
     let opened = devices::open("mic").await;
-    let collections = dv_collect(5, 20_000).await.as_f64().unwrap_or(0.0);
-    let (spied, constraints_spied) = (dv_spied(), sc_spied());
+    let collections = collections().await;
+    let spied = dv_spied();
     let settings = opened.as_ref().map(devices::settings);
     if let Ok(stream) = &opened {
         devices::release(stream);
     }
     dv_unspy().await;
-    sc_unspy();
     assert!(opened.is_ok(), "the spy opens the input: {opened:?}");
     assert!(collections >= 5.0, "collections in 20 s: {collections}");
     assert!(spied, "the spy of getUserMedia stays");
-    assert!(
-        constraints_spied,
-        "the spy of getSupportedConstraints stays"
-    );
     assert_eq!(
         settings.map(|s| s.channels),
         Ok(Some(1)),
         "the spy of the track's getSettings stays"
     );
+}
+
+/// The spy of `getSupportedConstraints` stays through garbage collections,
+/// as the device spy does.  No other spy runs, so only the hold of
+/// `sc_spy` keeps the wrapper.
+#[wasm_bindgen_test]
+async fn the_constraints_spy_stays_through_garbage_collections() {
+    dv_unspy().await;
+    sc_unspy();
+    sc_spy("absent");
+    let collections = collections().await;
+    let spied = sc_spied();
+    sc_unspy();
+    assert!(collections >= 5.0, "collections in 20 s: {collections}");
+    assert!(spied, "the spy of getSupportedConstraints stays");
 }
 
 /// The list reaches Rust with each label and `groupId`, after the
