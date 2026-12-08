@@ -111,24 +111,34 @@ export function dv_spied() {
 }
 // Makes garbage until the browser has collected `n` objects that nothing
 // holds, for at most `ms`.  Gives the count of collected objects, at most
-// the count of collections, since a check can miss one.  V8 clears
-// a WeakRef only in a full collection.  So the last 16 arrays of garbage
-// stay, move to the old space and cause full collections.
+// the count of collections, since a check can miss one.
+//
+// `deref()` keeps the target of a WeakRef to the end of the task.  So the
+// garbage and `gc()` come in one task, and the check of the probe in the
+// next.  With the garbage after the check in one task, CI gave 1
+// collection in 20 s (PR 52).  With `gc()`, each turn makes a full
+// collection; `xtask web-test` gives Chrome `gc()`.  Safari has no `gc()`.
+// V8 clears a WeakRef only in a full collection.  So the last 16 arrays of
+// garbage stay, move to the old space and cause full collections.
 export async function dv_collect(n, ms) {
   const end = performance.now() + ms;
+  const turn = () => new Promise((r) => setTimeout(r, 0));
   const kept = [];
   let seen = 0;
   let probe = new WeakRef({});
+  await turn();
   while (seen < n && performance.now() < end) {
     const junk = [];
     for (let i = 0; i < 200000; i++) junk.push({ i });
     kept.push(junk);
     if (kept.length > 16) kept.shift();
-    await new Promise((r) => setTimeout(r, 0));
+    if (typeof globalThis.gc === "function") globalThis.gc();
+    await turn();
     if (probe.deref() === undefined) {
       seen += 1;
       probe = new WeakRef({});
     }
+    await turn();
   }
   return seen;
 }
