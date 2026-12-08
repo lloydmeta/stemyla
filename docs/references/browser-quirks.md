@@ -152,9 +152,11 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 * In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
 * The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
 * Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).
+* Chrome 158.0.8127.108 on the same Mac, on 2026-12-08, with no other load: a capture of a constant source held one chunk of 441 silent frames, at frame 7,938 or 8,308.  It did so in 4 of 5 runs of `peaks_above_full_scale_stay`.  Each other frame after frame 4,410 was the source.
 * Safari on CI's macOS runner, in runs 46109890366 and 46130399204, at shift 0: 1,584 frames differed, from 2,025 frames before the end of the source.  The last 441 frames of the source matched again.
 * Safari on CI's macOS runner, in run 46141913726, at shift 0: the last 2,025 frames of the source differed.  So each span in Safari started 2,025 frames before the end, and 2,025 is the most frames that differed.
 * The code: `a_capture_keeps_the_demo_song_bit_for_bit` checks bit for bit from frame 4,410 to the last 2,205 frames of the source, through `holding` (`app/src/listen/holding.rs`).  It allows one new alignment after a glitch of at most 882 frames.  The new alignment moves the shift, as each measured glitch did, and uses no frame of the last 2,205 frames.  In the last 2,205 frames, only the length counts: the capture can lack at most 2,025 frames of the source, the most that a run gave.  Each browser changes those frames in its own way, so no frame there or after the source is compared.
+* `peaks_above_full_scale_stay` allows the same glitch.  From frame 4,410 to 8,820, each frame is the peak, but for one span of silence of at most 882 frames.
 * Rule: VERIFY-1.
 
 ## Chrome's fake input device cannot read its file in the sandboxed audio service
