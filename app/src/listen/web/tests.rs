@@ -640,9 +640,9 @@ async fn a_capture_keeps_the_demo_song_bit_for_bit() {
     let (got_left, got_right) = decoded(&session).await;
     assert_eq!(got_left.len(), done.frames);
     // The audio track between two audio contexts repeats or drops part of a
-    // chunk of 10 ms while it starts, can drop or repeat a chunk once more
-    // under load, and changes the end of the source in each browser's own
-    // way (Surprises of `plans/completed/listen-along-m1.md`, and
+    // chunk of 10 ms while it starts, can drop or repeat a chunk once more,
+    // also with no other load, and changes the end of the source in each
+    // browser's own way (Surprises of `plans/completed/listen-along-m1.md`, and
     // `references/browser-quirks.md`).
     // `holding` (`listen/holding.rs`) gives the bounds that the capture
     // keeps.

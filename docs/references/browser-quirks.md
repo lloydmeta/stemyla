@@ -151,7 +151,7 @@ Seen in Chrome 158.0.8127.88 on macOS 27.2, on an Apple M2 Pro, on 2026-11-28 (S
 * The samples arrive bit for bit.
 * In its first 2,646 frames, the track repeated or dropped part of a chunk of 10 ms (441 frames), in each of 5 runs.  Then it kept one alignment to the end.
 * The last 256 frames of the source did not arrive: the track gave silence there, in each of 5 runs.
-* Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).
+* Under load, Chrome moved the alignment once more, at frame 7,938, from shift 370.  Another browser run ran on the Mac then (review round 2 of M1).  The next bullet shows the same glitch with no other load, so load is not needed.
 * Chrome 158.0.8127.108 on the same Mac, on 2026-12-08, with no other load: a capture of a constant source held one chunk of 441 silent frames, at frame 7,938 or 8,308.  It did so in 4 of 5 runs of `peaks_above_full_scale_stay`.  Each other frame after frame 4,410 was the source.
 * Safari on CI's macOS runner, in runs 46109890366 and 46130399204, at shift 0: 1,584 frames differed, from 2,025 frames before the end of the source.  The last 441 frames of the source matched again.
 * Safari on CI's macOS runner, in run 46141913726, at shift 0: the last 2,025 frames of the source differed.  So each span in Safari started 2,025 frames before the end, and 2,025 is the most frames that differed.
