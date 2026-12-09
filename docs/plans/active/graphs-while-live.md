@@ -96,11 +96,18 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 ### M5: a normal separation shows the waveforms of its stems while it runs
 
+* M5 first repairs three choices of M4, each with a test that fails first:
+  * A stem's waveform ends at the playable edge, where the fill and the seek limit end.  `Link::stem_wave` uses `playable_edge`, not the ready count.  The docs and M4's tests follow.
+  * `GrowingOverview` gives its loudest magnitude.  `StemOverviews::line` uses it, and the fold in `app` leaves.
+  * `StemOverviews::wave_of(name, frames)` finds a stem by its name.  `StemOverviews::put`, `growing_wave_of` and M5's picker use the one lookup.
 * Scope, from decision 3: the waveforms only.  The stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.
 * While a separation of the open song runs, the page shows one preview lane for each stem, under the song's lanes.  Each draws its waveform up to the smaller of the frames of its columns and the stored frames, and the band "separating" from there to the song's end.
 * The preview lanes use the code of M4: one `listen::StemOverviews`, which holds a `listen::LaneOverview` for each stem, the same painter and the same scale.  The view spans the song's frames.
 * The state of the preview lanes is native code, with its own picker of a lane's wave: `StemApp::growing_wave_of` reads only the link.  Its UI test paints with `paint_growing_lane`, as M2's does.
-* The storage path takes the peaks of each `stored`.  A `stored` names no job, and the job of the open song can wait behind the job of a capture.  The separator gives the peaks to the preview state, in `onmessage`, only when the front job is the job of the open song (no link).  The memory path gets each segment's samples in the page: it gives them to the same type with `put`.  If that needs more than a small change, the memory path gets a TD and no preview.
+* The storage path takes the peaks of each `stored`.  A `stored` names no job, and the job of the open song can wait behind the job of a capture.  So each job carries its own sink, as a capture's job carries its link: a link, a shared preview state, or none.  The separator gives the peaks to the sink of the front job, in `onmessage`.  A cancel, a failure or a new song drops the preview state, so late peaks of an old job go nowhere.
+* The preview state holds one `StemOverviews`, the stored frames and the song's frames.
+* The memory path gets each segment in the page as a left and a right side.  `LaneOverview` gets a `put` of two sides, over `GrowingOverview::put(left, right)`, and `StemOverviews` gets an entry for one stem's samples.  No interleaved copy is made (MEM-1).  These peaks come from `f32` samples, not from the 16-bit values of a file.  If that needs more than a small change, the memory path gets a TD and no preview.
+* The log line of the stem lanes starts with "listen:" today.  M5 gives it a prefix that fits both uses, or one prefix for each, and changes the e2e check with it.
 * A failure, a cancel or a new song removes the preview lanes.  At the end, the stems' lanes replace them, as today.
 * The preview lanes take no click: a seek on them does nothing, or seeks the song as its own lanes do.  The team picks one, and records it.
 * DOC-1: `docs/ARCHITECTURE.md` and `README.md`, where they say when the stems show.
@@ -221,6 +228,8 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-10, agent (M4's team leader): a stem's wave can pass the playable edge by at most one block of the reader (32,768 frames), and then draws under the start of the label "separating".  It stays.  Reason: the plan sets the draw limit to the ready count.  The PR names it for the maintainer.
 * 2026-12-10, agent (M4's team leader): the page logs "listen: the stem lanes at N stored frames have columns of F frames: bass C (peak P), ..." at each `stored` with peaks.  `e2e capture-separate` checks the first such line with `stem_waves_ok`; `capture-play` has no new check.  The peak is a fold of the lane's columns in `app`, with no accessor in `engine`.
 * 2026-12-10, agent (M4's team leader): `StemOverviews::clear` makes a new value, which allocates 197 kB one time for each failed capture.  A clear in place needs a change of `engine`; review nit 1-6 has no change.
+* 2026-12-10, agent (the orchestrator): M4's intent review had 1 round: no blocker, 2 should-fix on M5's plan text, and 4 nits.  M5 now says that each job carries its sink, what the preview state holds, and how the memory path gives two sides.  The orchestrator stops at 1 round, as before.
+* 2026-12-10, agent (the orchestrator): M5 repairs three choices of M4, by the maintainer's rule of the clean design (2026-12-09).  A stem's waveform ends at the playable edge; this replaces the line of M4's team on the wave under the label.  `GrowingOverview` gives its loudest magnitude; this replaces the fold in `app`.  One lookup of a stem by its name.  The gap after a join stays: it is less than one pixel of a lane.
 
 ## Outcomes and retrospective
 
