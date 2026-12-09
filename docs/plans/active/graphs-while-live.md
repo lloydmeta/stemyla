@@ -43,7 +43,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 ### M1: the growing overview (engine)
 
 * `engine::overview::GrowingOverview`: `new()`, `put_frame(left, right)` and `put(left, right)` for samples, `put_columns(columns)` for peaks of `GROWING_COLUMN_FRAMES` frames, `columns()`, `column_frames()`, `frames()` and `scale()`.  `columns()` holds whole columns only, and `frames()` counts their frames.
-* `engine::overview::PeakColumns`: `push(left, right)` takes one frame, and gives each whole peak column of `GROWING_COLUMN_FRAMES` frames.  It keeps the open column (`open()`, `open_frames()`).  The worker and the page use the same code, with no copy of a block.
+* `engine::overview::PeakColumns`: `push(left, right)` takes one frame, and gives each whole peak column of `GROWING_COLUMN_FRAMES` frames.  It keeps the open column (`open()`, `open_frames()`).  The page uses it, with no copy of a block.  The stem worker cannot take `engine` (LAYER-1), so M3 gives the worker its own code for the same columns.
 * `GROWING_COLUMN_FRAMES` is 256, a power of two, so each later column size is a whole count of first columns.  A capture of 10 s has 1,722 columns (`docs/plans/completed/graphs-while-live-m1.md`).
 * Acceptance, `cargo test -p engine`:
   * For blocks of any size, each column equals the lowest and the highest sample of both channels in its frames.
@@ -64,9 +64,10 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 ### M3: the worker sends the peaks of each stem with `stored`
 
-* `Reply::Stored` gets `peaks`: for each job of the storage path, one `Float32Array` for each stem, in the order of `stems`, of `(low, high)` pairs.  Each pair is one whole column of `GROWING_COLUMN_FRAMES` frames.  The worker keeps the open column for the next `stored`, and sends it at the last `stored`.  The caller of `emit` says whether the segment ends the song: a capture that grows has no last segment until its end.  A job of the memory path sends no `stored`.
+* `Reply::Stored` gets `peaks`: for each job of the storage path, one `Float32Array` for each stem, in the order of `stems`, of `(low, high)` pairs.  Each pair is one whole column of `GROWING_COLUMN_FRAMES` frames.  In Rust, `peaks` is `Vec<Vec<(f32, f32)>>`; the encoder makes the arrays.
+* The worker computes the peaks with its own code, in `StemWriter`, since the shipped code of `stem-worker` cannot take `engine` (LAYER-1).  `stem_protocol::PEAK_COLUMN_FRAMES` holds the column size, and a test of `app` ties it to `GROWING_COLUMN_FRAMES`.  `e2e stored-stems` compares the worker's peaks with `PeakColumns` over the stem files.  The worker keeps the open column for the next `stored`, and sends it at the last `stored`.  The caller of `emit` says whether the segment ends the song: a capture that grows has no last segment until its end.  A job of the memory path sends no `stored`.
 * The peaks come from the 16-bit values that the file holds, so they equal the peaks of the file.
-* One encoder and one decoder in `protocol/src/lib.rs` (PROTO-1).  The arrays are transferred (MEM-2).  The decoder refuses a `peaks` whose count differs from `stems`, or with an odd length.
+* One encoder and one decoder in `protocol/src/lib.rs` (PROTO-1).  The arrays are transferred (MEM-2).  The decoder refuses a `peaks` whose count differs from `stems`, with an odd length, or with arrays of different lengths.  A `stored` with no `peaks` field decodes with empty peaks, as a missing `behind` decodes as false (TD-16); `Alive` gets no version.
 * `xtask e2e` writes its messages by hand: change them in the same commit.  Run `e2e stored-stems`, `worker-check` and `weights` on this Mac's GPU, and name the runs in the PR.
 * Acceptance:
   * `cargo test -p stem-protocol` and its wasm tests: the round trip of `stored` with `peaks`, and each refusal.
@@ -195,7 +196,10 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, agent (M2's team leader): after the stop, the waveform ends at the last kept frame, or at the last whole column before it.  Its last line reads its whole column, so it can hold samples of less than one column after the kept song.  Reason: a split of a column needs the samples, which the link does not keep; after a user stop those samples are zeros.
 * 2026-12-09, agent (M2's team leader): the page logs "listen: the original lane has C columns of F frames, N frames" at each stop that keeps the capture (`Link::trim`).  A wasm test reads the page's log with the test logger of `decode_tests` (`start_log`, `logged`, now `pub(crate)`).
 * 2026-12-09, agent (M2's team leader): a pixel of the wave with a low or a high that is not finite draws no line.  `draw_wave`, for the kept songs, still draws such a pixel; M2 did not change it.
+* 2026-12-09, agent (M3's team leader): the stem worker computes the peaks with its own code, not with `engine::overview::PeakColumns`.  Reason: LAYER-1 lets the page side and the worker side share only `stem-protocol`.  A constant of `stem-protocol`, a tie test of `app` and a check of `e2e stored-stems` keep the two codes equal (`docs/plans/active/graphs-while-live-m3.md`).
+* 2026-12-09, agent (M3's team leader): `Alive` gets no version, since the wire has none (TD-16).  A `stored` with no `peaks` decodes with empty peaks.
 * 2026-12-09, agent (the orchestrator): M2's intent review had 1 round: 1 should-fix and 1 nit, both plan text, and no change of M2's code.  M4 now makes a native type for a lane's overview and scale, which M5 uses with no `Link`.  M5 says that its state is native.  The orchestrator stops at 1 round, as for M1.
+* 2026-12-09, agent (the orchestrator): the orchestrator accepts the worker's own peak code, and lists it in the PR under "Needs your attention".  The other option is a move of `PeakColumns` to `stem-protocol`, which the page side and the worker side share.  It gives one code, and it changes M1's API and what `stem-protocol` holds.
 
 ## Outcomes and retrospective
 
