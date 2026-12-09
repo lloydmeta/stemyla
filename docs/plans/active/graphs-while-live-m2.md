@@ -138,7 +138,7 @@ wasm tests, in `app/src/listen/web/tests/growing.rs` (or the test file of the ca
 
 ### Step 5: the docs (DOC-1)
 
-* `docs/ARCHITECTURE.md` ("Listen…"): where it says that the lanes have no waveform until the end, say that the original lane draws its waveform to the live edge, from the blocks of the capture, and that the stems have none until the end.  M4 changes the stems' part.
+* `docs/ARCHITECTURE.md` ("Listen…"): where it says that the lanes have no waveform until the end, say that the original lane draws its waveform to the last whole column before the live edge, from the blocks of the capture, and that the stems have none until the end.  M4 changes the stems' part.
 * The doc comments of `paint_growing_lane`, `Link` and `on_block`.  Also the module doc of `xtask/src/e2e/capture.rs`, if it lists what `capture-separate` checks.
 * `README.md` only if it says that the lanes of a capture have no waveform.
 * `docs/plans/completed/listen-along-m3.md` is a completed plan, so it stays.
@@ -205,6 +205,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `e2e capture-separate --browser chrome --weights <the f16 model>`: passed.  The page logged "listen: the original lane has 1587 columns of 256 frames, 406272 frames", and the capture kept 406,343 frames.
 * [ ] The review rounds.
   * 2026-12-09: round 1, at `b7bd259`.  No blocker.  1 confirmed should-fix, a weak test that cargo-mutants and the reviewer both found: a pixel with one bound that is not finite.  Test 5 has the case now.  5 nits: 3 fixed in the docs and the plan, and 2 accepted with a Decision log line.  2 missed mutants refuted: their code is wasm32 only, and wasm tests 15 and 16 cover it.  Mutants: 88 tested, 3 missed.
+  * 2026-12-09: round 2, at `fe56367`.  No blocker and no should-fix.  2 nits on this plan, both fixed: the words of Step 5 for the end of the wave, and the order of the Decision log.  Mutants: none in the diff.
 
 ## Surprises and discoveries
 
@@ -220,8 +221,6 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (team leader), from the plan review: the loop over a block and the clamp of the trim are pure functions in `listen.rs` (`put_kept`, `wave_frames`).  Reason: `Link` is wasm32 only and outside cargo-mutants.
 * 2026-12-09, agent (team leader), from the plan review: the overview holds the samples that the backlog accepted, not the file's.  Reason: the live edge counts them too, and `trim(written)` limits the wave after a failed write.
 * 2026-12-09, agent (team leader): the wave has the colour of the lane, over the fill at 0.55, with the half height of `draw_wave`.  Reason: the lane looks the same after the end (decision 2 of the parent plan).
-* 2026-12-09, agent (team leader), review round 1 (finding 1-2): no test in CI sees that `Link::trim` logs the wave line.  Test 12 pins the text and the clamp of `Link::original_wave_line`; only `e2e capture-separate` reads the page's log.  Reason: a test of the log call needs a change of `trim` for the test alone.
-* 2026-12-09, agent (team leader), review round 1 (finding 1-6): no test pins that a draw does not call `scale()`.  It is a choice of cost, 16 kB for each lane in each draw, not a rule: a draw is not the audio callback (RT-1).
 * 2026-12-09, agent (team leader): a pixel with no finite value draws no line.  Reason: `draw_wave` draws a line of `f32::MAX` there; the new code does not copy that.
 
 * 2026-12-09, agent (implementer): `wave_pixels` is `wave_pixels<'a>(wave: &LaneWave<'a>, view: u64, pixels: usize) -> impl Iterator<Item = (usize, f32, f32)> + 'a`.  Reason: the iterator borrows the columns, not the `LaneWave`, so the lifetime is in the signature.
@@ -232,6 +231,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (implementer): the wasm tests of the wave have "wave" in their names.  Reason: `xtask web-test --browser chrome wave` runs them alone.
 * 2026-12-09, agent (implementer): the choice of Step 3 is `StemApp::growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R`, private.  `lane` is an index into `StemApp::lanes`.  Reason: the wave borrows the link's `RefCell`, so the function takes a closure, as `Link::original_wave` does.
 * 2026-12-09, agent (implementer): `original_wave_ok` is `original_wave_ok(line: Option<&str>, kept_frames: f64) -> Result<(), String>`, with a reader of the three numbers, `original_wave_of`.  Reason: the scenario has no line when the page logs none, and `stopped_frames` gives an `f64`.
+* 2026-12-09, agent (team leader), review round 1 (finding 1-2): no test in CI sees that `Link::trim` logs the wave line.  Test 12 pins the text and the clamp of `Link::original_wave_line`; only `e2e capture-separate` reads the page's log.  Reason: a test of the log call needs a change of `trim` for the test alone.
+* 2026-12-09, agent (team leader), review round 1 (finding 1-6): no test pins that a draw does not call `scale()`.  It is a choice of cost, 16 kB for each lane in each draw, not a rule: a draw is not the audio callback (RT-1).
 
 ## Outcomes and retrospective
 
