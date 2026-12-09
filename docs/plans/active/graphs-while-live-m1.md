@@ -106,7 +106,7 @@ A NaN:
 
 * At the first column size, a NaN has the effect that it has in `OverviewBuilder`, bit for bit, because `PeakColumns` uses the same code.
 * For some signals with a NaN, a column after a join does not equal that of an `OverviewBuilder` of the doubled size.  Example: the left side of a doubled column starts with a NaN, and the right side has none.  `OverviewBuilder` keeps the NaN on the left for the whole column, so the column has the lows of the right side only.  The join has the low of the second half's left side too.  An exact match needs the columns of each side apart, which the peaks on the wire (M3) do not have.
-* So the rule after a join is the join rule above: a NaN in `a` stays, and a NaN in `b` is ignored.  A test pins it, for a join of a pair and for the join of the pending column with the next first column.
+* So the rule after a join is the join rule above: a NaN in `a` stays, and a NaN in `b` is ignored.  Two tests pin it: one for a join of a pair, and one for the join of the pending column with the next first column.
 * A column of 4 or more first columns can have two results for the same first columns with a NaN.  The pending column joins the first columns from the left, one at a time.  A join of whole columns joins two halves.  With the first columns `a`, `b`, a NaN column and `d`, the first way counts `d`, and the second does not.  The plan accepts this.
 * The stems are 16-bit values, so only a capture's block can hold a NaN.
 * The team leader gives the orchestrator the text for the plan's M1 acceptance line on NaN.
@@ -120,7 +120,7 @@ A NaN:
 `cargo test -p engine overview` passes, with these tests, each of which failed first on an assert:
 
 1. `PeakColumns`: the signals are noise of 0, 1, 255, 256, 257 and 100,003 frames.  The columns that `push` of each frame gives equal, bit for bit, those of a reference.  The reference is `dsp::peaks(left, 256)` and `dsp::peaks(right, 256)` joined as `lane_columns` joins them, without a last, shorter column.  `open()` equals that last, shorter column, or `None`.  `open_frames()` equals `frames % 256`.
-2. `GrowingOverview::put`, before a join: the same signals, in blocks of 1, 7, 4,096, 131,072 and the whole signal, give the reference's whole columns, `column_frames()` of 256 and `frames()` of the whole columns.
+2. `GrowingOverview::put`, before a join: the same signals go in blocks of 1, 7, 4,096, 131,072 and the whole signal.  They give the reference's whole columns, `column_frames()` of 256 and `frames()` of the whole columns.
 3. `GrowingOverview::put`, after each join: noise of 4,097 x 256 x 4 + 777 frames passes 3 joins.  In blocks of 7,919 and of 131,072, after each block, the columns equal the first whole columns of the reference with the column size `column_frames()`.  The test makes the 4 references (256 to 2,048) once.  At the end, `column_frames()` is 2,048.  A second part gives `put_columns` one column at a time: for join `n` of 1 to 3, the count is 4,096 after first column 4,097 x 2^(n-1) - 1, and 2,048 after the next, with the column sizes 512, 1,024 and 2,048.  The pointer and the capacity of `columns()` never change, and the capacity is `COLUMNS`.
 4. `put_columns` equals `put`: the columns of `PeakColumns` over a signal, given to `put_columns` in slices of 1, 5 and all, give the `columns()`, `column_frames()`, `frames()` and `scale()` that `put` of the signal gives.  The signal passes 2 joins.
 5. The bound: `put_columns` of 2^19 first columns (the columns of `1 << 27` frames), in slices of 1,000, never gives more than `COLUMNS` columns, at each slice.  At the end, `column_frames()` is 32,768 and `frames()` is `1 << 27`.  After 127 more columns, nothing changes.  After 128 more, it has 2,048 columns of 65,536 frames, with no panic.
@@ -131,6 +131,7 @@ A NaN:
 10. `GrowingOverview::put` with sides of different lengths panics (`#[should_panic]` with the message).  This test fails first on "did not panic", not on an assert.
 11. The worker's pattern (M3): the whole columns of a signal of 256 x 10 + 100 frames, then its open column, go to `put_columns`.  Then `frames()` is 256 x 11, which passes the signal by 156 frames, and the last column equals the open column.
 12. `put_frame` of each frame of a signal gives the `columns()` that `put` of the signal gives, across a join.
+13. The pending join (`a_pending_column_is_the_first_of_its_join`, from review round 1): after 4,098 first columns, 4 pairs of first columns each make one column.  A NaN in the first of a pair stays, and a NaN in the second is ignored.  Of 0.0 and -0.0, the first stays, in each order.  The test passed at once, and failed with the two columns of the pending join in the reverse order.
 
 Also:
 
@@ -170,6 +171,7 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 * [x] `check --tier push` passes.  Done 2026-12-09: 12 lines passed.  `cargo test -p engine` and `cargo build -p xtask` pass too.
 * [ ] The review rounds.
   * 2026-12-09: round 1, at `e97d4d2`.  2 confirmed should-fix, both weak tests (the order of the pending join; the size of the reserve), and 8 nits.  The round fixed all but one nit, which has no fix at `HEAD`.  Mutants: 147 tested, 0 missed.
+  * 2026-12-09: round 2, at `9cdfbdd`.  No blocker and no should-fix; 3 nits on this plan, all fixed.  Mutants: none in the diff.
 
 ## Surprises and discoveries
 
@@ -185,7 +187,7 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 * 2026-12-09, agent (team leader), from the plan review: the two types take one frame at a time (`push`, `put_frame`), and `PeakColumns` has no `put` of a block.  Reason: the capture's block is interleaved, and the worker makes 16-bit values one sample at a time; a slice API forces a copy of each block.
 * 2026-12-09, agent (team leader), from the plan review: `scale()` keeps no running value.  Reason: a running maximum is wrong with a NaN.
 * 2026-12-09, agent (team leader): after a join, a NaN follows the join rule, not `OverviewBuilder` of the doubled size.  Reason: the exact match needs each side's columns, which the wire of M3 does not carry.
-* 2026-12-09, agent (team leader), review round 1: a column of 4 or more first columns with a NaN can differ between the pending path and a join of whole columns.  The plan accepts it.  Reason: only a capture's block can hold a NaN, and one rule for the two paths needs each first column kept.
+* 2026-12-09, agent (team leader), review round 1: a column of 4 or more first columns with a NaN can differ between the pending path and a join of whole columns.  The plan accepts it.  Reason: only a capture's block can hold a NaN, and one rule for the two paths needs more pending state, one column for each power of two.
 * 2026-12-09, agent (implementer): no public name or signature of the plan changed.
 * 2026-12-09, agent (implementer): the shared code is a private `OpenColumn`, with `with(left, right)` and `column()`.  `OverviewBuilder` and `PeakColumns` each hold one.  Reason: the two types then use one copy of the comparisons and of the join of the two sides.
 * 2026-12-09, agent (implementer): `lowest_and_highest` and the private `join` of two columns both use two new private functions, `lower` and `higher`.  Reason: the join rule then is the comparisons of `lowest_and_highest` in the code, not only in the text.
