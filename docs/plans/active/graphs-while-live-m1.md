@@ -151,7 +151,19 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 
 * [x] Step 1: `PeakColumns`, with test 1.  Done 2026-12-09.  The first failed assert, with bodies that give no column:
   * Test 1, `peak_columns_give_the_columns_of_256_frames`: "1 frames: the open column", `None` for a column.
-* [ ] Step 2: `GrowingOverview`, with tests 2 to 12.
+* [x] Step 2: `GrowingOverview`, with tests 2 to 12.  Done 2026-12-09.  The first failed assert of each test, with bodies that give no column, 256 frames for a column and the scale 1:
+  * Test 2, `a_growing_overview_gives_the_whole_columns_before_a_join`: the columns of 256 frames, none for 1.
+  * Test 3, `each_join_gives_the_whole_columns_of_the_doubled_size`: "7919 frames by 7919", 0 columns for 30.
+  * Test 4, `put_columns_of_peak_columns_equals_put`: "the signal passes 2 joins", 256 frames for 1,024.
+  * Test 5, `the_longest_growing_song_fills_4096_columns`: "at 2^27 frames", 256 frames for 32,768.
+  * Test 6, `the_scale_of_a_growing_overview_is_the_overview_scale`: "a loudest magnitude of 0.5", the scale 1 for 2.
+  * Test 7, `a_nan_at_the_first_size_has_the_effect_of_the_block_overview`: 0 columns for 4,096.
+  * Test 7, `a_join_keeps_a_nan_of_the_first_column_only`: 0 columns for 2,048.
+  * Test 8, `a_signed_zero_keeps_the_first_in_a_column_and_in_a_join`: no column for 2.
+  * Test 9, `put_columns_with_an_open_column_keeps_the_column_open`: no column for 2.
+  * Test 10, `a_growing_overview_refuses_sides_of_different_lengths`: "test did not panic as expected".
+  * Test 11, `an_open_column_from_the_worker_counts_as_a_whole_column`: 0 frames for 2,816.
+  * Test 12, `put_frame_of_each_frame_equals_put`: "the signal passes a join", 256 frames for 512.
 * [ ] Step 3: the doc.
 * [ ] `check --tier push` passes.
 * [ ] The review rounds.
