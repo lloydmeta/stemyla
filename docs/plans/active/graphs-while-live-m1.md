@@ -164,7 +164,7 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
   * Test 10, `a_growing_overview_refuses_sides_of_different_lengths`: "test did not panic as expected".
   * Test 11, `an_open_column_from_the_worker_counts_as_a_whole_column`: 0 frames for 2,816.
   * Test 12, `put_frame_of_each_frame_equals_put`: "the signal passes a join", 256 frames for 512.
-* [ ] Step 3: the doc.
+* [x] Step 3: the doc.  Done 2026-12-09.
 * [ ] `check --tier push` passes.
 * [ ] The review rounds.
 
