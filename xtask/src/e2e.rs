@@ -96,7 +96,9 @@
 //! * `stored-stems`: one worker separates 3 seconds of the synthetic mix on the
 //!   memory path, then on the storage path into a session folder, from a mix
 //!   file there (`--weights`).  Each stem file equals the memory path's stem as
-//!   a 16-bit WAV, byte for byte.  It prints the SHA-256 of each stem, and
+//!   a 16-bit WAV, byte for byte.  Each `stored` reply has the peaks of its
+//!   stems, and the joined peaks equal those of the stem files, bit for
+//!   bit.  It prints the SHA-256 of each stem, and
 //!   checks them against `--hashes`.  It runs `mm=s64` at a chunk of 16,384
 //!   samples, with `attn=split` unless `--query` sets `attn`.  It fails
 //!   when the worker does not run the asked `attn` (`auto` asks for none).

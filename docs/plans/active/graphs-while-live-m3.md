@@ -319,7 +319,11 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * Changed, not new: `a_refused_stem_write_removes_the_stem_files` maps the value of `put` away.  In the test of `stored_stems_checks`, the fixture has the peaks, the count is 17, the case `/stored` has the peaks of the whole clip, and the wrong piano file keeps the peaks of the piano.
   * `check --tier commit`: 12 lines passed in 381.5 s.  `cargo test -p xtask stored_stems`: 6 tests and 1 test passed.
   * The sizes after Step 3, in bytes: `app_bg.wasm` 6,645,434; `decode-worker_bg.wasm` 1,380,734; `stem-worker_bg.wasm` 1,436,503 (6,066 more than at `c503d05`); `write-worker_bg.wasm` 71,461.
-* [ ] Step 4: the docs.
+* [x] Step 4: the docs.  Done 2026-12-09.
+  * `docs/invariants.md`: PROTO-1 names tests 1 to 3, and MEM-2 names test 1.
+  * `docs/ARCHITECTURE.md`: the `stem-worker` bullet says what `stored` carries.  "Listen…" gives no field of `stored`, so it did not change.
+  * The module doc of `xtask/src/e2e.rs` names the new check of `stored-stems`.  This is a doc comment; no code changed in this step.
+  * `docs/tech-debt.md`, `.claude/rules/protocol.md` and `CLAUDE.md` did not change.
 * [x] The GPU runs: `e2e stored-stems`, `worker-check`, `weights`, `capture-separate`; `web-test`.  Done 2026-12-09, on the page of Step 3, in Chrome 158 on the M2 Pro, each with `--weights <model>`:
   * `web-test --browser chrome`: each of the 6 crates passed; 611 tests passed and 0 failed (`app` 371, 14, 1 and 4; `stem-worker` 134; `decode-worker` 15; `write-worker` 12; `stem-protocol` 42; `engine` 18).
   * `e2e stored-stems`: passed, 17 checks ok and 0 failed, with "each stored reply has the peaks of its stems, and the joined peaks equal those of the stem files (equal)".
