@@ -333,6 +333,7 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * [x] `check --tier push` passes, with the perf gate.  Done 2026-12-09, at `061848d`, with `STEMYLA_PERF_WEIGHTS` and `CHROMEDRIVER` set: 15 lines passed in 516.3 s.  `cargo build -p xtask` passed after it.
   * The gate in Chrome 158.0.8127.108: chunk lower quartile 3.46 s, baseline 3.43 s, bound 3.77 s.
   * The gate in Safari 27.2: chunk lower quartile 5.50 s, baseline 5.37 s, bound 5.91 s.
+* [x] `cargo run -p xtask -- web-test --browser safari` at `bdde098`, 2026-12-09, at the orchestrator's request (CI's macOS job failed on `65d76c6` with a page that did not load): each of the 6 crates passed (`app`, `stem-worker`, `decode-worker`, `write-worker`, `stem-protocol`, `engine`), 0 failed.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
