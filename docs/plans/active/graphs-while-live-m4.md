@@ -204,7 +204,18 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 6d, `the_wave_of_a_stem_ends_at_the_smaller_of_two_frames`: "stem 0", 600 for 512.
   * Test 6e, `a_clear_removes_each_column_of_the_stems`: "stem 0", the scale 0 for 1.
   * `cargo test -p app --lib listen`: 109 passed.
-* [ ] Step 2: the link holds the overview of each stem, and the separator gives the peaks, with tests 7 to 12.
+* [x] Step 2: the link holds the overview of each stem, and the separator gives the peaks, with tests 7 to 12.  Done 2026-12-10.  The first failed assert of each test in Chrome (`web-test --browser chrome tests::growing`).  First, with a separator that drops `peaks`, and a link with no limit of the ready count in `stem_wave` and no clear in `fail`:
+  * Test 7, `the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame`: "stem 0", no column for the first column.
+  * Tests 8, 10 and 12 failed on the columns too, and test 11 on "the columns limit", 0 for 19,968.
+  * Then, with a separator that gives `peaks`, and the same link:
+  * Test 8, `the_ready_count_limits_the_wave_of_each_stem`: "4 columns hold 1,024 frames", 1,024 for 600.
+  * Test 10, `each_failure_of_the_stems_removes_their_waves`: "unstored: the stems", 4 columns in each stem for none.
+  * Test 11, `the_trim_limits_the_wave_of_each_stem`: "the trim", 19,968 for 10,000.
+  * Test 12, `the_last_stored_gives_its_short_column_to_each_stem`: 1,024 for 868.
+  * Test 9, `a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count`, passed at once.  Mutant by hand, restored: with a `stored` that returns on empty `peaks`, it failed on the ready count, 0 for 294,400.
+  * One more mutant by hand, restored: with the `put` before the check of the failure in `stored`, test 10 failed on "unstored: a stored after the failure", 4 columns in each stem for none.
+  * The log assert of test 10 has its mutant in Step 4, with the line.
+  * On the real code: 55 passed, with M2's tests 10 to 13 and no change of their asserts.
 * [ ] Step 3: each lane gets its wave, with tests 13 to 15.
 * [ ] Step 4: the log line and `e2e capture-separate`, with tests 16 to 18.
 * [ ] Step 5: the docs.

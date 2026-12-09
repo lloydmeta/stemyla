@@ -9,7 +9,9 @@
 //!
 //! The link also holds the waveform of the original lane (M2 of
 //! graphs-while-live).  The capture glue gives it
-//! the kept samples of each block that the backlog accepts.
+//! the kept samples of each block that the backlog accepts.  It holds the
+//! waveform of each stem too (M4).  The separator's `onmessage` gives it
+//! the peaks of each `stored`.
 
 use crate::lane_store::LaneStore;
 use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
@@ -164,6 +166,9 @@ pub struct Link {
     /// the capture accepted, in the order of the file (M2 of
     /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
     original: RefCell<super::LaneOverview>,
+    /// The waveform of each stem: the peaks of each `stored` of the job
+    /// (M4 of graphs-while-live).  A failure of the stems removes them.
+    stems: RefCell<super::StemOverviews>,
 }
 
 impl Link {
@@ -212,6 +217,7 @@ impl Link {
             ending: Cell::new(false),
             end_token: Cell::new(None),
             original: RefCell::new(super::LaneOverview::new()),
+            stems: RefCell::new(super::StemOverviews::new()),
         }
     }
 
@@ -257,6 +263,15 @@ impl Link {
     pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
         let limit = self.limit.get().unwrap_or(u64::MAX);
         f(&self.original.borrow().wave(limit))
+    }
+
+    /// Gives `f` the waveform of stem `stem` of `STEMS`: its whole columns,
+    /// its scale, and the frames to draw to.  They are the frames of the
+    /// columns, and at most the ready count.  The ready count is at most
+    /// the limit of the trim, and is 0 after a failure.  `f` gets `None`
+    /// for an index of 6 or more.
+    pub fn stem_wave<R>(&self, stem: usize, f: impl FnOnce(Option<&super::LaneWave>) -> R) -> R {
+        f(self.stems.borrow().wave(stem, self.params.ready()).as_ref())
     }
 
     /// The log line of the waveform of the original lane
@@ -340,12 +355,16 @@ impl Link {
     }
 
     /// A `stored` of the capture's job: the stems hold `frames` frames.
-    /// The first sets the time of the automatic start: now, plus the start
-    /// delay of chunk 0's time (M4).
-    pub fn stored(&self, frames: usize) {
+    /// `peaks` holds the new peak columns of each stem of `stems`, or
+    /// nothing.  The waveform of each stem takes its list, by its name.
+    /// The first `stored` sets the time of the automatic start: now, plus
+    /// the start delay of chunk 0's time (M4).  After a failure, a
+    /// `stored` changes nothing.
+    pub fn stored(&self, frames: usize, stems: &[String], peaks: &[Vec<(f32, f32)>]) {
         if self.failed.get() {
             return;
         }
+        self.stems.borrow_mut().put(stems, peaks);
         self.params.set_ready(self.ready_of(frames));
         let now = lg_now();
         if self.growth.start_at().is_none() {
@@ -381,13 +400,15 @@ impl Link {
         }
     }
 
-    /// A failure of the stems: the player pauses and reads no more.  The
-    /// user hears a tab capture again.  The monitor of an input capture
+    /// A failure of the stems: the player pauses and reads no more, and the
+    /// stems lose their waveforms.  The original lane keeps its waveform.
+    /// The user hears a tab capture again.  The monitor of an input capture
     /// stays at 0, since the output can be the loopback device (M4).
     pub fn fail(&self) {
         self.failed.set(true);
         self.params.playing.store(false, Relaxed);
         self.params.set_ready(0);
+        self.stems.borrow_mut().clear();
         if self.source == super::Source::Tab {
             lg_set_gain(&self.gain.borrow(), 1.0);
         }

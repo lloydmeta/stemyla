@@ -40,12 +40,21 @@ pub(super) fn names(app: &StemApp) -> Vec<String> {
 }
 
 pub(super) fn stored(frames: usize, len: usize) -> Reply {
+    stored_with(frames, len, Vec::new())
+}
+
+/// A `stored` with the peaks `peaks`: one list for each stem of `STEMS`.
+pub(super) fn stored_with(frames: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>) -> Reply {
     Reply::Stored {
         frames,
         len,
-        stems: STEMS.iter().map(|n| n.to_string()).collect(),
-        peaks: Vec::new(),
+        stems: stem_names(),
+        peaks,
     }
+}
+
+fn stem_names() -> Vec<String> {
+    STEMS.iter().map(|n| n.to_string()).collect()
 }
 
 /// A growing capture of a tone of `frames`, with the feed, the link and a
@@ -1651,6 +1660,153 @@ async fn the_wave_takes_no_block_that_the_backlog_refuses() {
     assert_eq!(expected.columns.len(), 48, "3 blocks of 4,096 frames");
     assert_eq!(after_refusal, expected, "after the refused block");
     assert_eq!(after_release, expected, "after the release and one block");
+}
+
+/// For each stem of `STEMS`, columns `from..to` of its own values: the
+/// low and the high of a column name its stem and its place.
+fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
+    (0..6)
+        .map(|stem| {
+            (from..to)
+                .map(|column| {
+                    let size = (stem * 100 + column + 1) as f32 / 1_000.0;
+                    (-size, size / 2.0)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// What the link gives of the wave of each stem.
+fn stems_seen(link: &Link) -> Vec<WaveSeen> {
+    (0..6)
+        .map(|stem| link.stem_wave(stem, |wave| seen_of(wave.expect("a stem"))))
+        .collect()
+}
+
+fn columns_seen(link: &Link) -> Vec<Vec<(f32, f32)>> {
+    stems_seen(link)
+        .into_iter()
+        .map(|wave| wave.columns)
+        .collect()
+}
+
+fn frames_seen(link: &Link) -> Vec<u64> {
+    stems_seen(link).iter().map(|wave| wave.frames).collect()
+}
+
+/// Test 7 of M4 of graphs-while-live: the separator's `onmessage` gives
+/// the peaks of each `stored` to the link, with no egui frame, as in a
+/// hidden tab.  Each stem has the joined columns of its own lists.  The
+/// columns limit the wave: 1 column for 300 frames, then 2 for 600.
+#[wasm_bindgen_test]
+fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    assert!(link.stem_wave(6, |wave| wave.is_none()), "6 stems");
+    assert_eq!(columns_seen(&link), vec![vec![]; 6], "before a stored");
+    deliver(&app, stored_with(300, usize::MAX, stem_peaks(0, 1)));
+    let first = stems_seen(&link);
+    deliver(&app, stored_with(600, usize::MAX, stem_peaks(1, 2)));
+    let second = stems_seen(&link);
+    let joined = stem_peaks(0, 2);
+    assert_ne!(joined[0], joined[1], "each stem has its own values");
+    for stem in 0..6 {
+        assert_eq!(first[stem].columns, joined[stem][..1], "stem {stem}");
+        assert_eq!(first[stem].frames, 256, "stem {stem}: the columns limit");
+        assert_eq!(second[stem].columns, joined[stem], "stem {stem}");
+        assert_eq!(second[stem].column_frames, 256, "stem {stem}");
+        assert_eq!(second[stem].frames, 512, "stem {stem}");
+        let loudest = (stem * 100 + 2) as f32 / 1_000.0;
+        assert_eq!(second[stem].scale, 1.0 / loudest, "stem {stem}");
+    }
+    assert_eq!(app.params.clone().expect("params").ready(), 600);
+}
+
+/// Test 8: the ready count limits the wave of each stem.
+#[wasm_bindgen_test]
+fn the_ready_count_limits_the_wave_of_each_stem() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    deliver(&app, stored_with(600, usize::MAX, stem_peaks(0, 4)));
+    let link = link(&app);
+    assert_eq!(columns_seen(&link), stem_peaks(0, 4));
+    assert_eq!(frames_seen(&link), [600; 6], "4 columns hold 1,024 frames");
+}
+
+/// Test 9: a `stored` with no peaks gives no column, and sets the ready
+/// count as before.
+#[wasm_bindgen_test]
+fn a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    deliver(&app, stored(294_400, usize::MAX));
+    let link = link(&app);
+    assert_eq!(columns_seen(&link), vec![vec![]; 6]);
+    assert_eq!(frames_seen(&link), [0; 6]);
+    assert_eq!(app.params.clone().expect("params").ready(), 294_400);
+    assert!(link.growth.start_at().is_some(), "the first stored");
+}
+
+/// Test 10: each failure of the stems removes the columns of each stem.
+/// The original lane keeps its columns.  The separator gives a `stored`
+/// of a failed job to no link, so the test gives one to the link: it adds
+/// no column, and logs no line of the stems.
+#[wasm_bindgen_test]
+fn each_failure_of_the_stems_removes_their_waves() {
+    for (cause, fail) in failures() {
+        let (mut app, _posts) = ready_app();
+        let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+        let link = link(&app);
+        link.put_original(&noise(8, 2 * 3_000));
+        let original = wave_seen(&link);
+        deliver(&app, stored_with(1_024, usize::MAX, stem_peaks(0, 4)));
+        assert_eq!(columns_seen(&link), stem_peaks(0, 4), "{cause}: before");
+        fail(&app);
+        assert!(link.failed(), "{cause}: failed");
+        assert_eq!(columns_seen(&link), vec![vec![]; 6], "{cause}: the stems");
+        assert_eq!(wave_seen(&link), original, "{cause}: the original lane");
+        assert_eq!(original.columns.len(), 11, "{cause}: 3,000 frames");
+        crate::decode_tests::start_log();
+        link.stored(2_048, &stem_names(), &stem_peaks(4, 8));
+        let logged = crate::decode_tests::logged("the stem lanes");
+        assert_eq!(
+            columns_seen(&link),
+            vec![vec![]; 6],
+            "{cause}: a stored after the failure"
+        );
+        assert_eq!(frames_seen(&link), [0; 6], "{cause}");
+        assert!(logged.is_empty(), "{cause}: {logged:?}");
+    }
+}
+
+/// Test 11: the trim limits the wave of each stem, and a later `stored`
+/// keeps the limit.
+#[wasm_bindgen_test]
+fn the_trim_limits_the_wave_of_each_stem() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
+    assert_eq!(frames_seen(&link), [78 * 256; 6], "the columns limit");
+    link.trim(10_000);
+    assert_eq!(frames_seen(&link), [10_000; 6], "the trim");
+    deliver(&app, stored_with(30_000, usize::MAX, stem_peaks(78, 117)));
+    assert_eq!(columns_seen(&link), stem_peaks(0, 117), "no column leaves");
+    assert_eq!(frames_seen(&link), [10_000; 6], "a later stored");
+}
+
+/// Test 12: the last `stored` ends with a column of fewer than 256
+/// frames.  The wave has it, and ends at the stored frames.
+#[wasm_bindgen_test]
+fn the_last_stored_gives_its_short_column_to_each_stem() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    deliver(&app, stored_with(868, 868, stem_peaks(0, 4)));
+    assert_eq!(columns_seen(&link), stem_peaks(0, 4));
+    assert_eq!(frames_seen(&link), [868; 6]);
 }
 
 /// Test 15 of M2 of graphs-while-live: of the 8 lanes that a growing song

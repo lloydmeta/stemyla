@@ -385,12 +385,16 @@ impl Separator {
                     })
                 }
                 Reply::Stored {
-                    frames, len, stems, ..
+                    frames,
+                    len,
+                    stems,
+                    peaks,
                 } => {
                     if let Some(Posted::Storage(last, link)) = posted.borrow_mut().front_mut() {
-                        // At once: a hidden tab runs no egui frame (M3).
+                        // At once: a hidden tab runs no egui frame (M3), and
+                        // keeps the peaks of each stem.
                         if let Some(link) = link {
-                            link.stored(frames);
+                            link.stored(frames, &stems, &peaks);
                         }
                         *last = Some((frames, len, stems));
                     }
