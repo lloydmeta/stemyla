@@ -2,7 +2,8 @@
 //! each [`PEAK_COLUMN_FRAMES`] frames of a lane.  The stem worker sends
 //! them with each `stored` reply, and the page makes the waveform of a
 //! growing lane from them.  So the two sides use one code (LAYER-1).  This
-//! module is pure Rust, with no JS type.
+//! module is pure Rust.  It names no JS crate, and nothing of another
+//! module, so it can reach no JS type (decision 0036).
 
 /// The frames of one peak column: of a `stored` reply, and of a first
 /// column of a growing lane.
@@ -306,8 +307,10 @@ mod tests {
         assert_eq!(peaks.open_frames(), 1);
     }
 
-    /// Decision 0036: `engine` takes this module, so its code names no JS
-    /// crate.  The test reads the text of this file before its tests.
+    /// Decision 0036: `engine` takes this module, so its code can reach no
+    /// JS type.  The text of this file before its tests names no JS crate.
+    /// It also names nothing of another module: it has no path from the
+    /// crate root or from the parent module, and no `use` line.
     #[test]
     fn the_peak_columns_name_no_js_crate() {
         let file = include_str!("peaks.rs");
@@ -320,6 +323,15 @@ mod tests {
         for (crate_name, ending) in [("js", "sys"), ("wasm", "bindgen"), ("web", "sys")] {
             let needle = format!("{crate_name}_{ending}");
             assert!(!code.contains(&needle), "the code names `{needle}`");
+        }
+        for root in ["crate", "super"] {
+            let needle = format!("{root}::");
+            assert!(!code.contains(&needle), "the code has a path `{needle}`");
+        }
+        let import = ["us", "e "].concat();
+        for line in code.lines().map(str::trim_start) {
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            assert!(!line.starts_with(&import), "the code imports: `{line}`");
         }
     }
 }

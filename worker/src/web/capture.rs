@@ -350,6 +350,10 @@ async fn capture_chunks<S: Growing>(
             .map_err(Stop::Failed)?;
         d.end_chunk();
         if let Some(seg) = d.take_ready() {
+            // `!growing` is a guard.  No segment of a growing capture ends at
+            // the known frames, so no run of this loop can tell it from
+            // `true`.  The test of `emit` pins it:
+            // `emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended`.
             emit(seg, len, !growing, Some(&mut *writer)).await?;
         }
         let secs = now_s() - tc;

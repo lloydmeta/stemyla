@@ -342,6 +342,13 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
     * 1-10: test 8 names the two pairs `two_pairs`; no assert changed.
   * Review round 2, at `631ad3d`: no blocker, no should-fix, 3 nits, and no mutants in the diff.  Fixed 2026-12-09: 2-1, 2-2 and 2-3.
     * 2-1: the new test `the_peak_columns_name_no_js_crate` (`protocol/src/peaks.rs`) replaces "review enforces it" in decision 0036.  With a comment line that names `js_sys` in the code of the module, it failed first on "the code names `js_sys`".  `cargo test -p xtask --test rules` passes with the `include_str!` of the module's own file.
+  * Review round 3, at `7dc35be`: one confirmed should-fix (3-1, VERIFY-1), one nit (3-2), and no mutants in the diff.  Fixed 2026-12-09.
+    * 3-1: `the_peak_columns_name_no_js_crate` also fails on a path with `crate::` or `super::`, and on a `use` line.  The first failed assert for each line in the code of the module, one at a time:
+      * `pub fn leak(value: &super::JsValue) -> bool { value.is_null() }`: "the code has a path `super::`".
+      * `pub fn js_peaks(p: &[f32]) -> crate::Float32Array { crate::Float32Array::from(p) }`: "the code has a path `crate::`".
+      * `use super::*;`: "the code has a path `super::`".
+      * `pub use core::f32::consts::PI;`, with 4 spaces before it: "the code imports: `use core::f32::consts::PI;`".  This line shows the assert of a `use` line alone.
+    * 3-2: a comment at the call of `emit` in `capture_chunks` says that `!growing` is a guard, and names the test of `emit`.  No code changed.
 
 ## Surprises and discoveries
 
