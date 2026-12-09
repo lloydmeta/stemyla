@@ -203,11 +203,12 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `web-test --browser chrome`: each crate passed, after Step 3 and after Step 4.  `app` ran 371 tests.
   * `e2e capture --browser chrome`: passed, on the fake route (TD-109).
   * `e2e capture-separate --browser chrome --weights <the f16 model>`: passed.  The page logged "listen: the original lane has 1587 columns of 256 frames, 406272 frames", and the capture kept 406,343 frames.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-09: 5 rounds, and the stop rule of decision 0024 holds at round 5.
   * 2026-12-09: round 1, at `b7bd259`.  No blocker.  1 confirmed should-fix, a weak test that cargo-mutants and the reviewer both found: a pixel with one bound that is not finite.  Test 5 has the case now.  5 nits: 3 fixed in the docs and the plan, and 2 accepted with a Decision log line.  2 missed mutants refuted: their code is wasm32 only, and wasm tests 15 and 16 cover it.  Mutants: 88 tested, 3 missed.
   * 2026-12-09: round 2, at `fe56367`.  No blocker and no should-fix.  2 nits on this plan, both fixed: the words of Step 5 for the end of the wave, and the order of the Decision log.  Mutants: none in the diff.
   * 2026-12-09: round 3, at `42632d0`.  1 confirmed should-fix on VERIFY-1 (3-1): no test read the line that `Link::trim` logs.  Test 12 now reads the page's log; it failed with the log before the limit ("2816 frames" for "1000 frames").  1 nit (3-2), fixed in the docs: the last line of the wave reads the whole column that holds the limit.  Mutants: none in the diff.  Round 4 follows.
   * 2026-12-09: round 4, at `03b9553`, with the late rule.  1 confirmed should-fix (4-1), significant: the sentence that round 3 added to `docs/ARCHITECTURE.md` was false when the last kept frame is in the open column.  The sentence now gives the two cases.  3 nits, reported and not fixed.  Mutants: none in the diff.  Round 5 follows.
+  * 2026-12-09: round 5, at `6ba84b0`, with the late rule.  No blocker and no should-fix.  2 nits on wording, reported and not fixed.  Mutants: none in the diff.  It is the last round.
 
 ## Surprises and discoveries
 
@@ -240,4 +241,28 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Outcomes and retrospective
 
-Not yet written.
+Written 2026-12-09.
+
+Achieved:
+
+* The original lane of a growing song draws its waveform while the capture runs.  The waveform ends at the last whole column before the live edge.  After the stop, it ends at the last kept frame, or at the last whole column before it.
+* `listen::paint_growing_lane` takes `Option<&LaneWave>`: the columns, the column frames, the scale and the frames to draw to.  M4 and M5 use it for the stems with no change of the painter.
+* `listen::wave_pixels`, `listen::put_kept` and `listen::wave_frames` are pure functions with native tests, in scope of cargo-mutants.  `Link` holds one `GrowingOverview` and its scale.
+* `e2e capture-separate` checks the page's line of the wave against the frames of the kept song.  It passed in Chrome with the model: 1,587 columns of 256 frames, 406,272 frames, for 406,343 kept frames.
+* 23 new tests: 13 native, 1 UI test with a new snapshot, 8 wasm tests (one is the copy of test 7 for the page), and 1 `xtask` test.  The 3 snapshots that existed did not change.
+* The review had 5 rounds.  The code of the app changed in no round.  Round 1 and round 3 each added one assert to a test, and each failed first with its mutant.  Rounds 2, 4 and 5 changed docs only.
+
+Not achieved, or left for later:
+
+* The mix lane of a growing song has no waveform.  The parent plan gives it to M4.
+* After the trim, the last line of the wave reads its whole column, so it can hold samples of less than one column after the kept song.  The plan accepts it (Decision log, finding 3-2).
+* No test pins that a draw does not call `scale()` (Decision log, finding 1-6).
+* Five nits of rounds 4 and 5 are reported and not fixed.  Each is wording: the doc comments of `wave_pixels`, `Link::original_wave` and `Link::trim`, and two Decision log lines of this plan.
+* No Safari run of `web-test` or `e2e`, and no run of the tab route (TD-109).
+
+To do differently:
+
+* A sentence that a review round adds to a doc needs the same care as code.  Round 3 added one sentence to `docs/ARCHITECTURE.md` that was false in the usual case, and rounds 4 and 5 existed only for it.  Before the commit of a doc fix, work the sentence against the code for each case of its inputs.
+* A nit that says "no test sees this" is a finding on VERIFY-1.  Round 1 accepted such a nit (1-2) with a Decision log line; round 3 raised it again as a should-fix.  Fix it in the round that finds it, when a helper for the test exists.
+* The parent plan named `e2e capture` for a check that needs a growing song.  The plan of a milestone must check, for each scenario that it names, that the scenario reaches the code.
+* The team leader sent one report in the same step as a file write that the Write tool refused.  List a file with `ls` before the report names it.

@@ -33,7 +33,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `plans/completed/gpu-speed-m2.md`: M2 of `plans/completed/gpu-speed.md`, done on 2026-11-12: the scenario `e2e perf`, its baselines on the M2 Pro, and its gate in `check --tier push`.
 * `plans/completed/gpu-speed-m1.md`: M1 of `plans/completed/gpu-speed.md`, done on 2026-11-12: `memory-budget` at the default chunk, with four checks for MEM-4, and cuts of the worker's working set.
 * `plans/active/graphs-while-live.md`: waveforms of the original and of each stem while a capture grows.
-* `plans/active/graphs-while-live-m2.md`: M2 of `plans/active/graphs-while-live.md`: the original lane of a growing song draws its waveform to the live edge, with a painter that takes the columns of any lane.
+* `plans/completed/graphs-while-live-m2.md`: M2 of `plans/active/graphs-while-live.md`, done on 2026-12-09: the original lane of a growing song draws its waveform while the capture runs, with a painter that takes the columns of any lane.
 * `plans/completed/graphs-while-live-m1.md`: M1 of `plans/active/graphs-while-live.md`, done on 2026-12-09: the overview of a lane of unknown length (`GrowingOverview`), and peak columns of 256 frames (`PeakColumns`), in `engine::overview`.
 * `plans/active/tech-debt-rungs.md`: the open entries of `tech-debt.md`, sorted by impact and effort, and closed in three PRs.
 * `plans/completed/tech-debt-rungs-m2.md`: M2 of `plans/active/tech-debt-rungs.md`, rung 2, done on 2026-11-11: the dev tools at their new pins, Safari in `web-test` and CI, TD-8 (the wasm GPU tests), the resampler on wasm32, the decode worker's tests in Safari, TD-92 and TD-93.
