@@ -3,7 +3,8 @@
 //! names it; the e2e scenarios in `xtask/src/e2e.rs` also post requests by
 //! hand, so the format stays as it is.  The messages between the page and
 //! its decode worker are in [`decode`], and those between the page and its
-//! write worker in [`write`].
+//! write worker in [`write`].  [`peaks`] has the peak columns of a lane,
+//! which the stem worker and the page make with one code.
 //!
 //! Requests ([`Request`], page to worker), each with the page's
 //! [`Settings`]:
@@ -123,7 +124,10 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::Blob;
 
 pub mod decode;
+pub mod peaks;
 pub mod write;
+
+pub use peaks::{PEAK_COLUMN_FRAMES, PeakColumns};
 
 /// The config of the WebCodecs `AudioEncoder` of an AAC save, without its
 /// rate: the codec, the channels, the bit rate and the bit rate mode.  The

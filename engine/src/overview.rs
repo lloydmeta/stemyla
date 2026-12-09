@@ -7,9 +7,14 @@
 //! makes the same columns and scale from blocks of any size, when it knows
 //! the frames first, so a decode does not hold the song to make them.
 //!
-//! [`PeakColumns`] makes columns of a fixed size, [`GROWING_COLUMN_FRAMES`]
-//! frames, one frame at a time.  [`GrowingOverview`] makes the columns of a
-//! lane whose length is not known, from frames, blocks or such columns.
+//! [`GrowingOverview`] makes the columns of a lane whose length is not
+//! known.  It takes frames, blocks, or columns of [`PEAK_COLUMN_FRAMES`]
+//! frames.  `stem_protocol::peaks` has those columns ([`PeakColumns`]) and
+//! the open column of [`OverviewBuilder`], so the stem worker makes them
+//! with the same code.
+
+use stem_protocol::peaks::OpenColumn;
+use stem_protocol::{PEAK_COLUMN_FRAMES, PeakColumns};
 
 /// The most columns in an overview.
 pub const COLUMNS: usize = 4096;
@@ -81,7 +86,7 @@ impl OverviewBuilder {
         assert_eq!(left.len(), right.len(), "the sides of a block differ");
         for (&l, &r) in left.iter().zip(right) {
             self.open = self.open.with(l, r);
-            if self.open.frames == self.column {
+            if self.open.frames() == self.column {
                 self.close();
             }
         }
@@ -101,51 +106,8 @@ impl OverviewBuilder {
     }
 }
 
-/// The frames in each column that [`PeakColumns`] gives, and in each column
-/// of a [`GrowingOverview`] before its first join.
-pub const GROWING_COLUMN_FRAMES: usize = 256;
-
-/// Makes columns of [`GROWING_COLUMN_FRAMES`] frames from the frames of a
-/// lane, one frame at a time.  It holds only the open column.
-pub struct PeakColumns {
-    open: OpenColumn,
-}
-
-impl PeakColumns {
-    pub fn new() -> PeakColumns {
-        PeakColumns {
-            open: OpenColumn::EMPTY,
-        }
-    }
-
-    /// Takes the next frame.  Gives the column, if the frame makes it
-    /// whole.
-    pub fn push(&mut self, left: f32, right: f32) -> Option<(f32, f32)> {
-        let open = self.open.with(left, right);
-        let whole = open.frames == GROWING_COLUMN_FRAMES;
-        self.open = if whole { OpenColumn::EMPTY } else { open };
-        if whole { open.column() } else { None }
-    }
-
-    /// The open column, or `None` when it has no frames.
-    pub fn open(&self) -> Option<(f32, f32)> {
-        self.open.column()
-    }
-
-    /// The frames of the open column: 0 to `GROWING_COLUMN_FRAMES - 1`.
-    pub fn open_frames(&self) -> usize {
-        self.open.frames
-    }
-}
-
-impl Default for PeakColumns {
-    fn default() -> PeakColumns {
-        PeakColumns::new()
-    }
-}
-
 /// Makes the overview of a lane whose length is not known, from frames,
-/// blocks or columns of [`GROWING_COLUMN_FRAMES`] frames.  It holds whole
+/// blocks or columns of [`PEAK_COLUMN_FRAMES`] frames.  It holds whole
 /// columns only, at most [`COLUMNS`].  When it is full, it joins each pair
 /// of columns, so each column has twice the frames.
 pub struct GrowingOverview {
@@ -187,7 +149,7 @@ impl GrowingOverview {
         }
     }
 
-    /// Takes the next columns of [`GROWING_COLUMN_FRAMES`] frames.  It
+    /// Takes the next columns of [`PEAK_COLUMN_FRAMES`] frames.  It
     /// counts each one as a whole column.
     pub fn put_columns(&mut self, columns: &[(f32, f32)]) {
         for &first in columns {
@@ -201,10 +163,10 @@ impl GrowingOverview {
         &self.columns
     }
 
-    /// The frames of each column: [`GROWING_COLUMN_FRAMES`] times a power
+    /// The frames of each column: [`PEAK_COLUMN_FRAMES`] times a power
     /// of two.
     pub fn column_frames(&self) -> usize {
-        GROWING_COLUMN_FRAMES * self.firsts_in_column
+        PEAK_COLUMN_FRAMES * self.firsts_in_column
     }
 
     /// The frames that `columns()` holds.
@@ -254,65 +216,13 @@ impl Default for GrowingOverview {
     }
 }
 
-/// The frames after the last whole column: their count, and the lowest and
-/// the highest sample of each side.
-#[derive(Clone, Copy)]
-struct OpenColumn {
-    frames: usize,
-    left: (f32, f32),
-    right: (f32, f32),
-}
-
-impl OpenColumn {
-    const EMPTY: OpenColumn = OpenColumn {
-        frames: 0,
-        left: (0.0, 0.0),
-        right: (0.0, 0.0),
-    };
-
-    /// The open column with one more frame.  It uses the comparisons of
-    /// `dsp::peaks`, so a NaN has the same effect.
-    fn with(self, left: f32, right: f32) -> OpenColumn {
-        if self.frames == 0 {
-            OpenColumn {
-                frames: 1,
-                left: (left, left),
-                right: (right, right),
-            }
-        } else {
-            OpenColumn {
-                frames: self.frames + 1,
-                left: lowest_and_highest(self.left, left),
-                right: lowest_and_highest(self.right, right),
-            }
-        }
-    }
-
-    /// The column of the two sides, as `lane_columns` joins them, or `None`
-    /// when it has no frames.
-    fn column(self) -> Option<(f32, f32)> {
-        (self.frames > 0).then(|| (self.left.0.min(self.right.0), self.left.1.max(self.right.1)))
-    }
-}
-
 /// The column of two columns that are side by side, `first` before `next`.
 /// A NaN in `first` stays, and a NaN in `next` is ignored.
 fn join(first: (f32, f32), next: (f32, f32)) -> (f32, f32) {
-    (lower(first.0, next.0), higher(first.1, next.1))
-}
-
-fn lowest_and_highest((low, high): (f32, f32), x: f32) -> (f32, f32) {
-    (lower(low, x), higher(high, x))
-}
-
-/// The comparison of `dsp::peaks` for the lowest sample.
-fn lower(first: f32, next: f32) -> f32 {
-    if next < first { next } else { first }
-}
-
-/// The comparison of `dsp::peaks` for the highest sample.
-fn higher(first: f32, next: f32) -> f32 {
-    if next > first { next } else { first }
+    (
+        if next.0 < first.0 { next.0 } else { first.0 },
+        if next.1 > first.1 { next.1 } else { first.1 },
+    )
 }
 
 #[cfg(test)]
@@ -451,15 +361,14 @@ mod tests {
     fn peak_columns_give_the_columns_of_256_frames() {
         for frames in [0, 1, 255, 256, 257, 100_003] {
             let (left, right) = (noise(frames, 5), noise(frames, 6));
-            let want = reference(&left, &right, GROWING_COLUMN_FRAMES);
-            let whole = frames / GROWING_COLUMN_FRAMES;
+            let want = reference(&left, &right, PEAK_COLUMN_FRAMES);
+            let whole = frames / PEAK_COLUMN_FRAMES;
             let mut peaks = PeakColumns::new();
             let got: Vec<(usize, (f32, f32))> = (0..frames)
                 .filter_map(|i| peaks.push(left[i], right[i]).map(|column| (i, column)))
                 .collect();
             let (at, columns): (Vec<usize>, Vec<(f32, f32)>) = got.into_iter().unzip();
-            let last_frames: Vec<usize> =
-                (1..=whole).map(|k| k * GROWING_COLUMN_FRAMES - 1).collect();
+            let last_frames: Vec<usize> = (1..=whole).map(|k| k * PEAK_COLUMN_FRAMES - 1).collect();
             assert_eq!(at, last_frames, "{frames} frames: where a column comes");
             assert!(
                 column_bits(&columns) == column_bits(&want[..whole]),
@@ -472,7 +381,7 @@ mod tests {
             );
             assert_eq!(
                 peaks.open_frames(),
-                frames % GROWING_COLUMN_FRAMES,
+                frames % PEAK_COLUMN_FRAMES,
                 "{frames} frames"
             );
         }
@@ -495,8 +404,8 @@ mod tests {
     fn a_growing_overview_gives_the_whole_columns_before_a_join() {
         for frames in [0, 1, 255, 256, 257, 100_003] {
             let (left, right) = (noise(frames, 7), noise(frames, 8));
-            let want = reference(&left, &right, GROWING_COLUMN_FRAMES);
-            let whole = frames / GROWING_COLUMN_FRAMES;
+            let want = reference(&left, &right, PEAK_COLUMN_FRAMES);
+            let whole = frames / PEAK_COLUMN_FRAMES;
             for block in [1, 7, 4_096, 131_072, frames.max(1)] {
                 let overview = grown(&left, &right, block);
                 assert!(
@@ -596,7 +505,7 @@ mod tests {
     #[test]
     fn the_longest_growing_song_fills_4096_columns() {
         let slice = vec![(-0.25_f32, 0.25_f32); 1_000];
-        let firsts: usize = (1 << 27) / GROWING_COLUMN_FRAMES;
+        let firsts: usize = (1 << 27) / PEAK_COLUMN_FRAMES;
         let mut overview = GrowingOverview::new();
         let mut given = 0;
         while given < firsts {
@@ -838,7 +747,7 @@ mod tests {
                 let when = format!("join {join}, the loud column at {loud_at}");
                 assert_eq!(
                     overview.column_frames(),
-                    GROWING_COLUMN_FRAMES * after,
+                    PEAK_COLUMN_FRAMES * after,
                     "{when}"
                 );
                 assert_eq!(overview.columns().len(), COLUMNS / 2 + 1, "{when}");

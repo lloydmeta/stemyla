@@ -213,7 +213,7 @@ pub(super) fn original_wave_ok(
     let line = line.ok_or("the page logged no line of the original lane")?;
     let (columns, column_frames, frames) =
         original_wave_of(line).ok_or_else(|| format!("the line lacks a number: {line}"))?;
-    let doublings = column_frames / 256.0;
+    let doublings = column_frames / stem_protocol::PEAK_COLUMN_FRAMES as f64;
     let rules = [
         ((1.0..=4_096.0).contains(&columns), "1 to 4,096 columns"),
         (

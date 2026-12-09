@@ -35,7 +35,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `plans/active/graphs-while-live.md`: waveforms of the original and of each stem while a capture grows.
 * `plans/active/graphs-while-live-m3.md`: M3 of `plans/active/graphs-while-live.md`: the stem worker sends the peaks of each stem with each `stored` reply.
 * `plans/completed/graphs-while-live-m2.md`: M2 of `plans/active/graphs-while-live.md`, done on 2026-12-09: the original lane of a growing song draws its waveform while the capture runs, with a painter that takes the columns of any lane.
-* `plans/completed/graphs-while-live-m1.md`: M1 of `plans/active/graphs-while-live.md`, done on 2026-12-09: the overview of a lane of unknown length (`GrowingOverview`), and peak columns of 256 frames (`PeakColumns`), in `engine::overview`.
+* `plans/completed/graphs-while-live-m1.md`: M1 of `plans/active/graphs-while-live.md`, done on 2026-12-09: the overview of a lane of unknown length (`GrowingOverview`), and peak columns of 256 frames (`PeakColumns`), in `engine::overview`; `PeakColumns` moved to `stem-protocol` in M3.
 * `plans/active/tech-debt-rungs.md`: the open entries of `tech-debt.md`, sorted by impact and effort, and closed in three PRs.
 * `plans/completed/tech-debt-rungs-m2.md`: M2 of `plans/active/tech-debt-rungs.md`, rung 2, done on 2026-11-11: the dev tools at their new pins, Safari in `web-test` and CI, TD-8 (the wasm GPU tests), the resampler on wasm32, the decode worker's tests in Safari, TD-92 and TD-93.
 * `plans/completed/tech-debt-rungs-m2-td97.md`: step 11 of M2 of `plans/active/tech-debt-rungs.md`, done on 2026-11-12: the page's memory check of `e2e save` in Safari, now a bound of 3 MiB from the measured spread.
@@ -108,6 +108,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `decisions/0033-share-tags-and-a-drawn-share-image.md`: the head tags for search and link previews, and the icons and share image that `xtask brand` draws (accepted).
 * `decisions/0034-the-share-image-at-the-site-root.md`: `publish` copies the newest build's `og.png` to the site's root, so the share image's URL stays the same across builds (accepted).
 * `decisions/0035-a-capture-is-kept-as-a-song.md`: a tab capture of "Listen…" is kept as a song in browser storage, with a rights notice in the source dialog (accepted).
+* `decisions/0036-engine-takes-stem-protocol.md`: `engine` takes `stem-protocol` for the peak columns, so the page and the stem worker make them with one code (proposed).
 * `reviews/`: the log of the review rounds of each PR branch, one file for each branch, which step 11 of the `review-rounds` skill writes.  Read it to see what a review found and what it cost.  Beside the branch logs, `reviews/replay.md` records harness phase 3's replay of six old review rounds (M5), with its ground truth.
 
 ## References

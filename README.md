@@ -157,7 +157,7 @@ The CDN in front of `beachape.com` (Cloudflare) lets browsers keep `.js` files f
 | `dsp/` | small audio functions in plain Rust |
 | `synth/` | the demo song |
 | `m4a/` | the bytes of an M4A file: Apple Lossless (ALAC) from a safe port of an ALAC encoder, or AAC |
-| `protocol/` | the messages between the page and its three workers (`stem-protocol`) |
+| `protocol/` | the messages between the page and its three workers, and the peak columns that the two sides share (`stem-protocol`) |
 | `test-support/` | `skip` and `STEMYLA_REQUIRE`, which make a test that cannot run fail where evidence is claimed |
 | `xtask/` | the static server, the browser test runners and other tools |
 | `docs/ARCHITECTURE.md` | how the pieces fit together |

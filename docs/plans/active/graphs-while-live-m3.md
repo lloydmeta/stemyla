@@ -270,7 +270,22 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 
 ## Progress
 
-* [ ] Step 1a: `PeakColumns`, its open column and the one constant move to `stem-protocol`; `engine` takes `stem-protocol`; tests R1 and R2.
+* [x] Step 1a: `PeakColumns`, its open column and the one constant move to `stem-protocol`; `engine` takes `stem-protocol`; tests R1 and R2.  Done 2026-12-09.
+  * The first failed assert of each new test, with a `push` that gives no column:
+    * R1, `peak_columns_give_the_columns_of_256_frames` (`protocol/src/peaks.rs`): "256 frames: where a column comes", `[]` for `[255]`.
+    * R2, `a_column_by_hand_follows_the_comparisons_of_one_sample` (`protocol/src/peaks.rs`): "one column of 256 frames", 0 for 1.
+  * Moved, not new: `PeakColumns`, `OpenColumn`, `lowest_and_highest`, `lower` and `higher`, from `engine/src/overview.rs`.
+  * Changed tests of M1 in `engine/src/overview.rs`, each only by the name `PEAK_COLUMN_FRAMES` of the constant: `peak_columns_give_the_columns_of_256_frames`, `a_growing_overview_gives_the_whole_columns_before_a_join`, `the_longest_growing_song_fills_4096_columns` and `a_pending_column_keeps_its_first_columns_across_a_join`.  No test left.
+  * `xtask/src/e2e/capture.rs`: `original_wave_ok` divides by `PEAK_COLUMN_FRAMES`.  Its test `the_line_of_the_original_wave_is_checked_against_the_kept_frames` did not change and passes.
+  * `check --tier commit` ran tier `push` (the strict paths `Cargo.lock` and the manifests): 13 lines passed in 700.9 s.  They include `cargo test -p engine` alone, the wasm32 clippy line and the workspace tests with `third_party_lists_what_ships`, `crates_depend_only_downwards`, `the_page_and_the_worker_meet_only_through_stem_protocol` and `the_fixture_graph_is_the_real_graph`.  `THIRD-PARTY.md` did not change.
+  * The sizes of the `.wasm` files of `app/dist` (`trunk build --release`), in bytes:
+
+    | File | At `c503d05` | After Step 1a |
+    | - | - | - |
+    | `app_bg.wasm` | 6,640,852 | 6,640,920 |
+    | `decode-worker_bg.wasm` | 1,380,915 | 1,380,948 |
+    | `stem-worker_bg.wasm` | 1,430,437 | 1,430,437 |
+    | `write-worker_bg.wasm` | 72,229 | 72,229 |
 * [ ] Step 1b: the scale, the join and M2's nits, with tests R4, R4b and R5.
 * [ ] Step 2: the field on the wire, with tests 1 to 3.
 * [ ] Step 3: the worker computes and sends the peaks, with tests 4 to 8, and the check of `e2e stored-stems`.
@@ -284,6 +299,7 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09: `stem-worker` cannot take `engine` (LAYER-1), so the worker cannot call `engine::overview::PeakColumns`.  The parent plan's M1 bullet "The worker and the page use the same code" did not hold for the worker.  See "Context and orientation".
 * 2026-12-09: the first plan of M3 gave the worker its own code for the peaks.  The maintainer refused it, and asked for one code in `stem-protocol` and for a repair of each similar choice of M1 and M2.  An implementer had started, and stopped with no change of a file.
 * 2026-12-09: the wire has no version in `Alive` (TD-16).  The brief asked whether the version changes; there is none to change.
+* 2026-12-09: `decode::tests::an_aiff_decodes_through_a_fifo` of `engine` failed one time in a run of `cargo test -p engine` after the move, at "the write to the FIFO".  It passed alone, and in each later run.  The test does not read `engine::overview`, so the move is not the cause.
 
 ## Decision log
 
@@ -298,6 +314,9 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09, agent (team leader): `emit` takes `ended`, and finds the last segment as the one that ends at the final length.  Reason: a capture that grows has no last segment, and a song has no flag for its last segment in `separate_chunks`.
 * 2026-12-09, agent (team leader), from the plan review: `StemWriter` gets `open_peaks()`, and `put` keeps its argument list.  Reason: 6 of the 7 callers of `put` in the tests then do not change.
 * 2026-12-09, agent (team leader), from the plan review: the decoder refuses arrays of different lengths.  Reason: each stem of one `stored` has the same new frames, so a difference is a fault of the sender.
+* 2026-12-09, agent (implementer): the decision record is `docs/decisions/0036-engine-takes-stem-protocol.md`, the next free number.
+* 2026-12-09, agent (implementer): R2 is one test, `a_column_by_hand_follows_the_comparisons_of_one_sample`.  It also holds the checks of `OpenColumn::EMPTY`, of `frames()` and of `Default`.  Reason: each new test then failed first.
+* 2026-12-09, agent (implementer): `engine` and `xtask` name `stem-protocol` with `version = "0.1.0"` and its path, as they name `dsp`.
 
 ## Outcomes and retrospective
 

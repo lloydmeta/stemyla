@@ -3038,6 +3038,7 @@ dependencies = [
  "oxideav-aac",
  "realfft",
  "rusty_mp3",
+ "stem-protocol",
  "symphonia",
  "timestretch",
  "wasm-bindgen-test",
