@@ -2,8 +2,8 @@
 //! each [`PEAK_COLUMN_FRAMES`] frames of a lane.  The stem worker sends
 //! them with each `stored` reply, and the page makes the waveform of a
 //! growing lane from them.  So the two sides use one code (LAYER-1).  This
-//! module is pure Rust.  It names no JS crate, and nothing of another
-//! module, so it can reach no JS type (decision 0036).
+//! module is pure Rust, with no JS type (decision 0036).  A test of this
+//! file checks the usual routes to a JS type.
 
 /// The frames of one peak column: of a `stored` reply, and of a first
 /// column of a growing lane.
@@ -307,10 +307,14 @@ mod tests {
         assert_eq!(peaks.open_frames(), 1);
     }
 
-    /// Decision 0036: `engine` takes this module, so its code can reach no
-    /// JS type.  The text of this file before its tests names no JS crate.
-    /// It also names nothing of another module: it has no path from the
-    /// crate root or from the parent module, and no `use` line.
+    /// Decision 0036: `engine` takes this module, so it has no JS type.
+    /// The test reads the text of this file before its tests.  It fails if
+    /// that text names `js_sys`, `wasm_bindgen` or `web_sys`.  It fails on a
+    /// path with `crate::` or `super::`.  It fails on a line that starts
+    /// with `use` or `pub use`.  It does not read a child module, or an
+    /// alias of the crate (`extern crate self as`).  It does not read a
+    /// `use` with another visibility (`pub(crate) use`).  Review covers
+    /// those.
     #[test]
     fn the_peak_columns_name_no_js_crate() {
         let file = include_str!("peaks.rs");

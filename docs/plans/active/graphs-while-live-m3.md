@@ -349,6 +349,9 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
       * `use super::*;`: "the code has a path `super::`".
       * `pub use core::f32::consts::PI;`, with 4 spaces before it: "the code imports: `use core::f32::consts::PI;`".  This line shows the assert of a `use` line alone.
     * 3-2: a comment at the call of `emit` in `capture_chunks` says that `!growing` is a guard, and names the test of `emit`.  No code changed.
+  * Review round 4, at `17533a8`, under the late rule: one confirmed should-fix (4-1, DOC-1 and VERIFY-1) and one nit (4-2).
+    * 4-1, fixed in words on 2026-12-10: decision 0036, the module doc of `protocol/src/peaks.rs` and the doc comment of the test say what the test checks, and what it does not read.  The conclusion "it can reach no JS type" left.  No code of the test changed.
+    * 4-2, reported, not fixed: in the comment at the call of `emit` in `capture_chunks`, "The test of `emit` pins it" can be read as a test of the caller.
 
 ## Surprises and discoveries
 
