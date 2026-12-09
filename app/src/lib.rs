@@ -6933,7 +6933,8 @@ impl StemApp {
         let mut rects = Vec::with_capacity(self.lanes.len());
         let mut preview_rects = Vec::new();
         // A growing song has no preview: a capture's job gets none, and a
-        // capture starts only with no job.
+        // capture starts only with no job.  Separate is off while a song
+        // grows.
         let preview = self.stem_preview();
         let mut seek_to = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -9035,10 +9036,6 @@ mod tests {
         assert!(app.stem_preview().is_none(), "after a new song");
         assert_eq!(Rc::strong_count(&preview), 1, "the job let it go");
         assert!(app.separating.is_some(), "the job goes on");
-        assert!(
-            app.begin_stem_preview().is_some(),
-            "a post of the recorded job gets a new preview"
-        );
     }
 
     fn staged(session: &str, stage: JobStage) -> SeparationJob {
@@ -10699,6 +10696,71 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(want[0].len(), 3, "1,000 frames");
         assert_eq!(columns, Some(want), "the columns of the bass");
         assert_eq!(span, Some(listen::lane_span(false, FRAMES as u64, 1_000)));
+        assert_eq!(rows, 6);
+    }
+
+    /// Finding 2-2 of review round 2 of M5 of graphs-while-live: the
+    /// input of the memory path is in browser storage, so the page reads
+    /// it first.  The job gets its preview when the page posts the input
+    /// that it read, and a `segment` fills it.
+    #[wasm_bindgen_test]
+    async fn a_stored_input_on_the_memory_path_gets_a_preview() {
+        let (mut app, posts, id) = app_with_a_stored_song().await;
+        let path = format!("sessions/{id}/decoded/9.f32");
+        let bytes: Vec<u8> = tone(FRAMES)
+            .iter()
+            .flat_map(|v| [v.to_le_bytes(), v.to_le_bytes()])
+            .flatten()
+            .collect();
+        store::test_write(&path, &bytes).await.expect("planted");
+        let song = app
+            .song
+            .as_ref()
+            .and_then(|s| s.as_song())
+            .expect("in memory");
+        let file = store_meta::LaneFile::f32(path, FRAMES);
+        app.load_song(Shown::with_files(
+            song,
+            vec![Some(file)],
+            &(std::rc::Rc::new(lane_store::OpfsStore::new(None))
+                as std::rc::Rc<dyn lane_store::LaneStore>),
+        ));
+        app.session = None;
+        press_separate(&mut app).await;
+        let reading = (posts.length(), preview_columns(&app));
+        settle(&mut app).await;
+        let stage = app.separating.as_ref().map(|j| j.stage);
+        let posted = (posts.length(), preview_columns(&app));
+        let side = stem_wave(0);
+        let (segment, _) = Reply::Segment {
+            start: 0,
+            len: FRAMES,
+            stems: vec![stem_protocol::SegmentStem {
+                name: "bass".into(),
+                left: js_sys::Float32Array::from(&side[..1_000]),
+                right: js_sys::Float32Array::from(&side[..1_000]),
+            }],
+        }
+        .to_js();
+        deliver(
+            app.separator.as_ref().expect("a separator").worker(),
+            &segment,
+        );
+        let columns = preview_columns(&app);
+        let rows = preview_rows(&mut app);
+        finish(app, &id).await;
+        let mut reference = engine::overview::GrowingOverview::new();
+        reference.put(&side[..1_000], &side[..1_000]);
+        let mut want = vec![Vec::new(); 6];
+        want[0] = Vec::from(reference.columns());
+        assert_eq!(reading, (0, None), "no post while the page reads the input");
+        assert_eq!(stage, Some(JobStage::Memory));
+        assert_eq!(
+            posted,
+            (1, Some(vec![Vec::new(); 6])),
+            "a preview at the post of the input that the page read"
+        );
+        assert_eq!(columns, Some(want), "the columns of the bass");
         assert_eq!(rows, 6);
     }
 

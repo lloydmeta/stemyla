@@ -803,8 +803,8 @@ pub enum Reply {
         /// the reply has no peaks.  Else it has one list for each stem,
         /// each of the same length.  The decoder refuses each other shape.
         /// The page draws the waveform of each stem from the lists, when
-        /// the job has a sink: the link of a growing song, or the preview
-        /// of a separation of the open song.
+        /// the job has a sink.  A sink is the link of a growing song, or
+        /// the preview of a separation of the open song.
         peaks: Vec<Vec<(f32, f32)>>,
     },
     /// Browser storage failed: it could not hold the stems, or could not

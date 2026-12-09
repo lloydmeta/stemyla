@@ -1559,6 +1559,36 @@ export function spy_on_post(worker) {
         assert_eq!(stored, Some((2_000, 2_000)), "the stems at done");
     }
 
+    /// Finding 2-7 of review round 2 of M5 of graphs-while-live: on the
+    /// memory path, a `segment` requests a repaint only while the app owns
+    /// the preview.  After the drop, `done` still gives the stems.
+    #[wasm_bindgen_test]
+    fn a_segment_of_a_dropped_preview_requests_no_repaint() {
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        let owned = repaints.of(|| deliver(&sep.worker, &segment(0, 300, 600)));
+        let stored = stored_of(&preview);
+        drop(preview);
+        let dropped = repaints.of(|| deliver(&sep.worker, &segment(300, 300, 600)));
+        deliver(&sep.worker, &done());
+        let stems: Vec<(String, usize)> = sep
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Stem { name, left, .. } => Some((name, left.len())),
+                _ => None,
+            })
+            .collect();
+        sep.stop();
+        assert_eq!(stored, 300, "the preview took the first segment");
+        assert_eq!(owned, 1, "a repaint while the preview is owned");
+        assert_eq!(dropped, 0, "no repaint after the drop");
+        assert_eq!(stems, [("bass".to_string(), 600)], "the stems at done");
+    }
+
     /// A `segment` reply of `stems` (name, left, right) from `start`, of a
     /// song of `len`.
     fn segment_of(start: usize, len: usize, stems: &[(&str, &[f32], &[f32])]) -> JsValue {

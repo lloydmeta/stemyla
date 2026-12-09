@@ -75,7 +75,8 @@
 //!   is a 48 kHz WAV, or with `--flac` a 96 kHz FLAC.  Before the end of
 //!   the separation, the page's first line of the stem lanes names the
 //!   columns of each stem, and they are not all zero (M5 of
-//!   graphs-while-live).
+//!   graphs-while-live).  Its stored frames are fewer than the clip's
+//!   frames.
 //! * `worker-check`: the worker's separation against PyTorch's
 //!   (`--weights`, `--reference` from `tools/roformer_export.py`).
 //! * `memory-budget`: separate songs of 1 and 4 minutes, each in a new
