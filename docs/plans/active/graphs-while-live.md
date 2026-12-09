@@ -78,7 +78,9 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 ### M4: the stem lanes draw their waveforms, and the docs
 
 * A native type in `app/src/listen.rs` holds the overview of one lane: `put`, `put_columns` and `wave(frames) -> LaneWave`.  `Link` uses it for the original lane and for each stem.  M5 uses the same type with no `Link`.
-* `Link::stored` takes the peaks, in `onmessage`, so a hidden tab keeps them.
+* `Link::stored` takes the peaks, in `onmessage`, so a hidden tab keeps them.  The lists are in the order of `stems`.
+* Each job writes its stems from frame 0, so the peaks start at frame 0.  There is no resume.  A new job gets a new overview.
+* The last `stored` (`frames == len`) can end with a column of fewer than 256 frames.  The type takes it with `put_columns` as the last column.  Each draw is limited to the stored frames.
 * Each stem lane draws its waveform up to the smaller of the frames of its columns and the ready count.  The hatched band stays from the playable edge to the live edge.
 * A failure of the stems (`Link::fail`) removes the stems' waveforms.  The original lane keeps its waveform.
 * The mix lane, which `make_lanes` puts first, draws the original lane's waveform to the live edge.
@@ -95,10 +97,10 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 ### M5: a normal separation shows the waveforms of its stems while it runs
 
 * Scope, from decision 3: the waveforms only.  The stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.
-* While a separation of the open song runs, the page shows one preview lane for each stem, under the song's lanes.  Each draws its waveform up to the stored frames, and the band "separating" from there to the song's end.
+* While a separation of the open song runs, the page shows one preview lane for each stem, under the song's lanes.  Each draws its waveform up to the smaller of the frames of its columns and the stored frames, and the band "separating" from there to the song's end.
 * The preview lanes use the code of M4: the same native type for each stem, the same painter and the same scale.  The view spans the song's frames.
 * The state of the preview lanes is native code, with its own picker of a lane's wave: `StemApp::growing_wave_of` reads only the link.  Its UI test paints with `paint_growing_lane`, as M2's does.
-* The storage path takes the peaks of each `stored`.  The memory path gets each segment's samples in the page: it gives them to the same type with `put`.  If that needs more than a small change, the memory path gets a TD and no preview.
+* The storage path takes the peaks of each `stored`.  A `stored` names no job, and the job of the open song can wait behind the job of a capture.  The separator gives the peaks to the preview state, in `onmessage`, only when the front job is the job of the open song (no link).  The memory path gets each segment's samples in the page: it gives them to the same type with `put`.  If that needs more than a small change, the memory path gets a TD and no preview.
 * A failure, a cancel or a new song removes the preview lanes.  At the end, the stems' lanes replace them, as today.
 * The preview lanes take no click: a seek on them does nothing, or seeks the song as its own lanes do.  The team picks one, and records it.
 * DOC-1: `docs/ARCHITECTURE.md` and `README.md`, where they say when the stems show.
@@ -106,7 +108,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
   * A wasm test with the fake separation worker: after a `stored` with peaks, the app holds the columns of each stem, and `self.song` has no stem lane yet.
   * A UI test: the preview lanes paint during a separation, and a snapshot changes only where the lanes are.
   * A test for each of a failure, a cancel and a new song: no preview lane stays.
-  * `e2e stored-stems` or the scenario that separates a song in the page: the page's log names the columns of each stem before `done`.
+  * The scenario that separates a song in the page: the page's log names the columns of each stem before `done`.
 
 ## Validation and acceptance
 
@@ -210,6 +212,7 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, agent (M3's team leader): the page's wasm file grew by 9.5 kB at Step 1b, from the compiler's inlining of the smaller `scale()`.  It stands, with no `#[inline(never)]`.  The new edge alone added 68 bytes.
 * 2026-12-10, agent (M3's team leader): the test `the_peak_columns_name_no_js_crate` checks the usual routes from `stem_protocol::peaks` to a JS type: a JS crate name, `crate::`, `super::`, and a `use` or `pub use` line.  It does not check a child module, a crate alias or `pub(crate) use`; decision 0036 says so, and review covers those.  Round 2 added the test for a nit; rounds 3 and 4 each confirmed one fault of it.
 * 2026-12-10, agent (the orchestrator): M4's native type keeps no scale.  Since M3, `GrowingOverview::scale()` has no cost, so the type calls it at each draw.
+* 2026-12-10, agent (the orchestrator): M3's intent review had 1 round: no blocker, 2 should-fix and 3 nits, all plan text, and no change of M3's code.  M4 now says how the type takes the last, shorter column, and that each job starts at frame 0.  M5 now says which job's peaks reach the preview state, limits each draw to the stored frames, and names only the page scenario.  The orchestrator stops at 1 round, as for M1 and M2.
 
 ## Outcomes and retrospective
 
