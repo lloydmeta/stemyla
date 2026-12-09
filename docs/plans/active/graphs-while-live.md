@@ -64,7 +64,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 ### M3: the worker sends the peaks of each stem with `stored`
 
-* `Reply::Stored` gets `peaks`: for each job of the storage path, one `Float32Array` for each stem, in the order of `stems`, of `(low, high)` pairs.  Each pair is one whole column of `GROWING_COLUMN_FRAMES` frames.  The worker keeps the open column for the next `stored`, and sends it at the last `stored`.  A job of the memory path sends no `stored`.
+* `Reply::Stored` gets `peaks`: for each job of the storage path, one `Float32Array` for each stem, in the order of `stems`, of `(low, high)` pairs.  Each pair is one whole column of `GROWING_COLUMN_FRAMES` frames.  The worker keeps the open column for the next `stored`, and sends it at the last `stored`.  The caller of `emit` says whether the segment ends the song: a capture that grows has no last segment until its end.  A job of the memory path sends no `stored`.
 * The peaks come from the 16-bit values that the file holds, so they equal the peaks of the file.
 * One encoder and one decoder in `protocol/src/lib.rs` (PROTO-1).  The arrays are transferred (MEM-2).  The decoder refuses a `peaks` whose count differs from `stems`, or with an odd length.
 * `xtask e2e` writes its messages by hand: change them in the same commit.  Run `e2e stored-stems`, `worker-check` and `weights` on this Mac's GPU, and name the runs in the PR.
@@ -182,7 +182,8 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, agent (M1's team leader): `GROWING_COLUMN_FRAMES` is 256.  The small type is `PeakColumns`, which takes one frame at a time, as `GrowingOverview::put_frame` does.  Reason: the capture's block is interleaved, and the worker makes 16-bit values one sample at a time.
 * 2026-12-09, agent (M1's team leader): a growing lane shows whole columns only.  After a join, a NaN follows the join rule, since the peaks on the wire do not hold each side.  The milestone plan gives the reasons.
 * 2026-12-09, agent (M1's team leader): a column of 4 or more first columns with a NaN can differ between the pending path and a join of whole columns.  The plan accepts it, since only a capture's block can hold a NaN (`docs/plans/completed/graphs-while-live-m1.md`).
-* 2026-12-09, agent (M1's team leader): for M2, `GrowingOverview::scale()` allocates 16 kB for each call.  The painter reads it once for each draw, or keeps it until the columns change.
+* 2026-12-09, agent (M1's team leader): for M2, M4 and M5, `GrowingOverview::scale()` allocates 16 kB for each call.  The painter reads it once for each lane in each draw, or keeps it until the columns change.
+* 2026-12-09, agent (the orchestrator): M1's intent review had 1 round, with 3 nits and no blocker or should-fix.  Two nits changed plan text (the `scale()` note, and the last `stored` of M3); `PeakColumns::open_frames` stays.  The skill asks for the stop rule of step 11, so 3 rounds.  The orchestrator stops at 1, since no code changed and M1 has no user yet.  Each later milestone with a code finding in its intent review follows the stop rule.
 
 ## Outcomes and retrospective
 
