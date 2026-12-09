@@ -1,0 +1,262 @@
+# Waveforms while a capture grows, M5: a normal separation shows the waveforms of its stems while it runs
+
+## Purpose
+
+M5 of `docs/plans/active/graphs-while-live.md`.  Today, "Separate 6 stems" shows nothing of the stems until the separation ends.  After M5, the page shows one preview lane for each stem under the song's lanes while the separation runs.  Each preview lane draws the waveform of its stem as each part is stored.  The preview lanes show waveforms only: the stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.  M5 first repairs three choices of M4.
+
+## Context and orientation
+
+Terms:
+
+* Growing song, live edge, playable edge, overview, peaks: as the parent plan defines them.
+* Link: `app::listen::growing::Link`, the state of a growing song.  It is wasm32 only.
+* Job: `SeparationJob` (`app/src/lib.rs`), the record of the separation that runs, in `StemApp::separating`.
+* Storage path: the worker writes the stems to files, and sends `stored` replies with peaks.
+* Memory path: the worker sends each part of the stems to the page in a `segment` reply, as a left and a right `Float32Array` for each stem.
+* Sink: where the separator gives the peaks of one posted job.
+* Preview: the new state of this milestone, `listen::StemPreview`.
+* Preview lane: one lane of the preview, for one stem.
+
+The state at `33d93e1`:
+
+* `app/src/listen.rs` (native): `LaneOverview` (`put` of interleaved stereo, `put_columns`, `wave(frames)`), `StemOverviews` (`put(stems, peaks)` by name, `wave(stem, frames)` by index, `clear`, `line(frames)`), `LaneWave`, `LaneSpan`, `lane_span`, `wave_pixels` and `paint_growing_lane(painter, rect, view, span, wave, color)`.
+* `StemOverviews::line` starts with "listen:".  It makes the peak of each stem with a fold of the lane's columns.  `StemOverviews::put` finds a stem by its name with its own search.
+* `engine::overview::GrowingOverview` keeps `loudest`, the largest magnitude of its columns, for `scale()`.  It has no accessor.
+* `Link::stem_wave(stem, f)` limits the wave to the ready count (`params.ready()`).  The lane's fill and the seek limit end at the playable edge.  While the song grows, the playable edge is the ready count rounded down to a block of 32,768 frames (`engine::source::playable_edge`).
+* `StemApp::growing_wave_of(lane, f)` (`app/src/lib.rs`, wasm32 logic) finds a stem by its name with a third search, and reads only the link.
+* `app/src/separator.rs`: `Posted::Memory` and `Posted::Storage(StoredSoFar, Option<Rc<Link>>)`, oldest first in `separations`.  Each reply belongs to the front job.  The `Reply::Stored` arm of `onmessage` gives the peaks to the link of the front job, and drops them with no link.  The `Reply::Segment` arm calls `place_stems`, which copies each side into the song-length stems of `Assembly` through a closure `|ld, rd|`.
+* `Separator::separate(mix, session)` posts a job of the open song.  `StemApp::post_separation` and `StemApp::memory_input_read` call it.
+* `StemApp::separating: Option<SeparationJob>` is a wasm32 field.  `SeparationJob` and `StemApp::separation_job()` are native.  `job.serial` is the `song_serial` of the job's song.  `open_song` adds 1 to `song_serial`, and the job goes on for the song that left.
+* The job leaves `separating` at each end: `done` (`apply_separated`, `separation_stored`), an error of `separate`, `unstored` (`separation_unstored`, which can post the song again on the memory path), a stop of the worker (`Event::Stopped`), and the reset (`stop_separation`).  The page has no button that cancels a separation.  So "a cancel" in this plan is the reset's stop.
+* `StemApp::lanes_view` draws each lane of `self.lanes`.  It gives a growing song's lanes to `paint_growing_lane`.
+* `xtask/src/e2e.rs`, `separate`: drops a clip of 2 s (88,200 frames) and the model, and clicks "Separate 6 stems", at `chunk=16384&overlap=1`.  The clip separates on the storage path.  `xtask/src/e2e/capture.rs` has `stem_waves_of(line)` and `stem_waves_ok(line)`, which read the line of the stem lanes.
+* `docs/ARCHITECTURE.md` ("A growing song") says "The ready count can pass the playable edge, so a stem's waveform can end inside the band."
+
+## Plan of work
+
+Each new test fails first, on an assert.  Write the test against a body that compiles and gives a wrong value.  Record the failed assert of each test in Progress.  A test that passes at once gets a mutant by hand: break the code, see the failed assert, restore, and record it.  Run `cargo run -p xtask -- check --tier commit` before each commit, and sign each commit.  Each step is one commit.
+
+The design is the smallest that the parent plan allows.  It adds one native type (`StemPreview`), one field of the job, one sink for each posted job, one accessor of `engine`, and one more loop in `lanes_view`.  It adds no module, no crate, no wire field and no change of a worker.
+
+### Step 1: two repairs of M4 (`engine/src/overview.rs`, `app/src/listen.rs`, `app/src/listen/growing.rs`, `app/src/lib.rs`)
+
+* `GrowingOverview::loudest() -> f32`: the largest magnitude of the columns that went in, which `scale()` uses.  It is 0 for no column.
+* `LaneOverview::loudest()` gives it.  `StemOverviews::line` uses it, and the fold in `app` leaves.
+* `StemOverviews::wave_of(name, frames) -> Option<LaneWave>`: the wave of the stem with the name `name`.  `None` for a name that `STEMS` lacks.  One private function finds the index of a name.  `put` and `wave_of` use it.
+* `Link::stem_wave` takes the name, and calls `wave_of`.  `growing_wave_of` gives it the lane's name, with no search of its own.  A name that is not a stem gets `None`.
+* `StemOverviews::wave(stem, frames)` by index leaves if it has no caller.  Its tests move to `wave_of`.
+
+Tests:
+
+1. `engine`: `loudest()` is 0 for a new value.  After columns with the magnitudes 0.25 and 0.5 it is 0.5.  After a join it keeps 0.5.  It fails first with a body that gives 1.
+2. `app/src/listen.rs`: `wave_of("drums", ..)` gives the wave of the drums' own columns; `wave_of("mix", ..)` and `wave_of("", ..)` give `None`; the clamp of M4's test 6d holds through `wave_of`.
+3. M4's test 16 (the log line) still passes in this step with no change of an assert, after a join too.  Mutant by hand: a `loudest()` of 0 fails it.
+4. wasm, M4's tests 13 and 13b pass with no change of an assert.  The helper `stems_seen` calls `stem_wave` by name, and test 7's assert of index 6 becomes an assert of a name that is not a stem.
+
+### Step 2: a stem's waveform ends at the playable edge (`app/src/listen/growing.rs`, docs)
+
+* `Link::stem_wave` limits the wave to `self.params.playable_edge(frames)`, with `frames` as the frames of the growing song (`listen::LIMIT_FRAMES`), in place of the ready count.  It is the call that `lanes_view` makes for the fill and the seek limit.
+* While the song grows, a stem's wave ends at a block boundary, where the band starts.  After `done`, the playable edge is the ready count.
+* `docs/ARCHITECTURE.md`: replace "The ready count can pass the playable edge, so a stem's waveform can end inside the band." and "to the ready count" in that paragraph.  The new text says that each stem's waveform ends at the playable edge, where the fill ends.  Change the doc comments of `Link::stem_wave` and `growing_wave_of` too.
+* M4's tests follow: wasm tests 7, 8, 11, 12, 13 and 14 of `app/src/listen/web/tests/growing.rs`.  Tests 7, 8 and 11 get frame counts above one block of 32,768 frames.  So each still tells the columns' limit, the edge and the trim apart, and none asserts 0 only.  Test 12 gets a `done` before its assert of 868 frames.
+* The UI test `growing_stem_waves` and `assert_the_shapes_of_a_stem_wave` (`app/tests/listen.rs`) make their `LaneWave` by hand, and the painter does not change.  So this is a change of the test's input and of its snapshot, with no claim that it fails first.  Its asserts "the wave passes the playable edge" become "no line at or after the edge".  Test 5 is the test of the repair that fails first.
+* The snapshot `growing_stem_waves.png` changes.  Reason: the wave no longer draws under the label "separating".
+* The link keeps the call `params.playable_edge(..)` of its own `SharedParams`, as the parent plan names it.  The other option gives the `edge` of `lanes_view` through `growing_wave_of`; then the link's wave has no limit of its own for its tests.
+
+Tests:
+
+5. wasm: after a `stored` of 40,000 frames with 156 columns, each stem's wave has `frames` 32,768, which equals `params.playable_edge(..)`.  After a `stored` of 20,000 frames only, `frames` is 0.  It fails first on the real code of M4: 39,936 for 32,768.
+6. wasm: after `done` with `frames == len == 868`, each stem's wave has `frames` 868.
+7. UI test `growing_stem_waves` (`app/tests/listen.rs`), changed input: the last vertical segment is before `x_of(edge)`, and no vertical segment is at or after it.  The harness gives each stem a wave whose `frames` is the playable edge.
+
+### Step 3: the preview state (`app/src/listen.rs`, `xtask/src/e2e/capture.rs`)
+
+All native, in `app/src/listen.rs`:
+
+```rust
+impl LaneOverview {
+    /// Takes samples as a left and a right side, each frame in its order.
+    /// It borrows them (MEM-1).  Panics if the lengths differ.
+    pub fn put_sides(&mut self, left: &[f32], right: &[f32]);
+}
+
+impl StemOverviews {
+    /// The samples of one stem, by its name, as two sides.
+    pub fn put_sides(&mut self, name: &str, left: &[f32], right: &[f32]);
+}
+
+/// The waveforms of the stems of one separation of the open song, while
+/// it runs.  It holds no audio.
+pub struct StemPreview { /* StemOverviews, stored: u64, frames: u64 */ }
+
+impl StemPreview {
+    /// For a song of `frames` frames.
+    pub fn new(frames: u64) -> StemPreview;
+    /// A `stored` of the job: `frames` frames are stored.
+    pub fn stored(&mut self, frames: usize, stems: &[String], peaks: &[Vec<(f32, f32)>]);
+    /// One stem's part of a segment of the memory path, which starts at
+    /// frame `start`.
+    pub fn put_sides(&mut self, name: &str, start: usize, left: &[f32], right: &[f32]);
+    /// The end of a segment of the memory path: `frames` frames came.
+    pub fn segment_end(&mut self, frames: usize);
+    /// The picker: the wave of the lane with the name `name`, to the
+    /// stored frames.  `None` for a name that is not a stem.
+    pub fn wave_of(&self, name: &str) -> Option<LaneWave<'_>>;
+    /// The fill to the stored frames, and the band from there to the
+    /// song's end.  No band when all frames are stored.
+    pub fn span(&self) -> LaneSpan;
+    /// The song's frames: the view of each preview lane.
+    pub fn frames(&self) -> u64;
+    /// The log line, as `StemOverviews::line` gives it.
+    pub fn line(&self) -> String;
+}
+```
+
+* `LaneOverview::put_sides` calls `GrowingOverview::put(left, right)`.  No interleaved copy is made (MEM-1).
+* `StemPreview::stored` keeps the larger of its stored frames and `frames`, and at most the song's frames.  `wave_of` limits each wave to the stored frames, so the short last column draws to the song's end only.
+* `StemPreview::put_sides` takes a part only when `start` equals the stored frames.  So a part that comes twice, or out of order, adds nothing.  `segment_end` then sets the stored frames.
+* A preview of the memory path shows whole columns only.  The last part of fewer than 256 frames has no line until the end.  These peaks come from `f32` samples, not from the 16-bit values of a file.
+* The log line: `StemOverviews::line` gives the text with no prefix, "the stem lanes at N stored frames have columns of F frames: bass C (peak P), ...".  The link logs it after "listen: ".  The separator logs the preview's line after "separator: " (Step 4).
+* M4's native test 16 and wasm test 17 change with it: test 16 expects the text with no prefix, and test 17 expects "listen: " and `StemOverviews::line(600)`.
+* `StemPreview::put_sides` repeats a check of `Assembly::place`, which refuses a part that is out of order before the closure runs.  The guard stays as a stated defence, since the preview is also used with no `Assembly` in its native tests.
+* `xtask/src/e2e/capture.rs`: `stem_waves_of` reads the line from "the stem lanes at", after any prefix.  `capture-separate` still finds its line by "listen: the stem lanes".  Test 18 of M4 gets a line of each prefix.
+* A preview holds 6 overviews of 32 kB, about 200 kB (MEM-4).
+
+Native tests, in the tests of `app/src/listen.rs`:
+
+8. `LaneOverview::put_sides`: 3 parts of a known signal, whose lengths are not multiples of 256, give the columns of `put` of the same signal interleaved.  Sides of different lengths panic.
+9. `StemOverviews::put_sides`: the samples of "vocals" change only the lane of the vocals.  A name that `STEMS` lacks changes no lane.
+10. `StemPreview::stored`: two `stored` (300 frames with 1 column, 600 frames with 1 more).  `wave_of` of each stem has its own columns, with `frames` 256, then 512.  A `stored` of fewer frames does not lower the stored frames.  A `stored` of more than the song's frames stores the song's frames.
+11. `StemPreview::wave_of`: each name of `STEMS` gives its own wave; "mix", "original" and "" give `None`.  The last `stored` (`frames` 868 of a song of 868, 4 columns) gives `frames` 868.
+12. `StemPreview::span`: with 600 of 2,000 frames stored, `filled` is 600 and the band is 600 to 2,000.  With all frames stored, there is no band.  A new preview has `filled` 0 and the band 0 to 2,000.
+13. `StemPreview::put_sides` and `segment_end`: two segments in order give the columns of the joined sides.  A part with a `start` that is not the stored frames adds nothing.
+14. The line: `StemPreview::line` after a `stored` of 600 frames equals `StemOverviews::line(600)` of the same peaks, and starts with "the stem lanes at 600".
+15. `xtask`: test 18 with a "separator: " line and a "listen: " line; each rule still refuses its bad line.
+
+### Step 4: each posted job carries its sink (`app/src/separator.rs`)
+
+* A sink is a link, a preview or nothing:
+
+  ```rust
+  enum Sink {
+      None,
+      Link(Rc<Link>),
+      Preview(Weak<RefCell<StemPreview>>),
+  }
+  ```
+
+  `Posted::Storage(StoredSoFar, Sink)` and `Posted::Memory(Sink)` carry it.  A memory job never has a link; a comment says so.
+* The preview is a `Weak`.  The job of the app owns the `Rc` (Step 5).  When the app drops it, late peaks of that job go nowhere: the `upgrade` gives `None`.  The peaks of a job that waits behind another job cannot reach a sink before its turn, since each reply goes to the front job.
+* `Separator::separate(mix, session, preview: Option<&Rc<RefCell<StemPreview>>>)` puts the sink in the posted job.  `separate_capture` puts its link, or `Sink::None`.
+* `Reply::Stored`: the link gets `link.stored(..)` as today.  A preview gets `preview.stored(frames, &stems, &peaks)`.  With peaks that are not empty, the separator then logs "separator: " and the preview's line.  This runs in `onmessage`, so a hidden tab keeps the peaks.
+* `Reply::Segment`: `place_stems` gets the preview of the front job.  In the closure `|ld, rd|`, after the two `copy_to`, it gives `ld` and `rd` to `StemPreview::put_sides(name, start, ld, rd)`.  These are the slices of `Assembly`, so no copy is made (MEM-1).  After `asm.advance`, it calls `segment_end`, and logs the line.
+* A `stored` or a good `segment` gives no event today, so it requests no repaint.  After a preview takes peaks, the arm calls `ctx.request_repaint()`, so the preview lanes do not wait for the next `progress`.
+* The other arms keep their code: `done`, `unstored`, `error` and `onerror` give the link what they give it today.  A preview needs no call at an end: the app drops it.
+* If `Assembly` does not give the two slices of a part to the closure in order, or the change of the memory path needs more than these lines, stop.  Then the memory path gets a TD in `docs/tech-debt.md` and no preview, and the plan records it.
+
+wasm tests, in the tests of `app/src/separator.rs` (they have a fake worker and `stored(frames, len)`):
+
+16. Storage path: a job with a preview, then two `stored` with peaks.  The preview has the columns of each stem and the stored frames.  The page's log has one "separator: the stem lanes" line for each.  No egui frame ran.  It fails first with a separator that gives a preview nothing.
+17. Two jobs: a capture's job with a link at the front, and a job with a preview behind it.  A `stored` reaches only the link.  After the `done` of the first job, a `stored` reaches only the preview.
+18. A dropped preview: after the test drops its `Rc`, a `stored` with peaks logs no line of the stem lanes, and `done` still gives `Event::StemsStored`.
+19. Memory path: a job with a preview, then two `segment` replies.  The preview's columns equal those of the joined sides, the stored frames are the end of the second segment, and `Event::Stem` at `done` holds the same samples as today.
+20. A `stored` with empty `peaks` sets the stored frames, adds no column, and logs no line.
+
+### Step 5: the job owns the preview, and the page draws it (`app/src/lib.rs`)
+
+* `SeparationJob` gets `preview: Option<Rc<RefCell<listen::StemPreview>>>`.  A capture's job has none.  The job owns the preview, so each path that ends the job ends the preview, with no clear of its own.
+* `StemApp::separating` becomes a native field, so that the picker, the UI test and cargo-mutants see the same code.  Each of the three statements `self.separating = Some(..)` (`start_separation`, `separation_unstored` and the start of a capture) goes through a native `pub fn record_separation(&mut self, job: SeparationJob)`.  `app/tests/ui.rs` already drives `separation_job()` and `apply_separated` natively.
+* `separation_running()` stays as it is: natively it gives false, since `reading_stems` and each writer of the job but `record_separation` stay wasm32.  A native build starts no separation.  The plan changes no other `cfg`.
+* `pub fn begin_stem_preview(&mut self) -> Option<Rc<RefCell<listen::StemPreview>>>` (native): if a job is recorded and it is no capture's job, it gives the job a new preview of the open song's frames, and returns it.  `post_separation` and `memory_input_read` call it before they borrow `self.separator`, and give the result to `Separator::separate` as the sink.  Each caller has checked that the job is of the open song.  A post that is not sent removes the job, as today.
+* `pub fn stem_preview(&self) -> Option<Rc<RefCell<listen::StemPreview>>>` (native): the preview of the recorded job, with no condition.
+* `open_song` takes the preview out of the recorded job.  That take is the one rule for a new song.  So after a new song, no preview lane shows, and late peaks of the old job go nowhere.  The job itself goes on, as today.  A song that the user opens again from the Storage menu while its job runs shows no preview lane; its stems show at the end, as today.  The two other statements that add 1 to `song_serial` (the start of a capture and `close_song`) run only with no job or with a capture's job, so they need no take.
+* `pub preview_rects: Vec<Rect>` (native), which `lanes_view` sets in each frame: the rectangle of each preview lane, or none.  The early return with no song clears it.  Tests read it, as they read `lane_rects`.
+* `separation_unstored` posts the song again on the memory path with a new job.  That job gets a new preview through `begin_stem_preview`.
+* `lanes_view`: after the loop of the song's lanes, in the same scroll area, when `stem_preview()` gives a preview and no song grows, it draws one row for each stem of `STEMS`.  A row has the stem's name where a lane has its controls, in the same width as `lane_controls` (200), and a lane of `LANE_HEIGHT` with the stem's colour.  It paints with `listen::paint_growing_lane(painter, rect, preview.frames(), &preview.span(), preview.wave_of(name).as_ref(), color)`.  The row has no mute, solo, volume or save control.
+* The preview lanes take no click: their painter has `Sense::hover()`.  They are not in `self.lane_rects`, so the playhead line does not cross them.  Reason: decision 3 asks for waveforms only, and a preview lane is not a lane of the song.  The parent plan lets the team pick; the Decision log records it.
+* At `done`, the job leaves, so the preview lanes leave in that frame.  The stems' lanes show when the page has put them in place, as today.  Between the two, the status line says "putting the stems in place…", as today.
+* The band's label is `listen::SEPARATING_LABEL`, as for a capture.  No new UI text names an app or a service.
+* The status line and the progress of a separation do not change.
+
+Tests:
+
+21. Native, in the tests of `app/src/lib.rs`: `begin_stem_preview` with a recorded job gives a preview of the song's frames, and `stem_preview()` gives the same `Rc`.  With no job, or with a capture's job, it gives `None`.  After `open_song`, `stem_preview()` is `None`, and the old `Rc` has no other strong owner.
+22. UI test, in `app/tests/ui.rs`: an app with a song, a recorded job and a preview with 6 waves to 40% of the song.  The two apps of the test (with and with no preview) use a harness tall enough for each row with no scroll, as `render_folder` does.  A query by a stem's name can find two labels, so the test reads `preview_rects`.
+    * `preview_rects` has 6 rectangles, each with the left and the right of `lane_rects[0]`, under the last lane of the song.  The app with no preview has none.
+    * In each preview rectangle, the count of the vertical segments equals the count of `wave_pixels` for that stem's wave, and the band's sloped segments start at `x_of(stored)`.
+    * The pixels of the frame above the first preview row equal those of the same app with no preview: "a snapshot changes only where the lanes are".
+    * A new snapshot `stem_preview`.  No snapshot that exists changes in this step.
+    * A click on a preview lane requests no seek.
+23. wasm, with the fake separation worker, in the app's tests (as `stored_stems_are_moved_read_and_shown` does): after Separate on the storage path and a `stored` with peaks, `app.stem_preview()` holds the columns of each stem, and `app.song` has no stem lane yet.
+24. wasm, a failure: after a `stored` with peaks, an `error` of `separate` leaves no preview (`stem_preview()` is `None`), and a frame draws no preview row.
+25. wasm, `unstored`: the preview of the failed job leaves.  When the song goes again on the memory path, the new preview has no column.
+26. wasm, a cancel: after a `stored` with peaks, `stop_separation` (the reset's stop) leaves no preview.  A stop of the worker (`Event::Stopped`) leaves none.
+27. wasm, a new song: after a `stored` with peaks, `open_song` leaves no preview.  A later `stored` of the old job logs no line of the stem lanes.  The old job's `done` goes as today.
+28. wasm, the end: after `done`, no preview shows, and the stems show as today (the asserts of `stored_stems_are_moved_read_and_shown` hold).
+29. wasm, the memory path: after Separate of a song with no session and a `segment`, `stem_preview()` holds columns.
+
+### Step 6: the page scenario and the docs (`xtask/src/e2e.rs`, docs)
+
+* `e2e separate`: after the click, find the first line with "separator: the stem lanes at".  Check that it comes before the line of the separation's end ("as the separation ends"), and that `stem_waves_ok` passes on it: "the page names the columns of each stem before `done`".  The check is a pure function with a test (test 30): a log with the line before the end passes; a log with the line after the end, or with no line, fails.
+* If the clip's first `stored` has each peak below 0.0005, `stem_waves_ok` fails on a correct page.  Then check the first line that passes, still before the end, and record it.
+* DOC-1:
+  * `docs/ARCHITECTURE.md`, "From a song to six stems": while a separation of the open song runs, the page shows the preview lanes; where the peaks come from on each path; the sink of each job; what ends the preview.  "A growing song": the log line's two prefixes.  The list of what `e2e separate` checks, and the module doc of `xtask/src/e2e.rs`.
+  * `README.md`, "Using it", step 3: one sentence that the waveform of each stem shows while the separation runs, and the stems play at the end.
+  * The doc of the field `peaks` in `protocol/src/lib.rs`: the page draws them for each storage-path job.
+  * The doc comments of `Posted`, `Separator::separate`, `place_stems`, `SeparationJob` and `lanes_view`.
+* A doc change goes in the commit of the step that makes the doc wrong.  Step 6 is a last check for the rest.
+
+### Runs before review round 1
+
+On this Mac, with the model file `third_party/models/bs_roformer_sw.f16.safetensors`.  `docs/references/local-browser-testing.md` gives the setup.  Never quit a person's browser, and never stop `caffeinate`.
+
+* `cargo run -p xtask -- web-test` in Chrome, and once with `--browser safari`.
+* `cargo run -p xtask -- e2e separate --browser chrome --weights <the model file>`: passes with the new check.
+* `e2e capture-separate`, `e2e capture-input` and `e2e capture-play`, since the repairs change M4's code.  On macOS the fake route is the evidence (TD-109).
+* `STEMYLA_PERF_WEIGHTS=<the model file> cargo run -p xtask -- check --tier push`, with `$CHROMEDRIVER` set.
+* `e2e stored-stems`, `worker-check` and `weights` do not run: no wire message and no worker changes.
+
+## Validation and acceptance
+
+* `cargo test -p engine`, `cargo test -p app` and `cargo test -p xtask` pass, with tests 1 to 3, 8 to 15, 21, 22 and 30.
+* `cargo run -p xtask -- web-test` passes in Chrome and once in Safari, with tests 4 to 6, 16 to 20 and 23 to 29.
+* `e2e separate` passes with the model.  Its log has a "separator: the stem lanes at" line before the end of the separation.  With no GPU or model, list the run under "Not verified".
+* `e2e capture-separate`, `capture-input` and `capture-play` pass.
+* The push check passes.
+* `git diff --stat 33d93e1..HEAD` names no file of `worker/`, `decoder/`, `writer/` or `protocol/src/` but doc text of `protocol/src/lib.rs`.
+* The snapshots: `growing_stem_waves.png` changes (Step 2), and `stem_preview.png` is new.  No other snapshot changes.
+
+## Idempotence and recovery
+
+Each step is one signed commit on `graphs/while-live`.  A session that resumes reads Progress below.  After Steps 1 to 4, the page shows no preview: no job has a preview until Step 5.  A revert of Step 5 turns the preview off, and leaves the sinks unused.  A revert of Step 2 puts the stem's wave of a capture back to the ready count.
+
+## Progress
+
+* [ ] Step 1: two repairs of M4: `loudest()` and `wave_of`.
+* [ ] Step 2: a stem's waveform ends at the playable edge.
+* [ ] Step 3: the preview state, and the log line with no prefix.
+* [ ] Step 4: each posted job carries its sink.
+* [ ] Step 5: the job owns the preview, and the page draws it.
+* [ ] Step 6: the page scenario and the docs.
+* [ ] The runs before review round 1.
+* [ ] The review rounds.
+
+## Surprises and discoveries
+
+* None yet.
+
+## Decision log
+
+* 2026-12-10, agent (M5's team leader): the preview is `listen::StemPreview`, native, in `app/src/listen.rs`.  Its picker is `StemPreview::wave_of(name)`.  Reason: the parent plan asks for native state with its own picker; native tests and cargo-mutants see it.
+* 2026-12-10, agent (M5's team leader): the job owns the preview (`SeparationJob::preview`), and the separator's sink holds a `Weak`.  Reason: each path that ends the job ends the preview with no clear of its own, and late peaks of an old job go nowhere.  The other option, a field of `StemApp` beside the job, needs a clear at each of about 20 statements that end the job.
+* 2026-12-10, agent (M5's team leader): `StemApp::separating` becomes a native field.  Reason: the UI test and the picker need the job with no browser.
+* 2026-12-10, agent (M5's team leader): the preview lanes take no click, and the playhead line does not cross them.  Reason: decision 3 asks for waveforms only.
+* 2026-12-10, agent (M5's team leader): "a cancel" is the reset's stop of the worker (`stop_separation`), since the page has no button that cancels a separation.
+* 2026-12-10, agent (M5's team leader): a song that the user opens again while its job runs shows no preview lane.  Reason: `open_song` takes the preview, which is the one rule for a new song; the stems show at the end, as today.
+* 2026-12-10, agent (M5's team leader): the log line has no prefix in `StemOverviews::line`; the link adds "listen: " and the separator adds "separator: ".
+* 2026-12-10, agent (M5's team leader): at `done`, the preview lanes leave, and the stems' lanes show when the page has put them in place, as today.  The PR names the time between for the maintainer.
+* 2026-12-10, agent (M5's team leader): a stem's wave of a growing song is limited by `params.playable_edge(LIMIT_FRAMES)` in the link, the same call as the view's.
+
+## Outcomes and retrospective
+
+Not yet written.
