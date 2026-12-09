@@ -249,7 +249,20 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 7, the UI test `growing_stem_waves`: a change of input, with no claim that it fails first.  Its shape asserts passed at once: 400 lines, none at or after the edge.  It failed on its snapshot, "Image did not match snapshot. Diff: 324".
   * The snapshot `app/tests/snapshots/growing_stem_waves.png` changed: each stem's wave ends where the band starts, and no wave draws under the label "separating".  No other snapshot changed.
   * On the real code: `web-test --browser chrome tests::growing`, 56 passed.  `cargo test -p app --test listen`, 32 passed.
-* [ ] Step 3: the preview state, and the log line with no prefix.
+* [x] Step 3: the preview state, and the log line with no prefix, with tests 8 to 15.  Done 2026-12-10.  The first failed assert of each test, with a `put_sides`, a `stored` and a `segment_end` that do nothing, a `wave_of` that gives `None`, a `span` with its two values in the wrong places, a `frames()` of 0 and a `line` of no text:
+  * Test 8, `a_lane_overview_takes_two_sides`: no column for the 5 of the interleaved signal.
+  * Test 8, `a_lane_overview_refuses_sides_of_different_lengths`: "test did not panic as expected".
+  * Test 9, `the_stem_overviews_give_two_sides_to_the_stem_of_their_name`: "only the vocals", no column for 2.
+  * Test 10, `a_preview_takes_the_peaks_and_the_frames_of_each_stored`: `frames()`, 0 for 2,000.
+  * Test 11, `the_picker_of_a_preview_gives_the_wave_of_each_stem_by_its_name`: "bass", `None` for its 4 columns.
+  * Test 12, `the_span_of_a_preview_fills_to_the_stored_frames`: "a new preview", a fill of 2,000 for 0.
+  * Test 13, `a_preview_takes_the_sides_of_each_segment_in_order`: the fill after the first segment, 3,000 for 700.
+  * Test 14, `the_log_line_of_a_preview_is_the_line_of_its_stems`: "" for the line of the stems.
+  * Mutants by hand, each restored.  With the prefix "listen: " back in `StemOverviews::line`, test 14 and M4's test 16 failed: "listen: the stem lanes at 0" for "the stem lanes at 0".  With a `put_sides` that takes a part whose `start` is at or before the stored frames, test 13 failed on "a part that does not start at the stored frames", 8 columns for 5.  With a `store` that keeps the new frames, test 10 failed on "a stored of fewer frames", 400 for 600, and test 13 on "an earlier end", 700 for 1,500.
+  * With a `store` that has no limit of the song's frames, each test passed at first: `span` limits its fill too.  Test 10 got one more assert, on the stored frames of the line.  Then the mutant failed it: "the stored frames of the line".
+  * Test 15, `the_line_of_the_stem_lanes_is_checked_against_its_stored_frames` (M4's test 18, with a "separator: " line of each case): it passed at once, since `stem_waves_of` reads from "the stem lanes at".  Mutant by hand, restored: with the key "listen: the stem lanes at ", it failed on the numbers of the separator's line, `None` for the numbers of the link's line.
+  * M4's wasm test 17 now expects "listen: " and `StemOverviews::line(600)`.  It passed on the real code.  It has no run against a link with no prefix.
+  * On the real code: `cargo test -p app --lib listen`, 118 passed.  `cargo test -p xtask --lib the_line_of_the_stem_lanes`, passed.  `web-test --browser chrome tests::growing`, 56 passed.
 * [ ] Step 4: each posted job carries its sink.
 * [ ] Step 5: the job owns the preview, and the page draws it.
 * [ ] Step 6: the page scenario and the docs.
@@ -271,6 +284,9 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M5's team leader): the log line has no prefix in `StemOverviews::line`; the link adds "listen: " and the separator adds "separator: ".
 * 2026-12-10, agent (M5's team leader): at `done`, the preview lanes leave, and the stems' lanes show when the page has put them in place, as today.  The PR names the time between for the maintainer.
 * 2026-12-10, agent (M5's team leader): a stem's wave of a growing song is limited by `params.playable_edge(LIMIT_FRAMES)` in the link, the same call as the view's.
+* 2026-12-10, agent (M5's implementer): `StemPreview::segment_end` follows the rule of `stored`: it keeps the larger of the stored frames and its frames, and at most the song's frames.  Reason: one rule for the two paths, and a segment that comes twice does not lower the fill.
+* 2026-12-10, agent (M5's implementer): `StemPreview::span` is `lane_span(false, frames, stored)`: the song's frames in the place of the live edge, and the stored frames in the place of the playable edge.  Reason: one code for the fill and the band.
+* 2026-12-10, agent (M5's implementer): M4's test 8 is replaced by test 5, since its 600 stored frames can assert 0 only.  M4's test 11 gets a `done`, so it tells the block boundary and the trim apart.
 
 ## Outcomes and retrospective
 

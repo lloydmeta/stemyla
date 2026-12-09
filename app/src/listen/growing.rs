@@ -365,7 +365,7 @@ impl Link {
     /// The first `stored` sets the time of the automatic start: now, plus
     /// the start delay of chunk 0's time (M4).  After a failure, a
     /// `stored` changes nothing.  A `stored` with peaks logs the line of
-    /// the stem lanes ([`super::StemOverviews::line`]).
+    /// the stem lanes ([`super::StemOverviews::line`]) after "listen: ".
     pub fn stored(&self, frames: usize, stems: &[String], peaks: &[Vec<(f32, f32)>]) {
         if self.failed.get() {
             return;
@@ -373,7 +373,7 @@ impl Link {
         self.stems.borrow_mut().put(stems, peaks);
         if !peaks.is_empty() {
             // `e2e capture-separate` reads it.
-            log::info!("{}", self.stems.borrow().line(frames));
+            log::info!("listen: {}", self.stems.borrow().line(frames));
         }
         self.params.set_ready(self.ready_of(frames));
         let now = lg_now();

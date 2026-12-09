@@ -1838,7 +1838,8 @@ fn the_last_stored_gives_its_short_column_to_each_stem() {
 }
 
 /// Test 17: the link logs the line of the stem lanes at each `stored`
-/// with peaks, after it takes them.  A `stored` with no peaks logs none.
+/// with peaks, after it takes them, with the prefix "listen: ".  A
+/// `stored` with no peaks logs none.
 #[wasm_bindgen_test]
 fn each_stored_with_peaks_logs_the_line_of_the_stem_lanes() {
     let (mut app, _posts) = ready_app();
@@ -1863,7 +1864,7 @@ fn each_stored_with_peaks_logs_the_line_of_the_stem_lanes() {
         "{}",
         expected.line(600)
     );
-    assert_eq!(with_peaks, [expected.line(600)]);
+    assert_eq!(with_peaks, [format!("listen: {}", expected.line(600))]);
     assert!(
         with_none.is_empty(),
         "a stored with no peaks: {with_none:?}"

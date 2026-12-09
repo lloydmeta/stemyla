@@ -236,8 +236,10 @@ pub(super) fn original_wave_ok(
     }
 }
 
-/// The numbers of a `listen: the stem lanes at N stored frames have
-/// columns of F frames: bass C (peak P), ...` line.
+/// The numbers of a `the stem lanes at N stored frames have columns of F
+/// frames: bass C (peak P), ...` line.  The link of a growing song logs it
+/// after "listen: ", and the separator logs the line of a normal
+/// separation after "separator: " (M5 of graphs-while-live).
 #[derive(Debug, PartialEq)]
 pub(super) struct StemLanes {
     stored: f64,
@@ -246,8 +248,9 @@ pub(super) struct StemLanes {
     stems: Vec<(f64, f64)>,
 }
 
-/// The numbers of the page's line of the stem lanes.  `None` for a line
-/// that lacks a number, or a stem of `STEMS` in its place.
+/// The numbers of the page's line of the stem lanes, after any prefix.
+/// `None` for a line that lacks a number, or a stem of `STEMS` in its
+/// place.
 pub(super) fn stem_waves_of(line: &str) -> Option<StemLanes> {
     let key = "the stem lanes at ";
     let line = &line[line.find(key)?..];
@@ -1968,7 +1971,9 @@ mod tests {
     }
 
     /// Test 18 of M4 of graphs-while-live: the line of the stem lanes
-    /// passes only as the waveforms of its stored frames.
+    /// passes only as the waveforms of its stored frames.  Test 15 of M5:
+    /// each rule reads the line of the link ("listen: ") and the line of
+    /// the separator ("separator: ") the same.
     #[test]
     fn the_line_of_the_stem_lanes_is_checked_against_its_stored_frames() {
         let line_of = |stored: u32, column_frames: u32, lanes: [(u32, &str); 6]| {
@@ -2005,17 +2010,34 @@ mod tests {
             }),
             "the numbers of the line"
         );
-        // The form that test 16 of `app/src/listen.rs` pins: change the two
-        // together.  This test does not read the code of the app.
+        // The form that test 16 of `app/src/listen.rs` pins, after the
+        // prefix of the link: change the two together.  This test does not
+        // read the code of the app.
         assert_eq!(
-            good.split_once("growing.rs:380: ").map(|(_, line)| line),
+            good.split_once("growing.rs:380: listen: ")
+                .map(|(_, line)| line),
             Some(
-                "listen: the stem lanes at 20000 stored frames have columns of 256 frames: \
+                "the stem lanes at 20000 stored frames have columns of 256 frames: \
                  bass 78 (peak 0.412), drums 78 (peak 0.731), other 78 (peak 0.000), \
                  vocals 78 (peak 0.500), guitar 78 (peak 1.000), piano 78 (peak 0.001)"
             )
         );
         assert_eq!(stem_waves_ok(&good), Ok(()));
+        // The line of a normal separation, as the separator logs it.
+        let of_separator = |line: &str| {
+            line.replace(
+                "[app::listen::growing] app/src/listen/growing.rs:380: listen: ",
+                "[app::separator] app/src/separator.rs:420: separator: ",
+            )
+        };
+        let separated = of_separator(&good);
+        assert!(
+            separated.contains("separator: the stem lanes at 20000 stored frames")
+                && !separated.contains("listen"),
+            "{separated}"
+        );
+        assert_eq!(stem_waves_of(&separated), stem_waves_of(&good));
+        assert_eq!(stem_waves_ok(&separated), Ok(()));
         assert_eq!(stem_waves_ok(&line(256, 256, 1)), Ok(()), "one column");
         assert_eq!(
             stem_waves_ok(&line(868, 256, 4)),
@@ -2077,6 +2099,8 @@ mod tests {
         ];
         for (line, why) in bad {
             assert!(stem_waves_ok(&line).is_err(), "{why}: {line}");
+            let separated = of_separator(&line);
+            assert!(stem_waves_ok(&separated).is_err(), "{why}: {separated}");
         }
     }
 

@@ -1402,6 +1402,13 @@ impl LaneOverview {
         }
     }
 
+    /// Takes samples as a left and a right side, each frame in its order.
+    /// It borrows them, and copies none (MEM-1).  Panics if the lengths
+    /// differ.
+    pub fn put_sides(&mut self, left: &[f32], right: &[f32]) {
+        self.overview.put(left, right);
+    }
+
     /// Takes peak columns of `stem_protocol::PEAK_COLUMN_FRAMES` frames, in
     /// their order.  It counts each one as a whole column.  So after the
     /// short last column of a lane, the frames of the columns can pass the
@@ -1451,6 +1458,14 @@ impl StemOverviews {
         }
     }
 
+    /// The samples of one stem, by its name, as two sides.  A name that
+    /// `STEMS` lacks gives no column.  It borrows the sides (MEM-1).
+    pub fn put_sides(&mut self, name: &str, left: &[f32], right: &[f32]) {
+        if let Some(stem) = stem_index(name) {
+            self.lanes[stem].put_sides(left, right);
+        }
+    }
+
     /// The wave of the stem with the name `name`, which draws only before
     /// `frames`.  `None` for a name that `STEMS` lacks.
     pub fn wave_of(&self, name: &str, frames: u64) -> Option<LaneWave<'_>> {
@@ -1467,7 +1482,10 @@ impl StemOverviews {
     /// name, its columns and its loudest magnitude.  The magnitude is 0
     /// for a lane with no column.  The frames of a column are those of the
     /// first stem: each `stored` of a job gives each stem the same count
-    /// of columns.  `e2e capture-separate` reads the line.
+    /// of columns.  The line has no prefix.  The link of a growing song
+    /// logs it after "listen: ", and `e2e capture-separate` reads it.  The
+    /// separator logs the line of a preview after "separator: ", and
+    /// `e2e separate` reads it.
     pub fn line(&self, frames: usize) -> String {
         let lanes: Vec<String> = stem_protocol::STEMS
             .iter()
@@ -1479,10 +1497,82 @@ impl StemOverviews {
             .collect();
         let column_frames = self.lanes[0].wave(u64::MAX).column_frames;
         format!(
-            "listen: the stem lanes at {frames} stored frames have columns of {column_frames} \
-             frames: {}",
+            "the stem lanes at {frames} stored frames have columns of {column_frames} frames: {}",
             lanes.join(", ")
         )
+    }
+}
+
+/// The waveforms of the stems of one separation of the open song, while
+/// it runs.  It holds no audio: 6 overviews, about 200 kB (MEM-4).
+pub struct StemPreview {
+    stems: StemOverviews,
+    /// The frames of the stems that came: at most `frames`.
+    stored: u64,
+    /// The frames of the song.
+    frames: u64,
+}
+
+impl StemPreview {
+    /// For a song of `frames` frames.
+    pub fn new(frames: u64) -> StemPreview {
+        StemPreview {
+            stems: StemOverviews::new(),
+            stored: 0,
+            frames,
+        }
+    }
+
+    /// A `stored` of the job: `frames` frames are stored.  `peaks` holds
+    /// the new peak columns of each stem of `stems`, or nothing.  The
+    /// stored frames never go down, and never pass the song's frames.
+    pub fn stored(&mut self, frames: usize, stems: &[String], peaks: &[Vec<(f32, f32)>]) {
+        self.stems.put(stems, peaks);
+        self.store(frames);
+    }
+
+    /// One stem's part of a segment of the memory path, which starts at
+    /// frame `start`.  It takes the part only when `start` is the stored
+    /// frames.  So a part that comes twice, or out of order, adds nothing.
+    /// It borrows the sides (MEM-1).
+    pub fn put_sides(&mut self, name: &str, start: usize, left: &[f32], right: &[f32]) {
+        if start as u64 == self.stored {
+            self.stems.put_sides(name, left, right);
+        }
+    }
+
+    /// The end of a segment of the memory path: `frames` frames came.
+    pub fn segment_end(&mut self, frames: usize) {
+        self.store(frames);
+    }
+
+    /// Keeps the larger of the stored frames and `frames`, and at most
+    /// the song's frames.
+    fn store(&mut self, frames: usize) {
+        self.stored = self.stored.max(frames as u64).min(self.frames);
+    }
+
+    /// The picker: the wave of the lane with the name `name`, to the
+    /// stored frames.  `None` for a name that is not a stem.
+    pub fn wave_of(&self, name: &str) -> Option<LaneWave<'_>> {
+        self.stems.wave_of(name, self.stored)
+    }
+
+    /// The fill to the stored frames, and the band from there to the
+    /// song's end.  No band when all frames are stored.
+    pub fn span(&self) -> LaneSpan {
+        lane_span(false, self.frames, self.stored)
+    }
+
+    /// The song's frames: the view of each preview lane.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// The log line, as [`StemOverviews::line`] gives it, for the stored
+    /// frames.
+    pub fn line(&self) -> String {
+        self.stems.line(self.stored as usize)
     }
 }
 
@@ -3954,16 +4044,218 @@ mod tests {
         }
     }
 
+    /// The two sides of interleaved stereo samples.
+    fn sides(kept: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        (
+            kept.iter().copied().step_by(2).collect(),
+            kept.iter().copied().skip(1).step_by(2).collect(),
+        )
+    }
+
+    /// Test 8 of M5 of graphs-while-live: the two sides of a signal, in 3
+    /// parts, give the columns of the same signal interleaved.  A column
+    /// spans two parts.
+    #[test]
+    fn a_lane_overview_takes_two_sides() {
+        let signal = noise(13, 2 * 1_528);
+        let (left, right) = sides(&signal);
+        let mut interleaved = LaneOverview::new();
+        interleaved.put(&signal);
+        let mut lane = LaneOverview::new();
+        for part in [0..300, 300..751, 751..1_528] {
+            lane.put_sides(&left[part.clone()], &right[part]);
+        }
+        let (got, want) = (lane.wave(u64::MAX), interleaved.wave(u64::MAX));
+        assert_eq!(want.columns.len(), 5, "1,528 frames");
+        assert_eq!(got.columns, want.columns);
+        assert_eq!((got.frames, got.scale), (want.frames, want.scale));
+    }
+
+    /// Test 8: sides of different lengths have a frame of one sample.
+    #[test]
+    #[should_panic(expected = "the sides of a block differ")]
+    fn a_lane_overview_refuses_sides_of_different_lengths() {
+        LaneOverview::new().put_sides(&[0.25; 300], &[0.25; 299]);
+    }
+
+    /// Test 9: the samples of one stem change only the lane of its name.
+    /// A name that `STEMS` lacks changes no lane.
+    #[test]
+    fn the_stem_overviews_give_two_sides_to_the_stem_of_their_name() {
+        let signal = noise(17, 2 * 600);
+        let (left, right) = sides(&signal);
+        let mut stems = StemOverviews::new();
+        stems.put_sides("vocals", &left, &right);
+        let mut want = vec![Vec::new(); 6];
+        want[3] = Vec::from(reference(&signal).columns());
+        assert_eq!(want[3].len(), 2, "600 frames");
+        assert_eq!(columns_of(&stems), want, "only the vocals");
+        for name in ["kazoo", "mix", ""] {
+            stems.put_sides(name, &left, &right);
+        }
+        assert_eq!(columns_of(&stems), want, "a name that STEMS lacks");
+    }
+
+    /// The columns and the frames of the wave of each stem of a preview.
+    /// A stem with no wave has no entry.
+    fn preview_waves(preview: &StemPreview) -> Vec<(Vec<(f32, f32)>, u64)> {
+        stem_protocol::STEMS
+            .iter()
+            .filter_map(|name| preview.wave_of(name))
+            .map(|wave| (Vec::from(wave.columns), wave.frames))
+            .collect()
+    }
+
+    /// `columns` with `frames` for each stem.
+    fn waves_to(columns: &[Vec<(f32, f32)>], frames: u64) -> Vec<(Vec<(f32, f32)>, u64)> {
+        columns.iter().map(|c| (c.clone(), frames)).collect()
+    }
+
+    /// Test 10: each `stored` gives each stem its own columns, and the
+    /// stored frames.  The stored frames never go down, and never pass the
+    /// song's frames.
+    #[test]
+    fn a_preview_takes_the_peaks_and_the_frames_of_each_stored() {
+        let (first, second) = (stem_peaks(100, 1), stem_peaks(120, 1));
+        let joined: Vec<Vec<(f32, f32)>> = first
+            .iter()
+            .zip(&second)
+            .map(|(a, b)| a.iter().chain(b).copied().collect())
+            .collect();
+        assert_ne!(joined[0], joined[1], "each stem has its own values");
+        let mut preview = StemPreview::new(2_000);
+        assert_eq!(preview.frames(), 2_000);
+        preview.stored(300, &stem_names(), &first);
+        assert_eq!(preview_waves(&preview), waves_to(&first, 256));
+        assert_eq!(preview.span().filled, 300);
+        preview.stored(600, &stem_names(), &second);
+        assert_eq!(preview_waves(&preview), waves_to(&joined, 512));
+        assert_eq!(preview.span().filled, 600);
+        preview.stored(400, &stem_names(), &[]);
+        assert_eq!(preview.span().filled, 600, "a stored of fewer frames");
+        assert_eq!(preview_waves(&preview), waves_to(&joined, 512));
+        preview.stored(5_000, &stem_names(), &[]);
+        assert_eq!(preview.span().filled, 2_000, "at most the song's frames");
+        assert!(
+            preview.line().starts_with("the stem lanes at 2000 stored"),
+            "the stored frames of the line: {}",
+            preview.line()
+        );
+    }
+
+    /// Test 11: the picker gives each stem its own wave, by its name, to
+    /// the stored frames.  A name that is not a stem has none.  The short
+    /// last column draws to the song's end only.
+    #[test]
+    fn the_picker_of_a_preview_gives_the_wave_of_each_stem_by_its_name() {
+        let peaks = stem_peaks(140, 4);
+        let mut preview = StemPreview::new(868);
+        preview.stored(868, &stem_names(), &peaks);
+        for (stem, name) in stem_protocol::STEMS.iter().enumerate() {
+            let wave = preview.wave_of(name);
+            assert_eq!(
+                wave.map(|wave| wave.columns),
+                Some(&peaks[stem][..]),
+                "{name}"
+            );
+            assert_eq!(wave.map(|wave| wave.frames), Some(868), "{name}");
+            assert_eq!(wave.map(|wave| wave.column_frames), Some(256), "{name}");
+        }
+        for name in ["mix", "original", ""] {
+            assert!(preview.wave_of(name).is_none(), "{name:?} is no stem");
+        }
+        let early = {
+            let mut preview = StemPreview::new(868);
+            preview.stored(300, &stem_names(), &peaks);
+            preview_waves(&preview)
+        };
+        assert_eq!(early, waves_to(&peaks, 300), "the stored frames limit");
+    }
+
+    /// Test 12: the fill ends at the stored frames, and the band goes from
+    /// there to the song's end.
+    #[test]
+    fn the_span_of_a_preview_fills_to_the_stored_frames() {
+        let mut preview = StemPreview::new(2_000);
+        let span = |filled: u64, band: Option<Range<u64>>| LaneSpan { filled, band };
+        assert_eq!(preview.span(), span(0, Some(0..2_000)), "a new preview");
+        preview.stored(600, &stem_names(), &[]);
+        assert_eq!(preview.span(), span(600, Some(600..2_000)));
+        preview.stored(2_000, &stem_names(), &[]);
+        assert_eq!(preview.span(), span(2_000, None), "all frames are stored");
+    }
+
+    /// Test 13: the segments of the memory path, in order, give the
+    /// columns of the joined sides of each stem.  A part that does not
+    /// start at the stored frames adds nothing.
+    #[test]
+    fn a_preview_takes_the_sides_of_each_segment_in_order() {
+        let signals: Vec<(Vec<f32>, Vec<f32>)> = (0..6)
+            .map(|stem| sides(&noise(160 + stem, 2 * 1_500)))
+            .collect();
+        let mut preview = StemPreview::new(3_000);
+        let put = |preview: &mut StemPreview, start: usize, part: Range<usize>| {
+            for (name, (left, right)) in stem_protocol::STEMS.iter().zip(&signals) {
+                preview.put_sides(name, start, &left[part.clone()], &right[part.clone()]);
+            }
+        };
+        put(&mut preview, 0, 0..700);
+        preview.segment_end(700);
+        assert_eq!(preview.span().filled, 700);
+        put(&mut preview, 700, 700..1_500);
+        preview.segment_end(1_500);
+        let want: Vec<Vec<(f32, f32)>> = signals
+            .iter()
+            .map(|(left, right)| {
+                let mut overview = GrowingOverview::new();
+                overview.put(left, right);
+                Vec::from(overview.columns())
+            })
+            .collect();
+        assert_eq!(want[0].len(), 5, "1,500 frames");
+        assert_ne!(want[0], want[1], "each stem has its own values");
+        assert_eq!(preview_waves(&preview), waves_to(&want, 1_280));
+        assert_eq!(preview.span(), lane_span(false, 3_000, 1_500));
+        // The same segment again, an earlier one, and one after a gap.
+        for start in [700, 0, 2_000] {
+            put(&mut preview, start, 700..1_500);
+        }
+        assert_eq!(
+            preview_waves(&preview),
+            waves_to(&want, 1_280),
+            "a part that does not start at the stored frames"
+        );
+        preview.segment_end(700);
+        assert_eq!(preview.span().filled, 1_500, "an earlier end");
+    }
+
+    /// Test 14: the line of a preview is the line of its stems at its
+    /// stored frames, with no prefix.
+    #[test]
+    fn the_log_line_of_a_preview_is_the_line_of_its_stems() {
+        let peaks = stem_peaks(180, 2);
+        let mut preview = StemPreview::new(2_000);
+        preview.stored(600, &stem_names(), &peaks);
+        let mut stems = StemOverviews::new();
+        stems.put(&stem_names(), &peaks);
+        assert_eq!(preview.line(), stems.line(600));
+        assert!(
+            preview.line().starts_with("the stem lanes at 600 stored"),
+            "{}",
+            preview.line()
+        );
+    }
+
     /// Test 16: the log line of the stem lanes has the stored frames, the
     /// frames of a column, and the columns and the loudest magnitude of
     /// each stem.  A silent stem and a stem with no column have the peak 0.
-    /// Test 18 of `xtask/src/e2e/capture.rs` reads a line of this form:
-    /// change the two together.
+    /// The line has no prefix (M5).  Test 18 of `xtask/src/e2e/capture.rs`
+    /// reads a line of this form: change the two together.
     #[test]
     fn the_log_line_of_the_stem_lanes() {
         assert_eq!(
             StemOverviews::new().line(0),
-            "listen: the stem lanes at 0 stored frames have columns of 256 frames: \
+            "the stem lanes at 0 stored frames have columns of 256 frames: \
              bass 0 (peak 0.000), drums 0 (peak 0.000), other 0 (peak 0.000), \
              vocals 0 (peak 0.000), guitar 0 (peak 0.000), piano 0 (peak 0.000)"
         );
@@ -3979,7 +4271,7 @@ mod tests {
         stems.put(&stem_names(), &peaks);
         assert_eq!(
             stems.line(600),
-            "listen: the stem lanes at 600 stored frames have columns of 256 frames: \
+            "the stem lanes at 600 stored frames have columns of 256 frames: \
              bass 2 (peak 0.412), drums 2 (peak 0.731), other 2 (peak 0.000), \
              vocals 2 (peak 0.500), guitar 2 (peak 1.000), piano 2 (peak 0.001)"
         );
@@ -3989,7 +4281,7 @@ mod tests {
         stems.put(&odd, &peaks);
         assert_eq!(
             stems.line(1_024),
-            "listen: the stem lanes at 1024 stored frames have columns of 256 frames: \
+            "the stem lanes at 1024 stored frames have columns of 256 frames: \
              bass 4 (peak 0.412), drums 4 (peak 0.731), other 4 (peak 0.000), \
              vocals 4 (peak 0.500), guitar 4 (peak 1.000), piano 2 (peak 0.001)"
         );
@@ -3999,7 +4291,7 @@ mod tests {
         joined.put(&stem_names(), &long);
         assert_eq!(
             joined.line(1_048_832),
-            "listen: the stem lanes at 1048832 stored frames have columns of 512 frames: \
+            "the stem lanes at 1048832 stored frames have columns of 512 frames: \
              bass 2048 (peak 0.250), drums 2048 (peak 0.250), other 2048 (peak 0.250), \
              vocals 2048 (peak 0.250), guitar 2048 (peak 0.250), piano 2048 (peak 0.250)"
         );
