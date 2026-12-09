@@ -170,10 +170,11 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
   * Test 12, `put_frame_of_each_frame_equals_put`: "the signal passes a join", 256 frames for 512.
 * [x] Step 3: the doc.  Done 2026-12-09.
 * [x] `check --tier push` passes.  Done 2026-12-09: 12 lines passed.  `cargo test -p engine` and `cargo build -p xtask` pass too.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-09: 4 rounds, and the stop rule of decision 0024 holds at round 4.
   * 2026-12-09: round 1, at `e97d4d2`.  2 confirmed should-fix, both weak tests (the order of the pending join; the size of the reserve), and 8 nits.  The round fixed all but one nit, which has no fix at `HEAD`.  Mutants: 147 tested, 0 missed.
   * 2026-12-09: round 2, at `9cdfbdd`.  No blocker and no should-fix; 3 nits on this plan, all fixed.  Mutants: none in the diff.
   * 2026-12-09: round 3, at `358e92e`.  1 confirmed should-fix, a weak test (the pending column across join 2 and later), fixed with test 14.  1 nit on the parent plan, sent to the orchestrator as a diff.  Mutants: none in the diff.
+  * 2026-12-09: round 4, at `ba732d4`, with the late rule.  No findings.  Mutants: none in the diff.  It is the last round.
 
 ## Surprises and discoveries
 
@@ -199,4 +200,23 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 
 ## Outcomes and retrospective
 
-Not yet written.
+Written 2026-12-09.
+
+Achieved:
+
+* `engine::overview` has `GROWING_COLUMN_FRAMES` (256), `PeakColumns` and `GrowingOverview`, with 15 new tests.  `cargo test -p engine overview` passes 21 tests.
+* `OverviewBuilder` shares its comparisons with the two types (`OpenColumn`), and gives the same columns and scale as before.
+* `docs/ARCHITECTURE.md` and the module doc name the two types.
+* The review had 4 rounds.  The code of the two types did not change in a round.  Three confirmed findings were weak tests, and each got a test that failed first with its mutant.
+
+Not achieved, or left for later:
+
+* `scale()` allocates 16 kB for each call.  M2's painter must read it once for each draw, or keep it until the columns change.
+* A column of 4 or more first columns with a NaN can differ between the pending path and a join of whole columns.  The plan accepts it (Decision log).
+* A mutant at `overview_scale` (`>` to `>=`), in code that this branch does not change, passes the tests.  The orchestrator lists it in the PR.
+
+To do differently:
+
+* `cargo-mutants` does not swap operands, change a reserve or drop a carried value.  For a type with state across calls, write a test with hand-made values for each path of the state before the first review round.
+* A step that makes the parent plan wrong gives a step checkpoint before its commit, so the parent plan changes in the same commit (finding 1-6).
+* The plan review caught the two largest design faults (a slice API that forced copies, and wrong join numbers) before any code.  Keep its 2 rounds.
