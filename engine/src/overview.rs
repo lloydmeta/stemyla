@@ -42,9 +42,9 @@ pub fn lane_columns(left: &[f32], right: &[f32]) -> (Vec<(f32, f32)>, f32) {
 }
 
 /// The scale that makes the loudest of `cols` fill the lane, with
-/// `dsp::biggest`.  A silent lane has the scale 1.  [`lane_columns`] and
-/// [`OverviewBuilder`] use it, and so does a reader of an overview file,
-/// which holds only the columns.
+/// `dsp::biggest`.  A silent lane has the scale 1.  [`lane_columns`],
+/// [`OverviewBuilder`] and [`GrowingOverview`] use it.  So does a reader of
+/// an overview file, which holds only the columns.
 pub fn overview_scale(cols: &[(f32, f32)]) -> f32 {
     let magnitudes: Vec<f32> = cols.iter().map(|(lo, hi)| lo.abs().max(hi.abs())).collect();
     let loudest = if magnitudes.is_empty() {
@@ -213,7 +213,7 @@ impl GrowingOverview {
     }
 
     /// The scale of `columns()`, as [`overview_scale`] gives it.  Each call
-    /// reads each column.
+    /// reads each column, and allocates one `f32` for each column.
     pub fn scale(&self) -> f32 {
         overview_scale(&self.columns)
     }
@@ -521,6 +521,7 @@ mod tests {
         for block in [7_919, 131_072] {
             let mut overview = GrowingOverview::new();
             let first_home = home(&overview);
+            assert_eq!(first_home.1, COLUMNS, "the reserve of a lane");
             let mut put = 0;
             for (l, r) in left.chunks(block).zip(right.chunks(block)) {
                 overview.put(l, r);
@@ -782,6 +783,38 @@ mod tests {
                 "{first}: a join"
             );
         }
+    }
+
+    /// After the first join, each column is the join of a pending column
+    /// with the next first column.  That join has the order of a join of a
+    /// pair: the pending column is first.
+    #[test]
+    fn a_pending_column_is_the_first_of_its_join() {
+        let plain = (-0.5_f32, 0.5_f32);
+        let nan = (f32::NAN, f32::NAN);
+        let pairs = [
+            (nan, (-0.7, 0.7), nan, "a NaN in the pending column stays"),
+            (
+                (-0.25, 0.25),
+                nan,
+                (-0.25, 0.25),
+                "a NaN after it is ignored",
+            ),
+            ((0.0, 0.0), (-0.0, -0.0), (0.0, 0.0), "0.0 stays"),
+            ((-0.0, -0.0), (0.0, 0.0), (-0.0, -0.0), "-0.0 stays"),
+        ];
+        let mut overview = GrowingOverview::new();
+        // 4,098 first columns: one join, and no pending column.
+        overview.put_columns(&vec![plain; COLUMNS + 2]);
+        assert_eq!(overview.column_frames(), 512);
+        assert_eq!(overview.columns().len(), COLUMNS / 2 + 1);
+        for (pending, next, want, when) in pairs {
+            overview.put_columns(&[pending]);
+            overview.put_columns(&[next]);
+            let made = *overview.columns().last().expect("a column");
+            assert_eq!(pair_bits(made), pair_bits(want), "{when}");
+        }
+        assert_eq!(overview.columns().len(), COLUMNS / 2 + 1 + pairs.len());
     }
 
     /// No user does this.  The open column of `put` stays open, and the
