@@ -280,7 +280,8 @@ pub(super) fn stem_waves_of(line: &str) -> Option<StemLanes> {
 /// columns, 1 to 4,096, of 256 frames times a power of two.  The columns
 /// pass the stored frames by less than 256 frames: the short last column.
 /// They lack less than one column of the stored frames.  Each peak is
-/// from 0 to 1, and at least one is above 0.
+/// from 0 to 1, and at least one is above 0.  No peak passes 1: the
+/// worker makes the peaks from the 16-bit values of the stem files.
 pub(super) fn stem_waves_ok(line: &str) -> std::result::Result<(), String> {
     let StemLanes {
         stored,
@@ -2004,7 +2005,8 @@ mod tests {
             }),
             "the numbers of the line"
         );
-        // The line of the app, so the two sides read one format.
+        // The form that test 16 of `app/src/listen.rs` pins: change the two
+        // together.  This test does not read the code of the app.
         assert_eq!(
             good.split_once("growing.rs:380: ").map(|(_, line)| line),
             Some(

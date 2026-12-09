@@ -3940,6 +3940,8 @@ mod tests {
     /// Test 16: the log line of the stem lanes has the stored frames, the
     /// frames of a column, and the columns and the loudest magnitude of
     /// each stem.  A silent stem and a stem with no column have the peak 0.
+    /// Test 18 of `xtask/src/e2e/capture.rs` reads a line of this form:
+    /// change the two together.
     #[test]
     fn the_log_line_of_the_stem_lanes() {
         assert_eq!(
@@ -3973,6 +3975,16 @@ mod tests {
             "listen: the stem lanes at 1024 stored frames have columns of 256 frames: \
              bass 4 (peak 0.412), drums 4 (peak 0.731), other 4 (peak 0.000), \
              vocals 4 (peak 0.500), guitar 4 (peak 1.000), piano 2 (peak 0.001)"
+        );
+        // After a join, the line has the frames of a joined column.
+        let long = vec![vec![(-0.25, 0.125); 4_097]; 6];
+        let mut joined = StemOverviews::new();
+        joined.put(&stem_names(), &long);
+        assert_eq!(
+            joined.line(1_048_832),
+            "listen: the stem lanes at 1048832 stored frames have columns of 512 frames: \
+             bass 2048 (peak 0.250), drums 2048 (peak 0.250), other 2048 (peak 0.250), \
+             vocals 2048 (peak 0.250), guitar 2048 (peak 0.250), piano 2048 (peak 0.250)"
         );
     }
 
