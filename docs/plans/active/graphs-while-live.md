@@ -167,7 +167,7 @@ Decision 0024, through the `review-rounds` skill.
 ## Progress
 
 * [x] M1: the growing overview (engine).  Done 2026-12-09.  `engine::overview` has `GROWING_COLUMN_FRAMES` (256), `PeakColumns` and `GrowingOverview`.  Review: 4 rounds, 12 agents, 590,206 tokens, 19.9 wall minutes, 0 interventions.  Rounds 1 to 3 fixed 3 weak tests and 11 of 12 nits; round 4 had no findings and no fix.  Debt: none.  The log is `docs/reviews/graphs-while-live-m1.md`.
-* [ ] M2: the original lane draws its waveform while the song grows.
+* [x] M2: the original lane draws its waveform while the song grows.  Done 2026-12-09.  `listen::paint_growing_lane` takes the wave of any lane (`listen::LaneWave`), `Link` holds one `GrowingOverview` for the original lane, and `e2e capture-separate` checks the page's line of the wave.  Review: 5 rounds, 16 agents, 874,167 tokens, 15.8 wall minutes, 0 interventions.  Rounds 1 and 3 each added one assert to a test; rounds 2, 4 and 5 changed docs only; round 4 fixed one significant doc sentence, and 5 nits of rounds 4 and 5 are reported and not fixed.  Debt: none.  The log is `docs/reviews/graphs-while-live-m2.md`.
 * [ ] M3: the worker sends the peaks of each stem with `stored`.
 * [ ] M4: the stem lanes draw their waveforms, and the docs.
 * [ ] M5: a normal separation shows the waveforms of its stems while it runs.
@@ -187,6 +187,12 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, agent (the orchestrator): M1's intent review had 1 round, with 3 nits and no blocker or should-fix.  Two nits changed plan text (the `scale()` note, and the last `stored` of M3); `PeakColumns::open_frames` stays.  The skill asks for the stop rule of step 11, so 3 rounds.  The orchestrator stops at 1, since no code changed and M1 has no user yet.  Each later milestone with a code finding in its intent review follows the stop rule.
 * 2026-12-09, agent (M2's team leader): the log-line check of M2 is in `e2e capture-separate`, not `e2e capture`.  Reason: only a capture with the model has a growing song.  A growing song shows 8 lanes, since `make_lanes` puts the mix lane first; the mix lane has no waveform until the end.
 * 2026-12-09, agent (the orchestrator): in M4, the mix lane of a growing song draws the original lane's waveform, to the live edge.  Reason: the mix lane of the kept capture draws the capture's overview, so the lane looks the same before and after the end.
+* 2026-12-09, agent (M2's team leader): the painter of a growing lane takes `Option<&listen::LaneWave>`: the columns, the column frames, the scale and the frames to draw to.  `listen::wave_pixels` gives the lines.  Reason: M4 and M5 draw the stems with the same painter, with `frames` as the smaller of the columns' frames and the ready count.
+* 2026-12-09, agent (M2's team leader): the link keeps the scale of the original lane, and sets it after each block.  Reason: `scale()` allocates 16 kB, a draw runs 60 times a second, and a block comes about once a second.  No test pins that a draw does not call `scale()`; it is a choice of cost.
+* 2026-12-09, agent (M2's team leader): the overview of the original lane holds the samples that the backlog accepted.  After a failed write, the file holds only the first part of them, and `trim(written)` limits the wave.
+* 2026-12-09, agent (M2's team leader): after the stop, the waveform ends at the last kept frame, or at the last whole column before it.  Its last line reads its whole column, so it can hold samples of less than one column after the kept song.  Reason: a split of a column needs the samples, which the link does not keep; after a user stop those samples are zeros.
+* 2026-12-09, agent (M2's team leader): the page logs "listen: the original lane has C columns of F frames, N frames" at each stop that keeps the capture (`Link::trim`).  A wasm test reads the page's log with the test logger of `decode_tests` (`start_log`, `logged`, now `pub(crate)`).
+* 2026-12-09, agent (M2's team leader): a pixel of the wave with a low or a high that is not finite draws no line.  `draw_wave`, for the kept songs, still draws such a pixel; M2 did not change it.
 
 ## Outcomes and retrospective
 
