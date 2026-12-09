@@ -269,6 +269,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M4's implementer): `stem_waves_of` reads the lanes of the line as 6 entries in the order of `STEMS`, each with its name first.  Reason: a search for the next "(peak" after a name took the peak of the next stem when a stem had none.
 * 2026-12-10, agent (M4's implementer): the column size of the log line is that of the first stem.  Each stem of one job gets the same count of columns, so each has the same column size; `stem_waves_ok` checks the counts.
 * 2026-12-10, agent (M4's implementer): the wire text of `protocol/src/lib.rs` did not say what the page does with `peaks`.  The doc of the field `peaks` now has one sentence on the link.  No code of `protocol/` changed.
+* 2026-12-10, agent (M4's team leader): a stem's wave can pass the playable edge by at most one block of the reader, and then draws under the start of the label "separating".  It stays, and the label does not move.  Reason: the parent plan sets the draw limit to the ready count; the PR names it for the maintainer.
 
 ## Outcomes and retrospective
 
