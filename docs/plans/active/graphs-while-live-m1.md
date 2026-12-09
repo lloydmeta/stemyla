@@ -149,7 +149,8 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 
 ## Progress
 
-* [ ] Step 1: `PeakColumns`, with test 1.
+* [x] Step 1: `PeakColumns`, with test 1.  Done 2026-12-09.  The first failed assert, with bodies that give no column:
+  * Test 1, `peak_columns_give_the_columns_of_256_frames`: "1 frames: the open column", `None` for a column.
 * [ ] Step 2: `GrowingOverview`, with tests 2 to 12.
 * [ ] Step 3: the doc.
 * [ ] `check --tier push` passes.

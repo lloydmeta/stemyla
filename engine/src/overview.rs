@@ -6,6 +6,9 @@
 //! [`lane_columns`] makes it from two whole channels.  [`OverviewBuilder`]
 //! makes the same columns and scale from blocks of any size, when it knows
 //! the frames first, so a decode does not hold the song to make them.
+//!
+//! [`PeakColumns`] makes columns of a fixed size, [`GROWING_COLUMN_FRAMES`]
+//! frames, one frame at a time.
 
 /// The most columns in an overview.
 pub const COLUMNS: usize = 4096;
@@ -57,11 +60,7 @@ pub struct OverviewBuilder {
     /// The frames in each column.
     column: usize,
     columns: Vec<(f32, f32)>,
-    /// The frames of the open column so far.
-    filled: usize,
-    /// The lowest and the highest sample of the open column, on each side.
-    left: (f32, f32),
-    right: (f32, f32),
+    open: OpenColumn,
 }
 
 impl OverviewBuilder {
@@ -71,9 +70,7 @@ impl OverviewBuilder {
         OverviewBuilder {
             column: column_frames(frames),
             columns: Vec::with_capacity(column_count(frames)),
-            filled: 0,
-            left: (0.0, 0.0),
-            right: (0.0, 0.0),
+            open: OpenColumn::EMPTY,
         }
     }
 
@@ -82,16 +79,8 @@ impl OverviewBuilder {
     pub fn put(&mut self, left: &[f32], right: &[f32]) {
         assert_eq!(left.len(), right.len(), "the sides of a block differ");
         for (&l, &r) in left.iter().zip(right) {
-            if self.filled == 0 {
-                (self.left, self.right) = ((l, l), (r, r));
-            } else {
-                // The comparisons of `dsp::peaks`, so a NaN has the same
-                // effect.
-                self.left = lowest_and_highest(self.left, l);
-                self.right = lowest_and_highest(self.right, r);
-            }
-            self.filled += 1;
-            if self.filled == self.column {
+            self.open = self.open.with(l, r);
+            if self.open.frames == self.column {
                 self.close();
             }
         }
@@ -99,18 +88,99 @@ impl OverviewBuilder {
 
     /// The columns and the scale, as [`lane_columns`] gives them.
     pub fn finish(mut self) -> (Vec<(f32, f32)>, f32) {
-        if self.filled > 0 {
-            self.close();
-        }
+        self.close();
         let scale = overview_scale(&self.columns);
         (self.columns, scale)
     }
 
-    /// Adds the open column, as `lane_columns` joins the two sides.
+    /// Adds the open column, if it has frames.
     fn close(&mut self) {
-        self.columns
-            .push((self.left.0.min(self.right.0), self.left.1.max(self.right.1)));
-        self.filled = 0;
+        self.columns.extend(self.open.column());
+        self.open = OpenColumn::EMPTY;
+    }
+}
+
+/// The frames in each column that [`PeakColumns`] gives, and in each column
+/// of a [`GrowingOverview`] before its first join.
+pub const GROWING_COLUMN_FRAMES: usize = 256;
+
+/// Makes columns of [`GROWING_COLUMN_FRAMES`] frames from the frames of a
+/// lane, one frame at a time.  It holds only the open column.
+pub struct PeakColumns {
+    open: OpenColumn,
+}
+
+impl PeakColumns {
+    pub fn new() -> PeakColumns {
+        PeakColumns {
+            open: OpenColumn::EMPTY,
+        }
+    }
+
+    /// Takes the next frame.  Gives the column, if the frame makes it
+    /// whole.
+    pub fn push(&mut self, left: f32, right: f32) -> Option<(f32, f32)> {
+        let open = self.open.with(left, right);
+        let whole = open.frames == GROWING_COLUMN_FRAMES;
+        self.open = if whole { OpenColumn::EMPTY } else { open };
+        if whole { open.column() } else { None }
+    }
+
+    /// The open column, or `None` when it has no frames.
+    pub fn open(&self) -> Option<(f32, f32)> {
+        self.open.column()
+    }
+
+    /// The frames of the open column: 0 to `GROWING_COLUMN_FRAMES - 1`.
+    pub fn open_frames(&self) -> usize {
+        self.open.frames
+    }
+}
+
+impl Default for PeakColumns {
+    fn default() -> PeakColumns {
+        PeakColumns::new()
+    }
+}
+
+/// The frames after the last whole column: their count, and the lowest and
+/// the highest sample of each side.
+#[derive(Clone, Copy)]
+struct OpenColumn {
+    frames: usize,
+    left: (f32, f32),
+    right: (f32, f32),
+}
+
+impl OpenColumn {
+    const EMPTY: OpenColumn = OpenColumn {
+        frames: 0,
+        left: (0.0, 0.0),
+        right: (0.0, 0.0),
+    };
+
+    /// The open column with one more frame.  It uses the comparisons of
+    /// `dsp::peaks`, so a NaN has the same effect.
+    fn with(self, left: f32, right: f32) -> OpenColumn {
+        if self.frames == 0 {
+            OpenColumn {
+                frames: 1,
+                left: (left, left),
+                right: (right, right),
+            }
+        } else {
+            OpenColumn {
+                frames: self.frames + 1,
+                left: lowest_and_highest(self.left, left),
+                right: lowest_and_highest(self.right, right),
+            }
+        }
+    }
+
+    /// The column of the two sides, as `lane_columns` joins them, or `None`
+    /// when it has no frames.
+    fn column(self) -> Option<(f32, f32)> {
+        (self.frames > 0).then(|| (self.left.0.min(self.right.0), self.left.1.max(self.right.1)))
     }
 }
 
@@ -230,6 +300,57 @@ mod tests {
             let count = column_count(frames);
             assert!(count <= COLUMNS, "{frames} frames: {count} columns");
             assert!(count * column_frames(frames) >= frames, "{frames}");
+        }
+    }
+
+    /// The columns of `size` frames of a signal, as `lane_columns` joins the
+    /// two sides.  The last column can have fewer frames.
+    fn reference(left: &[f32], right: &[f32], size: usize) -> Vec<(f32, f32)> {
+        dsp::peaks(left, size)
+            .iter()
+            .zip(&dsp::peaks(right, size))
+            .map(|(a, b)| (a.0.min(b.0), a.1.max(b.1)))
+            .collect()
+    }
+
+    fn pair_bits((low, high): (f32, f32)) -> (u32, u32) {
+        (low.to_bits(), high.to_bits())
+    }
+
+    fn column_bits(columns: &[(f32, f32)]) -> Vec<(u32, u32)> {
+        columns.iter().copied().map(pair_bits).collect()
+    }
+
+    /// Each whole column comes at its last frame.  The open column is the
+    /// last, shorter column of the reference.
+    #[test]
+    fn peak_columns_give_the_columns_of_256_frames() {
+        for frames in [0, 1, 255, 256, 257, 100_003] {
+            let (left, right) = (noise(frames, 5), noise(frames, 6));
+            let want = reference(&left, &right, GROWING_COLUMN_FRAMES);
+            let whole = frames / GROWING_COLUMN_FRAMES;
+            let mut peaks = PeakColumns::new();
+            let got: Vec<(usize, (f32, f32))> = (0..frames)
+                .filter_map(|i| peaks.push(left[i], right[i]).map(|column| (i, column)))
+                .collect();
+            let (at, columns): (Vec<usize>, Vec<(f32, f32)>) = got.into_iter().unzip();
+            let last_frames: Vec<usize> =
+                (1..=whole).map(|k| k * GROWING_COLUMN_FRAMES - 1).collect();
+            assert_eq!(at, last_frames, "{frames} frames: where a column comes");
+            assert!(
+                column_bits(&columns) == column_bits(&want[..whole]),
+                "{frames} frames: the whole columns"
+            );
+            assert_eq!(
+                peaks.open().map(pair_bits),
+                want.get(whole).copied().map(pair_bits),
+                "{frames} frames: the open column"
+            );
+            assert_eq!(
+                peaks.open_frames(),
+                frames % GROWING_COLUMN_FRAMES,
+                "{frames} frames"
+            );
         }
     }
 }
