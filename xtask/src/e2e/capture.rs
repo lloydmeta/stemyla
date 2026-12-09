@@ -2025,10 +2025,12 @@ mod tests {
         assert_eq!(stem_waves_ok(&good), Ok(()));
         // The line of a normal separation, as the separator logs it.
         let of_separator = |line: &str| {
-            line.replace(
+            let separated = line.replace(
                 "[app::listen::growing] app/src/listen/growing.rs:380: listen: ",
                 "[app::separator] app/src/separator.rs:420: separator: ",
-            )
+            );
+            assert_ne!(separated, line, "the line has the prefix of the link");
+            separated
         };
         let separated = of_separator(&good);
         assert!(
@@ -2065,7 +2067,10 @@ mod tests {
             |peaks: [&'static str; 6]| line_of(20_000, 256, peaks.map(|peak| (78, peak)));
         let bad = [
             (
-                "listen: the stem lanes at 20000 stored frames".to_string(),
+                good.split(" have columns")
+                    .next()
+                    .unwrap_or_default()
+                    .into(),
                 "a line with no column size",
             ),
             (good.replace("guitar", "kazoo"), "a stem of STEMS lacks"),

@@ -1792,6 +1792,9 @@ fn flac_16(left: &[f32], right: &[f32], rate: u32) -> Result<Vec<u8>> {
     Ok(sink.into_inner())
 }
 
+/// The frames of the clip of `separate`, at 44.1 kHz: two seconds.
+const CLIP_FRAMES: usize = 88_200;
+
 /// Drop a clip (a 48 kHz WAV, or with `--flac` a 96 kHz FLAC), which opens
 /// at 44.1 kHz, and the model, press Separate, and the six lanes appear;
 /// screenshots along the way.  While the separation runs, the page names
@@ -1815,7 +1818,7 @@ fn separate(o: &Opts) -> Result<()> {
     p.screenshot("separate_empty")?;
     let from = p.mark();
     p.drop_files(&[(&format!("/test/{}", c.file), c.file, c.media_type)])?;
-    // Two seconds at 44.1 kHz are 88,200 frames.
+    // Two seconds at 44.1 kHz are 88,200 frames ([`CLIP_FRAMES`]).
     let opened = p.wait_for(from, 60, "the clip to open", |l| l.contains("song: opened"))?;
     p.note(&format!("opened: {opened:?}"));
     p.check(
@@ -1867,7 +1870,7 @@ fn separate(o: &Opts) -> Result<()> {
     p.check(ok, &what);
     let (ok, what) = no_mix_write_check(&p.log[from..]);
     p.check(ok, &what);
-    let (ok, what) = stem_waves_before_the_end_check(&p.log[from..]);
+    let (ok, what) = stem_waves_before_the_end_check(&p.log[from..], CLIP_FRAMES);
     p.check(ok, &what);
     p.idle(2.0)?;
     p.screenshot("separated")?;
@@ -2259,11 +2262,13 @@ const SEPARATION_END_LINE: &str = "as the separation ends";
 /// separation (M5 of graphs-while-live).
 const STEM_LANES_LINE: &str = "separator: the stem lanes at ";
 
-/// The check that the page names the columns of each stem before `done`.
-/// The first [`STEM_LANES_LINE`] of `log` comes before the
-/// [`SEPARATION_END_LINE`], and is the waveforms of its stored frames
-/// ([`capture::stem_waves_ok`]).
-fn stem_waves_before_the_end_check(log: &[String]) -> (bool, String) {
+/// The check that the page names the columns of each stem before `done`,
+/// for a song of `frames` frames.  The first [`STEM_LANES_LINE`] of `log`
+/// comes before the [`SEPARATION_END_LINE`], and is the waveforms of its
+/// stored frames ([`capture::stem_waves_ok`]).  Its stored frames are
+/// fewer than `frames`: a first line of the whole song shows no waveform
+/// while the separation runs.
+fn stem_waves_before_the_end_check(log: &[String], frames: usize) -> (bool, String) {
     let what = "the page names the columns of each stem before done";
     let Some(end) = log.iter().position(|l| l.contains(SEPARATION_END_LINE)) else {
         return (false, format!("{what} (no end of the separation)"));
@@ -2272,8 +2277,17 @@ fn stem_waves_before_the_end_check(log: &[String]) -> (bool, String) {
         None => (false, format!("{what} (no line of the stem lanes)")),
         Some(at) if at > end => (false, format!("{what} (after the end: {})", log[at])),
         Some(at) => match capture::stem_waves_ok(&log[at]) {
-            Ok(()) => (true, format!("{what} ({})", log[at])),
             Err(why) => (false, format!("{what} ({why})")),
+            Ok(()) => {
+                let stored = number_after(&log[at], STEM_LANES_LINE);
+                let early = stored.is_some_and(|stored| stored < frames as f64);
+                let note = if early {
+                    ""
+                } else {
+                    "not before the song's last frames: "
+                };
+                (early, format!("{what} ({note}{})", log[at]))
+            }
         },
     }
 }
@@ -3852,7 +3866,7 @@ mod tests {
             }
             log
         };
-        let check = |log: &[String]| stem_waves_before_the_end_check(log);
+        let check = |log: &[String]| stem_waves_before_the_end_check(log, 88_200);
 
         let (ok, what) = check(&with(&[(5, &good)]));
         assert!(ok, "{what}");
@@ -3883,6 +3897,10 @@ mod tests {
             (
                 with(&[(5, &good.replace("separator: the", "listen: the"))]),
                 "the line of a growing song",
+            ),
+            (
+                with(&[(5, &line(88_200, 345, "0.250"))]),
+                "a first line of the whole song",
             ),
         ];
         for (log, why) in bad {

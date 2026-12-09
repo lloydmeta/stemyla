@@ -799,6 +799,13 @@ fn stem_preview() {
     );
     click_at(&mut h, quarter(lanes[2]));
     assert!(params.playhead() > 0, "a click on a lane of the song seeks");
+
+    // A frame with no song draws no preview lane (finding 1-4 of review
+    // round 1).
+    assert_eq!(h.state().preview_rects.len(), 6, "before the song leaves");
+    h.state_mut().song = None;
+    h.run();
+    assert_eq!(h.state().preview_rects.len(), 0, "no song, no preview lane");
 }
 
 /// "Spectrograms" in the top bar is one line high at each window width, as

@@ -6932,8 +6932,9 @@ impl StemApp {
         let any_solo = (0..song.lanes.len()).any(|i| params.is_soloed(i));
         let mut rects = Vec::with_capacity(self.lanes.len());
         let mut preview_rects = Vec::new();
-        // A growing song draws the stems of its job in its own lanes.
-        let preview = self.stem_preview().filter(|_| live.is_none());
+        // A growing song has no preview: a capture's job gets none, and a
+        // capture starts only with no job.
+        let preview = self.stem_preview();
         let mut seek_to = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for lane in 0..self.lanes.len() {

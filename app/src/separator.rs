@@ -304,6 +304,12 @@ pub fn page_wasm_mb() -> f64 {
 /// With `preview`, the preview of the job takes each stem's part from the
 /// slices of `Assembly`, with no copy (MEM-1).  After the whole segment,
 /// the preview gets its end, and the page logs the preview's line.
+///
+/// The preview reads each sample of each stem here, on the main thread.
+/// A native release build read 6 stems of 352,800 frames in 10.7 ms,
+/// about 5 ns for each frame of a stem.  That gives about 9 ms for a
+/// segment of the default step, 294,400 frames.  No browser measure
+/// exists.
 fn place_stems(
     asm: &mut Assembly,
     start: usize,
@@ -1384,22 +1390,65 @@ export function spy_on_post(worker) {
 
     const SESSION: &str = "sessions/1792640000000";
 
+    /// A context that counts its requests for a repaint.
+    struct Repaints {
+        ctx: egui::Context,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Repaints {
+        fn new() -> Repaints {
+            let ctx = egui::Context::default();
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = std::sync::Arc::clone(&count);
+            ctx.set_request_repaint_callback(move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            Repaints { ctx, count }
+        }
+
+        /// The requests for a repaint that `act` makes: 0 or 1.  The
+        /// context calls its callback for the first request after a pass
+        /// only.  So empty passes of the context run first, until no
+        /// request waits.  They are no frame of the app.
+        fn of(&self, act: impl FnOnce()) -> usize {
+            use std::sync::atomic::Ordering::Relaxed;
+            for _ in 0..10 {
+                if !self.ctx.has_requested_repaint() {
+                    break;
+                }
+                let mut output = self.ctx.run_ui(egui::RawInput::default(), |_| {});
+                // A test keeps no texture.
+                output.textures_delta.clear();
+            }
+            assert!(!self.ctx.has_requested_repaint(), "no request waits");
+            self.count.store(0, Relaxed);
+            act();
+            self.count.load(Relaxed)
+        }
+    }
+
     /// Test 16 of M5 of graphs-while-live: on the storage path, the
     /// separator's `onmessage` gives the peaks of each `stored` to the
-    /// preview of the job, and logs its line.  No egui frame runs, as in a
-    /// hidden tab.
+    /// preview of the job, and logs its line.  No frame of the app runs, as
+    /// in a hidden tab.  Each `stored` requests a repaint, since it gives
+    /// no event (finding 1-1 of review round 1).
     #[wasm_bindgen_test]
     fn the_peaks_of_each_stored_reach_the_preview_of_the_job() {
-        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
         assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
         crate::decode_tests::start_log();
-        deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1)));
+        let asked_1 =
+            repaints.of(|| deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1))));
         let first = (columns_of(&preview), stored_of(&preview), stem_lines());
-        deliver(&sep.worker, &stored_with(600, 2_000, stem_peaks(1, 2)));
+        let asked_2 =
+            repaints.of(|| deliver(&sep.worker, &stored_with(600, 2_000, stem_peaks(1, 2))));
         let second = (columns_of(&preview), stored_of(&preview), stem_lines());
         sep.stop();
+        assert_eq!((asked_1, asked_2), (1, 1), "a repaint for each stored");
         assert_eq!(first.0, stem_peaks(0, 1), "the first stored");
         assert_eq!(first.1, 300);
         assert_eq!(first.2, [line_of(300, &stem_peaks(0, 1))]);
@@ -1481,10 +1530,11 @@ export function spy_on_post(worker) {
 
     /// Test 18: the app owns the preview.  After the owner drops it, a
     /// `stored` with peaks of the job logs no line of the stem lanes, and
-    /// `done` still gives the stems.
+    /// requests no repaint.  `done` still gives the stems.
     #[wasm_bindgen_test]
     fn the_peaks_of_a_dropped_preview_go_nowhere() {
-        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
         assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
@@ -1493,7 +1543,8 @@ export function spy_on_post(worker) {
         let owned = stem_lines();
         let owners = Rc::strong_count(&preview);
         drop(preview);
-        deliver(&sep.worker, &stored_with(2_000, 2_000, stem_peaks(1, 8)));
+        let asked =
+            repaints.of(|| deliver(&sep.worker, &stored_with(2_000, 2_000, stem_peaks(1, 8))));
         let dropped = stem_lines();
         deliver(&sep.worker, &done());
         let stored = sep.take_events().into_iter().find_map(|e| match e {
@@ -1504,6 +1555,7 @@ export function spy_on_post(worker) {
         assert_eq!(owned.len(), 1, "a line while the preview is owned");
         assert_eq!(owners, 1, "the separator owns no preview");
         assert_eq!(dropped, owned, "no line after the drop");
+        assert_eq!(asked, 0, "no repaint after the drop");
         assert_eq!(stored, Some((2_000, 2_000)), "the stems at done");
     }
 
@@ -1530,6 +1582,7 @@ export function spy_on_post(worker) {
     /// Test 19: on the memory path, the preview of the job takes the two
     /// sides of each stem of each `segment`.  Its columns are those of the
     /// joined sides.  `done` gives the same samples as with no preview.
+    /// Each `segment` requests a repaint, since a good one gives no event.
     #[wasm_bindgen_test]
     fn the_sides_of_each_segment_reach_the_preview_of_the_job() {
         // Noise in -1 to 1, from a seed: each side has its own values.
@@ -1544,7 +1597,8 @@ export function spy_on_post(worker) {
         };
         let len = 1_500;
         let (bl, br, dl, dr) = (noise(1, len), noise(2, len), noise(3, len), noise(4, len));
-        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(len as u64);
         assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
@@ -1559,9 +1613,9 @@ export function spy_on_post(worker) {
                 ],
             )
         };
-        deliver(&sep.worker, &part(0..700));
+        let asked_1 = repaints.of(|| deliver(&sep.worker, &part(0..700)));
         let first = stored_of(&preview);
-        deliver(&sep.worker, &part(700..len));
+        let asked_2 = repaints.of(|| deliver(&sep.worker, &part(700..len)));
         let (columns, second, lines) = (columns_of(&preview), stored_of(&preview), stem_lines());
         deliver(&sep.worker, &done());
         let stems: Vec<(String, Vec<f32>, Vec<f32>)> = sep
@@ -1583,6 +1637,7 @@ export function spy_on_post(worker) {
         want[1] = reference(&dl, &dr);
         assert_eq!(want[0].len(), 5, "1,500 frames");
         assert_ne!(want[0], want[1], "each stem has its own values");
+        assert_eq!((asked_1, asked_2), (1, 1), "a repaint for each segment");
         assert_eq!(first, 700, "the end of the first segment");
         assert_eq!(second, 1_500, "the end of the second segment");
         assert_eq!(columns, want, "the columns of the joined sides");
