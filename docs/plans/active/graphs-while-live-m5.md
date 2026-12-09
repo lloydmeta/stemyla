@@ -263,7 +263,15 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 15, `the_line_of_the_stem_lanes_is_checked_against_its_stored_frames` (M4's test 18, with a "separator: " line of each case): it passed at once, since `stem_waves_of` reads from "the stem lanes at".  Mutant by hand, restored: with the key "listen: the stem lanes at ", it failed on the numbers of the separator's line, `None` for the numbers of the link's line.
   * M4's wasm test 17 now expects "listen: " and `StemOverviews::line(600)`.  It passed on the real code.  It has no run against a link with no prefix.
   * On the real code: `cargo test -p app --lib listen`, 118 passed.  `cargo test -p xtask --lib the_line_of_the_stem_lanes`, passed.  `web-test --browser chrome tests::growing`, 56 passed.
-* [ ] Step 4: each posted job carries its sink.
+* [x] Step 4: each posted job carries its sink, with tests 16 to 20.  Done 2026-12-10.  The first failed assert of each test in Chrome (`web-test --browser chrome separator::tests`), with a separator that puts the sink in the posted job and gives a preview nothing:
+  * Test 16, `the_peaks_of_each_stored_reach_the_preview_of_the_job`: "the first stored", no column in each stem for the first column.
+  * Test 17, `the_peaks_reach_only_the_sink_of_the_front_job`: "the preview has its peaks", no column for the column of the second `stored`.  Its asserts on the link passed.
+  * Test 18, `the_peaks_of_a_dropped_preview_go_nowhere`: "a line while the preview is owned", 0 lines for 1.
+  * Test 19, `the_sides_of_each_segment_reach_the_preview_of_the_job`: "the end of the first segment", 0 stored frames for 700.
+  * Test 20, `a_stored_with_no_peaks_sets_the_stored_frames_of_the_preview`: 0 stored frames for 600.
+  * Mutants by hand, restored.  With a sink that holds an `Rc` of the preview, test 18 failed on "the separator owns no preview", 2 owners for 1.  With a `stored` arm that logs the line for empty peaks too, test 20 failed on its lines.
+  * The memory path needed only the lines that the plan names: `Assembly::place` gives the two slices of a part to the closure, in order.  So the memory path has its preview, and no TD.
+  * On the real code: `web-test --browser chrome separator::tests`, 22 passed.
 * [ ] Step 5: the job owns the preview, and the page draws it.
 * [ ] Step 6: the page scenario and the docs.
 * [ ] The runs before review round 1.
@@ -286,6 +294,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M5's team leader): a stem's wave of a growing song is limited by `params.playable_edge(LIMIT_FRAMES)` in the link, the same call as the view's.
 * 2026-12-10, agent (M5's implementer): `StemPreview::segment_end` follows the rule of `stored`: it keeps the larger of the stored frames and its frames, and at most the song's frames.  Reason: one rule for the two paths, and a segment that comes twice does not lower the fill.
 * 2026-12-10, agent (M5's implementer): `StemPreview::span` is `lane_span(false, frames, stored)`: the song's frames in the place of the live edge, and the stored frames in the place of the playable edge.  Reason: one code for the fill and the band.
+* 2026-12-10, agent (M5's implementer): the `segment` arm takes the preview only from a front job of the memory path.  `place_stems` calls `segment_end` and logs the line, after `Assembly::advance` passes.  Reason: `Assembly::segment` skips `place_stems` for a job that failed on the page, so only `place_stems` knows that a segment went in.  The arm requests the repaint when the front job has a preview.
+* 2026-12-10, agent (M5's implementer): in Step 4, the three calls of `Separator::separate` in `app/src/lib.rs` give no preview.  Step 5 gives it.
 * 2026-12-10, agent (M5's implementer): M4's test 8 is replaced by test 5, since its 600 stored frames can assert 0 only.  M4's test 11 gets a `done`, so it tells the block boundary and the trim apart.
 
 ## Outcomes and retrospective
