@@ -230,14 +230,24 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 18, `the_line_of_the_stem_lanes_is_checked_against_its_stored_frames`: with a `stem_waves_ok` that passes each line, "a line with no column size".
   * Mutants by hand, each restored: with each of the 7 rules of `stem_waves_ok` off in turn, test 18 failed on a bad line of that rule: "columns of 300 frames", "a stem with fewer columns", "no column", "columns past the stored frames", "a gap of one column", "a peak above 1", "each stem is silent".
   * On the real code: `cargo test -p app --lib listen`, 110 passed.  `web-test --browser chrome tests::growing`, 56 passed.
-* [ ] Step 5: the docs.
-* [ ] `web-test` in Chrome and in Safari, and the e2e runs.
+* [x] Step 5: the docs.  Done 2026-12-10, with no commit of its own.  `docs/ARCHITECTURE.md` changed with Step 3 (the waveforms of the stem lanes and the mix lane) and with Step 4 (the log line and the check of `e2e capture-separate`).  The module doc of `xtask/src/e2e.rs` and the doc of the field `peaks` in `protocol/src/lib.rs` changed with Step 4.  The doc comments of `Link`, `growing_wave_of` and the module doc of `growing.rs` changed with their steps.  The doc of `paint_growing_lane` is still true.  `README.md` says nothing of the waveform of a capture, so it did not change.  No UI text changed.
+* [x] `web-test` in Chrome and in Safari, the e2e runs and `check --tier push`.  Done 2026-12-10, at the commit of Step 4, on the Apple silicon Mac, with Chrome 158 and Safari 27.2.
+  * `cargo run -p xtask -- web-test --browser chrome`: each crate passed.  `app`: 379 tests of its lib and 134 of `tests/web.rs`, with tests 7 to 14, 13b and 17.
+  * `cargo run -p xtask -- web-test --browser safari`, once: each crate passed, with the same counts.
+  * `e2e capture-separate --browser chrome --weights <the f16 model>`: passed, with the new check.  The first line of the stem lanes after the click, which the check read: "listen: the stem lanes at 8192 stored frames have columns of 256 frames: bass 32 (peak 0.289), drums 32 (peak 0.486), other 32 (peak 0.105), vocals 32 (peak 0.000), guitar 32 (peak 0.000), piano 32 (peak 0.000)".  The last of its 51 lines: "listen: the stem lanes at 407623 stored frames have columns of 256 frames: bass 1593 (peak 0.335), drums 1593 (peak 0.486), other 1593 (peak 0.429), vocals 1593 (peak 0.000), guitar 1593 (peak 0.221), piano 1593 (peak 0.170)".  It has the short last column: 1,593 columns hold 407,808 frames.  The original lane had 1,592 columns for 407,623 kept frames.
+  * `e2e capture-input --browser chrome`: passed.
+  * `e2e capture-play --browser chrome --weights <the f16 model>`: passed.  Its last line of the stem lanes shows two joins: "listen: the stem lanes at 3464078 stored frames have columns of 1024 frames: bass 3383 (peak 0.302), ...".
+  * The fake route is the evidence of each capture scenario (TD-109).
+  * `STEMYLA_PERF_WEIGHTS=<the f16 model> cargo run -p xtask -- check --tier push`: 15 passed.  The perf gate passed in Chrome (chunk lower quartile 3.44 s, bound 3.77 s) and in Safari (5.49 s, bound 5.91 s).
+  * `git diff --stat 4b2e93c..HEAD` names files of `app/`, `xtask/`, `docs/` and `protocol/src/lib.rs` (2 lines of doc text).  No file of `worker/`, `decoder/`, `writer/` or `engine/` changed.  The one change in `app/tests/snapshots/` is the new `growing_stem_waves.png`.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
 
 * 2026-12-10, Step 1: the first form of test 6b made its 4,097 columns with the columns of a reference `GrowingOverview`.  That reference joins at 4,097 columns, so the helper gave 2,048 columns of 512 frames, and the test failed on the real code: the column frames were 256 for 512.  The test now makes its first columns by hand, and the helper `peaks_of` asserts its count.
 * 2026-12-10, Step 3: in the snapshot `growing_stem_waves`, the wave of a stem passes the playable edge, and covers the start of the label "separating": the label and the wave have the same colour.  The plan asks for the wave to the ready count, under the band, so the code does that.  The ready count passes the playable edge by less than one block of the reader, 32,768 frames (`engine::source::playable_edge`).  That is 0.74 s: a few pixels of a long capture, and up to 64 of 860 pixels of a capture of 10 s.  The snapshot has 30,000 frames.  A question for the team leader: is that label good enough for a short capture?
+* 2026-12-10, the e2e runs: `e2e capture-separate` has a small chunk, so a `stored` comes each 8,192 frames, and the page logged 51 lines of the stem lanes in a capture of 9 s.  With the default chunk, `e2e capture-play` logged 12 lines in 79 s.  The plan's "about one each step of the demixer" holds.
+* 2026-12-10, the e2e runs: the vocals stem of the test song has the peak 0.000 in each line.  The check asks for one peak above 0, so it passed.
 
 ## Decision log
 
