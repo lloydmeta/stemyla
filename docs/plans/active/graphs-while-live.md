@@ -42,15 +42,15 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 ### M1: the growing overview (engine)
 
-* `engine::overview::GrowingOverview`: `new()`, `put(left, right)` for samples, `put_columns(columns)` for peaks of `GROWING_COLUMN_FRAMES` frames, `columns()`, `column_frames()`, `frames()` and `scale()`.
-* `engine::overview::peaks_of(left, right, carry)` or an equal small type: makes the whole peak columns of `GROWING_COLUMN_FRAMES` frames from blocks of any size, and keeps the open column.  The worker and the page use the same code.
-* `GROWING_COLUMN_FRAMES` is a power of two, so each later column size is a whole count of first columns.  The team picks the value from the look of a 10 s capture, and records it.
+* `engine::overview::GrowingOverview`: `new()`, `put_frame(left, right)` and `put(left, right)` for samples, `put_columns(columns)` for peaks of `GROWING_COLUMN_FRAMES` frames, `columns()`, `column_frames()`, `frames()` and `scale()`.  `columns()` holds whole columns only, and `frames()` counts their frames.
+* `engine::overview::PeakColumns`: `push(left, right)` takes one frame, and gives each whole peak column of `GROWING_COLUMN_FRAMES` frames.  It keeps the open column (`open()`, `open_frames()`).  The worker and the page use the same code, with no copy of a block.
+* `GROWING_COLUMN_FRAMES` is 256, a power of two, so each later column size is a whole count of first columns.  A capture of 10 s has 1,722 columns (`docs/plans/active/graphs-while-live-m1.md`).
 * Acceptance, `cargo test -p engine`:
   * For blocks of any size, each column equals the lowest and the highest sample of both channels in its frames.
   * After each join, the columns equal those of a builder with the doubled column size.
   * `put_columns` of the peaks of a signal gives the columns that `put` of the signal gives.
   * The columns never pass `COLUMNS`, for `LIMIT_FRAMES` frames.
-  * A NaN has the effect that it has in `OverviewBuilder`.
+  * At the first column size, a NaN has the effect that it has in `OverviewBuilder`.  In a join, a NaN in the first column of the pair stays, and a NaN in the second is ignored.
 
 ### M2: the original lane draws its waveform while the song grows
 
@@ -179,6 +179,8 @@ Decision 0024, through the `review-rounds` skill.
 
 * 2026-12-09, agent: the plan had 4 milestones, so the task is big, and the maintainer asked for orchestrated mode.  The orchestrator sends one message with the 3 open choices before the work.
 * 2026-12-09, the maintainer: the answers to decisions 1 to 3 ("Decisions for the maintainer").  Decision 3 adds M5, and M3 sends peaks for each job of the storage path.
+* 2026-12-09, agent (M1's team leader): `GROWING_COLUMN_FRAMES` is 256.  The small type is `PeakColumns`, which takes one frame at a time, as `GrowingOverview::put_frame` does.  Reason: the capture's block is interleaved, and the worker makes 16-bit values one sample at a time.
+* 2026-12-09, agent (M1's team leader): a growing lane shows whole columns only.  After a join, a NaN follows the join rule, since the peaks on the wire do not hold each side.  The milestone plan gives the reasons.
 
 ## Outcomes and retrospective
 
