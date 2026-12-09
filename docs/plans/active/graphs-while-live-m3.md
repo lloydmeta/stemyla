@@ -330,7 +330,9 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * `e2e worker-check`: passed, 2 checks ok and 0 failed.  With no `--reference`, the comparison with PyTorch did not run: the fixtures are not on this Mac.
   * `e2e weights`: 16 checks ok and 1 failed.  The failed check is the known one, "part 1: the f32 stems have M3's six hashes" (`docs/references/local-browser-testing.md`, "Known local failures").
   * `e2e capture-separate`: passed, 17 checks ok and 0 failed.  The line of the wave: "the original lane has 1585 columns of 256 frames, 405760 frames".
-* [ ] `check --tier push` passes, with the perf gate.
+* [x] `check --tier push` passes, with the perf gate.  Done 2026-12-09, at `061848d`, with `STEMYLA_PERF_WEIGHTS` and `CHROMEDRIVER` set: 15 lines passed in 516.3 s.  `cargo build -p xtask` passed after it.
+  * The gate in Chrome 158.0.8127.108: chunk lower quartile 3.46 s, baseline 3.43 s, bound 3.77 s.
+  * The gate in Safari 27.2: chunk lower quartile 5.50 s, baseline 5.37 s, bound 5.91 s.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
