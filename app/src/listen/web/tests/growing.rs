@@ -1397,3 +1397,10 @@ async fn the_trim_cuts_the_stems_in_each_order() {
     }
     store::test_wipe().await;
 }
+
+/// Test 7 of M2 of graphs-while-live, in the page: a `usize` has 32 bits
+/// here, and `x * view` of the largest lane passes them.
+#[wasm_bindgen_test]
+fn the_largest_lane_gives_each_pixel_its_column_in_the_page() {
+    crate::listen::tests::assert_the_largest_lane_gives_each_pixel_its_column();
+}

@@ -1322,18 +1322,86 @@ pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
     }
 }
 
-/// Paints one lane of a growing song: no waveform, a fill and the band.
+/// The waveform of one lane of a growing song.
+#[derive(Clone, Copy, Debug)]
+pub struct LaneWave<'a> {
+    /// Whole columns, each of `column_frames` frames, from frame 0.
+    pub columns: &'a [(f32, f32)],
+    pub column_frames: u64,
+    /// The scale of the lane: `GrowingOverview::scale()`.
+    pub scale: f32,
+    /// The lane draws its wave only before this frame.
+    pub frames: u64,
+}
+
+/// For each pixel of a lane of `pixels` pixels that spans `view` frames:
+/// the pixel, and the lowest low and the highest high of its columns.  The
+/// wave ends at the smallest of `wave.frames`, `view` and the frames of the
+/// columns.  A pixel gives a line only if its first frame is before that
+/// end, and its low and its high are finite.  Each product is in `u64`,
+/// since `x * view` passes 32 bits in the page.  It does not apply the
+/// scale.
+pub fn wave_pixels<'a>(
+    wave: &LaneWave<'a>,
+    view: u64,
+    pixels: usize,
+) -> impl Iterator<Item = (usize, f32, f32)> + 'a {
+    let LaneWave {
+        columns,
+        column_frames,
+        frames,
+        ..
+    } = *wave;
+    let held = (columns.len() as u64).saturating_mul(column_frames);
+    let end = frames.min(view).min(held);
+    let first_frame = move |x: usize| x as u64 * view / pixels as u64;
+    (0..pixels)
+        .filter(move |&x| first_frame(x) < end)
+        .filter_map(move |x| {
+            let a = first_frame(x) / column_frames;
+            let b = first_frame(x + 1)
+                .min(end)
+                .div_ceil(column_frames)
+                .max(a + 1);
+            let (low, high) = columns[a as usize..b as usize]
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), column| {
+                    (low.min(column.0), high.max(column.1))
+                });
+            (low.is_finite() && high.is_finite()).then_some((x, low, high))
+        })
+}
+
+/// Paints one lane of a growing song: a fill, the waveform of `wave` over
+/// it, and the band.  The band and its label stay on top.  With no `wave`,
+/// the lane has no waveform.
 #[cfg_attr(mutants, mutants::skip)]
 pub fn paint_growing_lane(
     painter: &egui::Painter,
     rect: egui::Rect,
     view: u64,
     span: &LaneSpan,
+    wave: Option<&LaneWave>,
     color: egui::Color32,
 ) {
     let x_of = |f: u64| rect.left() + (f as f64 / view as f64) as f32 * rect.width();
     let filled = egui::Rect::from_x_y_ranges(rect.left()..=x_of(span.filled), rect.y_range());
     painter.rect_filled(filled, 2.0, color.gamma_multiply(0.55));
+    if let Some(wave) = wave {
+        let mid = rect.center().y;
+        let half = rect.height() * 0.45 * wave.scale;
+        let stroke = egui::Stroke::new(1.0, color);
+        for (x, low, high) in wave_pixels(wave, view, rect.width().max(1.0) as usize) {
+            let xf = rect.left() + x as f32 + 0.5;
+            painter.line_segment(
+                [
+                    egui::pos2(xf, mid - high * half),
+                    egui::pos2(xf, mid - low * half - 0.5),
+                ],
+                stroke,
+            );
+        }
+    }
     let Some(band) = &span.band else {
         return;
     };
@@ -3296,5 +3364,209 @@ mod tests {
         assert_eq!(no_sink.sink(), None);
         assert!(!NO_SINK_TEXT.to_lowercase().contains("safari"));
         assert!(!NO_SINK_CAPTURE_TEXT.to_lowercase().contains("safari"));
+    }
+
+    /// A wave of `columns`, each of `column_frames` frames, with the scale 1.
+    fn wave(columns: &[(f32, f32)], column_frames: u64, frames: u64) -> LaneWave<'_> {
+        LaneWave {
+            columns,
+            column_frames,
+            scale: 1.0,
+            frames,
+        }
+    }
+
+    fn pixels_of(wave: &LaneWave, view: u64, pixels: usize) -> Vec<(usize, f32, f32)> {
+        wave_pixels(wave, view, pixels).collect()
+    }
+
+    /// The low of column `i` of [`distinct`]: a later column is lower.
+    fn low(i: usize) -> f32 {
+        -((i + 1) as f32) / 100.0
+    }
+
+    /// The high of column `i` of [`distinct`]: an earlier column is higher.
+    fn high(i: usize) -> f32 {
+        1.0 - i as f32 / 100.0
+    }
+
+    /// `n` columns.  The low of columns `a..b` is `low(b - 1)`, and their
+    /// high is `high(a)`, so a pixel shows its first and its last column.
+    fn distinct(n: usize) -> Vec<(f32, f32)> {
+        (0..n).map(|i| (low(i), high(i))).collect()
+    }
+
+    /// Pixels `0..n`, each with column `x` only.
+    fn one_column_each(n: usize) -> Vec<(usize, f32, f32)> {
+        (0..n).map(|x| (x, low(x), high(x))).collect()
+    }
+
+    /// Test 1 of M2 of graphs-while-live: a pixel gives a line only if its
+    /// first frame is before `frames`, and has no column after `frames`.
+    #[test]
+    fn a_wave_ends_at_its_frames() {
+        let columns = distinct(8);
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 450), 1_000, 10),
+            one_column_each(5),
+            "pixel 4 spans the frames 400 to 500, and has column 4 only"
+        );
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 400), 1_000, 10),
+            one_column_each(4),
+            "pixel 4 starts at frame 400, which is not before the end"
+        );
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 401), 1_000, 10),
+            one_column_each(5)
+        );
+    }
+
+    /// Test 1b: `frames` in a pixel.  The pixel has no column that starts
+    /// at or after `frames`, so the loudest column of the lane does not show.
+    #[test]
+    fn a_pixel_has_no_column_after_the_frames_of_the_wave() {
+        let columns: Vec<(f32, f32)> = (0..8)
+            .map(|i| {
+                if i == 3 {
+                    (-0.9, 1.5)
+                } else {
+                    (low(i), high(i))
+                }
+            })
+            .collect();
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 250), 800, 4),
+            vec![(0, low(1), high(0)), (1, low(2), high(2))],
+            "pixel 1 spans the frames 200 to 400, and has column 2 only"
+        );
+    }
+
+    /// Test 2: a wave whose `frames` pass its columns ends at its columns.
+    #[test]
+    fn a_wave_ends_at_its_columns() {
+        let columns = distinct(8);
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 10_000), 1_000, 10),
+            one_column_each(8)
+        );
+    }
+
+    /// Test 3: a pixel of some columns has their lowest low and their
+    /// highest high.  A pixel narrower than a column has the column of its
+    /// first frame.
+    #[test]
+    fn a_pixel_has_the_lowest_low_and_the_highest_high_of_its_columns() {
+        let columns = [
+            (-0.1, 0.8),
+            (-0.5, 0.2),
+            (-0.7, 0.1),
+            (-0.2, 0.6),
+            (-0.3, 0.4),
+            (-0.4, 0.3),
+            (-0.6, 0.5),
+            (-0.6, 0.5),
+        ];
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 800), 800, 4),
+            vec![
+                (0, -0.5, 0.8),
+                (1, -0.7, 0.6),
+                (2, -0.4, 0.4),
+                (3, -0.6, 0.5)
+            ],
+            "more columns than pixels"
+        );
+        let two = [(-0.1, 0.8), (-0.5, 0.2)];
+        let wide: Vec<(usize, f32, f32)> =
+            (0..8).map(|x| (x, two[x / 4].0, two[x / 4].1)).collect();
+        assert_eq!(
+            pixels_of(&wave(&two, 100, 200), 200, 8),
+            wide,
+            "more pixels than columns"
+        );
+    }
+
+    /// Test 3b: more pixels than frames, as the first block of a capture
+    /// in a wide lane.  A pixel of no whole frame has one column.
+    #[test]
+    fn a_pixel_of_no_whole_frame_has_the_column_of_its_first_frame() {
+        let two = [(-0.1, 0.8), (-0.5, 0.2)];
+        let wide: Vec<(usize, f32, f32)> =
+            (0..8).map(|x| (x, two[x / 4].0, two[x / 4].1)).collect();
+        assert_eq!(pixels_of(&wave(&two, 2, 4), 4, 8), wide);
+    }
+
+    /// Test 4: a pixel whose frames are not a whole count of columns has
+    /// each column that it touches.
+    #[test]
+    fn a_pixel_has_each_column_that_it_touches() {
+        let columns = distinct(3);
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 300), 300, 2),
+            vec![(0, low(1), high(0)), (1, low(2), high(1))],
+            "pixel 0 has the frames 0 to 150, and pixel 1 the frames 150 to 300"
+        );
+    }
+
+    /// Test 5: a NaN column beside a column with values is ignored, in each
+    /// order.  A pixel of NaN columns only gives no line.
+    #[test]
+    fn a_nan_column_is_ignored_and_a_pixel_of_nan_gives_no_line() {
+        let nan = (f32::NAN, f32::NAN);
+        let columns = [nan, (-0.2, 0.3), nan, nan, (-0.4, 0.1), nan];
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 600), 600, 3),
+            vec![(0, -0.2, 0.3), (2, -0.4, 0.1)]
+        );
+    }
+
+    /// Test 6: a lane with nothing to draw gives no pixel, and no value
+    /// makes a panic.
+    #[test]
+    fn a_wave_with_nothing_to_draw_gives_no_pixel() {
+        let columns = distinct(2);
+        assert_eq!(
+            pixels_of(&wave(&columns, u64::MAX, 1_000), 1_000, 4),
+            (0..4).map(|x| (x, low(0), high(0))).collect::<Vec<_>>(),
+            "the frames of the columns saturate"
+        );
+        assert_eq!(pixels_of(&wave(&columns, 100, 200), 0, 4), vec![], "view 0");
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 200), 200, 0),
+            vec![],
+            "no pixel"
+        );
+        assert_eq!(
+            pixels_of(&wave(&columns, 0, 200), 200, 4),
+            vec![],
+            "columns of 0 frames"
+        );
+        assert_eq!(pixels_of(&wave(&[], 100, 200), 200, 4), vec![], "no column");
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 0), 200, 4),
+            vec![],
+            "no frames"
+        );
+    }
+
+    /// Test 7: the largest lane, 4,096 columns of 32,768 frames in 4,096
+    /// pixels.  Pixel `x` has column `x`.  The page runs it too, where a
+    /// `usize` has 32 bits.
+    pub(crate) fn assert_the_largest_lane_gives_each_pixel_its_column() {
+        let column = |x: usize| (-((x + 1) as f32) / 4_096.0, (x + 1) as f32 / 8_192.0);
+        let columns: Vec<(f32, f32)> = (0..4_096).map(column).collect();
+        let frames = 1_u64 << 27;
+        let pixels = pixels_of(&wave(&columns, 32_768, frames), frames, 4_096);
+        assert_eq!(pixels.len(), 4_096);
+        for (x, pixel) in pixels.into_iter().enumerate() {
+            let (low, high) = column(x);
+            assert_eq!(pixel, (x, low, high), "pixel {x}");
+        }
+    }
+
+    #[test]
+    fn the_largest_lane_gives_each_pixel_its_column() {
+        assert_the_largest_lane_gives_each_pixel_its_column();
     }
 }

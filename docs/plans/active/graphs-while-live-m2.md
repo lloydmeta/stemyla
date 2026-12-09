@@ -166,7 +166,18 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Progress
 
-* [ ] Step 1: `LaneWave`, `wave_pixels` and the painter argument, with tests 1 to 9 (1b and 3b too; test 7 also as a wasm test).
+* [x] Step 1: `LaneWave`, `wave_pixels` and the painter argument, with tests 1 to 9 (1b and 3b too; test 7 also as a wasm test).  Done 2026-12-09.  The first failed assert of each test, with a `wave_pixels` that gives no pixel and a painter that ignores the wave:
+  * Test 1, `a_wave_ends_at_its_frames`: "pixel 4 spans the frames 400 to 500, and has column 4 only", no pixel for 5.
+  * Test 1b, `a_pixel_has_no_column_after_the_frames_of_the_wave`: "pixel 1 spans the frames 200 to 400, and has column 2 only", no pixel for 2.
+  * Test 2, `a_wave_ends_at_its_columns`: no pixel for 8.
+  * Test 3, `a_pixel_has_the_lowest_low_and_the_highest_high_of_its_columns`: "more columns than pixels", no pixel for 4.
+  * Test 3b, `a_pixel_of_no_whole_frame_has_the_column_of_its_first_frame`: no pixel for 8.
+  * Test 4, `a_pixel_has_each_column_that_it_touches`: "pixel 0 has the frames 0 to 150, and pixel 1 the frames 150 to 300", no pixel for 2.
+  * Test 5, `a_nan_column_is_ignored_and_a_pixel_of_nan_gives_no_line`: no pixel for 2.
+  * Test 6, `a_wave_with_nothing_to_draw_gives_no_pixel`: "the frames of the columns saturate", no pixel for 4.  Its other asserts ask for no pixel, so they passed at once.  With the `view` term out of the end of the wave, "view 0" failed: 4 pixels for none.
+  * Test 7, `the_largest_lane_gives_each_pixel_its_column`: 0 pixels for 4,096.  In Chrome, `the_largest_lane_gives_each_pixel_its_column_in_the_page` failed on the same assert.
+  * Tests 8 and 9, `growing_original_wave`: with the stub of `wave_pixels`, "the wave ends at 3/4 of the view", 0 for 645.  With the real `wave_pixels` and a painter that ignores the wave, "one line for each pixel of the wave", 0 for 645.
+  * Mutants by hand, each restored: without `b` at least `a + 1`, test 3b failed (6 pixels for 8).  Without the end of the wave in `b`, test 1b failed (pixel 1 had the loudest column).  With `b` rounded down, test 4 failed (pixel 0 had column 0 only).
 * [ ] Step 2: the link holds the wave of the original lane, with tests 10 to 14 (10a, 12a and 12b too).  The wave line part of test 12 comes with Step 4.
 * [ ] Step 3: `lanes_view` gives the wave to the painter, with tests 15 and 16.
 * [ ] Step 4: the log line and `e2e capture-separate`, with tests 17 and 18.
@@ -187,6 +198,10 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (team leader), from the plan review: the overview holds the samples that the backlog accepted, not the file's.  Reason: the live edge counts them too, and `trim(written)` limits the wave after a failed write.
 * 2026-12-09, agent (team leader): the wave has the colour of the lane, over the fill at 0.55, with the half height of `draw_wave`.  Reason: the lane looks the same after the end (decision 2 of the parent plan).
 * 2026-12-09, agent (team leader): a pixel with no finite value draws no line.  Reason: `draw_wave` draws a line of `f32::MAX` there; the new code does not copy that.
+
+* 2026-12-09, agent (implementer): `wave_pixels` is `wave_pixels<'a>(wave: &LaneWave<'a>, view: u64, pixels: usize) -> impl Iterator<Item = (usize, f32, f32)> + 'a`.  Reason: the iterator borrows the columns, not the `LaneWave`, so the lifetime is in the signature.
+* 2026-12-09, agent (implementer): tests 8 and 9 are one test, `growing_original_wave`, as the plan says.  The shape asserts also pin the two ends of the first line, with a scale of 1.25.  Reason: no other check sees a painter that ignores the scale.
+* 2026-12-09, agent (implementer): the shared helper of test 7 is `listen::tests::assert_the_largest_lane_gives_each_pixel_its_column`, `pub(crate)`.  Reason: the page's test in `listen::web::tests::growing` calls it.
 
 ## Outcomes and retrospective
 

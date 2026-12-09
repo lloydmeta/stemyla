@@ -6887,7 +6887,14 @@ impl StemApp {
                     }
                     if let Some(live) = live {
                         let span = listen::lane_span(l.name == "original", live, edge);
-                        listen::paint_growing_lane(&painter, rect, frames as u64, &span, color);
+                        listen::paint_growing_lane(
+                            &painter,
+                            rect,
+                            frames as u64,
+                            &span,
+                            None,
+                            color,
+                        );
                     } else if self.show_spectrograms {
                         if let Some(tex) = &l.spectrogram {
                             painter.image(
