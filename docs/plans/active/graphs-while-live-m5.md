@@ -232,7 +232,14 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Progress
 
-* [ ] Step 1: two repairs of M4: `loudest()` and `wave_of`.
+* [x] Step 1: two repairs of M4: `loudest()` and `wave_of`, with tests 1 to 4.  Done 2026-12-10.  The first failed assert of each test:
+  * Test 1, `the_loudest_magnitude_of_a_growing_overview` (`engine`): with a `loudest()` that gives 1, "no column", 1 for 0.
+  * Test 2, `the_wave_of_a_name_is_the_wave_of_its_stem` (M4's test 6d, changed): with a `wave_of` that gives the wave of stem 0 for each name, "drums", the columns of the bass for those of the drums.
+  * Mutant by hand, restored: with a `wave_of` that gives stem 0 for a name that `STEMS` lacks, test 2 failed on "\"mix\" is no stem", `Some(512)` for `None`.
+  * Test 3, `the_log_line_of_the_stem_lanes` (M4's test 16), passed with no change of an assert.  Mutant by hand, restored: with a `LaneOverview::loudest()` of 0, it failed on the line of 600 stored frames, "bass 2 (peak 0.000)" for "bass 2 (peak 0.412)".
+  * Test 4: M4's wasm tests passed in Chrome with no change of an assert but one.  The assert of index 6 in M4's test 7 is now an assert of the names "original", "mix" and "".
+  * `StemOverviews::wave(stem, frames)` left: it had no caller.  M4's tests 6c and 6e read `wave_of`.
+  * On the real code: `cargo test -p engine`, passed.  `cargo test -p app --lib listen`, 110 passed.  `web-test --browser chrome tests::growing`, 56 passed.  Tests 13 and 13b (`web-test --browser chrome each_lane_of`) passed.
 * [ ] Step 2: a stem's waveform ends at the playable edge.
 * [ ] Step 3: the preview state, and the log line with no prefix.
 * [ ] Step 4: each posted job carries its sink.

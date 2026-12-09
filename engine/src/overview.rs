@@ -206,6 +206,12 @@ impl GrowingOverview {
         }
     }
 
+    /// The largest magnitude of the columns that went into `columns()`,
+    /// which `scale()` uses.  It is 0 for no column.  A NaN is not in it.
+    pub fn loudest(&self) -> f32 {
+        self.loudest
+    }
+
     /// Takes the next first column.  A column that becomes whole when the
     /// lane is full stays pending, as the first half of a column of twice
     /// the frames.
@@ -586,6 +592,30 @@ mod tests {
             overview_scale(overview.columns()).to_bits(),
             "{when}"
         );
+    }
+
+    /// Test 1 of M5 of graphs-while-live: the loudest magnitude of the
+    /// columns that went in.  A join keeps it.
+    #[test]
+    fn the_loudest_magnitude_of_a_growing_overview() {
+        assert_eq!(GrowingOverview::new().loudest(), 0.0, "no column");
+        let mut overview = GrowingOverview::new();
+        overview.put_columns(&[(-0.25, 0.125)]);
+        assert_eq!(overview.loudest(), 0.25);
+        overview.put_columns(&[(-0.125, 0.5), (-0.25, 0.25)]);
+        assert_eq!(overview.loudest(), 0.5, "the high of column 1");
+        let column = |i: usize| {
+            if i == 100 {
+                (-0.5, 0.25)
+            } else {
+                (-0.25, 0.125)
+            }
+        };
+        let (before, after) = across_a_join(column);
+        assert_eq!(before.column_frames(), 256);
+        assert_eq!(after.column_frames(), 512, "a join came");
+        assert_eq!(before.loudest(), 0.5, "before the join");
+        assert_eq!(after.loudest(), 0.5, "after the join");
     }
 
     #[test]

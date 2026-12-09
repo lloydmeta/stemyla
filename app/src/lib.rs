@@ -3334,9 +3334,7 @@ impl StemApp {
             if name == "original" || name == "mix" {
                 return link.original_wave(|wave| f(Some(wave)));
             }
-            if let Some(stem) = stem_protocol::STEMS.iter().position(|stem| *stem == name) {
-                return link.stem_wave(stem, f);
-            }
+            return link.stem_wave(name, f);
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = lane;

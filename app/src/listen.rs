@@ -1421,6 +1421,11 @@ impl LaneOverview {
             frames: frames.min(self.overview.frames() as u64),
         }
     }
+
+    /// The largest magnitude of the columns, and 0 for no column.
+    pub fn loudest(&self) -> f32 {
+        self.overview.loudest()
+    }
 }
 
 /// The overviews of the 6 stems of one job, in the order of
@@ -1440,17 +1445,16 @@ impl StemOverviews {
     /// (MEM-1).
     pub fn put(&mut self, stems: &[String], peaks: &[Vec<(f32, f32)>]) {
         for (name, columns) in stems.iter().zip(peaks) {
-            let stem = stem_protocol::STEMS.iter().position(|stem| stem == name);
-            if let Some(lane) = stem.and_then(|stem| self.lanes.get_mut(stem)) {
-                lane.put_columns(columns);
+            if let Some(stem) = stem_index(name) {
+                self.lanes[stem].put_columns(columns);
             }
         }
     }
 
-    /// The wave of stem `stem` of `STEMS`, which draws only before
-    /// `frames`.  `None` for an index of 6 or more.
-    pub fn wave(&self, stem: usize, frames: u64) -> Option<LaneWave<'_>> {
-        self.lanes.get(stem).map(|lane| lane.wave(frames))
+    /// The wave of the stem with the name `name`, which draws only before
+    /// `frames`.  `None` for a name that `STEMS` lacks.
+    pub fn wave_of(&self, name: &str, frames: u64) -> Option<LaneWave<'_>> {
+        stem_index(name).map(|stem| self.lanes[stem].wave(frames))
     }
 
     /// Removes each column.
@@ -1469,11 +1473,8 @@ impl StemOverviews {
             .iter()
             .zip(&self.lanes)
             .map(|(name, lane)| {
-                let columns = lane.wave(u64::MAX).columns;
-                let peak = columns.iter().fold(0.0_f32, |peak, (low, high)| {
-                    peak.max(low.abs()).max(high.abs())
-                });
-                format!("{name} {} (peak {peak:.3})", columns.len())
+                let columns = lane.wave(u64::MAX).columns.len();
+                format!("{name} {columns} (peak {:.3})", lane.loudest())
             })
             .collect();
         let column_frames = self.lanes[0].wave(u64::MAX).column_frames;
@@ -1483,6 +1484,11 @@ impl StemOverviews {
             lanes.join(", ")
         )
     }
+}
+
+/// The index in `stem_protocol::STEMS` of the stem with the name `name`.
+fn stem_index(name: &str) -> Option<usize> {
+    stem_protocol::STEMS.iter().position(|stem| *stem == name)
 }
 
 /// Paints one lane of a growing song: a fill, the waveform of `wave` over
@@ -3860,10 +3866,11 @@ mod tests {
     }
 
     fn columns_of(stems: &StemOverviews) -> Vec<Vec<(f32, f32)>> {
-        (0..6)
-            .map(|stem| {
-                let wave = stems.wave(stem, u64::MAX).unwrap();
-                Vec::from(wave.columns)
+        stem_protocol::STEMS
+            .iter()
+            .map(|name| {
+                let wave = stems.wave_of(name, u64::MAX);
+                wave.map_or(Vec::new(), |wave| Vec::from(wave.columns))
             })
             .collect()
     }
@@ -3910,18 +3917,26 @@ mod tests {
         assert_eq!(columns_of(&stems), before, "empty peaks");
     }
 
-    /// Test 6d: the wave of a stem ends at the smaller of the caller's
-    /// frames and the frames of the columns.  Only 6 stems have a wave.
+    /// Test 6d of M4, and test 2 of M5: the wave of a stem, by its name,
+    /// has the columns of that stem.  It ends at the smaller of the
+    /// caller's frames and the frames of the columns.  A name that `STEMS`
+    /// lacks has no wave.
     #[test]
-    fn the_wave_of_a_stem_ends_at_the_smaller_of_two_frames() {
+    fn the_wave_of_a_name_is_the_wave_of_its_stem() {
         let mut stems = StemOverviews::new();
-        stems.put(&stem_names(), &stem_peaks(70, 2));
-        for stem in 0..6 {
-            assert_eq!(stems.wave(stem, 600).unwrap().frames, 512, "stem {stem}");
-            assert_eq!(stems.wave(stem, 300).unwrap().frames, 300, "stem {stem}");
+        let peaks = stem_peaks(70, 2);
+        stems.put(&stem_names(), &peaks);
+        assert_ne!(peaks[0], peaks[1], "each stem has its own values");
+        let frames_of = |name: &str, frames: u64| stems.wave_of(name, frames).map(|w| w.frames);
+        for (stem, name) in stem_protocol::STEMS.iter().enumerate() {
+            let columns = stems.wave_of(name, u64::MAX).map(|wave| wave.columns);
+            assert_eq!(columns, Some(&peaks[stem][..]), "{name}");
+            assert_eq!(frames_of(name, 600), Some(512), "{name}");
+            assert_eq!(frames_of(name, 300), Some(300), "{name}");
         }
-        assert!(stems.wave(6, 600).is_none());
-        assert!(stems.wave(usize::MAX, 600).is_none());
+        for name in ["mix", "original", "", "Drums", "drums "] {
+            assert_eq!(frames_of(name, 600), None, "{name:?} is no stem");
+        }
     }
 
     /// Test 6e: after `clear`, no stem has a column.
@@ -3930,11 +3945,11 @@ mod tests {
         let mut stems = StemOverviews::new();
         stems.put(&stem_names(), &stem_peaks(80, 3));
         stems.clear();
-        for stem in 0..6 {
+        for name in stem_protocol::STEMS {
             for limit in [0, 600, u64::MAX] {
-                let wave = stems.wave(stem, limit).unwrap();
-                assert_eq!(wave.columns, [], "stem {stem}");
-                assert_eq!((wave.scale, wave.frames), (1.0, 0), "stem {stem}");
+                let wave = stems.wave_of(name, limit).expect("a stem");
+                assert_eq!(wave.columns, [], "{name}");
+                assert_eq!((wave.scale, wave.frames), (1.0, 0), "{name}");
             }
         }
     }

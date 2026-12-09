@@ -266,13 +266,14 @@ impl Link {
         f(&self.original.borrow().wave(limit))
     }
 
-    /// Gives `f` the waveform of stem `stem` of `STEMS`: its whole columns,
-    /// its scale, and the frames to draw to.  They are the frames of the
-    /// columns, and at most the ready count.  The ready count is at most
-    /// the limit of the trim, and is 0 after a failure.  `f` gets `None`
-    /// for an index of 6 or more.
-    pub fn stem_wave<R>(&self, stem: usize, f: impl FnOnce(Option<&super::LaneWave>) -> R) -> R {
-        f(self.stems.borrow().wave(stem, self.params.ready()).as_ref())
+    /// Gives `f` the waveform of the stem with the name `name`: its whole
+    /// columns, its scale, and the frames to draw to.  They are the frames
+    /// of the columns, and at most the ready count.  The ready count is at
+    /// most the limit of the trim, and is 0 after a failure.  `f` gets
+    /// `None` for a name that `STEMS` lacks.
+    pub fn stem_wave<R>(&self, name: &str, f: impl FnOnce(Option<&super::LaneWave>) -> R) -> R {
+        let stems = self.stems.borrow();
+        f(stems.wave_of(name, self.params.ready()).as_ref())
     }
 
     /// The log line of the waveform of the original lane

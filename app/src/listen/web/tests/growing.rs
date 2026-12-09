@@ -1679,8 +1679,9 @@ fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
 
 /// What the link gives of the wave of each stem.
 fn stems_seen(link: &Link) -> Vec<WaveSeen> {
-    (0..6)
-        .map(|stem| link.stem_wave(stem, |wave| seen_of(wave.expect("a stem"))))
+    STEMS
+        .iter()
+        .map(|name| link.stem_wave(name, |wave| seen_of(wave.expect("a stem"))))
         .collect()
 }
 
@@ -1704,7 +1705,9 @@ fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
-    assert!(link.stem_wave(6, |wave| wave.is_none()), "6 stems");
+    for name in ["original", "mix", ""] {
+        assert!(link.stem_wave(name, |wave| wave.is_none()), "{name:?}");
+    }
     assert_eq!(columns_seen(&link), vec![vec![]; 6], "before a stored");
     deliver(&app, stored_with(300, usize::MAX, stem_peaks(0, 1)));
     let first = stems_seen(&link);
@@ -1953,8 +1956,9 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     let pixels = rects[7].width().max(1.0) as usize;
     let count = |wave: &listen::LaneWave| listen::wave_pixels(wave, 40_000, pixels).count();
     let original = link.original_wave(count);
-    let stems: Vec<usize> = (0..6)
-        .map(|stem| link.stem_wave(stem, |wave| count(wave.expect("a stem"))))
+    let stems: Vec<usize> = STEMS
+        .iter()
+        .map(|name| link.stem_wave(name, |wave| count(wave.expect("a stem"))))
         .collect();
     assert!(
         original > 100 && original < pixels,
