@@ -47,7 +47,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 * `GROWING_COLUMN_FRAMES` is 256, a power of two, so each later column size is a whole count of first columns.  A capture of 10 s has 1,722 columns (`docs/plans/active/graphs-while-live-m1.md`).
 * Acceptance, `cargo test -p engine`:
   * For blocks of any size, each column equals the lowest and the highest sample of both channels in its frames.
-  * After each join, the columns equal those of a builder with the doubled column size.
+  * After each join, the columns equal those of `dsp::peaks` with the doubled column size, joined as `lane_columns` joins them.
   * `put_columns` of the peaks of a signal gives the columns that `put` of the signal gives.
   * The columns never pass `COLUMNS`, for `LIMIT_FRAMES` frames.
   * At the first column size, a NaN has the effect that it has in `OverviewBuilder`.  In a join, a NaN in the first column of the pair stays, and a NaN in the second is ignored.
