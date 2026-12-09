@@ -1457,6 +1457,30 @@ impl StemOverviews {
     pub fn clear(&mut self) {
         *self = StemOverviews::new();
     }
+
+    /// The log line of the stem lanes after a `stored` of `frames` frames:
+    /// the stored frames, the frames of a column, and for each stem its
+    /// name, its columns and its loudest magnitude.  The magnitude is 0
+    /// for a lane with no column.  `e2e capture-separate` reads the line.
+    pub fn line(&self, frames: usize) -> String {
+        let lanes: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .zip(&self.lanes)
+            .map(|(name, lane)| {
+                let columns = lane.wave(u64::MAX).columns;
+                let peak = columns.iter().fold(0.0_f32, |peak, (low, high)| {
+                    peak.max(low.abs()).max(high.abs())
+                });
+                format!("{name} {} (peak {peak:.3})", columns.len())
+            })
+            .collect();
+        let column_frames = self.lanes[0].wave(u64::MAX).column_frames;
+        format!(
+            "listen: the stem lanes at {frames} stored frames have columns of {column_frames} \
+             frames: {}",
+            lanes.join(", ")
+        )
+    }
 }
 
 /// Paints one lane of a growing song: a fill, the waveform of `wave` over
@@ -3911,6 +3935,45 @@ mod tests {
                 assert_eq!((wave.scale, wave.frames), (1.0, 0), "stem {stem}");
             }
         }
+    }
+
+    /// Test 16: the log line of the stem lanes has the stored frames, the
+    /// frames of a column, and the columns and the loudest magnitude of
+    /// each stem.  A silent stem and a stem with no column have the peak 0.
+    #[test]
+    fn the_log_line_of_the_stem_lanes() {
+        assert_eq!(
+            StemOverviews::new().line(0),
+            "listen: the stem lanes at 0 stored frames have columns of 256 frames: \
+             bass 0 (peak 0.000), drums 0 (peak 0.000), other 0 (peak 0.000), \
+             vocals 0 (peak 0.000), guitar 0 (peak 0.000), piano 0 (peak 0.000)"
+        );
+        let peaks = vec![
+            vec![(-0.412, 0.2), (-0.1, 0.3)],
+            vec![(-0.5, 0.25), (-0.125, 0.731)],
+            vec![(0.0, 0.0), (0.0, 0.0)],
+            vec![(-0.25, 0.125), (-0.0625, 0.5)],
+            vec![(-1.0, 0.5), (-0.5, 0.75)],
+            vec![(-0.001, 0.0004), (0.0002, 0.0005)],
+        ];
+        let mut stems = StemOverviews::new();
+        stems.put(&stem_names(), &peaks);
+        assert_eq!(
+            stems.line(600),
+            "listen: the stem lanes at 600 stored frames have columns of 256 frames: \
+             bass 2 (peak 0.412), drums 2 (peak 0.731), other 2 (peak 0.000), \
+             vocals 2 (peak 0.500), guitar 2 (peak 1.000), piano 2 (peak 0.001)"
+        );
+        // A name that `STEMS` lacks: its stem keeps its count.
+        let mut odd = stem_names();
+        odd[5] = "kazoo".into();
+        stems.put(&odd, &peaks);
+        assert_eq!(
+            stems.line(1_024),
+            "listen: the stem lanes at 1024 stored frames have columns of 256 frames: \
+             bass 4 (peak 0.412), drums 4 (peak 0.731), other 4 (peak 0.000), \
+             vocals 4 (peak 0.500), guitar 4 (peak 1.000), piano 2 (peak 0.001)"
+        );
     }
 
     /// Test 7: the largest lane, 4,096 columns of 32,768 frames in 4,096

@@ -223,7 +223,13 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 15, `growing_stem_waves`: its shape asserts passed at once, since the painter is M2's.  It failed first on "Missing snapshot".  Mutants by hand, each restored: with a `wave_pixels` that ignores the frames of the wave, the count of the pixels failed, 645 for 500.  With a painter that draws no wave on a lane with a band, "one line for each pixel of the wave" failed, 0 for 500.  The assert on the order of the lines and the band has no mutant of its own: M2's test has the same assert on the same painter.
   * The new snapshot is `app/tests/snapshots/growing_stem_waves.png`.  No other snapshot changed.
   * On the real code: `web-test --browser chrome`, each crate passed, 378 tests of `app`'s lib.  `cargo test -p app --test listen`: 32 passed.
-* [ ] Step 4: the log line and `e2e capture-separate`, with tests 16 to 18.
+* [x] Step 4: the log line and `e2e capture-separate`, with tests 16 to 18.  Done 2026-12-10.  The first failed assert of each test:
+  * Test 16, `the_log_line_of_the_stem_lanes`: with a `line` of no text, "" for the line of a new value.
+  * Test 17, `each_stored_with_peaks_logs_the_line_of_the_stem_lanes` (Chrome): with a link that logs nothing, no line for the line of `StemOverviews::line(600)`.
+  * Mutant by hand, restored: with the log before the check of the failure and before the `put`, test 17 failed (a line with 0 columns for 2), and test 10 failed on its log assert ("unstored", one line of the stem lanes for none).
+  * Test 18, `the_line_of_the_stem_lanes_is_checked_against_its_stored_frames`: with a `stem_waves_ok` that passes each line, "a line with no column size".
+  * Mutants by hand, each restored: with each of the 7 rules of `stem_waves_ok` off in turn, test 18 failed on a bad line of that rule: "columns of 300 frames", "a stem with fewer columns", "no column", "columns past the stored frames", "a gap of one column", "a peak above 1", "each stem is silent".
+  * On the real code: `cargo test -p app --lib listen`, 110 passed.  `web-test --browser chrome tests::growing`, 56 passed.
 * [ ] Step 5: the docs.
 * [ ] `web-test` in Chrome and in Safari, and the e2e runs.
 * [ ] The review rounds.
@@ -249,6 +255,10 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 * 2026-12-10, agent (M4's implementer): test 13 is one function, `assert_each_lane_of_a_growing_song_has_its_wave(source, live_stems)`, and tests 13 and 13b call it.  Test 13b is in `input.rs`, where the spy of `setSinkId` is.
 * 2026-12-10, agent (M4's implementer): `growing_harness` takes `[Option<Wave>; 7]`, one wave for each lane of `GROWING_LANES`.
+
+* 2026-12-10, agent (M4's implementer): `stem_waves_of` reads the lanes of the line as 6 entries in the order of `STEMS`, each with its name first.  Reason: a search for the next "(peak" after a name took the peak of the next stem when a stem had none.
+* 2026-12-10, agent (M4's implementer): the column size of the log line is that of the first stem.  Each stem of one job gets the same count of columns, so each has the same column size; `stem_waves_ok` checks the counts.
+* 2026-12-10, agent (M4's implementer): the wire text of `protocol/src/lib.rs` did not say what the page does with `peaks`.  The doc of the field `peaks` now has one sentence on the link.  No code of `protocol/` changed.
 
 ## Outcomes and retrospective
 

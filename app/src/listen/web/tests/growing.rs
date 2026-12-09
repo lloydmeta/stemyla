@@ -1809,6 +1809,39 @@ fn the_last_stored_gives_its_short_column_to_each_stem() {
     assert_eq!(frames_seen(&link), [868; 6]);
 }
 
+/// Test 17: the link logs the line of the stem lanes at each `stored`
+/// with peaks, after it takes them.  A `stored` with no peaks logs none.
+#[wasm_bindgen_test]
+fn each_stored_with_peaks_logs_the_line_of_the_stem_lanes() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let lines = || -> Vec<String> {
+        crate::decode_tests::logged("the stem lanes")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    };
+    crate::decode_tests::start_log();
+    deliver(&app, stored_with(600, usize::MAX, stem_peaks(0, 2)));
+    let with_peaks = lines();
+    crate::decode_tests::start_log();
+    deliver(&app, stored(900, usize::MAX));
+    let with_none = lines();
+    let mut expected = listen::StemOverviews::new();
+    expected.put(&stem_names(), &stem_peaks(0, 2));
+    assert!(
+        expected.line(600).contains("at 600 stored frames")
+            && expected.line(600).contains("drums 2 (peak 0.102)"),
+        "{}",
+        expected.line(600)
+    );
+    assert_eq!(with_peaks, [expected.line(600)]);
+    assert!(
+        with_none.is_empty(),
+        "a stored with no peaks: {with_none:?}"
+    );
+}
+
 /// Test 13 of M4 of graphs-while-live (test 15 of M2): each of the 8
 /// lanes that a growing song shows has its wave.  The mix lane and the
 /// original lane have the link's wave of the original.  Each stem lane

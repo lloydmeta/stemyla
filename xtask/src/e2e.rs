@@ -29,6 +29,8 @@
 //! * `capture-separate`: with the model loaded (`--weights`), a capture on
 //!   the fake route separates while it grows, and opens with its stems.
 //!   At the stop, the original lane has the waveform of the kept song.
+//!   After a `stored`, each stem lane has columns for the stored frames,
+//!   and they are not all zero.
 //!   "Separate 6 stems" of the opened capture gives the same stem files
 //!   (M2 of listen-along, `e2e/capture.rs`).
 //! * `capture-play`: with the model loaded (`--weights`) and the default

@@ -802,6 +802,8 @@ pub enum Reply {
         /// frames after the last whole column, if there are any.  Empty:
         /// the reply has no peaks.  Else it has one list for each stem,
         /// each of the same length.  The decoder refuses each other shape.
+        /// The page gives the lists to the link of a growing song, which
+        /// draws the waveform of each stem lane from them.
         peaks: Vec<Vec<(f32, f32)>>,
     },
     /// Browser storage failed: it could not hold the stems, or could not
