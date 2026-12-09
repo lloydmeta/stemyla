@@ -308,9 +308,24 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * Changed, not new: `stored_and_unstored_replies_arrive_intact` also checks `peaks`; `each_reply_names_its_type` (native) gives the field.
   * `web-test --browser chrome stored`, with the real bodies: each crate passed; `stem-protocol` passed 8 tests.  `check --tier commit`: 12 lines passed in 596.7 s.
   * `worker/src/web.rs`: `emit` sends `peaks: Vec::new()`, so no `stored` has a `peaks` field yet.  `app/`: the one match ignores `peaks`, and 4 tests give `peaks: Vec::new()`.
-* [ ] Step 3: the worker computes and sends the peaks, with tests 4 to 8, and the check of `e2e stored-stems`.
+* [x] Step 3: the worker computes and sends the peaks, with tests 4 to 8, and the check of `e2e stored-stems`.  Done 2026-12-09.
+  * The first failed assert of each new test, in Chrome.  Body A: `put` gives 6 empty lists and `open_peaks` gives `None`.
+    * Test 4, `a_stored_separation_sends_the_peaks_of_its_stem_files`, body A: "a chunk of 2,048: stored 0 of 10, 1024 of 10000 frames: the pairs so far of stem 0", 0 for 4.
+    * Test 5, `a_capture_sends_the_peaks_of_its_stem_files`, body A: "n=1500, a chunk of 2048: stored 0 of 2, 1024 of 1500 frames: the pairs so far of stem 0", 0 for 4.
+    * Test 6, `a_song_of_whole_columns_has_no_open_column`, body A: "256 frames: one column", `[0; 6]` for `[1; 6]`.
+    * Test 7, `put_gives_only_whole_columns_until_the_end`, body A: "the column of frames 0 to 255", 6 empty lists for 6 lists of one pair.
+    * Test 8, `emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended`.  Body A: "b) 300 of 300 frames, not ended: no open column", no pair for one.  With the real `put` and an `emit` that always adds the open column: "a) 100 of 1,000 frames", one pair for none.  With an `emit` that adds a pair for an open column with no frames: "d) 512 of 512 frames: exactly two pairs", 3 pairs for 2.
+    * `the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones` (`xtask/src/e2e.rs`, changed), with a check that always passes: the case `/stored/0/peaks` failed no check.
+  * Changed, not new: `a_refused_stem_write_removes_the_stem_files` maps the value of `put` away.  In the test of `stored_stems_checks`, the fixture has the peaks, the count is 17, the case `/stored` has the peaks of the whole clip, and the wrong piano file keeps the peaks of the piano.
+  * `check --tier commit`: 12 lines passed in 381.5 s.  `cargo test -p xtask stored_stems`: 6 tests and 1 test passed.
+  * The sizes after Step 3, in bytes: `app_bg.wasm` 6,645,434; `decode-worker_bg.wasm` 1,380,734; `stem-worker_bg.wasm` 1,436,503 (6,066 more than at `c503d05`); `write-worker_bg.wasm` 71,461.
 * [ ] Step 4: the docs.
-* [ ] The GPU runs: `e2e stored-stems`, `worker-check`, `weights`, `capture-separate`; `web-test`.
+* [x] The GPU runs: `e2e stored-stems`, `worker-check`, `weights`, `capture-separate`; `web-test`.  Done 2026-12-09, on the page of Step 3, in Chrome 158 on the M2 Pro, each with `--weights <model>`:
+  * `web-test --browser chrome`: each of the 6 crates passed; 611 tests passed and 0 failed (`app` 371, 14, 1 and 4; `stem-worker` 134; `decode-worker` 15; `write-worker` 12; `stem-protocol` 42; `engine` 18).
+  * `e2e stored-stems`: passed, 17 checks ok and 0 failed, with "each stored reply has the peaks of its stems, and the joined peaks equal those of the stem files (equal)".
+  * `e2e worker-check`: passed, 2 checks ok and 0 failed.  With no `--reference`, the comparison with PyTorch did not run: the fixtures are not on this Mac.
+  * `e2e weights`: 16 checks ok and 1 failed.  The failed check is the known one, "part 1: the f32 stems have M3's six hashes" (`docs/references/local-browser-testing.md`, "Known local failures").
+  * `e2e capture-separate`: passed, 17 checks ok and 0 failed.  The line of the wave: "the original lane has 1585 columns of 256 frames, 405760 frames".
 * [ ] `check --tier push` passes, with the perf gate.
 * [ ] The review rounds.
 
@@ -321,6 +336,9 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09: the wire has no version in `Alive` (TD-16).  The brief asked whether the version changes; there is none to change.
 * 2026-12-09: `decode::tests::an_aiff_decodes_through_a_fifo` of `engine` failed one time in a run of `cargo test -p engine` after the move, at "the write to the FIFO".  It passed alone, and in each later run.  The test does not read `engine::overview`, so the move is not the cause.
 * 2026-12-09: Step 1b grows `app_bg.wasm` by 9,462 bytes (6,640,920 after Step 1a, 6,650,382 after Step 1b).  The new edge is not the cause: Step 1a added 68 bytes.  The new body of `GrowingOverview::scale()` is the cause, and its own code is small.  Measured, each with the other code of Step 1b: with the old body `overview_scale(&self.columns)`, the file has 6,642,568 bytes; with the new body and `#[inline(never)]` on `scale()`, 6,642,061 bytes; with M1's join, 6,650,352 bytes.  So about 8.3 kB come from the inlining that the compiler chooses when `scale()` is small.  The implementer stopped after the commit of Step 1b, as its brief asks for a growth of more than a few kB, and reported the numbers.
+* 2026-12-09: the first whole `web-test` of Step 3 failed one test, `a_cancel_before_the_first_sound_ends_the_separation`.  The new test 5 used the capture number 41 of that test.  Test 5 now has the numbers 111 to 113, and the next whole run passed.
+* 2026-12-09: the check "the last stored reply covers the song" of `e2e stored-stems` printed the whole reply, which now has the peaks.  It prints the frames and the len only.
+* 2026-12-09: the sizes of the `.wasm` files move by some kB with each step, also down: `app_bg.wasm` has 4,948 bytes fewer after Step 3 than after Step 1b, with no change of the page's code but the new field.
 
 ## Decision log
 
@@ -345,6 +363,8 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09, agent (team leader): the 9.5 kB of `app_bg.wasm` after Step 1b stand, with no `#[inline(never)]`.  Reason: the size check was for the new edge, which adds 68 bytes (6,640,852 to 6,640,920).  The rest is the compiler's inlining of a smaller `scale()`: 6,650,382 bytes with it, 6,642,061 with `scale()` out of line, 0.14 % of the file.  An attribute to hold a size would be a workaround.
 * 2026-12-09, agent (implementer): test 3 has one more case, an empty array beside an array of one pair.  Reason: it pins that the length rule also holds for a length of 0.
 * 2026-12-09, agent (implementer): the decoder is a private function, `stored_peaks`, which gives the text of each refusal.  Reason: `Reply::from_js` stays short.
+* 2026-12-09, agent (implementer): the check of `e2e stored-stems` is a function of its own, `stored_peaks_problem`, with `stem_file_peaks`.  The test has 5 new cases: no peaks, a wrong pair, a missing last column, five arrays, and an array that is not whole pairs.
+* 2026-12-09, agent (implementer): tests 4 and 5 share one function of asserts, `assert_the_peaks_of`.  Reason: a song and a capture then have the same asserts.
 
 ## Outcomes and retrospective
 

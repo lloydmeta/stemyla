@@ -1586,7 +1586,7 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
             .map_err(Stop::Failed)?;
         d.end_chunk();
         if let Some(seg) = d.take_ready() {
-            emit(seg, song_len, writer.as_deref_mut()).await?;
+            emit(seg, song_len, /* ended= */ true, writer.as_deref_mut()).await?;
         }
         let done = d.chunk_index().min(total) as u32;
         log(&format!(
@@ -1602,24 +1602,38 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
         });
     }
     if let Some(seg) = d.take_ready() {
-        emit(seg, song_len, writer).await?;
+        emit(seg, song_len, /* ended= */ true, writer).await?;
     }
     Ok(())
 }
 
 /// Sends a segment to the page (memory path), or writes it to the stem
-/// files and says how much they hold (storage path).
-async fn emit(seg: Segment, song_len: usize, writer: Option<&mut StemWriter>) -> Result<(), Stop> {
+/// files and says how much they hold (storage path).  A `stored` has the
+/// peaks of the new whole columns of each stem.  `ended` says that
+/// `song_len` is the final length of the song.  Then the `stored` whose
+/// frames reach `song_len` also has the open column of each stem, if the
+/// column has frames.
+async fn emit(
+    seg: Segment,
+    song_len: usize,
+    ended: bool,
+    writer: Option<&mut StemWriter>,
+) -> Result<(), Stop> {
     let Some(w) = writer else {
         post_segment(seg, song_len);
         return Ok(());
     };
-    w.put(&seg).await?;
+    let mut peaks = w.put(&seg).await?;
+    if ended && w.frames() == song_len {
+        for (stem, open) in peaks.iter_mut().zip(w.open_peaks()) {
+            stem.extend(open);
+        }
+    }
     send(Reply::Stored {
         frames: w.frames(),
         len: song_len,
         stems: STEMS.iter().map(|n| n.to_string()).collect(),
-        peaks: Vec::new(),
+        peaks,
     });
     Ok(())
 }

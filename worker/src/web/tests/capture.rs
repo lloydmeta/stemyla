@@ -314,6 +314,48 @@ async fn a_capture_grown_in_blocks_gives_the_stems_of_the_stored_path() {
     fresh().await;
 }
 
+/// Test 5 of M3 of graphs-while-live: the peaks that a capture's
+/// separation sends are those of its stem files.  The long captures send
+/// `stored` while they grow, with whole columns only.  With a chunk of
+/// 2,000, a segment of a growing capture ends inside a column.
+#[wasm_bindgen_test]
+async fn a_capture_sends_the_peaks_of_its_stem_files() {
+    for (n, capture, chunk) in [
+        (1_500, 111, FAKE_CHUNK),
+        (FAKE_FRAMES, 112, FAKE_CHUNK),
+        (FAKE_FRAMES, 113, 2_000),
+    ] {
+        let when = format!("n={n}, a chunk of {chunk}");
+        let how = Feed {
+            capture,
+            block: 500,
+            noise_after: 0,
+        };
+        let fed = feed(&mix_of(n), chunk, &how, FakeNetwork { fail_at: None }).await;
+        assert_eq!(fed.result, Some(Ok(())), "{when}: the separation ends");
+        let stored = assert_the_peaks_of(&fed.stems, &when);
+        let before_end = fed.before_end.iter().filter(|t| *t == "stored").count();
+        assert!(before_end < stored.len(), "{when}: a stored after the end");
+        assert_eq!(
+            entry_of(capture),
+            None,
+            "{when}: the task removed its entry"
+        );
+        if n == FAKE_FRAMES {
+            assert!(before_end > 0, "{when}: a stored before the end");
+        }
+        if chunk == 2_000 {
+            assert!(
+                stored[..before_end]
+                    .iter()
+                    .any(|reply| reply.frames % 256 != 0),
+                "{when}: a segment of the growing capture ends inside a column"
+            );
+        }
+    }
+    fresh().await;
+}
+
 /// The worker reads no frame past the known frames: after each block, the
 /// file holds bytes that are not a song, and the stems still equal.
 #[wasm_bindgen_test]

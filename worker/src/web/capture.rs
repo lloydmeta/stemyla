@@ -350,7 +350,7 @@ async fn capture_chunks<S: Growing>(
             .map_err(Stop::Failed)?;
         d.end_chunk();
         if let Some(seg) = d.take_ready() {
-            emit(seg, len, Some(&mut *writer)).await?;
+            emit(seg, len, !growing, Some(&mut *writer)).await?;
         }
         let secs = now_s() - tc;
         let done = d.chunk_index().min(total as usize) as u32;

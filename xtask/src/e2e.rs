@@ -2863,6 +2863,81 @@ fn stem_wavs(stems: &Value, names: &[&str]) -> Result<Vec<Vec<u8>>> {
 /// Checks, each with whether it passed and what it checks.
 type Checks = Vec<(bool, String)>;
 
+/// The peak columns of the stem file `wav`, a 16-bit stereo WAV: each
+/// frame goes through the page's reader of a 16-bit sample to
+/// `stem_protocol::PeakColumns`, and the open column is last.
+fn stem_file_peaks(wav: &[u8]) -> Vec<(f32, f32)> {
+    let sample = |b: &[u8]| engine::readahead::pcm16_to_f32(i16::from_le_bytes([b[0], b[1]]));
+    let data = wav
+        .get(stem_protocol::STEM_HEAD_BYTES..)
+        .unwrap_or_default();
+    let mut peaks = stem_protocol::PeakColumns::new();
+    let mut columns: Vec<(f32, f32)> = data
+        .chunks_exact(4)
+        .filter_map(|frame| peaks.push(sample(&frame[..2]), sample(&frame[2..])))
+        .collect();
+    columns.extend(peaks.open());
+    columns
+}
+
+/// What is wrong with the peaks of the `stored` replies of `stored-stems`,
+/// or `None`.  Each reply must have one array of whole pairs for each of
+/// the 6 stems.  The joined pairs of each stem must equal the peaks of its
+/// stem file in `files` ([`stem_file_peaks`]), bit for bit.  It reads only
+/// `peaks` of each reply.
+fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String>> {
+    let names = roformer::STEMS;
+    let mut joined: Vec<Vec<(f32, f32)>> = vec![Vec::new(); names.len()];
+    for (i, reply) in stored.iter().enumerate() {
+        let Some(arrays) = reply["peaks"].as_array() else {
+            return Ok(Some(format!("stored {i} has no peaks")));
+        };
+        if arrays.len() != names.len() {
+            return Ok(Some(format!(
+                "stored {i} has {} arrays of peaks, not {}",
+                arrays.len(),
+                names.len()
+            )));
+        }
+        for (all, array) in joined.iter_mut().zip(arrays) {
+            let values: Option<Vec<f32>> = array.as_array().and_then(|values| {
+                values
+                    .iter()
+                    .map(|v| v.as_f64().map(|v| v as f32))
+                    .collect()
+            });
+            let Some(values) = values.filter(|values| values.len().is_multiple_of(2)) else {
+                return Ok(Some(format!(
+                    "stored {i} has an array of peaks that is not whole pairs of numbers"
+                )));
+            };
+            all.extend(values.chunks_exact(2).map(|pair| (pair[0], pair[1])));
+        }
+    }
+    let bits = |pairs: &[(f32, f32)]| -> Vec<(u32, u32)> {
+        pairs
+            .iter()
+            .map(|(low, high)| (low.to_bits(), high.to_bits()))
+            .collect()
+    };
+    for (name, got) in names.iter().zip(&joined) {
+        let Some(file) = files[name].as_str() else {
+            return Ok(Some(format!("no stem file of {name}")));
+        };
+        let want = stem_file_peaks(&crate::webdriver::base64_decode(file)?);
+        let (got, want) = (bits(got), bits(&want));
+        if got != want {
+            let first = got.iter().zip(&want).position(|(a, b)| a != b);
+            return Ok(Some(format!(
+                "{name}: {} pairs in the replies and {} in the file, first difference at {first:?}",
+                got.len(),
+                want.len()
+            )));
+        }
+    }
+    Ok(None)
+}
+
 /// The checks of `stored-stems` on what its page script returns (`r`),
 /// for a clip of `frames` and the asked attention policy `attn`, and the
 /// memory path's SHA-256s.  The worker's reply to the model message must
@@ -2915,7 +2990,11 @@ fn stored_stems_checks(
     let last = stored.last().cloned().unwrap_or(Value::Null);
     checks.push((
         last["frames"] == json!(frames) && last["len"] == json!(frames),
-        format!("the last stored reply covers the song ({last})"),
+        // Not the whole reply: its peaks are long.
+        format!(
+            "the last stored reply covers the song (frames {}, len {})",
+            last["frames"], last["len"]
+        ),
     ));
     checks.push((
         last["stems"] == json!(roformer::STEMS),
@@ -2939,6 +3018,14 @@ fn stored_stems_checks(
             ),
         ));
     }
+    let problem = stored_peaks_problem(&stored, &r["files"])?;
+    checks.push((
+        problem.is_none(),
+        format!(
+            "each stored reply has the peaks of its stems, and the joined peaks equal those of the stem files ({})",
+            problem.unwrap_or_else(|| "equal".into())
+        ),
+    ));
     let got = stem_hashes(&r["memory"], &roformer::STEMS)?;
     if let Some(want) = hashes {
         let want: Vec<&str> = want.split(',').map(str::trim).collect();
@@ -2960,7 +3047,9 @@ fn stored_stems_checks(
 /// (`stored_stems_attention_problem`).  Each stem file must equal
 /// `engine::wav::encode_pcm16` of the memory path's stem, byte for byte.  The
 /// storage path must send no `segment` reply, and its last `stored` reply must
-/// cover the song.  It prints the SHA-256 of each memory-path stem as a 16-bit
+/// cover the song.  Each `stored` reply must have the peaks of its stems, and
+/// the joined peaks must equal those of the stem files, bit for bit
+/// ([`stored_peaks_problem`]).  It prints the SHA-256 of each memory-path stem as a 16-bit
 /// WAV, and checks them against `--hashes`.
 fn stored_stems(o: &Opts) -> Result<()> {
     let attn = stored_stems_attn(o.query.as_deref());
@@ -2991,7 +3080,10 @@ fn stored_stems(o: &Opts) -> Result<()> {
             stems[name][1].set(r, d.start);
           }
         };
-        const stored = (d) => out.stored.push({ frames: d.frames, len: d.len, stems: d.stems });
+        // A `Float32Array` does not pass through JSON: each array of peaks
+        // goes as a plain array of numbers.
+        const stored = (d) => out.stored.push({ frames: d.frames, len: d.len, stems: d.stems,
+          peaks: d.peaks && Array.from(d.peaks, (a) => Array.from(a)) });
         // The mix file: interleaved 32-bit little-endian floats.
         const mix = new DataView(new ArrayBuffer(8 * n));
         for (let i = 0; i < n; i++) {
@@ -3307,6 +3399,26 @@ mod tests {
         (left, right)
     }
 
+    /// The peaks of the sample result's clip of 4 frames, by hand: one open
+    /// column for each stem.  The loudest frame of stem `k` is frame 3,
+    /// `0.1 * (k + 3)` on the left and minus that on the right.  A peak is
+    /// its 16-bit value divided by 32,768.
+    fn whole_clip_peaks() -> Value {
+        let peaks: Vec<[f32; 2]> = (0..6)
+            .map(|k| {
+                let high = (0.1 * (k + 3) as f32 * 32_768.0).round() / 32_768.0;
+                [-high, high]
+            })
+            .collect();
+        json!(peaks)
+    }
+
+    /// The peaks of a `stored` with no new column: an empty array for each
+    /// stem.
+    fn no_new_column() -> Value {
+        json!([[], [], [], [], [], []])
+    }
+
     /// What the page script of `stored-stems` returns when all goes well,
     /// for a clip of 4 frames.
     fn stored_stems_reply() -> Value {
@@ -3320,8 +3432,14 @@ mod tests {
                 json!(base64(&engine::wav::encode_pcm16(&l, &r, 44_100))),
             );
         }
-        let stored =
-            |frames: usize| json!({ "frames": frames, "len": 4, "stems": roformer::STEMS });
+        let stored = |frames: usize| {
+            let peaks = if frames == 4 {
+                whole_clip_peaks()
+            } else {
+                no_new_column()
+            };
+            json!({ "frames": frames, "len": 4, "stems": roformer::STEMS, "peaks": peaks })
+        };
         json!({
             "replies": [
                 { "type": "model", "ok": true, "text": "model loaded in 0.4 s (apple metal-3, fallback adapter no; own WGSL kernels; matmul s64, checked OK: i64 s64; attention split, fused attention checked OK, vfused checked OK)" },
@@ -3351,7 +3469,7 @@ mod tests {
     fn the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones() {
         let good = stored_stems_reply();
         let (checks, hashes) = stored_stems_checks(&good, 4, None, "split").unwrap();
-        assert_eq!(checks.len(), 16, "ten checks, and one for each stem");
+        assert_eq!(checks.len(), 17, "eleven checks, and one for each stem");
         let mut fused = good.clone();
         fused["replies"][0]["text"] =
             json!("model loaded (matmul s64; attention fused, fused attention checked OK)");
@@ -3371,7 +3489,8 @@ mod tests {
             failing(&good, Some(&wrong_hashes.join(","))),
             ["the memory path's stems equal the hashes given"]
         );
-        let cases: [(&str, Value, &str); 11] = [
+        const PEAKS: &str = "each stored reply has the peaks of its stems";
+        let cases: [(&str, Value, &str); 16] = [
             ("/replies/0/ok", json!(false), "the worker loads the model"),
             (
                 "/replies/0/text",
@@ -3397,7 +3516,7 @@ mod tests {
             ),
             (
                 "/stored",
-                json!([{ "frames": 4, "len": 4, "stems": roformer::STEMS }]),
+                json!([{ "frames": 4, "len": 4, "stems": roformer::STEMS, "peaks": whole_clip_peaks() }]),
                 "a stored reply after each segment (1)",
             ),
             (
@@ -3415,6 +3534,20 @@ mod tests {
                 json!(["drums"]),
                 "the stored replies name the stems",
             ),
+            // A reply of a worker with no peaks.
+            ("/stored/0/peaks", Value::Null, PEAKS),
+            // A wrong pair: the high of vocals.
+            ("/stored/1/peaks/3/1", json!(0.5), PEAKS),
+            // The last column is missing.
+            ("/stored/1/peaks", no_new_column(), PEAKS),
+            // Five arrays for six stems.
+            (
+                "/stored/1/peaks",
+                json!(whole_clip_peaks().as_array().unwrap()[..5]),
+                PEAKS,
+            ),
+            // An array that is not whole pairs.
+            ("/stored/1/peaks/2", json!([0.25]), PEAKS),
         ];
         for (at, value, check) in cases {
             let mut r = good.clone();
@@ -3426,11 +3559,14 @@ mod tests {
             );
         }
         let mut r = good.clone();
-        let wav = engine::wav::encode_pcm16(&[0.5; 4], &[0.5; 4], 44_100);
+        // The peaks of this file are those of the piano: frame 3 is the same.
+        let (left, mut right) = channels(5);
+        right[0] = -0.75;
+        let wav = engine::wav::encode_pcm16(&left, &right, 44_100);
         r["files"]["piano"] = json!(base64(&wav));
         let failed = failing(&r, None);
         // The header is the same; the first sample of the right channel is
-        // 0.5, not -0.5, so its high byte (offset 47) differs first.
+        // -0.75, not -0.5, so its high byte (offset 47) differs first.
         assert!(
             failed.len() == 1
                 && failed[0].starts_with("the stored piano equals")
