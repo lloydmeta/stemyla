@@ -766,7 +766,7 @@ impl log::Log for TestLog {
 static TEST_LOG: TestLog = TestLog;
 
 /// Starts to keep the log lines, from none.
-fn start_log() {
+pub(crate) fn start_log() {
     if log::set_logger(&TEST_LOG).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -774,7 +774,7 @@ fn start_log() {
 }
 
 /// The lines kept since [`start_log`] that hold `text`.
-fn logged(text: &str) -> Vec<(String, Option<String>)> {
+pub(crate) fn logged(text: &str) -> Vec<(String, Option<String>)> {
     LINES.with_borrow(|lines| {
         lines
             .iter()

@@ -109,7 +109,7 @@ wasm tests, in `app/src/listen/web/tests/growing.rs` (or the test file of the ca
 
 10. The order and the kept part: a capture with a link gets 3 blocks of a known signal.  The first block starts with zeros, so its kept part starts in the block.  No block's kept part is a multiple of 256 frames, so a column spans two blocks.  Each block has other values, so a wrong order fails.  The columns of the link equal those of a reference: a `GrowingOverview` that gets the kept samples of the 3 blocks, from the first sound.  `column_frames` is 256, and `frames` is the whole columns of the live edge: `live / 256 * 256`.
 11. The scale: before any block it is 1.  After blocks whose loudest column has the magnitude 0.5, the wave's scale is 2.  After one more block with the magnitude 1, it is 1.
-12. The trim: with a wave of more than 1,000 frames, `trim(1_000)` gives `frames` 1,000, and the wave line of Step 4 ends with `, 1000 frames`.  With no trim, `frames` equals the overview's frames.
+12. The trim: with a wave of more than 1,000 frames, `trim(1_000)` gives `frames` 1,000, and the wave line of Step 4 ends with `, 1000 frames`.  The test keeps the page's log (`decode_tests::start_log`), and the trim logs that line one time (review round 3).  With no trim, `frames` equals the overview's frames.
 12b. A failed write: in the fixture of `a_silent_capture_cancels_and_a_failed_write_ends_with_its_frames` (`app/src/listen/web/tests/separate.rs`), with a link, the wave's `frames` is at most `Finished::written` after the end.
 13. A refused block: with the fixture of `a_block_after_a_full_backlog_is_never_written` (`Script::Hold`, `max_waiting` of 2) plus a link, 4 blocks go in.  After the 4th, the link's columns and `frames` equal those of a reference of the first 3 blocks.  After the release and one more block, they still do.
 
@@ -206,6 +206,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * [ ] The review rounds.
   * 2026-12-09: round 1, at `b7bd259`.  No blocker.  1 confirmed should-fix, a weak test that cargo-mutants and the reviewer both found: a pixel with one bound that is not finite.  Test 5 has the case now.  5 nits: 3 fixed in the docs and the plan, and 2 accepted with a Decision log line.  2 missed mutants refuted: their code is wasm32 only, and wasm tests 15 and 16 cover it.  Mutants: 88 tested, 3 missed.
   * 2026-12-09: round 2, at `fe56367`.  No blocker and no should-fix.  2 nits on this plan, both fixed: the words of Step 5 for the end of the wave, and the order of the Decision log.  Mutants: none in the diff.
+  * 2026-12-09: round 3, at `42632d0`.  1 confirmed should-fix on VERIFY-1 (3-1): no test read the line that `Link::trim` logs.  Test 12 now reads the page's log; it failed with the log before the limit ("2816 frames" for "1000 frames").  1 nit (3-2), fixed in the docs: the last line of the wave reads the whole column that holds the limit.  Mutants: none in the diff.  Round 4 follows.
 
 ## Surprises and discoveries
 
@@ -233,6 +234,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (implementer): `original_wave_ok` is `original_wave_ok(line: Option<&str>, kept_frames: f64) -> Result<(), String>`, with a reader of the three numbers, `original_wave_of`.  Reason: the scenario has no line when the page logs none, and `stopped_frames` gives an `f64`.
 * 2026-12-09, agent (team leader), review round 1 (finding 1-2): no test in CI sees that `Link::trim` logs the wave line.  Test 12 pins the text and the clamp of `Link::original_wave_line`; only `e2e capture-separate` reads the page's log.  Reason: a test of the log call needs a change of `trim` for the test alone.
 * 2026-12-09, agent (team leader), review round 1 (finding 1-6): no test pins that a draw does not call `scale()`.  It is a choice of cost, 16 kB for each lane in each draw, not a rule: a draw is not the audio callback (RT-1).
+* 2026-12-09, agent (team leader), review round 3 (finding 3-1): test 12 reads the page's log with the test logger of `decode_tests`, so the line of finding 1-2 above no longer holds.  Reason: the round found that the order of the limit and the log had no check, and the logger was there already.
+* 2026-12-09, agent (team leader), review round 3 (finding 3-2): after the trim, the last line of the wave reads the whole column that holds the limit, so it can hold samples of less than one column after the kept song.  The plan accepts it.  Reason: after a user stop those samples are zeros, and a split of a column needs the samples, which the link does not keep.
 
 ## Outcomes and retrospective
 
