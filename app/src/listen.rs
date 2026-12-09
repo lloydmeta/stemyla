@@ -1461,7 +1461,9 @@ impl StemOverviews {
     /// The log line of the stem lanes after a `stored` of `frames` frames:
     /// the stored frames, the frames of a column, and for each stem its
     /// name, its columns and its loudest magnitude.  The magnitude is 0
-    /// for a lane with no column.  `e2e capture-separate` reads the line.
+    /// for a lane with no column.  The frames of a column are those of the
+    /// first stem: each `stored` of a job gives each stem the same count
+    /// of columns.  `e2e capture-separate` reads the line.
     pub fn line(&self, frames: usize) -> String {
         let lanes: Vec<String> = stem_protocol::STEMS
             .iter()

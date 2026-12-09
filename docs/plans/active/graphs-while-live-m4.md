@@ -241,7 +241,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `STEMYLA_PERF_WEIGHTS=<the f16 model> cargo run -p xtask -- check --tier push`: 15 passed.  The perf gate passed in Chrome (chunk lower quartile 3.44 s, bound 3.77 s) and in Safari (5.49 s, bound 5.91 s).
   * `git diff --stat 4b2e93c..HEAD` names files of `app/`, `xtask/`, `docs/` and `protocol/src/lib.rs` (2 lines of doc text).  No file of `worker/`, `decoder/`, `writer/` or `engine/` changed.  The one change in `app/tests/snapshots/` is the new `growing_stem_waves.png`.
 * [ ] The review rounds.
-  * Round 1, 2026-12-10: 1 confirmed should-fix (1-1, VERIFY-1), 5 nits, and 4 missed mutants of `StemApp::growing_wave_of`, refuted (wasm32 only).  Fixed: 1-1, with a case of test 16 after a join; with the column size fixed at 256, it failed ("columns of 256 frames" for "columns of 512 frames").  Fixed nits 1-2 to 1-5 in words.  Nit 1-6 has no change: `StemOverviews::clear` allocates 197 kB one time for each failed capture, and a clear in place needs a change of `engine`.
+  * Round 1, 2026-12-10: 1 confirmed should-fix (1-1, VERIFY-1), 5 nits, and 4 missed mutants of `StemApp::growing_wave_of`, refuted (wasm32 only).  Fixed: 1-1, with a case of test 16 after a join.  With the column size fixed at 256, the case failed: "columns of 256 frames" for "columns of 512 frames".  Fixed nits 1-2 to 1-5 in words.  Nit 1-6 has no change: `StemOverviews::clear` allocates 197 kB one time for each failed capture, and a clear in place needs a change of `engine`.
+  * Round 2, 2026-12-10: 3 nits, and no mutant in the diff.  Fixed 2-1 (the doc of `StemOverviews::line` names the stem that gives the column size) and 2-3 (a sentence of 29 words).  Nit 2-2 has no change: a first `stored` of fewer than 256 frames gives a line of 0 columns, which the e2e check refuses.  The scenario's `stored` has 8,192 frames.
 
 ## Surprises and discoveries
 
