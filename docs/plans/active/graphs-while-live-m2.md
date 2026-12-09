@@ -207,6 +207,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * 2026-12-09: round 1, at `b7bd259`.  No blocker.  1 confirmed should-fix, a weak test that cargo-mutants and the reviewer both found: a pixel with one bound that is not finite.  Test 5 has the case now.  5 nits: 3 fixed in the docs and the plan, and 2 accepted with a Decision log line.  2 missed mutants refuted: their code is wasm32 only, and wasm tests 15 and 16 cover it.  Mutants: 88 tested, 3 missed.
   * 2026-12-09: round 2, at `fe56367`.  No blocker and no should-fix.  2 nits on this plan, both fixed: the words of Step 5 for the end of the wave, and the order of the Decision log.  Mutants: none in the diff.
   * 2026-12-09: round 3, at `42632d0`.  1 confirmed should-fix on VERIFY-1 (3-1): no test read the line that `Link::trim` logs.  Test 12 now reads the page's log; it failed with the log before the limit ("2816 frames" for "1000 frames").  1 nit (3-2), fixed in the docs: the last line of the wave reads the whole column that holds the limit.  Mutants: none in the diff.  Round 4 follows.
+  * 2026-12-09: round 4, at `03b9553`, with the late rule.  1 confirmed should-fix (4-1), significant: the sentence that round 3 added to `docs/ARCHITECTURE.md` was false when the last kept frame is in the open column.  The sentence now gives the two cases.  3 nits, reported and not fixed.  Mutants: none in the diff.  Round 5 follows.
 
 ## Surprises and discoveries
 
