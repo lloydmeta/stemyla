@@ -240,9 +240,10 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * The fake route is the evidence of each capture scenario (TD-109).
   * `STEMYLA_PERF_WEIGHTS=<the f16 model> cargo run -p xtask -- check --tier push`: 15 passed.  The perf gate passed in Chrome (chunk lower quartile 3.44 s, bound 3.77 s) and in Safari (5.49 s, bound 5.91 s).
   * `git diff --stat 4b2e93c..HEAD` names files of `app/`, `xtask/`, `docs/` and `protocol/src/lib.rs` (2 lines of doc text).  No file of `worker/`, `decoder/`, `writer/` or `engine/` changed.  The one change in `app/tests/snapshots/` is the new `growing_stem_waves.png`.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-10: 3 rounds, 12 agents, 735,343 tokens, 20.2 wall minutes, 0 interventions.  The log is `docs/reviews/graphs-while-live-m4.md`.
   * Round 1, 2026-12-10: 1 confirmed should-fix (1-1, VERIFY-1), 5 nits, and 4 missed mutants of `StemApp::growing_wave_of`, refuted (wasm32 only).  Fixed: 1-1, with a case of test 16 after a join.  With the column size fixed at 256, the case failed: "columns of 256 frames" for "columns of 512 frames".  Fixed nits 1-2 to 1-5 in words.  Nit 1-6 has no change: `StemOverviews::clear` allocates 197 kB one time for each failed capture, and a clear in place needs a change of `engine`.
   * Round 2, 2026-12-10: 3 nits, and no mutant in the diff.  Fixed 2-1 (the doc of `StemOverviews::line` names the stem that gives the column size) and 2-3 (a sentence of 29 words).  Nit 2-2 has no change: a first `stored` of fewer than 256 frames gives a line of 0 columns, which the e2e check refuses.  The scenario's `stored` has 8,192 frames.
+  * Round 3, 2026-12-10: 2 nits, and no mutant in the diff.  No fix and no commit.  Nit 3-1: a quiet first `stored` prints the peak 0.000 for each stem, and the e2e check of the first line then fails.  The capture starts at the first sound.  Nit 3-2: the doc of `StemOverviews::line` states the equal counts for each stem of `STEMS`.  The worker names the 6 stems in each `stored`.  The stop rule of decision 0024 holds, so round 3 is the last round.
 
 ## Surprises and discoveries
 
@@ -275,4 +276,31 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Outcomes and retrospective
 
-Not yet written.
+Written 2026-12-10.
+
+Achieved:
+
+* Each stem lane of a growing song draws its waveform to the ready count, from the peaks of each `stored`.  The separator gives the peaks to the link in `onmessage`, so a hidden tab keeps them.
+* The mix lane draws the original's waveform to the live edge, under its band.
+* A failure of the stems removes their waveforms; the original lane keeps its waveform.  The trim limits each wave.  A capture with no live stems draws its stems too.
+* Two native types in `app/src/listen.rs`, with no `Link` and no JS type: `LaneOverview` (one lane) and `StemOverviews` (the 6 stems of a job, with the routing by name, the clamp, the clear and the log line).  M5 uses both.
+* `put_kept` and `wave_frames` left; `LaneOverview` has their code.
+* The page logs one line of the stem lanes at each `stored` with peaks, and `e2e capture-separate` checks the first one against its stored frames.
+* No wire message, no worker and no file of `engine` changed.
+* The review had 3 rounds, 12 agents, 735,343 tokens and 20.2 wall minutes.  Round 1 confirmed one weak test (the column size of the log line after a join).  Rounds 2 and 3 had nits only.
+
+Not achieved, or left for later:
+
+* After a join, the last part of a lane of less than one joined column has no line until the end.
+* A stem's wave can pass the playable edge by at most one block of the reader, and then draws under the start of the label "separating".  The PR names it for the maintainer.
+* `StemOverviews::clear` allocates 6 new buffers (197 kB) one time for each failed capture.  A clear in place needs a change of `engine`.
+* `e2e capture-separate` checks the first line of the stem lanes only.  A first `stored` of fewer than 256 frames, or a first `stored` with each peak below 0.0005, fails the check on a correct page.  The scenario's first `stored` has 8,192 frames, from the first sound.
+* The tab route did not run (TD-109).  No e2e scenario ran in Safari; `web-test` and the perf gate did.
+* The e2e scenarios ran at the commit of Step 4.  The review fixes after it changed tests, comments and docs only, and the scenarios did not run again.
+
+To do differently:
+
+* Ask the plan reviewer where the next milestone needs each new function.  The first plan had the stems' routing and log line in `Link`, which is wasm32 only; the review moved them to a native type before any code.
+* Pin each number of a log line in the case where it changes.  The column size of the line had tests only before a join, and round 1 found it.
+* Set `CHROMEDRIVER` for the push check from the start.  The first push check failed at the perf gate without it, after 13 lines.
+* Write a `no change:` reason of the review log with no semicolon; `review log-check` reads a semicolon as the end of the action.
