@@ -334,7 +334,7 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * The gate in Chrome 158.0.8127.108: chunk lower quartile 3.46 s, baseline 3.43 s, bound 3.77 s.
   * The gate in Safari 27.2: chunk lower quartile 5.50 s, baseline 5.37 s, bound 5.91 s.
 * [x] `cargo run -p xtask -- web-test --browser safari` at `bdde098`, 2026-12-09, at the orchestrator's request (CI's macOS job failed on `65d76c6` with a page that did not load): each of the 6 crates passed (`app`, `stem-worker`, `decode-worker`, `write-worker`, `stem-protocol`, `engine`), 0 failed.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-10: 5 rounds, and the stop rule of decision 0024 holds at round 5.
   * Review round 1, at `128dc7b`.  Fixed 2026-12-09: the confirmed findings 1-4, 1-5 and 1-14, and the nits 1-1, 1-2, 1-3 and 1-6 to 1-10.  The finding of 16 missed mutants of `Reply::to_js` and `stored_peaks` is refuted: that code runs only in a browser, and the wasm tests cover it.  For each new assert, the mutant and the assert that fails first:
     * 1-5, `crate_tests_of_stem_protocol_run_engine_alone` (`xtask/src/check.rs`), with the fixture row of `engine` without `stem-protocol`: the decisions differ from the expected ones, which run `cargo test -p engine` alone.
     * 1-14, `the_peaks_problem_names_the_first_pair_that_differs` (`xtask/src/e2e.rs`), with the mutant `==` for `!=` in `stored_peaks_problem`: "first difference at Some(0)" for "first difference at Some(1)".
@@ -352,6 +352,11 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * Review round 4, at `17533a8`, under the late rule: one confirmed should-fix (4-1, DOC-1 and VERIFY-1) and one nit (4-2).
     * 4-1, fixed in words on 2026-12-10: decision 0036, the module doc of `protocol/src/peaks.rs` and the doc comment of the test say what the test checks, and what it does not read.  The conclusion "it can reach no JS type" left.  No code of the test changed.
     * 4-2, reported, not fixed: in the comment at the call of `emit` in `capture_chunks`, "The test of `emit` pins it" can be read as a test of the caller.
+  * Review round 5, at `05c1168`, under the late rule: no blocker, no should-fix, and 4 nits on the words of decision 0036 and of the test's doc comment.  Each is reported, not fixed.  Mutants: none in the diff.  The round has no fix commit.  It is the last round.
+    * 5-1: "It does not read a child module" is true only for a child module in another file.
+    * 5-2: the list of what the test does not read has no line for a later dependency that gives JS types under another crate name.
+    * 5-3: "does not read" names two things; for a crate alias and for `pub(crate) use`, the test reads the line and does not fail on it.
+    * 5-4: "reads the code of `protocol/src/peaks.rs` before its tests" can be read as an order in time.
 
 ## Surprises and discoveries
 
@@ -392,4 +397,30 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 
 ## Outcomes and retrospective
 
-Not yet written.
+Written 2026-12-10.
+
+Achieved:
+
+* Each `stored` reply carries the peaks of the new frames of each stem: one transferred `Float32Array` of `low, high` pairs for each stem (`Reply::Stored::peaks`, PROTO-1, MEM-2).  The last `stored` of a song also has the open column.
+* The stem worker makes the peaks in `StemWriter::put`, from the 16-bit values that the file holds, with `stem_protocol::PeakColumns`.  The worker and the page use one code.
+* `PeakColumns`, its open column and the one constant `PEAK_COLUMN_FRAMES` are in `stem_protocol::peaks`.  `engine` takes `stem-protocol` (decision 0036, `proposed`).
+* The repairs of M1 and M2: one constant for the column size; `GrowingOverview::scale()` reads one column and allocates nothing, and `Link::original_scale` left; the join of two columns is associative, so each path gives one column; M2's nits 4-2, 4-4 and 5-2 are fixed.
+* `e2e stored-stems` checks, on the real model, that the peaks of the replies are those of the stem files.
+* The review had 5 rounds, 27 agents, 1,605,588 tokens and 36.8 wall minutes.  Round 1 confirmed one doc fault and two weak tests.  Rounds 3 and 4 each confirmed one fault in the guard test of decision 0036 and its words.  No round found a fault in the peaks, the wire, the scale or the join.
+
+Not achieved, or left for later:
+
+* The page does not use the peaks: `app/src/separator.rs` ignores the field.  M4 and M5 draw them.
+* Decision 0036 waits for a person.
+* The test `the_peak_columns_name_no_js_crate` checks the usual routes to a JS type, not each route.  Decision 0036 lists what it does not read; review covers those.
+* 5 nits are reported and not fixed: 4-2, and 5-1 to 5-4.
+* `e2e weights` has the known local failure of its f32 hashes on this Mac (`docs/references/local-browser-testing.md`).  `e2e worker-check` ran without the PyTorch fixtures (TD-8).  No e2e scenario ran in Safari; `web-test` and the perf gate did.
+
+To do differently:
+
+* Before a plan gives code to a crate, read the layers table.  The first plan of M3 was written, reviewed two times and committed before the maintainer chose the shared crate; the fact that `stem-worker` cannot take `engine` was in the table from the start.
+* A second code that a test ties to the first is a workaround.  Name the clean option and its cost to the maintainer first.
+* When a review shows that an option keeps a second code, say so to the orchestrator at once, with the smaller option.  That changed the choice from option b) to option a) before any code.
+* Do not close a nit with a new check in a late round, or in round 2 when one more round follows.  The guard test for nit 2-1 cost rounds 3, 4 and 5.  A sentence that states the limit was enough.
+* A doc sentence about a check must say only what the check reads.  "Enforces" and "can reach no" each cost one round.
+

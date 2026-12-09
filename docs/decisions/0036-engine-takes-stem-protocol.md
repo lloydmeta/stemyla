@@ -2,7 +2,7 @@
 
 Status: proposed (2026-12-09, by an agent; only a person accepts it)
 
-The maintainer chose on 2026-12-09 that `PeakColumns` moves to `stem-protocol` (decision 4 of `plans/active/graphs-while-live.md`, "Decisions for the maintainer").  This record states how `engine` gets the moved code.  The agents chose option a) in `plans/active/graphs-while-live-m3.md`.
+The maintainer chose on 2026-12-09 that `PeakColumns` moves to `stem-protocol` (decision 4 of `plans/active/graphs-while-live.md`, "Decisions for the maintainer").  This record states how `engine` gets the moved code.  The agents chose option a) in `plans/completed/graphs-while-live-m3.md`.
 
 ## Context
 
