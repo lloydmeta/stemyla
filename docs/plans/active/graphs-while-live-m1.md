@@ -165,12 +165,14 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
   * Test 11, `an_open_column_from_the_worker_counts_as_a_whole_column`: 0 frames for 2,816.
   * Test 12, `put_frame_of_each_frame_equals_put`: "the signal passes a join", 256 frames for 512.
 * [x] Step 3: the doc.  Done 2026-12-09.
-* [ ] `check --tier push` passes.
+* [x] `check --tier push` passes.  Done 2026-12-09: 12 lines passed.  `cargo test -p engine` and `cargo build -p xtask` pass too.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
 
 * 2026-12-09: a join cannot give the NaN effect of an `OverviewBuilder` of the doubled column size for each signal (see "A NaN").  The plan's M1 line "A NaN has the effect that it has in `OverviewBuilder`" holds at the first column size only.
+* 2026-12-09: the first test 12 asked for 2,048 columns from a signal of 4,097 x 256 + 300 frames.  The signal has 4,098 first columns, so 2,049 columns.  The test now asks for `frames / 512` columns.
+* 2026-12-09: `xtask check --tier commit` takes about 7 minutes for a change in `engine/`, since it tests `app`, `decode-worker`, `engine` and `xtask`.
 
 ## Decision log
 
@@ -180,6 +182,12 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 * 2026-12-09, agent (team leader), from the plan review: the two types take one frame at a time (`push`, `put_frame`), and `PeakColumns` has no `put` of a block.  Reason: the capture's block is interleaved, and the worker makes 16-bit values one sample at a time; a slice API forces a copy of each block.
 * 2026-12-09, agent (team leader), from the plan review: `scale()` keeps no running value.  Reason: a running maximum is wrong with a NaN.
 * 2026-12-09, agent (team leader): after a join, a NaN follows the join rule, not `OverviewBuilder` of the doubled size.  Reason: the exact match needs each side's columns, which the wire of M3 does not carry.
+* 2026-12-09, agent (implementer): no public name or signature of the plan changed.
+* 2026-12-09, agent (implementer): the shared code is a private `OpenColumn`, with `with(left, right)` and `column()`.  `OverviewBuilder` and `PeakColumns` each hold one.  Reason: the two types then use one copy of the comparisons and of the join of the two sides.
+* 2026-12-09, agent (implementer): `lowest_and_highest` and the private `join` of two columns both use two new private functions, `lower` and `higher`.  Reason: the join rule then is the comparisons of `lowest_and_highest` in the code, not only in the text.
+* 2026-12-09, agent (implementer): test 7 is two tests, one for the first column size and one for the join.  Reason: each test then has one cause of failure.
+* 2026-12-09, agent (implementer): the tests stay in `engine/src/overview.rs`.  Reason: no check asked for a second file.
+* 2026-12-09, agent (implementer): the tests read the capacity from the private field `columns`.  Reason: a slice does not give its capacity, and the plan has no public reader for it.
 
 ## Outcomes and retrospective
 
