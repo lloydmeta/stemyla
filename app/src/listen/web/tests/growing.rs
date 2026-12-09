@@ -1543,7 +1543,8 @@ async fn the_scale_of_the_wave_follows_each_block() {
 }
 
 /// Test 12: the wave ends at the frames of its overview, and after the
-/// trim, at the frames of the kept song.
+/// trim, at the frames of the kept song.  The log line of the wave has
+/// those frames.
 #[wasm_bindgen_test]
 fn the_wave_of_the_original_lane_ends_at_the_trim() {
     let (mut app, _posts) = ready_app();
@@ -1553,7 +1554,12 @@ fn the_wave_of_the_original_lane_ends_at_the_trim() {
     let untrimmed = wave_seen(&link);
     link.trim(1_000);
     let trimmed = wave_seen(&link);
+    let line = link.original_wave_line();
     assert_eq!(untrimmed.frames, 11 * 256, "the frames of the overview");
+    assert_eq!(
+        line, "listen: the original lane has 11 columns of 256 frames, 1000 frames",
+        "the line has the frames that the lane draws to"
+    );
     assert_eq!(trimmed.frames, 1_000, "the frames of the kept song");
     assert_eq!(
         trimmed.columns, untrimmed.columns,

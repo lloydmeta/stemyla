@@ -1665,6 +1665,15 @@ pub fn stored_line(frames: usize, after_first_sound_ms: Option<f64>) -> String {
     }
 }
 
+/// The log line of the wave of the original lane of a growing song at the
+/// stop: its columns, the frames of a column, and the frames that the lane
+/// draws to.  `e2e capture-separate` reads it.
+pub fn original_wave_line(columns: usize, column_frames: u64, frames: u64) -> String {
+    format!(
+        "listen: the original lane has {columns} columns of {column_frames} frames, {frames} frames"
+    )
+}
+
 /// The start of the log line of one lane of one block that the reader of
 /// a growing song filled, with `?checkreads=1`: the block, the lane, the
 /// byte range read, the playable edge, whether the song grows, and the
@@ -2784,6 +2793,16 @@ mod tests {
         assert_eq!(
             check_read_line(3, "bass", 393_260..524_332, 294_912, true, 1),
             "checkreads: block 3 lane bass bytes 393260..524332 edge 294912 growing true first-failed 1 sha256 "
+        );
+    }
+
+    /// Test 17 of M2 of graphs-while-live: `e2e capture-separate` reads
+    /// the three numbers of the line.
+    #[test]
+    fn the_log_line_of_the_original_wave() {
+        assert_eq!(
+            original_wave_line(1_378, 256, 352_768),
+            "listen: the original lane has 1378 columns of 256 frames, 352768 frames"
         );
     }
 

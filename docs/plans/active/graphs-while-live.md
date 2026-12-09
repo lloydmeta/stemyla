@@ -60,7 +60,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 * Acceptance:
   * A wasm test in `app/src/listen/web/tests/`: after blocks of a known signal, the link's columns equal those of the signal.
   * A UI test (`app/tests/ui.rs` or the tests of `listen.rs`): a growing original lane paints waveform lines only up to the live edge; a lane with no columns paints as today.
-  * `cargo run -p xtask -- e2e capture`: a log line of the page names the columns and the frames of the original lane, and the scenario asserts it.
+  * `cargo run -p xtask -- e2e capture-separate` with the model: a log line of the page names the columns and the frames of the original lane, and the scenario asserts it.  `e2e capture` runs with no model, so it has no growing song; it still passes.  With no GPU or model, list the run under "Not verified".
 
 ### M3: the worker sends the peaks of each stem with `stored`
 
@@ -78,6 +78,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 * `Link` holds one `GrowingOverview` for each stem.  `Link::stored` takes the peaks, in `onmessage`, so a hidden tab keeps them.
 * Each stem lane draws its waveform up to the smaller of the frames of its columns and the ready count.  The hatched band stays from the playable edge to the live edge.
 * A failure of the stems (`Link::fail`) removes the stems' waveforms.  The original lane keeps its waveform.
+* The mix lane, which `make_lanes` puts first, draws the original lane's waveform to the live edge.
 * A capture with no live stems (`listen::live_stems` false) draws the stems' waveforms too.
 * The scale of a growing lane follows the answer to decision 2.
 * The end is as today: the kept song's overviews replace the growing ones in `keep_growing`.
@@ -184,6 +185,8 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, agent (M1's team leader): a column of 4 or more first columns with a NaN can differ between the pending path and a join of whole columns.  The plan accepts it, since only a capture's block can hold a NaN (`docs/plans/completed/graphs-while-live-m1.md`).
 * 2026-12-09, agent (M1's team leader): for M2, M4 and M5, `GrowingOverview::scale()` allocates 16 kB for each call.  The painter reads it once for each lane in each draw, or keeps it until the columns change.
 * 2026-12-09, agent (the orchestrator): M1's intent review had 1 round, with 3 nits and no blocker or should-fix.  Two nits changed plan text (the `scale()` note, and the last `stored` of M3); `PeakColumns::open_frames` stays.  The skill asks for the stop rule of step 11, so 3 rounds.  The orchestrator stops at 1, since no code changed and M1 has no user yet.  Each later milestone with a code finding in its intent review follows the stop rule.
+* 2026-12-09, agent (M2's team leader): the log-line check of M2 is in `e2e capture-separate`, not `e2e capture`.  Reason: only a capture with the model has a growing song.  A growing song shows 8 lanes, since `make_lanes` puts the mix lane first; the mix lane has no waveform until the end.
+* 2026-12-09, agent (the orchestrator): in M4, the mix lane of a growing song draws the original lane's waveform, to the live edge.  Reason: the mix lane of the kept capture draws the capture's overview, so the lane looks the same before and after the end.
 
 ## Outcomes and retrospective
 

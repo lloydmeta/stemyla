@@ -118,7 +118,7 @@ wasm tests, in `app/src/listen/web/tests/growing.rs` (or the test file of the ca
 * In `lanes_view`, the original lane of a growing song gets `Some` wave from the link.  Each other lane gets `None`; M4 gives the stems theirs.
 * The choice is in one small function that a test can call, not in the paint code, for example `StemApp::growing_wave_of(lane, f)`.  On a native build, it gives `None`.
 * wasm test 15, in `app/src/listen/web/tests/growing.rs`: an app with a growing song whose capture got blocks.  The original lane has a wave with the link's columns and `frames`.  Each stem lane has none.  An app with no growing song has none for each lane.
-* wasm test 16 (VERIFY-1: without it, a `lanes_view` that passes `None` passes each other check).  It runs `ctx.run_ui(input, |ui| app.lanes_view(ui))`, as `app/src/rename_tests.rs` runs a private method, for an app with a growing song whose capture got blocks.  `lane_rects` has 7 rectangles.  The output has vertical segments in `lane_rects[6]` (the original), with the count of `wave_pixels` for that width, and none in the 6 stem rectangles.  The playhead is one vertical segment across all lanes: the test leaves it out by its height or its colour.  It fails first with `None` passed in `lanes_view`.
+* wasm test 16 (VERIFY-1: without it, a `lanes_view` that passes `None` passes each other check).  It runs `ctx.run_ui(input, |ui| app.lanes_view(ui))`, as `app/src/rename_tests.rs` runs a private method, for an app with a growing song whose capture got blocks.  `lane_rects` has 8 rectangles: `make_lanes` puts the mix lane first, then the 6 stems, then the original.  The output has vertical segments in `lane_rects[7]` (the original), with the count of `wave_pixels` for that width, and none in the 7 other rectangles.  The playhead is one vertical segment across all lanes: the test leaves it out by its height or its colour.  It fails first with `None` passed in `lanes_view`.
 
 ### Step 4: the log line and `e2e capture-separate` (`app/src/listen.rs`, `app/src/listen/growing.rs`, `xtask/src/e2e/capture.rs`)
 
@@ -192,9 +192,17 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * [x] Step 3: `lanes_view` gives the wave to the painter, with tests 15 and 16.  Done 2026-12-09.  The first failed assert of each test in Chrome:
   * Test 15, `only_the_original_lane_of_a_growing_song_has_a_wave`: with a `growing_wave_of` that gives `None`, "the original lane", `None` for the link's wave of 11 columns.
   * Test 16, `the_lanes_view_draws_the_wave_on_the_original_lane_only`: with `None` passed in `lanes_view`, "the original lane draws its wave", 0 lines for 889.
-* [ ] Step 4: the log line and `e2e capture-separate`, with tests 17 and 18.
-* [ ] Step 5: the docs.
-* [ ] `check --tier push`, `web-test`, `e2e capture` and `e2e capture-separate` pass.
+* [x] Step 4: the log line and `e2e capture-separate`, with tests 17 and 18.  Done 2026-12-09.  The first failed assert of each test:
+  * Test 17, `the_log_line_of_the_original_wave`: with a line of no text, "" for the line.
+  * Test 18, `the_line_of_the_original_wave_is_checked_against_the_kept_frames`: with an `original_wave_ok` that passes each line, "no line".
+  * Mutants by hand of `original_wave_ok`, each restored.  With 4,097 columns allowed, "4,097 columns" failed.  With 0 columns allowed, "0 columns" failed.  With no least column size, "columns of 128 frames" failed.  With no power of two, "columns of 300 frames" failed.  With no bound of the columns, "frames past the columns" failed.  With no bound of the kept frames, "frames past the kept frames" failed.  With a gap of one column allowed, "a gap of one column" failed.
+  * Test 12 has the wave line part: after `trim(1_000)`, `Link::original_wave_line` is "listen: the original lane has 11 columns of 256 frames, 1000 frames".
+* [x] Step 5: the docs.  Done 2026-12-09.  `docs/ARCHITECTURE.md` changed with Step 3 (the waveform) and with Step 4 (the log line and the check of `e2e capture-separate`).  `README.md` says nothing of the waveform of a capture, so it did not change.
+* [x] `check --tier push`, `web-test`, `e2e capture` and `e2e capture-separate` pass.  Done 2026-12-09, with the changes of Step 4 in the tree, in Chrome 158 on the Apple silicon Mac.
+  * `check --tier push`: 12 lines passed.  It ran no perf gate and no GPU test line, since the paths change no code of `roformer/`, `roformer-gpu/` or `worker/`.
+  * `web-test --browser chrome`: each crate passed, after Step 3 and after Step 4.  `app` ran 371 tests.
+  * `e2e capture --browser chrome`: passed, on the fake route (TD-109).
+  * `e2e capture-separate --browser chrome --weights <the f16 model>`: passed.  The page logged "listen: the original lane has 1587 columns of 256 frames, 406272 frames", and the capture kept 406,343 frames.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
@@ -220,6 +228,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (implementer): test 12b is its own test with the fixture's script (`Script::FailAt(3)`).  It asserts that the wave ends at `Finished::written` exactly, after it asserts that the columns hold more.  Reason: "at most" passes with no column.
 * 2026-12-09, agent (implementer): the wasm tests of the wave have "wave" in their names.  Reason: `xtask web-test --browser chrome wave` runs them alone.
 * 2026-12-09, agent (implementer): the choice of Step 3 is `StemApp::growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R`, private.  `lane` is an index into `StemApp::lanes`.  Reason: the wave borrows the link's `RefCell`, so the function takes a closure, as `Link::original_wave` does.
+* 2026-12-09, agent (implementer): `original_wave_ok` is `original_wave_ok(line: Option<&str>, kept_frames: f64) -> Result<(), String>`, with a reader of the three numbers, `original_wave_of`.  Reason: the scenario has no line when the page logs none, and `stopped_frames` gives an `f64`.
 
 ## Outcomes and retrospective
 

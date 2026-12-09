@@ -268,6 +268,15 @@ impl Link {
         })
     }
 
+    /// The log line of the waveform of the original lane
+    /// ([`super::original_wave_line`]), with the frames that the lane draws
+    /// to.
+    pub fn original_wave_line(&self) -> String {
+        self.original_wave(|wave| {
+            super::original_wave_line(wave.columns.len(), wave.column_frames, wave.frames)
+        })
+    }
+
     /// The live edge: the frames that the capture accepted.
     pub fn live(&self) -> u64 {
         self.live.get()
@@ -281,9 +290,12 @@ impl Link {
     /// The stop trimmed the zeros at the end of the capture: the kept song
     /// has `frames` frames (M4).  It lowers the ready count to them, and
     /// each later `stored` and `done` keeps it there.  The capture glue
-    /// calls it before the end of the job, outside egui frames.
+    /// calls it before the end of the job, outside egui frames.  The
+    /// waveform of the original lane ends at the limit from now, and the
+    /// link logs its line once, which `e2e capture-separate` reads.
     pub fn trim(&self, frames: usize) {
         self.limit.set(Some(frames as u64));
+        log::info!("{}", self.original_wave_line());
         if !self.failed.get() {
             self.params
                 .set_ready(self.params.ready().min(frames as u64));

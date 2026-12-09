@@ -191,6 +191,51 @@ pub(super) fn stopped_frames(line: &str) -> Option<f64> {
     number_after(line, "): ")
 }
 
+/// The columns, the frames of a column and the frames of a `listen: the
+/// original lane has C columns of F frames, N frames` line.
+pub(super) fn original_wave_of(line: &str) -> Option<(f64, f64, f64)> {
+    Some((
+        number_after(line, "the original lane has ")?,
+        number_after(line, " columns of ")?,
+        number_after(line, " frames, ")?,
+    ))
+}
+
+/// Whether `line`, the page's line of the wave of the original lane at
+/// the stop, is the waveform of a kept song of `kept_frames` frames.  The
+/// wave has 1 to 4,096 columns of 256 frames times a power of two.  It
+/// ends in its columns, and at most at the kept frames.  It lacks less
+/// than one column of the kept song.
+pub(super) fn original_wave_ok(
+    line: Option<&str>,
+    kept_frames: f64,
+) -> std::result::Result<(), String> {
+    let line = line.ok_or("the page logged no line of the original lane")?;
+    let (columns, column_frames, frames) =
+        original_wave_of(line).ok_or_else(|| format!("the line lacks a number: {line}"))?;
+    let doublings = column_frames / 256.0;
+    let rules = [
+        ((1.0..=4_096.0).contains(&columns), "1 to 4,096 columns"),
+        (
+            doublings >= 1.0 && doublings.log2().fract() == 0.0,
+            "columns of 256 frames times a power of two",
+        ),
+        (frames <= columns * column_frames, "frames in the columns"),
+        (frames <= kept_frames, "at most the kept frames"),
+        (
+            kept_frames - frames < column_frames,
+            "less than one column of the kept song lacks",
+        ),
+    ];
+    match rules.iter().find(|(holds, _)| !holds) {
+        Some((_, rule)) => Err(format!(
+            "not {rule}: {columns} columns of {column_frames} frames, {frames} frames, \
+             {kept_frames} kept frames"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The session of a `listen:` line that names one.
 pub(super) fn session_of(line: &str) -> Option<String> {
     let rest = &line[line.find("session ")? + "session ".len()..];
@@ -884,7 +929,9 @@ fn stems_kept(p: &mut Page, session: &str, after: f64, secs: u64) -> Result<Valu
 
 /// `e2e capture-separate` (M2 of `plans/completed/listen-along.md`): with the
 /// model loaded, a capture on the fake route separates while it grows.
-/// While the app's tab is hidden, a `.part` file grows.  After the stop,
+/// While the app's tab is hidden, a `.part` file grows.  At the stop, the
+/// page's line of the original lane is the waveform of the kept song
+/// ([`original_wave_ok`], M2 of graphs-while-live).  After the stop,
 /// the capture opens with its stems.  Then "Separate 6 stems" separates
 /// the opened capture again, from the `mix.f32` that the open decoded from
 /// the stopped capture file.  Each new stem file has the SHA-256 of the
@@ -987,6 +1034,20 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         l.contains("listen: capture stopped (User)")
     })?;
     p.check(stopped.is_some(), "the capture stops");
+    // The link logs the line at the trim, before the line of the stop.
+    let wave = p.log[from..]
+        .iter()
+        .find(|l| l.contains("listen: the original lane has "))
+        .cloned();
+    let kept_frames = stopped.as_deref().and_then(stopped_frames).unwrap_or(0.0);
+    let wave_ok = original_wave_ok(wave.as_deref(), kept_frames);
+    p.check(
+        wave_ok.is_ok(),
+        &format!(
+            "the original lane has the waveform of the kept song: {wave:?} with {kept_frames} kept frames{}",
+            wave_ok.err().map(|e| format!(" ({e})")).unwrap_or_default()
+        ),
+    );
     let ended = p.wait_for(
         from,
         MODEL_RUN_SECS_OF_A_CAPTURE,
@@ -1714,6 +1775,89 @@ mod tests {
             kept_line("17958"),
             "song kept in browser storage as session 17958"
         );
+    }
+
+    /// Test 18 of M2 of graphs-while-live: the line of the wave of the
+    /// original lane passes only as the waveform of the kept song.
+    #[test]
+    fn the_line_of_the_original_wave_is_checked_against_the_kept_frames() {
+        let line = |columns: u32, column_frames: u32, frames: u32| {
+            format!(
+                "[9.0s] console.info: [app::listen::growing] app/src/listen/growing.rs:275: \
+                 listen: the original lane has {columns} columns of {column_frames} frames, \
+                 {frames} frames"
+            )
+        };
+        let good = line(1_378, 256, 352_768);
+        assert_eq!(
+            original_wave_of(&good),
+            Some((1_378.0, 256.0, 352_768.0)),
+            "the three numbers"
+        );
+        assert_eq!(original_wave_ok(Some(&good), 352_800.0), Ok(()));
+        assert_eq!(
+            original_wave_ok(Some(&line(1_378, 256, 352_000)), 352_000.0),
+            Ok(()),
+            "a trimmed song: the wave ends at the kept frames"
+        );
+        assert_eq!(
+            original_wave_ok(Some(&line(4_096, 512, 2_097_152)), 2_097_663.0),
+            Ok(()),
+            "the most columns, of 512 frames, and a gap of 511 frames"
+        );
+        assert_eq!(original_wave_ok(Some(&line(1, 256, 256)), 256.0), Ok(()));
+        let bad = [
+            (None, 352_800.0, "no line"),
+            (
+                Some("listen: the original lane has 3 columns of 256 frames".to_string()),
+                768.0,
+                "a line with two numbers",
+            ),
+            (Some(line(0, 256, 0)), 100.0, "0 columns"),
+            (
+                Some(line(4_097, 256, 1_048_832)),
+                1_048_832.0,
+                "4,097 columns",
+            ),
+            (
+                Some(line(1_176, 300, 352_800)),
+                352_800.0,
+                "columns of 300 frames",
+            ),
+            (
+                Some(line(2_756, 128, 352_768)),
+                352_800.0,
+                "columns of 128 frames",
+            ),
+            (
+                Some(line(459, 768, 352_512)),
+                352_800.0,
+                "columns of 3 times 256 frames",
+            ),
+            (
+                Some(line(1_378, 256, 352_769)),
+                352_800.0,
+                "frames past the columns",
+            ),
+            (
+                Some(line(1_378, 256, 352_768)),
+                352_767.0,
+                "frames past the kept frames",
+            ),
+            (
+                Some(line(1_378, 256, 352_768)),
+                353_024.0,
+                "a gap of one column",
+            ),
+            (
+                Some(line(1_000, 256, 256_000)),
+                352_800.0,
+                "a gap of more columns",
+            ),
+        ];
+        for (line, kept, why) in bad {
+            assert!(original_wave_ok(line.as_deref(), kept).is_err(), "{why}");
+        }
     }
 
     /// The checks of `capture-separate` on what its page scripts return.
