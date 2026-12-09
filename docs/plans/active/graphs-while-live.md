@@ -1,0 +1,185 @@
+# Waveforms while a capture grows
+
+## Purpose
+
+"Listen…" captures a song and separates it while it plays.  Today, each lane of the growing song is a plain fill, with no waveform until the end.  After this plan, the original lane draws its waveform up to the live edge.  Each stem lane draws its waveform as each part of the stems is stored.  The user sees the shape of each stem during the capture, and can seek by it.  A normal separation also shows the waveform of each stem while it runs.  Its stems do not play before the end.
+
+## Context and orientation
+
+Terms:
+
+* Growing song: a capture whose separation started at the click (`app/src/listen/growing.rs`, `Link`).
+* Live edge: the frames that the capture accepted (`Link::live`).
+* Playable edge: the frames of the stems that the player can play (`SharedParams::playable_edge`).
+* Overview: the waveform of a lane, at most 4,096 columns, each the lowest and the highest sample of its frames (`engine/src/overview.rs`).
+* Peaks: columns of the same kind, each of a fixed count of frames.
+
+The state on `main` at `2cd0a58`:
+
+* `listen::growing::shown` makes 7 stored lanes with empty overviews.  The song has `listen::LIMIT_FRAMES` frames (2^27, about 50.7 min), since the length is not known.
+* `StemApp` draws each lane of a growing song with `listen::paint_growing_lane` (`app/src/listen.rs`): a fill to `LaneSpan::filled` and a hatched band, "separating".  The view spans the live edge.  `draw_wave` (`app/src/lib.rs`) draws the lanes of each other song from `Lane::columns` and `Lane::scale`.
+* An overview needs the song's frames first: `column_frames(frames)` gives the frames of each column.  A growing song has no known frames.  `column_frames(LIMIT_FRAMES)` is 32,768 frames, 0.74 s, which is too coarse for a short capture.
+* The page gets each block of the capture in `on_block` (`app/src/listen/web.rs`).  It copies the block to `State::scan`, a page-side `Vec<f32>`, and gives the kept frames to `Link::grow`.  So the page holds the samples of the original lane at the live edge.
+* The stem worker (`worker/src/web.rs`) writes each finished `roformer::demix::Segment` with `StemWriter::put`, as 16-bit samples, in `emit`.  Then it sends `stored {frames, len, stems}`.  So the worker holds the samples of each stem when it sends `stored`.
+* The separator's `onmessage` (`app/src/separator.rs`) gives each `stored` of the capture's job to `Link::stored` at once, also in a hidden tab.
+* At the end, the decode worker makes the overviews of the kept song from the files.  `keep_growing` puts the kept song's lanes, with these overviews, on the same player.  This plan does not change the end.
+* `docs/ARCHITECTURE.md` ("Listen…") and `docs/plans/completed/listen-along-m3.md` say "The lanes have no waveform until the end".
+
+Where the peaks of the stems come from.  Four sources exist:
+
+* a) The stem worker computes them from the segment that it writes, and sends them with `stored`.  It reads no file.  The cost is a `min` and a `max` for each sample, which is small beside the network.  The wire format gets one optional field (PROTO-1).
+* b) The decode worker reads the new range of each `.part` file after each `stored`.  This adds a request, 6 file reads for each `stored`, and reads of files that another worker writes.  Chrome refuses such a read at times (`docs/ARCHITECTURE.md`, the reader of a growing song).
+* c) The page reads the new range of each file and computes the peaks on the main thread.  No wire change.  It adds about 6 MB of reads and about 3 million samples of work to the main thread for each `stored`, beside the reader of the player.
+* d) The page computes the peaks from the blocks that the player's reader reads.  A seek leaves gaps, and a capture with no live stems reads nothing.
+
+The plan takes a).  The samples are in the worker's hands, so the peaks cost no read and no main-thread work.  No new worker is needed: the drawing stays in the page, and only the peak computing is in the worker.  The original lane's peaks come from the page's `scan` buffer in `on_block`, which holds the samples already.
+
+The columns of a growing lane.  A new type in `engine::overview`, `GrowingOverview`, holds at most `COLUMNS` columns.  Its first column size is `GROWING_COLUMN_FRAMES` frames.  When it is full, it joins each pair of columns, and the column size doubles.  The join is exact: the lowest of two lows and the highest of two highs.  So the view of a growing lane has from 2,048 to 4,096 columns after the first fill, for any length.  Seven such lanes hold about 230 kB (MEM-4).
+
+## Plan of work
+
+Each new test fails first, on an assert.  Each milestone ends with `cargo run -p xtask -- check --tier push`.
+
+### M1: the growing overview (engine)
+
+* `engine::overview::GrowingOverview`: `new()`, `put(left, right)` for samples, `put_columns(columns)` for peaks of `GROWING_COLUMN_FRAMES` frames, `columns()`, `column_frames()`, `frames()` and `scale()`.
+* `engine::overview::peaks_of(left, right, carry)` or an equal small type: makes the whole peak columns of `GROWING_COLUMN_FRAMES` frames from blocks of any size, and keeps the open column.  The worker and the page use the same code.
+* `GROWING_COLUMN_FRAMES` is a power of two, so each later column size is a whole count of first columns.  The team picks the value from the look of a 10 s capture, and records it.
+* Acceptance, `cargo test -p engine`:
+  * For blocks of any size, each column equals the lowest and the highest sample of both channels in its frames.
+  * After each join, the columns equal those of a builder with the doubled column size.
+  * `put_columns` of the peaks of a signal gives the columns that `put` of the signal gives.
+  * The columns never pass `COLUMNS`, for `LIMIT_FRAMES` frames.
+  * A NaN has the effect that it has in `OverviewBuilder`.
+
+### M2: the original lane draws its waveform while the song grows
+
+* `Link` holds one `GrowingOverview` for the original lane.  `on_block` gives it the samples that the capture keeps, in the order of the file.
+* `paint_growing_lane` draws the waveform of a lane up to the frames that its columns hold, over the fill.  The hatched band stays.
+* The stop's trim (`Link::trim`) never draws frames after the kept song.
+* Acceptance:
+  * A wasm test in `app/src/listen/web/tests/`: after blocks of a known signal, the link's columns equal those of the signal.
+  * A UI test (`app/tests/ui.rs` or the tests of `listen.rs`): a growing original lane paints waveform lines only up to the live edge; a lane with no columns paints as today.
+  * `cargo run -p xtask -- e2e capture`: a log line of the page names the columns and the frames of the original lane, and the scenario asserts it.
+
+### M3: the worker sends the peaks of each stem with `stored`
+
+* `Reply::Stored` gets `peaks`: for each job of the storage path, one `Float32Array` for each stem, in the order of `stems`, of `(low, high)` pairs.  Each pair is one whole column of `GROWING_COLUMN_FRAMES` frames.  The worker keeps the open column for the next `stored`, and sends it at the last `stored`.  A job of the memory path sends no `stored`.
+* The peaks come from the 16-bit values that the file holds, so they equal the peaks of the file.
+* One encoder and one decoder in `protocol/src/lib.rs` (PROTO-1).  The arrays are transferred (MEM-2).  The decoder refuses a `peaks` whose count differs from `stems`, or with an odd length.
+* `xtask e2e` writes its messages by hand: change them in the same commit.  Run `e2e stored-stems`, `worker-check` and `weights` on this Mac's GPU, and name the runs in the PR.
+* Acceptance:
+  * `cargo test -p stem-protocol` and its wasm tests: the round trip of `stored` with `peaks`, and each refusal.
+  * A worker test (`worker/src/web/tests`): for a capture job and for a job of a stored mix, with a fake network, the joined peaks of all `stored` equal the peaks of the stem files.
+  * The three GPU scenarios pass.
+
+### M4: the stem lanes draw their waveforms, and the docs
+
+* `Link` holds one `GrowingOverview` for each stem.  `Link::stored` takes the peaks, in `onmessage`, so a hidden tab keeps them.
+* Each stem lane draws its waveform up to the smaller of the frames of its columns and the ready count.  The hatched band stays from the playable edge to the live edge.
+* A failure of the stems (`Link::fail`) removes the stems' waveforms.  The original lane keeps its waveform.
+* A capture with no live stems (`listen::live_stems` false) draws the stems' waveforms too.
+* The scale of a growing lane follows the answer to decision 2.
+* The end is as today: the kept song's overviews replace the growing ones in `keep_growing`.
+* DOC-1: `docs/ARCHITECTURE.md` ("Listen…"), `README.md` if it names the lanes of a capture, and the wire text of `protocol/src/lib.rs`.
+* Acceptance:
+  * wasm tests in `app/src/listen/web/tests/growing.rs`: `stored` with peaks fills each stem's columns; a failure empties them; a trim limits them.
+  * A UI test: a stem lane paints waveform lines up to the ready count, and the band after the playable edge.
+  * `e2e capture-play` or `capture-separate` with the model: the page's log names the columns of each stem after a `stored`, and they are not all zero.  With no GPU or model, list the run under "Not verified".
+  * `e2e capture-input` passes.
+
+### M5: a normal separation shows the waveforms of its stems while it runs
+
+* Scope, from decision 3: the waveforms only.  The stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.
+* While a separation of the open song runs, the page shows one preview lane for each stem, under the song's lanes.  Each draws its waveform up to the stored frames, and the band "separating" from there to the song's end.
+* The preview lanes use the code of M4: the same `GrowingOverview` for each stem, the same painter and the same scale.  The view spans the song's frames.
+* The storage path takes the peaks of each `stored`.  The memory path gets each segment's samples in the page: it gives them to the same type with `put`.  If that needs more than a small change, the memory path gets a TD and no preview.
+* A failure, a cancel or a new song removes the preview lanes.  At the end, the stems' lanes replace them, as today.
+* The preview lanes take no click: a seek on them does nothing, or seeks the song as its own lanes do.  The team picks one, and records it.
+* DOC-1: `docs/ARCHITECTURE.md` and `README.md`, where they say when the stems show.
+* Acceptance:
+  * A wasm test with the fake separation worker: after a `stored` with peaks, the app holds the columns of each stem, and `self.song` has no stem lane yet.
+  * A UI test: the preview lanes paint during a separation, and a snapshot changes only where the lanes are.
+  * A test for each of a failure, a cancel and a new song: no preview lane stays.
+  * `e2e stored-stems` or the scenario that separates a song in the page: the page's log names the columns of each stem before `done`.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push` passes.
+* `cargo run -p xtask -- web-test` passes in Chrome.
+* `cargo run -p xtask -- e2e capture`, `capture-separate`, `capture-play` and `capture-input` pass on this Mac.
+* `e2e stored-stems`, `worker-check` and `weights` pass on this Mac's GPU (PROTO-1).
+* By hand, for the maintainer: "Listen…" on a tab with music shows the original's waveform at once and the stems' waveforms about 20 s later.
+
+## Idempotence and recovery
+
+Each milestone is a set of small signed commits on `graphs/while-live`.  A session that resumes reads Progress, then the milestone plan's Progress in `docs/plans/active/`.  A revert of M4's commits leaves a wire field that no page reads, which is safe.  A revert of M3 needs a revert of M4 first.
+
+### How the work runs
+
+#### Mode
+
+Orchestrated mode (decision 0023), with the `orchestrate` skill.  The maintainer asked for it on 2026-12-09.  One team runs each milestone, M1 to M5, in order.
+
+#### Branch and PR
+
+The branch is `graphs/while-live`, which the maintainer made from `main` at `2cd0a58`.  One draft PR into `main`.  The orchestrator pushes between review rounds, and never to `main` (GIT-1).
+
+#### Maintainer steps
+
+* None before the start.
+* After the run: the check by hand of "Validation and acceptance", and the merge.
+
+#### Preflight
+
+The skill's preflight, and:
+
+* `caffeinate -dimsu` runs for the length of the run.
+* `third_party/models/` holds the model file for the GPU scenarios, or `STEMYLA_PERF_WEIGHTS` names it.
+
+#### Decision points
+
+See "Decisions for the maintainer".
+
+#### Review rule
+
+Decision 0024, through the `review-rounds` skill.
+
+#### Kick-off prompt
+
+```text
+/orchestrate docs/plans/active/graphs-while-live.md
+```
+
+#### Extra stop conditions
+
+* None beyond the skill's.  The orchestrator decides these cases, records them in the Decision log, and goes on:
+  * A GPU scenario fails for a cause outside this plan.  Record it, list it under "Not verified", and go on.
+  * The tab route does not run under WebDriver on macOS (TD-109).  The fake route is the evidence.
+
+### Decisions for the maintainer
+
+1. Where the peaks of the stems are computed.  Options: A, the stem worker sends them with `stored` (a wire change); B, the page reads the new range of each stem file on the main thread (no wire change); C, a new request of the decode worker.  Recommendation: A.  Reason: the worker holds the samples, so A adds no read and no main-thread work; "Context and orientation" gives the costs.  Answer: 2026-12-09, the maintainer: A.
+2. The scale of a growing lane.  Options: A, each lane fills its height by its loudest column so far, as a kept song does, so earlier columns shrink when a louder part comes; B, a fixed scale of 1, so quiet stems are small and the lanes change at the end.  Recommendation: A.  Reason: the lanes look the same before and after the end.  Answer: 2026-12-09, the maintainer: A.
+3. The stems of a normal separation.  Options: A, out of scope: only a capture's job sends peaks; B, each storage-path separation sends peaks, and the lanes of the stems show while it runs.  Recommendation: A.  Reason: B changes when the stems of a normal separation show, which is a change of the product beyond the ask.  Answer: 2026-12-09, the maintainer: B for the waveforms only, to keep one code path.  The stems of a normal separation do not play before its end; that can come later.  M5 holds it.
+
+## Progress
+
+* [ ] M1: the growing overview (engine).
+* [ ] M2: the original lane draws its waveform while the song grows.
+* [ ] M3: the worker sends the peaks of each stem with `stored`.
+* [ ] M4: the stem lanes draw their waveforms, and the docs.
+* [ ] M5: a normal separation shows the waveforms of its stems while it runs.
+
+## Surprises and discoveries
+
+* 2026-12-09: the session's model is Claude Fable 5.2 (the system prompt, and `model` in the user settings file).  The effort is `xhigh` (`effortLevel` in the user settings file).
+
+## Decision log
+
+* 2026-12-09, agent: the plan had 4 milestones, so the task is big, and the maintainer asked for orchestrated mode.  The orchestrator sends one message with the 3 open choices before the work.
+* 2026-12-09, the maintainer: the answers to decisions 1 to 3 ("Decisions for the maintainer").  Decision 3 adds M5, and M3 sends peaks for each job of the storage path.
+
+## Outcomes and retrospective
+
+Not yet written.
