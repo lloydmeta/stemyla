@@ -300,7 +300,14 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * `git grep -n -E 'GROWING_COLUMN_FRAMES|original_scale' -- app engine protocol worker xtask` finds nothing.
   * `e2e capture-separate --browser chrome --weights <model>` on the page of Step 1b: passed, 17 checks ok and 0 failed.  The line of the wave: "the original lane has 1589 columns of 256 frames, 406784 frames", with 406,798 kept frames.
   * The sizes after Step 1b, in bytes: `app_bg.wasm` 6,650,382 (9,530 more than at `c503d05`); `decode-worker_bg.wasm` 1,380,858 (57 fewer); `stem-worker_bg.wasm` 1,430,437 and `write-worker_bg.wasm` 72,229 (no change).  See "Surprises and discoveries".
-* [ ] Step 2: the field on the wire, with tests 1 to 3.
+* [x] Step 2: the field on the wire, with tests 1 to 3.  Done 2026-12-09.
+  * The first failed assert of each new test of `protocol/tests/web.rs`, with an encoder that writes no `peaks` and a decoder that gives empty peaks (`web-test --browser chrome a_stored_reply`):
+    * Test 1, `a_stored_reply_keeps_its_peaks_and_transfers_them`: "one array for each stem", 0 for 3.
+    * Test 2, `a_stored_reply_with_no_peaks_has_no_peaks_field`: "a hand-written stored with peaks", `Ok([])` for `Ok([[(-0.5, 0.25)]])`.
+    * Test 3, `a_stored_reply_with_wrong_peaks_is_refused`: the case "null" gave `Ok(Stored { .. peaks: [] })`, not a refusal.
+  * Changed, not new: `stored_and_unstored_replies_arrive_intact` also checks `peaks`; `each_reply_names_its_type` (native) gives the field.
+  * `web-test --browser chrome stored`, with the real bodies: each crate passed; `stem-protocol` passed 8 tests.  `check --tier commit`: 12 lines passed in 596.7 s.
+  * `worker/src/web.rs`: `emit` sends `peaks: Vec::new()`, so no `stored` has a `peaks` field yet.  `app/`: the one match ignores `peaks`, and 4 tests give `peaks: Vec::new()`.
 * [ ] Step 3: the worker computes and sends the peaks, with tests 4 to 8, and the check of `e2e stored-stems`.
 * [ ] Step 4: the docs.
 * [ ] The GPU runs: `e2e stored-stems`, `worker-check`, `weights`, `capture-separate`; `web-test`.
@@ -335,6 +342,9 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09, agent (implementer): R5 collects each difference of the two paths and asserts one time.  Reason: one failed assert then shows `k` = 0 and `k` = 2 with M1's rule.
 * 2026-12-09, agent (implementer): `overview_scale` and `scale()` share two private functions, `magnitude` and `scale_of`.  Reason: the magnitude of a column is then one code too.
 * 2026-12-09, agent (implementer): no `#[inline(never)]` on `scale()` for the size of `app_bg.wasm`.  Reason: the attribute would steer the compiler for 8 kB of 6.6 MB; the choice is the orchestrator's.
+* 2026-12-09, agent (team leader): the 9.5 kB of `app_bg.wasm` after Step 1b stand, with no `#[inline(never)]`.  Reason: the size check was for the new edge, which adds 68 bytes (6,640,852 to 6,640,920).  The rest is the compiler's inlining of a smaller `scale()`: 6,650,382 bytes with it, 6,642,061 with `scale()` out of line, 0.14 % of the file.  An attribute to hold a size would be a workaround.
+* 2026-12-09, agent (implementer): test 3 has one more case, an empty array beside an array of one pair.  Reason: it pins that the length rule also holds for a length of 0.
+* 2026-12-09, agent (implementer): the decoder is a private function, `stored_peaks`, which gives the text of each refusal.  Reason: `Reply::from_js` stays short.
 
 ## Outcomes and retrospective
 

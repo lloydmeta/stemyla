@@ -44,6 +44,7 @@ pub(super) fn stored(frames: usize, len: usize) -> Reply {
         frames,
         len,
         stems: STEMS.iter().map(|n| n.to_string()).collect(),
+        peaks: Vec::new(),
     }
 }
 

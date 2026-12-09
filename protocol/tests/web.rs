@@ -26,6 +26,15 @@ wasm_bindgen_test_configure!(run_in_browser);
 export function post(msg, transfer) { return structuredClone(msg, { transfer }); }
 export function blob(bytes) { return new Blob([bytes]); }
 export function from_json(text) { return JSON.parse(text); }
+// A `stored` reply of `stems` with the given `peaks` field, or with none
+// if `peaks` is `undefined`: JSON has no `Float32Array`.
+export function stored_with_peaks(stems, peaks) {
+  const msg = { type: "stored", frames: 512, len: 600, stems };
+  if (peaks !== undefined) { msg.peaks = peaks; }
+  return msg;
+}
+export function f32s(values) { return new Float32Array(values); }
+export function own_property(o, name) { return Object.hasOwn(o, name); }
 // A storage-path separation, as `xtask e2e stored-stems` writes it: its
 // `opts` and `session`, with short channels.
 export function hand_written_separate() {
@@ -57,6 +66,9 @@ extern "C" {
     fn post(msg: &Object, transfer: &Array) -> JsValue;
     fn blob(bytes: &[u8]) -> web_sys::Blob;
     fn from_json(text: &str) -> JsValue;
+    fn stored_with_peaks(stems: &Array, peaks: &JsValue) -> JsValue;
+    fn f32s(values: &Array) -> Float32Array;
+    fn own_property(o: &JsValue, name: &str) -> bool;
     fn hand_written_separate() -> JsValue;
     fn hand_written_stored_separate() -> JsValue;
     fn stored_separate_with_frames(frames: JsValue) -> JsValue;
@@ -301,13 +313,20 @@ fn stored_and_unstored_replies_arrive_intact() {
         frames: 44_100,
         len: 88_200,
         stems: vec!["bass".into(), "drums".into()],
+        peaks: Vec::new(),
     };
     let (_, transfer) = r.to_js();
     assert_eq!(transfer.length(), 0, "no samples cross");
     match reply_trip(&r) {
-        Reply::Stored { frames, len, stems } => {
+        Reply::Stored {
+            frames,
+            len,
+            stems,
+            peaks,
+        } => {
             assert_eq!((frames, len), (44_100, 88_200));
             assert_eq!(stems, ["bass", "drums"]);
+            assert!(peaks.is_empty(), "no peaks: {peaks:?}");
         }
         other => panic!("{other:?}"),
     }
@@ -316,6 +335,184 @@ fn stored_and_unstored_replies_arrive_intact() {
     }) {
         Reply::Unstored { text } => assert_eq!(text, "QuotaExceededError: the disk is full"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// The bits of each pair, so -0.0 and a NaN compare as they are.
+fn peak_bits(peaks: &[Vec<(f32, f32)>]) -> Vec<Vec<(u32, u32)>> {
+    peaks
+        .iter()
+        .map(|stem| {
+            stem.iter()
+                .map(|(low, high)| (low.to_bits(), high.to_bits()))
+                .collect()
+        })
+        .collect()
+}
+
+fn names(stems: &[&str]) -> Array {
+    stems.iter().map(|name| JsValue::from_str(name)).collect()
+}
+
+/// A JS array of numbers.
+fn numbers(values: &[f32]) -> Array {
+    values.iter().map(|&v| JsValue::from(v)).collect()
+}
+
+/// The `peaks` field of a message as its `Float32Array`s.
+fn peaks_on_the_wire(msg: &JsValue) -> Vec<Float32Array> {
+    let field = Reflect::get(msg, &"peaks".into()).expect("a field");
+    let list: Array = field.dyn_into().unwrap_or_default();
+    list.iter()
+        .map(|entry| entry.dyn_into::<Float32Array>().expect("a Float32Array"))
+        .collect()
+}
+
+/// Test 1 of M3 of graphs-while-live: the peaks cross in their order, one
+/// `Float32Array` of `low, high, ...` for each stem, and each buffer is
+/// transferred (MEM-2).
+#[wasm_bindgen_test]
+fn a_stored_reply_keeps_its_peaks_and_transfers_them() {
+    let sent = vec![
+        vec![(-0.125_f32, 0.25_f32), (-0.5, 0.75)],
+        vec![(-1.0, 0.0), (-0.0, 0.0625)],
+        vec![(0.375, 0.4375), (-0.875, -0.8125)],
+    ];
+    let r = Reply::Stored {
+        frames: 512,
+        len: 1_000,
+        stems: vec!["bass".into(), "drums".into(), "other".into()],
+        peaks: sent.clone(),
+    };
+    let (msg, transfer) = r.to_js();
+    let arrays = peaks_on_the_wire(&msg);
+    assert_eq!(arrays.len(), 3, "one array for each stem");
+    assert_eq!(
+        arrays[0].to_vec(),
+        [-0.125, 0.25, -0.5, 0.75],
+        "low, high, low, high of stem 0"
+    );
+    assert_eq!(arrays[2].to_vec(), [0.375, 0.4375, -0.875, -0.8125]);
+    assert_eq!(transfer.length(), 3, "the buffer of each array");
+    for (i, array) in arrays.iter().enumerate() {
+        assert!(
+            Object::is(&transfer.get(i as u32), &array.buffer()),
+            "buffer {i} is that of array {i}"
+        );
+    }
+    match Reply::from_js(&post(&msg, &transfer)).expect("decodes") {
+        Reply::Stored {
+            frames,
+            len,
+            stems,
+            peaks,
+        } => {
+            assert_eq!((frames, len), (512, 1_000));
+            assert_eq!(stems, ["bass", "drums", "other"]);
+            assert_eq!(peak_bits(&peaks), peak_bits(&sent));
+        }
+        other => panic!("{other:?}"),
+    }
+    let left: Vec<u32> = arrays.iter().map(Float32Array::length).collect();
+    assert_eq!(left, [0, 0, 0], "each array is detached");
+}
+
+/// Test 2: a `stored` with no peaks has no `peaks` field, as a reply of an
+/// older worker (TD-16).  A `stored` with no new column keeps its empty
+/// lists.
+#[wasm_bindgen_test]
+fn a_stored_reply_with_no_peaks_has_no_peaks_field() {
+    let peaks_of = |msg: &JsValue| match Reply::from_js(msg) {
+        Ok(Reply::Stored { peaks, .. }) => Ok(peaks),
+        Ok(other) => panic!("{other:?}"),
+        Err(e) => Err(e.text),
+    };
+    let one = stored_with_peaks(
+        &names(&["bass"]),
+        &Array::of1(&f32s(&numbers(&[-0.5, 0.25]))).into(),
+    );
+    assert_eq!(
+        peaks_of(&one),
+        Ok(vec![vec![(-0.5, 0.25)]]),
+        "a hand-written stored with peaks"
+    );
+    let none = stored_with_peaks(&names(&["bass"]), &JsValue::UNDEFINED);
+    assert!(!own_property(&none, "peaks"));
+    assert_eq!(peaks_of(&none), Ok(Vec::new()), "a hand-written stored");
+
+    let r = Reply::Stored {
+        frames: 100,
+        len: 1_000,
+        stems: vec!["bass".into(), "drums".into()],
+        peaks: Vec::new(),
+    };
+    let (msg, transfer) = r.to_js();
+    assert!(!own_property(&msg, "peaks"), "no peaks field");
+    assert_eq!(transfer.length(), 0, "nothing to transfer");
+    assert_eq!(peaks_of(&post(&msg, &transfer)), Ok(Vec::new()));
+
+    let r = Reply::Stored {
+        frames: 100,
+        len: 1_000,
+        stems: vec!["bass".into(), "drums".into()],
+        peaks: vec![Vec::new(), Vec::new()],
+    };
+    let (msg, transfer) = r.to_js();
+    let lengths: Vec<u32> = peaks_on_the_wire(&msg)
+        .iter()
+        .map(Float32Array::length)
+        .collect();
+    assert_eq!(lengths, [0, 0], "two arrays of length 0");
+    assert_eq!(
+        peaks_of(&post(&msg, &transfer)),
+        Ok(vec![Vec::new(), Vec::new()]),
+        "two empty lists"
+    );
+}
+
+/// Test 3: each wrong `peaks` field is refused, with a text that names
+/// `peaks`.
+#[wasm_bindgen_test]
+fn a_stored_reply_with_wrong_peaks_is_refused() {
+    let pair = || JsValue::from(f32s(&numbers(&[-0.5, 0.25])));
+    let list = |entries: &[JsValue]| -> JsValue { entries.iter().collect::<Array>().into() };
+    let cases: [(&[&str], JsValue, &str); 9] = [
+        (&["bass"], JsValue::NULL, "null"),
+        (&["bass"], JsValue::from(3), "a number"),
+        (
+            &["bass", "drums"],
+            list(&[pair()]),
+            "fewer arrays than stems",
+        ),
+        (&["bass"], list(&[pair(), pair()]), "more arrays than stems"),
+        (&["bass"], list(&[]), "an empty array with 1 stem"),
+        (
+            &["bass"],
+            list(&[numbers(&[-0.5, 0.25]).into()]),
+            "an entry that is a plain array",
+        ),
+        (
+            &["bass"],
+            list(&[f32s(&numbers(&[-0.5, 0.25, 0.5])).into()]),
+            "an odd length",
+        ),
+        (
+            &["bass", "drums"],
+            list(&[pair(), f32s(&numbers(&[-0.5, 0.25, -0.5, 0.25])).into()]),
+            "arrays of different lengths",
+        ),
+        (
+            &["bass", "drums"],
+            list(&[f32s(&numbers(&[])).into(), pair()]),
+            "an empty array and a pair",
+        ),
+    ];
+    for (stems, peaks, why) in cases {
+        let got = Reply::from_js(&stored_with_peaks(&names(stems), &peaks));
+        assert!(
+            matches!(&got, Err(e) if e.kind == "stored" && e.text.contains("peaks")),
+            "{why}: {got:?}"
+        );
     }
 }
 

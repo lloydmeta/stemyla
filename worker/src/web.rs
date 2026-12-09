@@ -1619,6 +1619,7 @@ async fn emit(seg: Segment, song_len: usize, writer: Option<&mut StemWriter>) ->
         frames: w.frames(),
         len: song_len,
         stems: STEMS.iter().map(|n| n.to_string()).collect(),
+        peaks: Vec::new(),
     });
     Ok(())
 }

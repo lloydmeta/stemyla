@@ -9782,6 +9782,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             frames: FRAMES,
             len: FRAMES,
             stems: NAMES.iter().map(|n| n.to_string()).collect(),
+            peaks: Vec::new(),
         }
         .to_js();
         deliver(sep.worker(), &stored);

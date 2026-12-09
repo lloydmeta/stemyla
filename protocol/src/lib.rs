@@ -90,11 +90,22 @@
 //! * `{type: "segment", start, len, stems: [[name, left, right], ...]}`
 //!   after each segment on the memory path: every stem's finished samples
 //!   from `start` on, of a song of `len` samples (buffers transferred).
-//! * `{type: "stored", frames, len, stems: [name, ...]}` after each
-//!   segment on the storage path: each stem's file holds `frames` of the song's
-//!   `len` frames.  While a capture grows, `len` is its known frames;
-//!   after its end, its final frames.  `stems` gives the stem names in the worker's order.  No
-//!   samples cross.
+//! * `{type: "stored", frames, len, stems: [name, ...],
+//!   peaks?: [Float32Array, ...]}` after each segment on the storage path:
+//!   each stem's file holds `frames` of the song's `len` frames.  While a
+//!   capture grows, `len` is its known frames; after its end, its final
+//!   frames.  `stems` gives the stem names in the worker's order.  No
+//!   samples cross.  `peaks` has one array for each stem, in the order of
+//!   `stems` (buffers transferred).  Each array holds `low, high, low,
+//!   high, ...`: the `(low, high)` of each new whole column of
+//!   [`PEAK_COLUMN_FRAMES`] (256) frames of that stem.  The last `stored`
+//!   of a song also has, as its last pair, the column of the frames after
+//!   the last whole column, if there are any.  Each array of one `stored`
+//!   has the same even length, which can be 0.  A missing `peaks` is a
+//!   reply with no peaks.  A `peaks` that is not an array, or has another
+//!   count of arrays than `stems`, or an entry that is not such a
+//!   `Float32Array`, is refused.  A job of the memory path sends no
+//!   `stored`.
 //! * `{type: "unstored", text}`: browser storage failed, for the reason
 //!   `text`.  It could not hold the stems, or could not give the stored
 //!   mix (missing, of the wrong size, or not readable).  The worker
@@ -245,6 +256,7 @@ mod field {
     pub const CAPTURE: &str = "capture";
     pub const END: &str = "end";
     pub const BEHIND: &str = "behind";
+    pub const PEAKS: &str = "peaks";
 }
 
 /// Overrides from the page's address (`?chunk=16384&mm=s64`, see the
@@ -784,6 +796,12 @@ pub enum Reply {
         frames: usize,
         len: usize,
         stems: Vec<String>,
+        /// For each stem, in the order of `stems`: the `(low, high)` of each
+        /// new whole column of [`PEAK_COLUMN_FRAMES`] frames.  The last
+        /// `stored` of a song also has, as its last pair, the column of the
+        /// frames after the last whole column, if there are any.  Empty:
+        /// the reply has no peaks.
+        peaks: Vec<Vec<(f32, f32)>>,
     },
     /// Browser storage failed: it could not hold the stems, or could not
     /// give the stored mix.  The separation stopped.
@@ -889,11 +907,29 @@ impl Reply {
                 }
                 set(&o, field::STEMS, list);
             }
-            Self::Stored { frames, len, stems } => {
+            Self::Stored {
+                frames,
+                len,
+                stems,
+                peaks,
+            } => {
                 set(&o, field::FRAMES, *frames as f64);
                 set(&o, field::LEN, *len as f64);
                 let names: Array = stems.iter().map(|n| JsValue::from_str(n)).collect();
                 set(&o, field::STEMS, names);
+                // A reply with no peaks has no `peaks` field.
+                if !peaks.is_empty() {
+                    let list = Array::new();
+                    for stem in peaks {
+                        let flat: Vec<f32> =
+                            stem.iter().flat_map(|&(low, high)| [low, high]).collect();
+                        // A new array of its own, which the message takes.
+                        let array = Float32Array::from(flat.as_slice());
+                        transfer.push(&array.buffer());
+                        list.push(&array);
+                    }
+                    set(&o, field::PEAKS, list);
+                }
             }
             Self::Unstored { text } => set(&o, field::TEXT, text.as_str()),
             Self::Done { secs } => set(&o, field::SECS, *secs),
@@ -1000,10 +1036,14 @@ impl Reply {
                     .iter()
                     .map(|n| n.as_string().ok_or_else(|| bad("a stem name is not text")))
                     .collect::<Result<_, _>>()?;
+                let stems: Vec<String> = stems;
+                let peaks = stored_peaks(&get(msg, field::PEAKS), stems.len())
+                    .map_err(|text| bad(&text))?;
                 Self::Stored {
                     frames: frames as usize,
                     len: len as usize,
                     stems,
+                    peaks,
                 }
             }
             kind::UNSTORED => Self::Unstored { text: text() },
@@ -1062,6 +1102,49 @@ fn string(o: &JsValue, k: &str) -> Option<String> {
 
 fn number(o: &JsValue, k: &str) -> Option<f64> {
     get(o, k).as_f64()
+}
+
+/// The peaks of a `stored` reply of `stems` stems, from its `peaks` field.
+/// A missing field gives no peaks: a reply of an older worker has none
+/// (TD-16).  Else the field is one `Float32Array` for each stem, each of
+/// the same even length.
+fn stored_peaks(field: &JsValue, stems: usize) -> Result<Vec<Vec<(f32, f32)>>, String> {
+    if field.is_undefined() {
+        return Ok(Vec::new());
+    }
+    let list: &Array = field.dyn_ref().ok_or("peaks is not an array")?;
+    if list.length() as usize != stems {
+        return Err(format!(
+            "peaks has {} arrays for {stems} stems",
+            list.length()
+        ));
+    }
+    let mut peaks: Vec<Vec<(f32, f32)>> = Vec::with_capacity(stems);
+    for entry in list.iter() {
+        let array: Float32Array = entry
+            .dyn_into()
+            .map_err(|_| "an entry of peaks is not a Float32Array")?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "MEM-1: the peaks of one segment, about 9 kB for each stem"
+        )]
+        let flat = array.to_vec();
+        if !flat.len().is_multiple_of(2) {
+            return Err(format!(
+                "an array of peaks has the odd length {}",
+                flat.len()
+            ));
+        }
+        let pairs: Vec<(f32, f32)> = flat.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        if peaks
+            .first()
+            .is_some_and(|first| first.len() != pairs.len())
+        {
+            return Err("the arrays of peaks differ in length".into());
+        }
+        peaks.push(pairs);
+    }
+    Ok(peaks)
 }
 
 fn put_stereo(o: &Object, transfer: &Array, left: &Float32Array, right: &Float32Array) {
@@ -1283,6 +1366,7 @@ mod tests {
                 frames: 4,
                 len: 4,
                 stems: Vec::new(),
+                peaks: vec![vec![(-0.5, 0.5)]],
             },
             Reply::Unstored { text: text() },
             Reply::Done { secs: 1.0 },

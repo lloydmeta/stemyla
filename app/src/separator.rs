@@ -384,7 +384,9 @@ impl Separator {
                         text,
                     })
                 }
-                Reply::Stored { frames, len, stems } => {
+                Reply::Stored {
+                    frames, len, stems, ..
+                } => {
                     if let Some(Posted::Storage(last, link)) = posted.borrow_mut().front_mut() {
                         // At once: a hidden tab runs no egui frame (M3).
                         if let Some(link) = link {
@@ -1154,6 +1156,7 @@ export function spy_on_post(worker) {
             frames,
             len,
             stems: names.iter().map(|n| n.to_string()).collect(),
+            peaks: Vec::new(),
         }
         .to_js()
         .0
