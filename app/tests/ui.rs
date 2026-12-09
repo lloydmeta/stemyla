@@ -670,13 +670,16 @@ fn preview_peaks(columns: usize) -> Vec<Vec<(f32, f32)>> {
 }
 
 /// The demo song with a recorded separation, whose preview has the peaks
-/// of each stem to 40% of the song.  Gives the stored frames.
+/// of each stem to half of the song.  Gives the stored frames.  Half of
+/// the song is on a whole pixel of a lane, as each edge of the snapshots
+/// of `app/tests/listen.rs` is.  Then the band and its label draw on whole
+/// pixels, and each renderer gives the same picture.
 fn start_preview(app: &mut StemApp) -> u64 {
     app.load_demo();
     let job = app.separation_job().expect("a job");
     app.record_separation(job);
     let preview = app.begin_stem_preview().expect("a preview");
-    let stored = preview.borrow().frames() * 2 / 5;
+    let stored = preview.borrow().frames() / 2;
     let names: Vec<String> = stem_protocol::STEMS.iter().map(|n| n.to_string()).collect();
     let peaks = preview_peaks(stored as usize / stem_protocol::PEAK_COLUMN_FRAMES);
     preview.borrow_mut().stored(stored as usize, &names, &peaks);
@@ -708,7 +711,7 @@ fn stem_preview() {
     let mut plain = harness_of(TALL, |app| app.load_demo());
     let stored = stored.get();
     let frames = h.state().song.as_ref().expect("a song").frames as u64;
-    assert_eq!(stored, frames * 2 / 5, "40% of the song");
+    assert_eq!(stored * 2, frames, "half of the song");
 
     let lanes = h.state().lane_rects.clone();
     let rows = h.state().preview_rects.clone();
@@ -732,6 +735,11 @@ fn stem_preview() {
     let preview = h.state().stem_preview().expect("a preview");
     let x_of =
         |rect: egui::Rect| rect.left() + (stored as f64 / frames as f64) as f32 * rect.width();
+    assert_eq!(
+        (rows[0].left().fract(), x_of(rows[0]).fract()),
+        (0.0, 0.0),
+        "the lane and the stored frames are on whole pixels, for one picture on each renderer"
+    );
     for (name, rect) in stem_protocol::STEMS.iter().zip(&rows) {
         assert_eq!(
             (rect.left(), rect.right(), rect.height()),

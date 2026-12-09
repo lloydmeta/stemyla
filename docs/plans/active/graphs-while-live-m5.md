@@ -181,7 +181,7 @@ wasm tests, in the tests of `app/src/separator.rs` (they have a fake worker and 
 Tests:
 
 21. Native, in the tests of `app/src/lib.rs`: `begin_stem_preview` with a recorded job gives a preview of the song's frames, and `stem_preview()` gives the same `Rc`.  With no job, or with a capture's job, it gives `None`.  After `open_song`, `stem_preview()` is `None`, and the old `Rc` has no other strong owner.
-22. UI test, in `app/tests/ui.rs`: an app with a song, a recorded job and a preview with 6 waves to 40% of the song.  The two apps of the test (with and with no preview) use a harness tall enough for each row with no scroll, as `render_folder` does.  A query by a stem's name can find two labels, so the test reads `preview_rects`.
+22. UI test, in `app/tests/ui.rs`: an app with a song, a recorded job and a preview with 6 waves to half of the song.  Half of the song is on a whole pixel of a lane (see Surprises, the CI failure of `stem_preview`).  The two apps of the test (with and with no preview) use a harness tall enough for each row with no scroll, as `render_folder` does.  A query by a stem's name can find two labels, so the test reads `preview_rects`.
     * `preview_rects` has 6 rectangles, each with the left and the right of `lane_rects[0]`, under the last lane of the song.  The app with no preview has none.
     * In each preview rectangle, the count of the vertical segments equals the count of `wave_pixels` for that stem's wave, and the band's sloped segments start at `x_of(stored)`.
     * The pixels of the frame above the first preview row equal those of the same app with no preview: "a snapshot changes only where the lanes are".
@@ -329,6 +329,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, the runs: for Steps 3 to 6, the commit check ran 12 lines, with the tests of the whole workspace and the Trunk build.  Each run took 7 to 12 minutes.
 * 2026-12-10, the runs: `e2e capture-separate` now shows the preview lanes too, when it separates the kept capture again.  It has no check of them.
 * 2026-12-10, Step 2: while a song grows, a stem with fewer than 32,768 stored frames draws no waveform, since the playable edge is 0.  That is 0.74 s of a capture.  M4's tests 7, 8, 12 and 13 had fewer stored frames, so each got more frames or a `done`.
+
+* 2026-12-10, CI's job `test` at the round 1 fix commit: `stem_preview` failed on Linux (lavapipe) with 8 pixels over the default threshold.  CI's picture and the snapshot of this Mac differ by 1 level of a colour in 32,082 pixels, which the default threshold passes, and by 2 levels in 9 pixels.  Each of the 9 is in a preview lane, where a letter of the label "separating" lies on a line of the band.  The stored frames were 40% of the song, at pixel 565.6 of the lane, so the band's lines started between pixels.  Each edge of the snapshots of `app/tests/listen.rs`, which pass on both renderers, is on a whole pixel.  The test now stores half of the song, at pixel 653 exactly, and asserts the whole pixel.  This Mac cannot run lavapipe, so CI's next run is the proof.
 
 ## Decision log
 
