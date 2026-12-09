@@ -24,4 +24,4 @@ Option a).  It is the only option with one code of the comparisons.  It is also 
 * `xtask` takes `stem-protocol` as a normal dependency, since its `e2e` checks name the column size and the peak columns.
 * The web app has each crate of `stem-protocol` already, so `THIRD-PARTY.md` does not change.
 * A change of `stem-protocol` now runs the tests of `engine` and of each dependent of `engine`.
-* `stem_protocol::peaks` must stay pure Rust with no JS type, so `engine` uses no JS type through it.
+* `stem_protocol::peaks` must stay pure Rust with no JS type, so `engine` uses no JS type through it.  Review enforces this.  No check reads the file for a JS type.

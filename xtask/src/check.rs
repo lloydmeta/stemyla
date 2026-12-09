@@ -1678,6 +1678,34 @@ mod tests {
         assert_eq!(decisions(&plan), with_tail(head, commit_tail()));
     }
 
+    /// `engine` takes `stem-protocol`, whose dependents `stem-worker` and
+    /// `write-worker` are outside the family of `engine`.  So the crate
+    /// tests of `stem-protocol` merge features into `engine`, and run
+    /// `engine` alone.  The path is not a strict path of the member.
+    #[test]
+    fn crate_tests_of_stem_protocol_run_engine_alone() {
+        let head = vec![
+            run(FMT),
+            run(DOCS),
+            run(CLIPPY),
+            skip(SYNTH),
+            run(APP),
+            run(APP_ALL),
+            run(WASM),
+            skip(XTASK_REPO),
+            run(
+                "cargo test -p app -p decode-worker -p engine -p stem-protocol -p stem-worker -p write-worker -p xtask",
+            ),
+            skip(TESTS),
+            run(ENGINE),
+            skip(GPU_LIB),
+            skip(GPU_DOC),
+        ];
+        let plan = commit(&["protocol/tests/web.rs"]);
+        assert_eq!(plan.tier, Tier::Commit);
+        assert_eq!(decisions(&plan), with_tail(head, commit_tail()));
+    }
+
     #[test]
     fn a_workspace_file_runs_every_line_but_the_gpu_line_and_trunk() {
         let plan = commit(&[".cargo/config.toml"]);

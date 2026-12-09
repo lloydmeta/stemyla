@@ -3219,7 +3219,7 @@ async fn emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended() {
             .collect()
     };
     let whole = pair_bits(&[(-0.5, 0.25)]);
-    let with_open = pair_bits(&[(-0.5, 0.25), (-0.25, 0.125)]);
+    let two_pairs = pair_bits(&[(-0.5, 0.25), (-0.25, 0.125)]);
     let none: Vec<(u32, u32)> = Vec::new();
 
     // a) and b): the song did not end at the second segment.
@@ -3237,14 +3237,14 @@ async fn emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended() {
     assert_eq!(ended[0], vec![none; 6], "c) 100 of 300 frames");
     assert_eq!(
         ended[1],
-        vec![with_open.clone(); 6],
+        vec![two_pairs.clone(); 6],
         "c) 300 of 300 frames, ended: the open column of 44 frames"
     );
     // d) a song of two whole columns has no open column.
     let columns = run(&[((0, 512), 512, true)]).await;
     assert_eq!(
         columns,
-        vec![vec![with_open; 6]],
+        vec![vec![two_pairs; 6]],
         "d) 512 of 512 frames: exactly two pairs"
     );
     fresh().await;

@@ -102,10 +102,10 @@
 //!   of a song also has, as its last pair, the column of the frames after
 //!   the last whole column, if there are any.  Each array of one `stored`
 //!   has the same even length, which can be 0.  A missing `peaks` is a
-//!   reply with no peaks.  A `peaks` that is not an array, or has another
-//!   count of arrays than `stems`, or an entry that is not such a
-//!   `Float32Array`, is refused.  A job of the memory path sends no
-//!   `stored`.
+//!   reply with no peaks.  The decoder refuses a `peaks` that is not an
+//!   array, or with another count of arrays than `stems`.  It refuses an
+//!   entry that is not a `Float32Array`, an odd length, and arrays of
+//!   different lengths.  A job of the memory path sends no `stored`.
 //! * `{type: "unstored", text}`: browser storage failed, for the reason
 //!   `text`.  It could not hold the stems, or could not give the stored
 //!   mix (missing, of the wrong size, or not readable).  The worker
@@ -800,7 +800,8 @@ pub enum Reply {
         /// new whole column of [`PEAK_COLUMN_FRAMES`] frames.  The last
         /// `stored` of a song also has, as its last pair, the column of the
         /// frames after the last whole column, if there are any.  Empty:
-        /// the reply has no peaks.
+        /// the reply has no peaks.  Else it has one list for each stem,
+        /// each of the same length.  The decoder refuses each other shape.
         peaks: Vec<Vec<(f32, f32)>>,
     },
     /// Browser storage failed: it could not hold the stems, or could not
@@ -1365,7 +1366,7 @@ mod tests {
             Reply::Stored {
                 frames: 4,
                 len: 4,
-                stems: Vec::new(),
+                stems: vec!["bass".to_string()],
                 peaks: vec![vec![(-0.5, 0.5)]],
             },
             Reply::Unstored { text: text() },

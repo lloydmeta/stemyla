@@ -2867,7 +2867,11 @@ type Checks = Vec<(bool, String)>;
 
 /// The peak columns of the stem file `wav`, a 16-bit stereo WAV: each
 /// frame goes through the page's reader of a 16-bit sample to
-/// `stem_protocol::PeakColumns`, and the open column is last.
+/// `stem_protocol::PeakColumns`, and the open column is last.  The worker
+/// uses the same `PeakColumns`.  So the scenario checks the worker's use
+/// of it and the wire, not the columns themselves.  The checks by hand of
+/// the columns are `file_peaks` in the worker's tests, and the tests of
+/// `protocol/src/peaks.rs`.
 fn stem_file_peaks(wav: &[u8]) -> Vec<(f32, f32)> {
     let sample = |b: &[u8]| engine::readahead::pcm16_to_f32(i16::from_le_bytes([b[0], b[1]]));
     let data = wav
@@ -3560,6 +3564,23 @@ mod tests {
                 "{at}: {failed:?}"
             );
         }
+        // Each guard of the peaks check gives its own text.
+        let problem_of = |at: &str, value: Value| -> String {
+            let mut r = good.clone();
+            *r.pointer_mut(at).unwrap() = value;
+            failing(&r, None).join("; ")
+        };
+        let five = json!(whole_clip_peaks().as_array().unwrap()[..5]);
+        let said = problem_of("/stored/1/peaks", five);
+        assert!(
+            said.ends_with("(stored 1 has 5 arrays of peaks, not 6)"),
+            "five arrays: {said}"
+        );
+        let said = problem_of("/stored/1/peaks/2", json!([0.25]));
+        assert!(
+            said.ends_with("(stored 1 has an array of peaks that is not whole pairs of numbers)"),
+            "half a pair: {said}"
+        );
         let mut r = good.clone();
         // The peaks of this file are those of the piano: frame 3 is the same.
         let (left, mut right) = channels(5);
@@ -3574,6 +3595,46 @@ mod tests {
                 && failed[0].starts_with("the stored piano equals")
                 && failed[0].ends_with("(60 of 60 bytes, first difference at Some(47))"),
             "{failed:?}"
+        );
+    }
+
+    /// Finding 1-14 of review round 1 of M3 of graphs-while-live: the
+    /// problem names the first pair of a stem that differs.  Each stem
+    /// file has 300 frames: one whole column and an open column.
+    #[test]
+    fn the_peaks_problem_names_the_first_pair_that_differs() {
+        let left: Vec<f32> = (0..300).map(|i| if i < 256 { 0.25 } else { 0.5 }).collect();
+        let right: Vec<f32> = left.iter().map(|x| -x).collect();
+        let wav = engine::wav::encode_pcm16(&left, &right, 44_100);
+        let mut files = serde_json::Map::new();
+        for name in roformer::STEMS {
+            files.insert(name.to_string(), json!(base64(&wav)));
+        }
+        let files = Value::Object(files);
+        let good = [-0.25, 0.25, -0.5, 0.5];
+        let stored = |other: [f64; 4]| {
+            let peaks: Vec<[f64; 4]> = (0..6).map(|k| if k == 2 { other } else { good }).collect();
+            vec![json!({ "peaks": peaks })]
+        };
+        assert_eq!(stored_peaks_problem(&stored(good), &files).unwrap(), None);
+        // Only the second pair of "other" differs: its high.
+        let problem = stored_peaks_problem(&stored([-0.25, 0.25, -0.5, 0.75]), &files).unwrap();
+        assert_eq!(
+            problem.as_deref(),
+            Some("other: 2 pairs in the replies and 2 in the file, first difference at Some(1)")
+        );
+        // Only the first pair differs: its low.
+        let problem = stored_peaks_problem(&stored([-0.125, 0.25, -0.5, 0.5]), &files).unwrap();
+        assert_eq!(
+            problem.as_deref(),
+            Some("other: 2 pairs in the replies and 2 in the file, first difference at Some(0)")
+        );
+        // A pair is missing: no pair of the two lists differs.
+        let one_pair: Vec<[f64; 2]> = vec![[-0.25, 0.25]; 6];
+        let short = vec![json!({ "peaks": one_pair })];
+        assert_eq!(
+            stored_peaks_problem(&short, &files).unwrap().as_deref(),
+            Some("bass: 1 pairs in the replies and 2 in the file, first difference at None")
         );
     }
 
