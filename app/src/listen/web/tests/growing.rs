@@ -1511,8 +1511,8 @@ async fn the_wave_of_the_original_lane_holds_the_kept_samples_in_their_order() {
     assert_eq!(seen.frames, live / 256 * 256, "the whole columns");
 }
 
-/// Test 11: the link keeps the scale of the wave, and sets it after each
-/// block.
+/// Test 11: the scale of the wave is the scale of the link's overview
+/// after each block.  The link keeps no scale of its own.
 #[wasm_bindgen_test]
 async fn the_scale_of_the_wave_follows_each_block() {
     if held_back_by_the_browser().await {

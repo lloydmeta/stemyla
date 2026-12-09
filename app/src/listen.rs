@@ -1340,8 +1340,10 @@ pub struct LaneWave<'a> {
 /// wave ends at the smallest of `wave.frames`, `view` and the frames of the
 /// columns.  A pixel gives a line only if its first frame is before that
 /// end, and its low and its high are finite.  The last pixel reads the
-/// whole column that holds the end, so its line can hold samples of less
-/// than one column after the end.  Each product is in `u64`, since
+/// whole column that holds the last frame before the end.  So when the end
+/// is inside a column, its line can hold samples of less than one column
+/// after the end.  When the end is on a column boundary, its line holds
+/// none.  Each product is in `u64`, since
 /// `x * view` passes 32 bits in the page.  It does not apply the scale.
 pub fn wave_pixels<'a>(
     wave: &LaneWave<'a>,

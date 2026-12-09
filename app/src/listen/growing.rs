@@ -165,9 +165,6 @@ pub struct Link {
     /// the capture accepted, in the order of the file (M2 of
     /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
     original: RefCell<GrowingOverview>,
-    /// The scale of `original`, set after each block.  A draw reads it,
-    /// since `GrowingOverview::scale` allocates.
-    original_scale: Cell<f32>,
 }
 
 impl Link {
@@ -216,7 +213,6 @@ impl Link {
             ending: Cell::new(false),
             end_token: Cell::new(None),
             original: RefCell::new(GrowingOverview::new()),
-            original_scale: Cell::new(1.0),
         }
     }
 
@@ -247,30 +243,32 @@ impl Link {
 
     /// The capture accepted the samples `kept` of a block, interleaved
     /// stereo: the waveform of the original lane takes them.  It borrows
-    /// the block (MEM-1).  It sets the scale once for each block, so no
-    /// draw allocates for it.
+    /// the block (MEM-1).
     pub fn put_original(&self, kept: &[f32]) {
-        let mut original = self.original.borrow_mut();
-        super::put_kept(&mut original, kept);
-        self.original_scale.set(original.scale());
+        super::put_kept(&mut self.original.borrow_mut(), kept);
     }
 
-    /// Gives `f` the waveform of the original lane: its whole columns, and
-    /// the frames to draw to ([`super::wave_frames`]).  After the trim, the
-    /// lane draws no frame after the kept song.
+    /// Gives `f` the waveform of the original lane: its whole columns, its
+    /// scale, and the frames to draw to ([`super::wave_frames`]).  The scale
+    /// is that of the overview, which allocates nothing.  After the trim,
+    /// the waveform ends at the last kept frame, or at the last whole
+    /// column before it.  Its last line reads the whole column that holds
+    /// the last frame of the waveform.  So that line can hold samples of
+    /// less than one column after the kept song.
     pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
         let original = self.original.borrow();
         f(&super::LaneWave {
             columns: original.columns(),
             column_frames: original.column_frames() as u64,
-            scale: self.original_scale.get(),
+            scale: original.scale(),
             frames: super::wave_frames(original.frames() as u64, self.limit.get()),
         })
     }
 
     /// The log line of the waveform of the original lane
     /// ([`super::original_wave_line`]), with the frames that the lane draws
-    /// to.
+    /// to.  After the trim, they are the frames of [`Link::original_wave`]:
+    /// the last line of the lane can read samples after them.
     pub fn original_wave_line(&self) -> String {
         self.original_wave(|wave| {
             super::original_wave_line(wave.columns.len(), wave.column_frames, wave.frames)
@@ -290,8 +288,9 @@ impl Link {
     /// The stop trimmed the zeros at the end of the capture: the kept song
     /// has `frames` frames (M4).  It lowers the ready count to them, and
     /// each later `stored` and `done` keeps it there.  The capture glue
-    /// calls it before the end of the job, outside egui frames.  The
-    /// waveform of the original lane ends at the limit from now, and the
+    /// calls it before the end of the job, outside egui frames.  From now,
+    /// the waveform of the original lane ends at the limit, or at the last
+    /// whole column before it.  Its last line reads its whole column.  The
     /// link logs its line once, which `e2e capture-separate` reads.
     pub fn trim(&self, frames: usize) {
         self.limit.set(Some(frames as u64));

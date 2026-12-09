@@ -286,7 +286,20 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
     | `decode-worker_bg.wasm` | 1,380,915 | 1,380,948 |
     | `stem-worker_bg.wasm` | 1,430,437 | 1,430,437 |
     | `write-worker_bg.wasm` | 72,229 | 72,229 |
-* [ ] Step 1b: the scale, the join and M2's nits, with tests R4, R4b and R5.
+* [x] Step 1b: the scale, the join and M2's nits, with tests R4, R4b and R5.  Done 2026-12-09.
+  * The first failed assert of each new or changed test, in `engine/src/overview.rs`:
+    * R4, `the_scale_of_a_growing_overview_is_the_overview_scale` (M1's test 6, changed).  With M1's join and M1's `scale()`: "a NaN column joined with the loudest", the scale 2 for 1 / 0.9.  With the new join and a `loudest` that takes each first column when it comes: "after first column 5000", the scale 1 / 0.95 for 1 / 0.8.
+    * R4b, `the_scale_keeps_the_loudest_of_a_column_with_low_above_high`, with M1's `scale()`: "`scale()` keeps the loudest first column", the scale 10 for 1 / 0.9.
+    * R5, `a_join_gives_one_column_for_the_same_first_columns`, with M1's join.  Its one assert gave 4 lines: at `k` = 0, the pending path and the joins of whole columns both gave `(NaN, NaN)`, not `(-0.9, 0.9)`; at `k` = 2, the joins of whole columns gave `(-0.3, 0.2)`, not `(-0.9, 0.9)`, and the two paths differed.
+    * `a_join_ignores_a_nan_beside_a_number` (M1's `a_join_keeps_a_nan_of_the_first_column_only`, changed), with M1's join: the first 6 joined columns, `(NaN, NaN)` for `(-0.7, 0.7)` in column 0.
+    * `a_pending_column_joins_as_the_first_of_a_pair` (M1's `a_pending_column_is_the_first_of_its_join`, changed), with M1's join: "a NaN column first", `(NaN, NaN)` for `(-0.7, 0.7)`.
+  * Not changed: `a_pending_column_keeps_its_first_columns_across_a_join`, `a_signed_zero_keeps_the_first_in_a_column_and_in_a_join` and each other test of M1.
+  * R8: `the_scale_of_the_wave_follows_each_block` (`app/src/listen/web/tests/growing.rs`) keeps its asserts; only its doc comment changed.  `web-test --browser chrome the_wave` passed its 6 tests, with this test.
+  * M2's nits: 4-2 in `wave_pixels` (`app/src/listen.rs`); 4-4 in `Link::original_wave` and `Link::original_wave_line`; 5-2 in `Link::trim`.
+  * `check --tier commit`: 7 lines passed in 460.6 s.
+  * `git grep -n -E 'GROWING_COLUMN_FRAMES|original_scale' -- app engine protocol worker xtask` finds nothing.
+  * `e2e capture-separate --browser chrome --weights <model>` on the page of Step 1b: passed, 17 checks ok and 0 failed.  The line of the wave: "the original lane has 1589 columns of 256 frames, 406784 frames", with 406,798 kept frames.
+  * The sizes after Step 1b, in bytes: `app_bg.wasm` 6,650,382 (9,530 more than at `c503d05`); `decode-worker_bg.wasm` 1,380,858 (57 fewer); `stem-worker_bg.wasm` 1,430,437 and `write-worker_bg.wasm` 72,229 (no change).  See "Surprises and discoveries".
 * [ ] Step 2: the field on the wire, with tests 1 to 3.
 * [ ] Step 3: the worker computes and sends the peaks, with tests 4 to 8, and the check of `e2e stored-stems`.
 * [ ] Step 4: the docs.
@@ -300,6 +313,7 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09: the first plan of M3 gave the worker its own code for the peaks.  The maintainer refused it, and asked for one code in `stem-protocol` and for a repair of each similar choice of M1 and M2.  An implementer had started, and stopped with no change of a file.
 * 2026-12-09: the wire has no version in `Alive` (TD-16).  The brief asked whether the version changes; there is none to change.
 * 2026-12-09: `decode::tests::an_aiff_decodes_through_a_fifo` of `engine` failed one time in a run of `cargo test -p engine` after the move, at "the write to the FIFO".  It passed alone, and in each later run.  The test does not read `engine::overview`, so the move is not the cause.
+* 2026-12-09: Step 1b grows `app_bg.wasm` by 9,462 bytes (6,640,920 after Step 1a, 6,650,382 after Step 1b).  The new edge is not the cause: Step 1a added 68 bytes.  The new body of `GrowingOverview::scale()` is the cause, and its own code is small.  Measured, each with the other code of Step 1b: with the old body `overview_scale(&self.columns)`, the file has 6,642,568 bytes; with the new body and `#[inline(never)]` on `scale()`, 6,642,061 bytes; with M1's join, 6,650,352 bytes.  So about 8.3 kB come from the inlining that the compiler chooses when `scale()` is small.  The implementer stopped after the commit of Step 1b, as its brief asks for a growth of more than a few kB, and reported the numbers.
 
 ## Decision log
 
@@ -317,6 +331,10 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
 * 2026-12-09, agent (implementer): the decision record is `docs/decisions/0036-engine-takes-stem-protocol.md`, the next free number.
 * 2026-12-09, agent (implementer): R2 is one test, `a_column_by_hand_follows_the_comparisons_of_one_sample`.  It also holds the checks of `OpenColumn::EMPTY`, of `frames()` and of `Default`.  Reason: each new test then failed first.
 * 2026-12-09, agent (implementer): `engine` and `xtask` name `stem-protocol` with `version = "0.1.0"` and its path, as they name `dsp`.
+* 2026-12-09, agent (implementer): M1's two tests of the join have the names `a_join_ignores_a_nan_beside_a_number` and `a_pending_column_joins_as_the_first_of_a_pair`.  They share one table of pairs, `JOINS`, with R5.  Reason: each rule of a join is then checked in a join of whole columns and in the pending join.
+* 2026-12-09, agent (implementer): R5 collects each difference of the two paths and asserts one time.  Reason: one failed assert then shows `k` = 0 and `k` = 2 with M1's rule.
+* 2026-12-09, agent (implementer): `overview_scale` and `scale()` share two private functions, `magnitude` and `scale_of`.  Reason: the magnitude of a column is then one code too.
+* 2026-12-09, agent (implementer): no `#[inline(never)]` on `scale()` for the size of `app_bg.wasm`.  Reason: the attribute would steer the compiler for 8 kB of 6.6 MB; the choice is the orchestrator's.
 
 ## Outcomes and retrospective
 

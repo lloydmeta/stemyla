@@ -47,16 +47,30 @@ pub fn lane_columns(left: &[f32], right: &[f32]) -> (Vec<(f32, f32)>, f32) {
 }
 
 /// The scale that makes the loudest of `cols` fill the lane, with
-/// `dsp::biggest`.  A silent lane has the scale 1.  [`lane_columns`],
-/// [`OverviewBuilder`] and [`GrowingOverview`] use it.  So does a reader of
-/// an overview file, which holds only the columns.
+/// `dsp::biggest`.  A silent lane has the scale 1.  [`lane_columns`] and
+/// [`OverviewBuilder`] use it.  So does a reader of an overview file,
+/// which holds only the columns.  [`GrowingOverview::scale`] reads no
+/// column but the first.  It shares the magnitude of a column and the
+/// scale of the loudest magnitude with this function.
 pub fn overview_scale(cols: &[(f32, f32)]) -> f32 {
-    let magnitudes: Vec<f32> = cols.iter().map(|(lo, hi)| lo.abs().max(hi.abs())).collect();
+    let magnitudes: Vec<f32> = cols.iter().copied().map(magnitude).collect();
     let loudest = if magnitudes.is_empty() {
         0.0
     } else {
         dsp::biggest(&magnitudes)
     };
+    scale_of(loudest)
+}
+
+/// The magnitude of a column.  `f32::max` ignores a NaN, so it is a NaN
+/// only when the low and the high are both a NaN.
+fn magnitude((low, high): (f32, f32)) -> f32 {
+    low.abs().max(high.abs())
+}
+
+/// The scale of a lane whose loudest magnitude is `loudest`: 1 for a silent
+/// lane, and for a NaN.
+fn scale_of(loudest: f32) -> f32 {
     if loudest > 1e-6 { 1.0 / loudest } else { 1.0 }
 }
 
@@ -121,6 +135,9 @@ pub struct GrowingOverview {
     pending: Option<((f32, f32), usize)>,
     /// The frames of `put_frame` after the last whole first column.
     peaks: PeakColumns,
+    /// The largest magnitude, not a NaN, of the columns that went into
+    /// `columns`.  The pending column is not in it.
+    loudest: f32,
 }
 
 impl GrowingOverview {
@@ -130,6 +147,7 @@ impl GrowingOverview {
             firsts_in_column: 1,
             pending: None,
             peaks: PeakColumns::new(),
+            loudest: 0.0,
         }
     }
 
@@ -174,10 +192,18 @@ impl GrowingOverview {
         self.columns.len() * self.column_frames()
     }
 
-    /// The scale of `columns()`, as [`overview_scale`] gives it.  Each call
-    /// reads each column, and allocates one `f32` for each column.
+    /// The scale of the lane.  It allocates nothing and reads one column.
+    /// It equals `overview_scale(columns())`, bit for bit, when each first
+    /// column has its low at or below its high, or is `(NaN, NaN)`.
+    /// [`PeakColumns`] gives only such columns.  For another first column,
+    /// a join can make the largest magnitude of `columns()` smaller.  Then
+    /// this scale stays that of the larger value.
     pub fn scale(&self) -> f32 {
-        overview_scale(&self.columns)
+        // `dsp::biggest` starts with column 0, and no value is above a NaN.
+        match self.columns.first() {
+            Some(&first) if !magnitude(first).is_nan() => scale_of(self.loudest),
+            _ => 1.0,
+        }
     }
 
     /// Takes the next first column.  A column that becomes whole when the
@@ -192,6 +218,7 @@ impl GrowingOverview {
             self.pending = Some((column, firsts));
         } else if self.columns.len() < COLUMNS {
             self.columns.push(column);
+            self.loudest = self.loudest.max(magnitude(column));
             self.pending = None;
         } else {
             self.join_each_pair();
@@ -217,11 +244,23 @@ impl Default for GrowingOverview {
 }
 
 /// The column of two columns that are side by side, `first` before `next`.
-/// A NaN in `first` stays, and a NaN in `next` is ignored.
+/// A NaN is ignored when the other value is a number, and two NaNs give a
+/// NaN.  Of two equal values, the first stays.  The rule is associative, so
+/// each grouping of the same first columns gives the same column.  It is
+/// not the rule of one sample in `stem_protocol::peaks`, where a NaN in the
+/// first sample of a side stays.
 fn join(first: (f32, f32), next: (f32, f32)) -> (f32, f32) {
     (
-        if next.0 < first.0 { next.0 } else { first.0 },
-        if next.1 > first.1 { next.1 } else { first.1 },
+        if next.0 < first.0 || first.0.is_nan() {
+            next.0
+        } else {
+            first.0
+        },
+        if next.1 > first.1 || first.1.is_nan() {
+            next.1
+        } else {
+            first.1
+        },
     )
 }
 
@@ -559,8 +598,52 @@ mod tests {
         assert_scale(&lane(&[]), 1.0, "no column");
         assert_scale(&lane(&[(0.0, 0.0); 10]), 1.0, "a silent lane");
         assert_scale(&lane(&[(-1e-7, 1e-7); 10]), 1.0, "a lane of level 1e-7");
+        assert_scale(
+            &lane(&[(0.0, 0.0), (-1e-6, 1e-6)]),
+            1.0,
+            "a loudest magnitude of exactly 1e-6",
+        );
+        assert_scale(
+            &lane(&[(0.0, 0.0), (-2e-6, 1e-6)]),
+            1.0 / 2e-6,
+            "a loudest magnitude of 2e-6",
+        );
         let known = [(-0.25, 0.125), (-0.5, 0.25), (0.0, 0.25)];
         assert_scale(&lane(&known), 2.0, "a loudest magnitude of 0.5");
+
+        // A stream of 4 x 4,097 first columns, which passes 3 joins.  It
+        // starts silent.  Column 100, the first of its pair, is the loudest
+        // of the start.  Columns 200 and 301 are a NaN in the first and in
+        // the second place of a pair.  After join 1, each even column is
+        // pending when it comes: column 5,000 is the loudest of the stream,
+        // and column 5,002 is a NaN.
+        let nan = (f32::NAN, f32::NAN);
+        let firsts = 4 * (COLUMNS + 1);
+        let levels = noise(firsts + 1, 23);
+        let stream = |i: usize| match i {
+            0..50 => (0.0, 0.0),
+            100 => (-0.8, 0.4),
+            200 | 301 | 5_002 => nan,
+            5_000 => (-0.95, 0.9),
+            _ => (-0.5 * levels[i].abs(), 0.5 * levels[i + 1].abs()),
+        };
+        let mut overview = GrowingOverview::new();
+        for i in 0..firsts {
+            overview.put_columns(&[stream(i)]);
+            assert_eq!(
+                overview.scale().to_bits(),
+                overview_scale(overview.columns()).to_bits(),
+                "after first column {i}"
+            );
+            let want = match i {
+                0..50 => 1.0,
+                100..5_001 => 1.0 / 0.8,
+                5_001.. => 1.0 / 0.95,
+                _ => overview.scale(),
+            };
+            assert_eq!(overview.scale().to_bits(), want.to_bits(), "column {i}");
+        }
+        assert_eq!(overview.column_frames(), 2_048, "the stream passes 3 joins");
 
         let (before, after) = across_a_join(|i| if i == 100 { (-0.8, 0.4) } else { (-0.1, 0.1) });
         assert_eq!(before.columns().len(), COLUMNS);
@@ -568,22 +651,56 @@ mod tests {
         assert_eq!(after.columns().len(), COLUMNS / 2);
         assert_scale(&after, 1.0 / 0.8, "the loudest in the first half, joined");
 
-        // The join of columns 2 and 3 keeps the NaN and drops the 0.9.
+        // The join of columns 2 and 3 ignores the NaN and keeps the 0.9.
         let (before, after) = across_a_join(|i| match i {
-            2 => (f32::NAN, f32::NAN),
+            2 => nan,
             3 => (-0.9, 0.9),
             _ => (-0.5, 0.5),
         });
         assert_scale(&before, 1.0 / 0.9, "a NaN column before the loudest");
-        assert_scale(&after, 2.0, "a NaN column joined with the loudest");
+        assert_scale(&after, 1.0 / 0.9, "a NaN column joined with the loudest");
 
         // `dsp::biggest` starts with column 0, and no value is above a NaN.
+        // The join of columns 0 and 1 ignores the NaN.
         let (before, after) = across_a_join(|i| match i {
-            0 => (f32::NAN, f32::NAN),
+            0 => nan,
             _ => (-0.5, 0.5),
         });
         assert_scale(&before, 1.0, "a NaN in column 0");
-        assert_scale(&after, 1.0, "a NaN in column 0, joined");
+        assert_scale(&after, 2.0, "a NaN in column 0, joined with a number");
+
+        // Two NaN columns join to a NaN column.
+        let (before, after) = across_a_join(|i| match i {
+            0 | 1 => nan,
+            _ => (-0.5, 0.5),
+        });
+        assert_scale(&before, 1.0, "a NaN in columns 0 and 1");
+        assert_scale(&after, 1.0, "a NaN in columns 0 and 1, joined");
+    }
+
+    /// The limit of `GrowingOverview::scale`: `PeakColumns` gives no
+    /// column with its low above its high.  With such first columns, a
+    /// join can make the largest magnitude smaller, and `scale()` keeps
+    /// the larger value.
+    #[test]
+    fn the_scale_keeps_the_loudest_of_a_column_with_low_above_high() {
+        let (before, after) = across_a_join(|i| match i {
+            0 => (0.9, 0.0),
+            1 => (0.1, 0.0),
+            _ => (0.0, 0.0),
+        });
+        assert_scale(&before, 1.0 / 0.9, "before the join");
+        assert_eq!(pair_bits(after.columns()[0]), pair_bits((0.1, 0.0)));
+        assert_eq!(
+            after.scale().to_bits(),
+            (1.0_f32 / 0.9).to_bits(),
+            "`scale()` keeps the loudest first column"
+        );
+        assert_eq!(
+            overview_scale(after.columns()),
+            10.0,
+            "the scale of the joined columns"
+        );
     }
 
     /// 4,096 columns of 256 frames, so `OverviewBuilder` has the same
@@ -615,8 +732,118 @@ mod tests {
         assert_eq!(nan_columns, [9], "only a NaN on both sides shows");
     }
 
+    type Column = (f32, f32);
+
+    /// The first column of a pair, the next one, their join, and the case.
+    /// The rule of a join: a NaN is ignored when the other value is a
+    /// number, and two NaNs give a NaN.  Of two equal values, the first
+    /// stays.  The low and the high follow the rule apart.
+    const JOINS: [(Column, Column, Column, &str); 10] = {
+        let nan = f32::NAN;
+        [
+            ((nan, nan), (-0.7, 0.7), (-0.7, 0.7), "a NaN column first"),
+            (
+                (-0.25, 0.25),
+                (nan, nan),
+                (-0.25, 0.25),
+                "a NaN column next",
+            ),
+            ((nan, 0.3), (-0.6, 0.6), (-0.6, 0.6), "a NaN low first"),
+            ((-0.3, nan), (-0.6, 0.2), (-0.6, 0.2), "a NaN high first"),
+            ((-0.3, 0.3), (nan, 0.9), (-0.3, 0.9), "a NaN low next"),
+            ((-0.3, 0.3), (-0.4, nan), (-0.4, 0.3), "a NaN high next"),
+            ((nan, 0.3), (nan, 0.1), (nan, 0.3), "two NaN lows"),
+            ((-0.3, nan), (-0.1, nan), (-0.3, nan), "two NaN highs"),
+            ((0.0, -0.0), (-0.0, 0.0), (0.0, -0.0), "0.0 low, -0.0 high"),
+            ((-0.0, 0.0), (0.0, -0.0), (-0.0, 0.0), "-0.0 low, 0.0 high"),
+        ]
+    };
+
+    /// The columns `a`, `b`, a NaN column and `d` of M1: one column for
+    /// each path.  Also each rule of a join by hand, in a join of whole
+    /// columns.
     #[test]
-    fn a_join_keeps_a_nan_of_the_first_column_only() {
+    fn a_join_gives_one_column_for_the_same_first_columns() {
+        let nan = (f32::NAN, f32::NAN);
+        let plain = (-0.5_f32, 0.5_f32);
+        let group = [(-0.1_f32, 0.2_f32), (-0.3, 0.1), (-0.2, 0.4), (-0.9, 0.9)];
+        // The fold from the left by hand, with the place `k` of the NaN
+        // column.
+        let folds = [(-0.9, 0.9), (-0.9, 0.9), (-0.9, 0.9), (-0.3, 0.4)];
+        let fold = |columns: &[(f32, f32)]| {
+            let (mut low, mut high) = columns[0];
+            for &(next_low, next_high) in &columns[1..] {
+                if next_low < low || low.is_nan() {
+                    low = next_low;
+                }
+                if next_high > high || high.is_nan() {
+                    high = next_high;
+                }
+            }
+            (low, high)
+        };
+        let mut differences: Vec<String> = Vec::new();
+        for k in 0..4 {
+            let mut firsts = group;
+            firsts[k] = nan;
+            let want = fold(&firsts);
+            assert_eq!(pair_bits(want), pair_bits(folds[k]), "the fold, k = {k}");
+
+            // Two joins of whole columns: the group is the first 4 columns.
+            let mut joined = GrowingOverview::new();
+            joined.put_columns(&firsts);
+            joined.put_columns(&vec![plain; 2 * COLUMNS + 2 - firsts.len()]);
+            assert_eq!(joined.column_frames(), 4 * PEAK_COLUMN_FRAMES);
+            let by_joins = joined.columns()[0];
+
+            // The pending path: after 2 joins, with no pending column.
+            let mut grown = GrowingOverview::new();
+            grown.put_columns(&vec![plain; 2 * COLUMNS + 4]);
+            assert_eq!(grown.column_frames(), 4 * PEAK_COLUMN_FRAMES);
+            let held = grown.columns().len();
+            assert_eq!(held, COLUMNS / 2 + 1);
+            for (given, &first) in firsts.iter().enumerate() {
+                grown.put_columns(&[first]);
+                let whole = usize::from(given == 3);
+                assert_eq!(grown.columns().len(), held + whole, "k = {k}");
+            }
+            let by_pending = *grown.columns().last().expect("a column");
+
+            if pair_bits(by_pending) != pair_bits(want) {
+                differences.push(format!(
+                    "k = {k}: the pending path gives {by_pending:?}, not {want:?}"
+                ));
+            }
+            if pair_bits(by_joins) != pair_bits(want) {
+                differences.push(format!(
+                    "k = {k}: the joins of whole columns give {by_joins:?}, not {want:?}"
+                ));
+            }
+            if pair_bits(by_joins) != pair_bits(by_pending) {
+                differences.push(format!("k = {k}: the two paths differ"));
+            }
+        }
+        assert!(differences.is_empty(), "{differences:#?}");
+
+        let (_, after) = across_a_join(|i| match JOINS.get(i / 2) {
+            Some(&(first, next, _, _)) => {
+                if i % 2 == 0 {
+                    first
+                } else {
+                    next
+                }
+            }
+            None => plain,
+        });
+        for (pair, (_, _, want, when)) in JOINS.iter().enumerate() {
+            assert_eq!(pair_bits(after.columns()[pair]), pair_bits(*want), "{when}");
+        }
+    }
+
+    /// M1's test of the join, with the rule of M3: a NaN beside a number
+    /// is ignored, in the first and in the second column of a pair.
+    #[test]
+    fn a_join_ignores_a_nan_beside_a_number() {
         let nan = f32::NAN;
         let (_, after) = across_a_join(|i| match i {
             0 => (nan, nan),
@@ -627,17 +854,19 @@ mod tests {
             5 => (-0.6, 0.6),
             6 => (-0.3, 0.3),
             7 => (nan, 0.9),
+            8 | 9 => (nan, nan),
             _ => (-0.5, 0.5),
         });
         let want = [
-            (nan, nan),
+            (-0.7, 0.7),
             (-0.25, 0.25),
-            (nan, 0.6),
+            (-0.6, 0.6),
             (-0.3, 0.9),
+            (nan, nan),
             (-0.5, 0.5),
         ];
         assert_eq!(after.columns().len(), COLUMNS / 2);
-        assert_eq!(column_bits(&after.columns()[..5]), column_bits(&want));
+        assert_eq!(column_bits(&after.columns()[..6]), column_bits(&want));
 
         // A signal: a NaN at the first frame of a column, on both sides.
         // Column 6 is the first of its pair, and column 9 is the second.
@@ -650,15 +879,18 @@ mod tests {
         };
         let (left, right) = (with_nans(15), with_nans(16));
         let firsts = reference(&left, &right, 256);
+        assert!(firsts[6].0.is_nan() && firsts[6].1.is_nan(), "column 6");
+        assert!(firsts[9].0.is_nan() && firsts[9].1.is_nan(), "column 9");
         let mut from_columns = GrowingOverview::new();
         from_columns.put_columns(&firsts);
         let from_signal = grown(&left, &right, 7_919);
         assert_eq!(from_signal.columns().len(), COLUMNS / 2);
         assert!(column_bits(from_signal.columns()) == column_bits(from_columns.columns()));
         let joined = from_signal.columns();
-        assert!(
-            joined[3].0.is_nan() && joined[3].1.is_nan(),
-            "column 6 stays"
+        assert_eq!(
+            pair_bits(joined[3]),
+            pair_bits(firsts[7]),
+            "column 6 is ignored"
         );
         assert_eq!(
             pair_bits(joined[4]),
@@ -695,35 +927,23 @@ mod tests {
     }
 
     /// After the first join, each column is the join of a pending column
-    /// with the next first column.  That join has the order of a join of a
-    /// pair: the pending column is first.
+    /// with the next first column.  That join has the rule and the order
+    /// of a join of a pair: the pending column is first.
     #[test]
-    fn a_pending_column_is_the_first_of_its_join() {
+    fn a_pending_column_joins_as_the_first_of_a_pair() {
         let plain = (-0.5_f32, 0.5_f32);
-        let nan = (f32::NAN, f32::NAN);
-        let pairs = [
-            (nan, (-0.7, 0.7), nan, "a NaN in the pending column stays"),
-            (
-                (-0.25, 0.25),
-                nan,
-                (-0.25, 0.25),
-                "a NaN after it is ignored",
-            ),
-            ((0.0, 0.0), (-0.0, -0.0), (0.0, 0.0), "0.0 stays"),
-            ((-0.0, -0.0), (0.0, 0.0), (-0.0, -0.0), "-0.0 stays"),
-        ];
         let mut overview = GrowingOverview::new();
         // 4,098 first columns: one join, and no pending column.
         overview.put_columns(&vec![plain; COLUMNS + 2]);
         assert_eq!(overview.column_frames(), 512);
         assert_eq!(overview.columns().len(), COLUMNS / 2 + 1);
-        for (pending, next, want, when) in pairs {
+        for (pending, next, want, when) in JOINS {
             overview.put_columns(&[pending]);
             overview.put_columns(&[next]);
             let made = *overview.columns().last().expect("a column");
             assert_eq!(pair_bits(made), pair_bits(want), "{when}");
         }
-        assert_eq!(overview.columns().len(), COLUMNS / 2 + 1 + pairs.len());
+        assert_eq!(overview.columns().len(), COLUMNS / 2 + 1 + JOINS.len());
     }
 
     /// From join 2, the column that becomes whole at a join has more than
