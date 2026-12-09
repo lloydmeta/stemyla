@@ -817,6 +817,36 @@ mod tests {
         assert_eq!(overview.columns().len(), COLUMNS / 2 + 1 + pairs.len());
     }
 
+    /// From join 2, the column that becomes whole at a join has more than
+    /// one first column.  It stays pending with each of them, as the first
+    /// half of the next column.
+    #[test]
+    fn a_pending_column_keeps_its_first_columns_across_a_join() {
+        let plain = (-0.5_f32, 0.5_f32);
+        let loud = (-0.9_f32, 0.9_f32);
+        for join in 2..=4_u32 {
+            // The first columns in a column before and after the join.
+            let (before, after) = (1_usize << (join - 1), 1_usize << join);
+            for loud_at in 0..before - 1 {
+                let mut overview = GrowingOverview::new();
+                overview.put_columns(&vec![plain; COLUMNS * before]);
+                assert_eq!(overview.columns().len(), COLUMNS, "join {join}");
+                let next: Vec<(f32, f32)> = (0..after)
+                    .map(|first| if first == loud_at { loud } else { plain })
+                    .collect();
+                overview.put_columns(&next);
+                let when = format!("join {join}, the loud column at {loud_at}");
+                assert_eq!(
+                    overview.column_frames(),
+                    GROWING_COLUMN_FRAMES * after,
+                    "{when}"
+                );
+                assert_eq!(overview.columns().len(), COLUMNS / 2 + 1, "{when}");
+                assert_eq!(overview.columns()[COLUMNS / 2], loud, "{when}");
+            }
+        }
+    }
+
     /// No user does this.  The open column of `put` stays open, and the
     /// columns of `put_columns` go after the whole ones.
     #[test]

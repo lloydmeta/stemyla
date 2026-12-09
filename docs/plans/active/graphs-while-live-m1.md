@@ -132,6 +132,7 @@ A NaN:
 11. The worker's pattern (M3): the whole columns of a signal of 256 x 10 + 100 frames, then its open column, go to `put_columns`.  Then `frames()` is 256 x 11, which passes the signal by 156 frames, and the last column equals the open column.
 12. `put_frame` of each frame of a signal gives the `columns()` that `put` of the signal gives, across a join.
 13. The pending join (`a_pending_column_is_the_first_of_its_join`, from review round 1): after 4,098 first columns, 4 pairs of first columns each make one column.  A NaN in the first of a pair stays, and a NaN in the second is ignored.  Of 0.0 and -0.0, the first stays, in each order.  The test passed at once, and failed with the two columns of the pending join in the reverse order.
+14. The pending column across a join (`a_pending_column_keeps_its_first_columns_across_a_join`, from review round 3): for joins 2 to 4, a loud first column is in the column that becomes whole at the join.  The next whole column holds the loud column.  The test passed at once, and failed when the pending column kept only its newest first column.
 
 Also:
 
@@ -172,6 +173,7 @@ Each step is one signed commit, or two, on `graphs/while-live`.  A session that 
 * [ ] The review rounds.
   * 2026-12-09: round 1, at `e97d4d2`.  2 confirmed should-fix, both weak tests (the order of the pending join; the size of the reserve), and 8 nits.  The round fixed all but one nit, which has no fix at `HEAD`.  Mutants: 147 tested, 0 missed.
   * 2026-12-09: round 2, at `9cdfbdd`.  No blocker and no should-fix; 3 nits on this plan, all fixed.  Mutants: none in the diff.
+  * 2026-12-09: round 3, at `358e92e`.  1 confirmed should-fix, a weak test (the pending column across join 2 and later), fixed with test 14.  1 nit on the parent plan, sent to the orchestrator as a diff.  Mutants: none in the diff.
 
 ## Surprises and discoveries
 
