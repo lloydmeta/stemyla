@@ -173,7 +173,7 @@ wasm tests, in the tests of `app/src/separator.rs` (they have a fake worker and 
 * `pub preview_rects: Vec<Rect>` (native), which `lanes_view` sets in each frame: the rectangle of each preview lane, or none.  The early return with no song clears it.  Tests read it, as they read `lane_rects`.
 * `separation_unstored` posts the song again on the memory path with a new job.  That job gets a new preview through `begin_stem_preview`.
 * `lanes_view`: after the loop of the song's lanes, in the same scroll area, when `stem_preview()` gives a preview, it draws one row for each stem of `STEMS`.  A row has the stem's name where a lane has its controls, in the same width as `lane_controls` (200), and a lane of `LANE_HEIGHT` with the stem's colour.  It paints with `listen::paint_growing_lane(painter, rect, preview.frames(), &preview.span(), preview.wave_of(name).as_ref(), color)`.  The row has no mute, solo, volume or save control.
-* The preview lanes take no click: their painter has `Sense::hover()`.  They are not in `self.lane_rects`, so the playhead line does not cross them.  Reason: decision 3 asks for waveforms only, and a preview lane is not a lane of the song.  The parent plan lets the team pick; the Decision log records it.
+* The preview lanes take no click: their painter has `Sense::hover()`.  Test 22 checks the effect, that a click on a preview lane seeks nothing; no test reads the sense.  They are not in `self.lane_rects`, so the playhead line does not cross them.  Reason: decision 3 asks for waveforms only, and a preview lane is not a lane of the song.  The parent plan lets the team pick; the Decision log records it.
 * At `done`, the job leaves, so the preview lanes leave in that frame.  The stems' lanes show when the page has put them in place, as today.  Between the two, the status line says "putting the stems in place…", as today.
 * The band's label is `listen::SEPARATING_LABEL`, as for a capture.  No new UI text names an app or a service.
 * The status line and the progress of a separation do not change.
@@ -183,7 +183,7 @@ Tests:
 21. Native, in the tests of `app/src/lib.rs`: `begin_stem_preview` with a recorded job gives a preview of the song's frames, and `stem_preview()` gives the same `Rc`.  With no job, or with a capture's job, it gives `None`.  After `open_song`, `stem_preview()` is `None`, and the old `Rc` has no other strong owner.
 22. UI test, in `app/tests/ui.rs`: an app with a song, a recorded job and a preview with 6 waves to half of the song.  Half of the song is on a whole pixel of a lane (see Surprises, the CI failure of `stem_preview`).  The two apps of the test (with and with no preview) use a harness tall enough for each row with no scroll, as `render_folder` does.  A query by a stem's name can find two labels, so the test reads `preview_rects`.
     * `preview_rects` has 6 rectangles, each with the left and the right of `lane_rects[0]`, under the last lane of the song.  The app with no preview has none.
-    * In each preview rectangle, the count of the vertical segments equals the count of `wave_pixels` for that stem's wave, and the band's sloped segments start at `x_of(stored)`.
+    * In each preview rectangle, the count of the vertical segments equals the count of `wave_pixels` for that stem's wave, and the band's sloped segments start at `x_of(stored)` less one lane height.
     * The pixels of the frame above the first preview row equal those of the same app with no preview: "a snapshot changes only where the lanes are".
     * A new snapshot `stem_preview`.  No snapshot that exists changes in this step.
     * A click on a preview lane requests no seek.
@@ -320,6 +320,14 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
     * 2-5: the comment in `lanes_view` has the third reason: Separate is off while a song grows.
     * 2-6: the last assert of native test 21 left.  `begin_stem_preview` did not change.
     * 2-7: a new wasm test, `a_segment_of_a_dropped_preview_requests_no_repaint`.  With `if true` in the `segment` arm, it failed on "no repaint after the drop", 1 for 0.
+  * Before round 3, 2026-12-10: CI's job `test` failed `stem_preview` on Linux (see Surprises).  The fix has its own commit: the test stores half of the song, on a whole pixel, with a new snapshot `stem_preview.png`.  With 40% stored again, the new assert failed: (0.0, 0.5999756) for (0.0, 0.0).
+  * Round 3, 2026-12-10: 1 confirmed should-fix (3-1 on DOC-1), 6 nits (3-2 to 3-7), and no missed mutant (1 tested, 1 caught).  The fixes change words, and one helper call of a wasm test:
+    * 3-1: `docs/ARCHITECTURE.md` said "On each path, a preview lane shows whole columns only".  Now the memory path shows whole columns only, and the last `stored` of the storage path adds the short last column.
+    * 3-2, 3-3: the Surprises entry on CI gives x values of the frame, says why 8 and 9 differ, and has shorter sentences.
+    * 3-4: test 22's text says that the band starts at `x_of(stored)` less one lane height.
+    * 3-5: the doc comment of `start_preview` no longer claims an assert of `app/tests/listen.rs`.
+    * 3-6: no test fails when `Sense::hover()` of a preview lane changes.  The docs now state the effect that test 22 checks: a click on a preview lane seeks nothing.
+    * 3-7: the new wasm test of round 2 uses `song_mix_file()`.
 
 ## Surprises and discoveries
 
@@ -329,8 +337,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, the runs: for Steps 3 to 6, the commit check ran 12 lines, with the tests of the whole workspace and the Trunk build.  Each run took 7 to 12 minutes.
 * 2026-12-10, the runs: `e2e capture-separate` now shows the preview lanes too, when it separates the kept capture again.  It has no check of them.
 * 2026-12-10, Step 2: while a song grows, a stem with fewer than 32,768 stored frames draws no waveform, since the playable edge is 0.  That is 0.74 s of a capture.  M4's tests 7, 8, 12 and 13 had fewer stored frames, so each got more frames or a `done`.
-
-* 2026-12-10, CI's job `test` at the round 1 fix commit: `stem_preview` failed on Linux (lavapipe) with 8 pixels over the default threshold.  CI's picture and the snapshot of this Mac differ by 1 level of a colour in 32,082 pixels, which the default threshold passes, and by 2 levels in 9 pixels.  Each of the 9 is in a preview lane, where a letter of the label "separating" lies on a line of the band.  The stored frames were 40% of the song, at pixel 565.6 of the lane, so the band's lines started between pixels.  Each edge of the snapshots of `app/tests/listen.rs`, which pass on both renderers, is on a whole pixel.  The test now stores half of the song, at pixel 653 exactly, and asserts the whole pixel.  This Mac cannot run lavapipe, so CI's next run is the proof.
+* 2026-12-10, CI's job `test` at the round 1 fix commit: `stem_preview` failed on Linux (lavapipe) with 8 pixels over the default threshold.  CI's picture and the snapshot of this Mac differ by 1 level of a colour in 32,082 pixels.  The default threshold passes those.  They differ by 2 levels in 9 pixels, and the threshold fails 8 of the 9.  Each of the 9 is in a preview lane, where a letter of the label "separating" lies on a line of the band.  The stored frames were 40% of the song, at x 565.6 of the frame (the lane starts at x 216 and is 874 wide), so the band's lines started between pixels.  The growing-song snapshots of `app/tests/listen.rs` pass on both renderers.  Their harness has 1,000 frames for each pixel, and their edges are whole thousands of frames; no test asserts it.  The test now stores half of the song, at x 653 exactly, and asserts the whole pixel.  This Mac cannot run lavapipe, so CI's next run is the proof.
 
 ## Decision log
 

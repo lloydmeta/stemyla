@@ -121,14 +121,14 @@ flowchart TD
 
 ### The waveforms of the stems while a separation runs
 
-While a separation of the open song runs, the page shows one preview lane for each stem, under the lanes of the song.  A preview lane draws the waveform of its stem to the stored frames, and a hatched band "separating" from there to the song's end.  It shows a waveform only.  The stems do not play, and have no mute, solo or save, before the end.  A preview lane takes no click, and the playhead does not cross it.
+While a separation of the open song runs, the page shows one preview lane for each stem, under the lanes of the song.  A preview lane draws the waveform of its stem to the stored frames, and a hatched band "separating" from there to the song's end.  It shows a waveform only.  The stems do not play, and have no mute, solo or save, before the end.  A click on a preview lane seeks nothing, and the playhead does not cross it.
 
 The state is `listen::StemPreview`: one `listen::StemOverviews`, the stored frames and the song's frames.  It holds no audio, and about 200 kB (MEM-4).  The job of the app owns it (`SeparationJob`, `StemApp::begin_stem_preview`).  Each posted job of the separator carries a sink for its peaks: the link of a growing song, a `Weak` of a preview, or nothing (`app/src/separator.rs`).  Each reply belongs to the oldest posted job, so only the sink of that job gets peaks.  The separator gives the peaks in `onmessage`, so a hidden tab keeps them.  Then it requests a repaint.
 
-* On the storage path, the preview takes the peaks of each `stored`, which the worker makes from the 16-bit values of the stem files.
-* On the memory path, the preview takes the left and the right side of each stem of each `segment`.  It borrows the slices of `Assembly`, with no copy (MEM-1).  These peaks come from `f32` samples.  The last part of less than one column has no line until the end.
+* On the storage path, the preview takes the peaks of each `stored`, which the worker makes from the 16-bit values of the stem files.  The last `stored` adds the short last column, which draws to the song's end.
+* On the memory path, the preview takes the left and the right side of each stem of each `segment`.  It borrows the slices of `Assembly`, with no copy (MEM-1).  These peaks come from `f32` samples.  A preview lane of this path shows whole columns only, so its last part of less than one column never shows.
 
-On each path, a preview lane shows whole columns only.  A column has 256 frames until the lane holds 4,096 columns, then twice the frames at each join (`engine::overview::GrowingOverview`).
+On each path, a column has 256 frames until the lane holds 4,096 columns, then twice the frames at each join (`engine::overview::GrowingOverview`).
 
 After each `stored` with peaks, and after each `segment`, the separator logs "separator: the stem lanes at N stored frames have columns of F frames: bass C (peak P), ...".  The text after the prefix is that of `listen::StemOverviews::line`, as for a growing song.  `e2e separate` checks the first such line.  It comes before the end of the separation, and it passes `stem_waves_ok`.  Its stored frames are fewer than the song's frames.
 

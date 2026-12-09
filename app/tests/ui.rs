@@ -671,9 +671,9 @@ fn preview_peaks(columns: usize) -> Vec<Vec<(f32, f32)>> {
 
 /// The demo song with a recorded separation, whose preview has the peaks
 /// of each stem to half of the song.  Gives the stored frames.  Half of
-/// the song is on a whole pixel of a lane, as each edge of the snapshots
-/// of `app/tests/listen.rs` is.  Then the band and its label draw on whole
-/// pixels, and each renderer gives the same picture.
+/// the song is on a whole pixel of the frame, and `stem_preview` asserts
+/// it.  Then the band and its label draw on whole pixels.  With the
+/// stored frames between pixels, CI's renderer gave another picture.
 fn start_preview(app: &mut StemApp) -> u64 {
     app.load_demo();
     let job = app.separation_job().expect("a job");

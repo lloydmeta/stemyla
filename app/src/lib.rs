@@ -10707,12 +10707,9 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     async fn a_stored_input_on_the_memory_path_gets_a_preview() {
         let (mut app, posts, id) = app_with_a_stored_song().await;
         let path = format!("sessions/{id}/decoded/9.f32");
-        let bytes: Vec<u8> = tone(FRAMES)
-            .iter()
-            .flat_map(|v| [v.to_le_bytes(), v.to_le_bytes()])
-            .flatten()
-            .collect();
-        store::test_write(&path, &bytes).await.expect("planted");
+        store::test_write(&path, &song_mix_file())
+            .await
+            .expect("planted");
         let song = app
             .song
             .as_ref()
