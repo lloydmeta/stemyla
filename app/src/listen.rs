@@ -10,6 +10,7 @@
 //! and the glue of the devices in `listen/devices.rs`.
 
 use eframe::egui;
+use engine::overview::GrowingOverview;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -1370,6 +1371,26 @@ pub fn wave_pixels<'a>(
                 });
             (low.is_finite() && high.is_finite()).then_some((x, low, high))
         })
+}
+
+/// Gives the kept samples of one block of a capture to the overview of the
+/// original lane, each frame in its order.  `kept` is interleaved stereo.
+/// It borrows the block, and copies none of it (MEM-1).  Panics on an odd
+/// length, as [`Capture::push`] does.
+pub fn put_kept(overview: &mut GrowingOverview, kept: &[f32]) {
+    assert!(
+        kept.len().is_multiple_of(2),
+        "a stereo block has whole frames"
+    );
+    for pair in kept.chunks_exact(2) {
+        overview.put_frame(pair[0], pair[1]);
+    }
+}
+
+/// The frames that the wave of the original lane draws to: the frames of
+/// its overview, and at most the `limit` of the trim, from the stop on.
+pub fn wave_frames(overview_frames: u64, limit: Option<u64>) -> u64 {
+    limit.map_or(overview_frames, |limit| overview_frames.min(limit))
 }
 
 /// Paints one lane of a growing song: a fill, the waveform of `wave` over
@@ -3548,6 +3569,65 @@ mod tests {
             vec![],
             "no frames"
         );
+    }
+
+    /// Noise in -1 to 1, from a seed: a block with its own values.
+    pub(crate) fn noise(seed: u32, len: usize) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / 8_388_608.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// The overview of the interleaved stereo samples `kept`, from
+    /// `GrowingOverview::put` of their two sides: the reference of
+    /// [`put_kept`].
+    pub(crate) fn reference(kept: &[f32]) -> GrowingOverview {
+        let left: Vec<f32> = kept.iter().copied().step_by(2).collect();
+        let right: Vec<f32> = kept.iter().copied().skip(1).step_by(2).collect();
+        let mut overview = GrowingOverview::new();
+        overview.put(&left, &right);
+        overview
+    }
+
+    /// Test 10a: the kept samples of 3 blocks go to the overview in their
+    /// order.  A column spans two blocks, and each side counts.
+    #[test]
+    fn put_kept_gives_each_frame_in_its_order() {
+        let signal = noise(7, 2 * 1_528);
+        let mut overview = GrowingOverview::new();
+        for slice in [&signal[..600], &signal[600..1_502], &signal[1_502..]] {
+            put_kept(&mut overview, slice);
+        }
+        let reference = reference(&signal);
+        assert_eq!(reference.columns().len(), 5, "1,528 frames");
+        assert_eq!(overview.columns(), reference.columns());
+        assert_eq!(overview.frames(), 5 * 256);
+        // The right side alone holds the loudest sample of a column.
+        let mut overview = GrowingOverview::new();
+        let quiet_left: Vec<f32> = (0..512)
+            .map(|i| if i % 2 == 0 { 0.1 } else { -0.7 })
+            .collect();
+        put_kept(&mut overview, &quiet_left);
+        assert_eq!(overview.columns(), [(-0.7, 0.1)]);
+    }
+
+    /// Test 12a: the wave ends at the trim's limit, if that is less.
+    #[test]
+    fn the_wave_ends_at_the_limit_of_the_trim() {
+        assert_eq!(wave_frames(2_000, Some(1_000)), 1_000);
+        assert_eq!(wave_frames(2_000, Some(3_000)), 2_000);
+        assert_eq!(wave_frames(2_000, None), 2_000);
+    }
+
+    /// Test 14: a block of an odd length has a frame of one sample.
+    #[test]
+    #[should_panic(expected = "a stereo block has whole frames")]
+    fn put_kept_refuses_an_odd_length() {
+        put_kept(&mut GrowingOverview::new(), &[0.25; 3]);
     }
 
     /// Test 7: the largest lane, 4,096 columns of 32,768 frames in 4,096

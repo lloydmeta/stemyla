@@ -10,7 +10,9 @@ use super::separate::{
 };
 use super::*;
 use crate::listen::growing::{LANES, Link};
+use crate::listen::tests::{noise, reference};
 use crate::{ListenStage, Output, StemApp, listen};
+use engine::overview::GrowingOverview;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use stem_protocol::{Reply, kind};
@@ -1403,4 +1405,229 @@ async fn the_trim_cuts_the_stems_in_each_order() {
 #[wasm_bindgen_test]
 fn the_largest_lane_gives_each_pixel_its_column_in_the_page() {
     crate::listen::tests::assert_the_largest_lane_gives_each_pixel_its_column();
+}
+
+/// What the link gives of the wave of the original lane.
+#[derive(Debug, PartialEq)]
+struct WaveSeen {
+    columns: Vec<(f32, f32)>,
+    column_frames: u64,
+    scale: f32,
+    frames: u64,
+}
+
+fn wave_seen(link: &Link) -> WaveSeen {
+    link.original_wave(|wave| WaveSeen {
+        columns: Vec::from(wave.columns),
+        column_frames: wave.column_frames,
+        scale: wave.scale,
+        frames: wave.frames,
+    })
+}
+
+/// The wave that a link with no trim gives for the overview `reference`.
+fn wave_of(reference: &GrowingOverview) -> WaveSeen {
+    WaveSeen {
+        columns: Vec::from(reference.columns()),
+        column_frames: reference.column_frames() as u64,
+        scale: reference.scale(),
+        frames: reference.frames() as u64,
+    }
+}
+
+/// A capture of zeros with the feed and the link of `app`.  The worklet's
+/// own blocks are 10 s long, so the test gives each block to `on_block`
+/// with [`give`], and none comes between.
+async fn direct_capture(app: &mut StemApp, mut opts: Options) -> (Running, JsValue) {
+    opts.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    assert!(
+        opts.feed.is_some(),
+        "the click posts the capture's separation"
+    );
+    opts.link = Some(link(app));
+    opts.block_frames = 10 * RATE as usize;
+    let zeros = vec![0.0f32; 128];
+    let source = lt_source(&zeros, &zeros, RATE).await;
+    let running = capture(&source, opts).await;
+    // The source plays, as in each other capture test.
+    lt_play(&source);
+    (running, source)
+}
+
+/// Gives the interleaved stereo `block` to the handler of the worklet's
+/// port, in a new array: a write transfers its buffer.
+fn give(running: &Running, block: &[f32]) {
+    let block = js_sys::Float32Array::from(block);
+    on_block(&running.state, &running.handles, &block);
+}
+
+/// Test 10 of M2 of graphs-while-live: the wave of the original lane holds
+/// the kept samples of each block, from the first sound, in their order.
+/// No block's kept part is a whole count of columns, so a column spans two
+/// blocks.  The asserts read the link before the stop, since the worklet's
+/// last block of zeros is kept too.
+#[wasm_bindgen_test]
+async fn the_wave_of_the_original_lane_holds_the_kept_samples_in_their_order() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let (running, source) = direct_capture(&mut app, options(usize::MAX, usize::MAX)).await;
+    let link = link(&app);
+    let before = wave_seen(&link);
+    let first: Vec<f32> = std::iter::repeat_n(0.0, 2 * 1_000)
+        .chain(noise(1, 2 * 2_345))
+        .collect();
+    let blocks = [first, noise(2, 2 * 3_001), noise(3, 2 * 1_777)];
+    for block in &blocks {
+        give(&running, block);
+    }
+    let seen = wave_seen(&link);
+    let live = link.live();
+    running.stop();
+    finished(&running).await;
+    lt_close(&source).await;
+    store::test_wipe().await;
+    let kept: Vec<f32> = blocks[0][2 * 1_000..]
+        .iter()
+        .chain(&blocks[1])
+        .chain(&blocks[2])
+        .copied()
+        .collect();
+    assert_eq!(
+        before,
+        wave_of(&GrowingOverview::new()),
+        "no block, no column"
+    );
+    assert_eq!(live, 2_345 + 3_001 + 1_777, "the kept frames");
+    assert_eq!(seen, wave_of(&reference(&kept)));
+    assert_eq!(seen.column_frames, 256);
+    assert_eq!(seen.columns.len(), 27);
+    assert_eq!(seen.frames, live / 256 * 256, "the whole columns");
+}
+
+/// Test 11: the link keeps the scale of the wave, and sets it after each
+/// block.
+#[wasm_bindgen_test]
+async fn the_scale_of_the_wave_follows_each_block() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let (running, source) = direct_capture(&mut app, options(usize::MAX, usize::MAX)).await;
+    let link = link(&app);
+    let block = |left: f32, right: f32| -> Vec<f32> {
+        (0..2 * 600)
+            .map(|i| if i % 2 == 0 { left } else { right })
+            .collect()
+    };
+    let before = wave_seen(&link).scale;
+    give(&running, &block(0.5, -0.25));
+    give(&running, &block(0.25, -0.5));
+    let half = wave_seen(&link).scale;
+    give(&running, &block(0.25, -1.0));
+    let full = wave_seen(&link).scale;
+    running.stop();
+    finished(&running).await;
+    lt_close(&source).await;
+    store::test_wipe().await;
+    assert_eq!(before, 1.0, "before any block");
+    assert_eq!(half, 2.0, "the loudest column has the magnitude 0.5");
+    assert_eq!(full, 1.0, "the loudest column has the magnitude 1");
+}
+
+/// Test 12: the wave ends at the frames of its overview, and after the
+/// trim, at the frames of the kept song.
+#[wasm_bindgen_test]
+fn the_wave_of_the_original_lane_ends_at_the_trim() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    link.put_original(&noise(4, 2 * 3_000));
+    let untrimmed = wave_seen(&link);
+    link.trim(1_000);
+    let trimmed = wave_seen(&link);
+    assert_eq!(untrimmed.frames, 11 * 256, "the frames of the overview");
+    assert_eq!(trimmed.frames, 1_000, "the frames of the kept song");
+    assert_eq!(
+        trimmed.columns, untrimmed.columns,
+        "the trim drops no column"
+    );
+}
+
+/// Test 12b: after a failed write, the file holds only the first part of
+/// the samples that the capture accepted.  The wave ends at the frames
+/// written.
+#[wasm_bindgen_test]
+async fn the_wave_ends_at_the_frames_written_after_a_failed_write() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (_guard, _seen) = scripted(Script::FailAt(3), Rc::new(Cell::new(false)));
+    let (mut app, _posts) = ready_app();
+    let (left, right) = tone(RATE as usize, 0.25);
+    let mut with_feed = options(usize::MAX, usize::MAX);
+    with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    with_feed.link = Some(link(&app));
+    let Some((_, done)) = play_through(&left, &right, with_feed).await else {
+        return;
+    };
+    let seen = wave_seen(&link(&app));
+    crate::writer::end_test_client();
+    store::test_wipe().await;
+    let written = done.written as u64;
+    assert_eq!(done.stop, Stop::WriteFailed);
+    assert!(written > 0, "blocks before the failure");
+    assert!(
+        seen.columns.len() as u64 * seen.column_frames > written,
+        "the columns hold more than the {written} frames of the file: {} columns",
+        seen.columns.len()
+    );
+    assert_eq!(seen.frames, written, "the wave ends at the frames written");
+}
+
+/// Test 13: a block that the backlog refuses adds nothing to the wave, and
+/// no later block does.  One write is held, two blocks wait, and the 4th
+/// is refused.
+#[wasm_bindgen_test]
+async fn the_wave_takes_no_block_that_the_backlog_refuses() {
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let release = Rc::new(Cell::new(false));
+    let (_guard, _seen) = scripted(Script::Hold, release.clone());
+    let (mut app, _posts) = ready_app();
+    let mut small = options(usize::MAX, usize::MAX);
+    small.max_waiting = 2;
+    let (running, source) = direct_capture(&mut app, small).await;
+    let link = link(&app);
+    let blocks: Vec<Vec<f32>> = (0..5).map(|k| noise(10 + k, 2 * 4_096)).collect();
+    for block in &blocks[..4] {
+        give(&running, block);
+        lt_sleep(20).await;
+    }
+    // A local, so a failed assert leaves no borrow.
+    let stop = running.state.borrow().stop;
+    let after_refusal = wave_seen(&link);
+    release.set(true);
+    for _ in 0..250 {
+        if running.state.borrow().backlog.idle() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    give(&running, &blocks[4]);
+    let after_release = wave_seen(&link);
+    finished(&running).await;
+    lt_close(&source).await;
+    store::test_wipe().await;
+    let expected = wave_of(&reference(&blocks[..3].concat()));
+    assert_eq!(stop, Some(Stop::Backlog));
+    assert_eq!(expected.columns.len(), 48, "3 blocks of 4,096 frames");
+    assert_eq!(after_refusal, expected, "after the refused block");
+    assert_eq!(after_release, expected, "after the release and one block");
 }

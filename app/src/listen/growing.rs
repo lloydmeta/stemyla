@@ -6,12 +6,17 @@
 //! that the capture glue, the separator's `onmessage` and `StemApp` share.
 //! Each of them runs outside egui frames too, so a hidden tab keeps the
 //! ready count and the reader going.
+//!
+//! The link also holds the waveform of the original lane (M2 of
+//! `docs/plans/active/graphs-while-live-m2.md`).  The capture glue gives it
+//! the kept samples of each block that the backlog accepts.
 
 use crate::lane_store::LaneStore;
 use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
 use crate::playback::Growth;
 use crate::store_meta::LaneFile;
 use engine::SharedParams;
+use engine::overview::GrowingOverview;
 use engine::readahead::LaneFormat;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -156,6 +161,13 @@ pub struct Link {
     ending: Cell<bool>,
     /// The token of the end's open, so a failed open ends the growth.
     end_token: Cell<Option<u64>>,
+    /// The waveform of the original lane: the columns of the samples that
+    /// the capture accepted, in the order of the file (M2 of
+    /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
+    original: RefCell<GrowingOverview>,
+    /// The scale of `original`, set after each block.  A draw reads it,
+    /// since `GrowingOverview::scale` allocates.
+    original_scale: Cell<f32>,
 }
 
 impl Link {
@@ -203,6 +215,8 @@ impl Link {
             kept: Cell::new(false),
             ending: Cell::new(false),
             end_token: Cell::new(None),
+            original: RefCell::new(GrowingOverview::new()),
+            original_scale: Cell::new(1.0),
         }
     }
 
@@ -229,6 +243,29 @@ impl Link {
     /// writes to the capture file in order.
     pub fn grow(&self, frames: usize) {
         self.live.set(frames as u64);
+    }
+
+    /// The capture accepted the samples `kept` of a block, interleaved
+    /// stereo: the waveform of the original lane takes them.  It borrows
+    /// the block (MEM-1).  It sets the scale once for each block, so no
+    /// draw allocates for it.
+    pub fn put_original(&self, kept: &[f32]) {
+        let mut original = self.original.borrow_mut();
+        super::put_kept(&mut original, kept);
+        self.original_scale.set(original.scale());
+    }
+
+    /// Gives `f` the waveform of the original lane: its whole columns, and
+    /// the frames to draw to ([`super::wave_frames`]).  After the trim, the
+    /// lane draws no frame after the kept song.
+    pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
+        let original = self.original.borrow();
+        f(&super::LaneWave {
+            columns: original.columns(),
+            column_frames: original.column_frames() as u64,
+            scale: self.original_scale.get(),
+            frames: super::wave_frames(original.frames() as u64, self.limit.get()),
+        })
     }
 
     /// The live edge: the frames that the capture accepted.

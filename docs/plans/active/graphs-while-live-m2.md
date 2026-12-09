@@ -178,7 +178,17 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 7, `the_largest_lane_gives_each_pixel_its_column`: 0 pixels for 4,096.  In Chrome, `the_largest_lane_gives_each_pixel_its_column_in_the_page` failed on the same assert.
   * Tests 8 and 9, `growing_original_wave`: with the stub of `wave_pixels`, "the wave ends at 3/4 of the view", 0 for 645.  With the real `wave_pixels` and a painter that ignores the wave, "one line for each pixel of the wave", 0 for 645.
   * Mutants by hand, each restored: without `b` at least `a + 1`, test 3b failed (6 pixels for 8).  Without the end of the wave in `b`, test 1b failed (pixel 1 had the loudest column).  With `b` rounded down, test 4 failed (pixel 0 had column 0 only).
-* [ ] Step 2: the link holds the wave of the original lane, with tests 10 to 14 (10a, 12a and 12b too).  The wave line part of test 12 comes with Step 4.
+* [x] Step 2: the link holds the wave of the original lane, with tests 10 to 14 (10a, 12a and 12b too).  The wave line part of test 12 comes with Step 4.  Done 2026-12-09.  The first failed assert of each native test, with a `put_kept` that does nothing and a `wave_frames` that gives 0:
+  * Test 10a, `put_kept_gives_each_frame_in_its_order`: no column for 5.
+  * Test 12a, `the_wave_ends_at_the_limit_of_the_trim`: 0 for 1,000.
+  * Test 14, `put_kept_refuses_an_odd_length`: "test did not panic as expected".
+  * The first failed assert of each wasm test in Chrome, with the link's code and an `on_block` that does not call `put_original`:
+  * Test 10, `the_wave_of_the_original_lane_holds_the_kept_samples_in_their_order`: no column for the 27 of the reference.
+  * Test 11, `the_scale_of_the_wave_follows_each_block`: "the loudest column has the magnitude 0.5", 1 for 2.
+  * Test 12, `the_wave_of_the_original_lane_ends_at_the_trim`: it gives the samples to `put_original`, so it passed at once.  With `original_wave` and no limit, "the frames of the kept song" failed: 2,816 for 1,000.
+  * Test 12b, `the_wave_ends_at_the_frames_written_after_a_failed_write`: "the columns hold more than the 11150 frames of the file: 0 columns".  With `original_wave` and no limit, "the wave ends at the frames written" failed: 15,104 for 11,150.
+  * Test 13, `the_wave_takes_no_block_that_the_backlog_refuses`: "after the refused block", no column for 48.  With `put_original` before the push to the backlog, the same assert failed: the wave had the 4th block.
+  * One more mutant by hand, restored: with `put_original` of the whole block, test 10 failed (3 columns of zeros first).
 * [ ] Step 3: `lanes_view` gives the wave to the painter, with tests 15 and 16.
 * [ ] Step 4: the log line and `e2e capture-separate`, with tests 17 and 18.
 * [ ] Step 5: the docs.
@@ -202,6 +212,9 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (implementer): `wave_pixels` is `wave_pixels<'a>(wave: &LaneWave<'a>, view: u64, pixels: usize) -> impl Iterator<Item = (usize, f32, f32)> + 'a`.  Reason: the iterator borrows the columns, not the `LaneWave`, so the lifetime is in the signature.
 * 2026-12-09, agent (implementer): tests 8 and 9 are one test, `growing_original_wave`, as the plan says.  The shape asserts also pin the two ends of the first line, with a scale of 1.25.  Reason: no other check sees a painter that ignores the scale.
 * 2026-12-09, agent (implementer): the shared helper of test 7 is `listen::tests::assert_the_largest_lane_gives_each_pixel_its_column`, `pub(crate)`.  Reason: the page's test in `listen::web::tests::growing` calls it.
+* 2026-12-09, agent (implementer): no name or signature of Step 2 changed.  Test 12 gives its samples to `Link::put_original`, with no capture.  Reason: the trim needs only a wave of more than 1,000 frames, and tests 10 and 13 cover `on_block`.
+* 2026-12-09, agent (implementer): test 12b is its own test with the fixture's script (`Script::FailAt(3)`).  It asserts that the wave ends at `Finished::written` exactly, after it asserts that the columns hold more.  Reason: "at most" passes with no column.
+* 2026-12-09, agent (implementer): the wasm tests of the wave have "wave" in their names.  Reason: `xtask web-test --browser chrome wave` runs them alone.
 
 ## Outcomes and retrospective
 

@@ -664,9 +664,11 @@ fn request_stop(state: &Rc<RefCell<State>>, handles: &Handles, stop: Stop) {
     }
 }
 
-/// Takes one block from the worklet.
+/// Takes one block from the worklet.  The link of a growing song gets the
+/// kept samples of each block that the backlog accepts, for the waveform
+/// of the original lane, then the live edge.
 fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Array) {
-    let (bytes, at_limit) = {
+    let (bytes, write, at_limit) = {
         let mut s = state.borrow_mut();
         // After a failure, or a block that the backlog refused, no block is
         // written: the file holds no block after a gap.
@@ -682,6 +684,7 @@ fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Ar
         let frames = pushed.write.len() / 2;
         (
             bytes_of(block, &pushed.write).map(|b| (b, frames)),
+            pushed.write,
             pushed.at_limit,
         )
     };
@@ -696,7 +699,10 @@ fn on_block(state: &Rc<RefCell<State>>, handles: &Rc<Handles>, block: &Float32Ar
                 }
                 s.kept += frames;
                 // The live edge counts each frame that the capture accepted.
+                // `scan` holds the block until the next one, so the wave
+                // borrows its kept samples (MEM-1).
                 if let Some(link) = &s.link {
+                    link.put_original(&s.scan[write]);
                     link.grow(s.kept);
                 }
             }
