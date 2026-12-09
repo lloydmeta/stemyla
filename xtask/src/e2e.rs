@@ -72,7 +72,10 @@
 //! * `separate`: drop a clip and the model, Separate, lanes appear
 //!   (`--weights`).  The clip is kept in browser storage, so it separates
 //!   on the storage path; a fallback to the memory path fails it.  The clip
-//!   is a 48 kHz WAV, or with `--flac` a 96 kHz FLAC.
+//!   is a 48 kHz WAV, or with `--flac` a 96 kHz FLAC.  Before the end of
+//!   the separation, the page's first line of the stem lanes names the
+//!   columns of each stem, and they are not all zero (M5 of
+//!   graphs-while-live).
 //! * `worker-check`: the worker's separation against PyTorch's
 //!   (`--weights`, `--reference` from `tools/roformer_export.py`).
 //! * `memory-budget`: separate songs of 1 and 4 minutes, each in a new
@@ -1791,7 +1794,8 @@ fn flac_16(left: &[f32], right: &[f32], rate: u32) -> Result<Vec<u8>> {
 
 /// Drop a clip (a 48 kHz WAV, or with `--flac` a 96 kHz FLAC), which opens
 /// at 44.1 kHz, and the model, press Separate, and the six lanes appear;
-/// screenshots along the way.
+/// screenshots along the way.  While the separation runs, the page names
+/// the columns of each stem ([`stem_waves_before_the_end_check`]).
 fn separate(o: &Opts) -> Result<()> {
     let c = if o.flac { FLAC_CLIP } else { WAV_CLIP };
     let mut mounts = vec![("/test/".to_string(), clip(&o.out, &c)?)];
@@ -1862,6 +1866,8 @@ fn separate(o: &Opts) -> Result<()> {
     let (ok, what) = no_fallback_check(&p.log[from..]);
     p.check(ok, &what);
     let (ok, what) = no_mix_write_check(&p.log[from..]);
+    p.check(ok, &what);
+    let (ok, what) = stem_waves_before_the_end_check(&p.log[from..]);
     p.check(ok, &what);
     p.idle(2.0)?;
     p.screenshot("separated")?;
@@ -2244,6 +2250,32 @@ fn no_mix_write_check(log: &[String]) -> (bool, String) {
         found.is_empty(),
         format!("Separate writes no second mix (lines {MIX_WRITE_LINE:?}: {found:?})"),
     )
+}
+
+/// The page's line at the end of a separation, at `done`.
+const SEPARATION_END_LINE: &str = "as the separation ends";
+
+/// The start of the separator's line of the stem lanes of a normal
+/// separation (M5 of graphs-while-live).
+const STEM_LANES_LINE: &str = "separator: the stem lanes at ";
+
+/// The check that the page names the columns of each stem before `done`.
+/// The first [`STEM_LANES_LINE`] of `log` comes before the
+/// [`SEPARATION_END_LINE`], and is the waveforms of its stored frames
+/// ([`capture::stem_waves_ok`]).
+fn stem_waves_before_the_end_check(log: &[String]) -> (bool, String) {
+    let what = "the page names the columns of each stem before done";
+    let Some(end) = log.iter().position(|l| l.contains(SEPARATION_END_LINE)) else {
+        return (false, format!("{what} (no end of the separation)"));
+    };
+    match log.iter().position(|l| l.contains(STEM_LANES_LINE)) {
+        None => (false, format!("{what} (no line of the stem lanes)")),
+        Some(at) if at > end => (false, format!("{what} (after the end: {})", log[at])),
+        Some(at) => match capture::stem_waves_ok(&log[at]) {
+            Ok(()) => (true, format!("{what} ({})", log[at])),
+            Err(why) => (false, format!("{what} ({why})")),
+        },
+    }
 }
 
 /// The page's lines that show a fallback to the memory path.
@@ -3791,6 +3823,71 @@ mod tests {
             let (ok, what) = no_fallback_check(&with);
             assert!(!ok, "{line}");
             assert!(what.contains(line), "{what}");
+        }
+    }
+
+    /// Test 30 of M5 of graphs-while-live: the separator's line of the stem
+    /// lanes passes only before the end of the separation, and only as
+    /// the waveforms of its stored frames.
+    #[test]
+    fn the_line_of_the_stem_lanes_must_come_before_the_end_of_the_separation() {
+        let line = |stored: u32, columns: u32, peak: &str| {
+            let lanes: Vec<String> = stem_protocol::STEMS
+                .iter()
+                .map(|name| format!("{name} {columns} (peak {peak})"))
+                .collect();
+            format!(
+                "[5.0s] console.info: [app::separator] app/src/separator.rs:440: separator: \
+                 the stem lanes at {stored} stored frames have columns of 256 frames: {}",
+                lanes.join(", ")
+            )
+        };
+        let good = line(16_384, 64, "0.250");
+        let log = separation_log();
+        assert!(log[6].contains(SEPARATION_END_LINE), "the end is line 6");
+        let with = |lines: &[(usize, &String)]| {
+            let mut log = log.clone();
+            for (at, line) in lines.iter().rev() {
+                log.insert(*at, line.to_string());
+            }
+            log
+        };
+        let check = |log: &[String]| stem_waves_before_the_end_check(log);
+
+        let (ok, what) = check(&with(&[(5, &good)]));
+        assert!(ok, "{what}");
+        assert!(what.contains(&good), "the check names its line: {what}");
+        let later = line(32_768, 128, "0.250");
+        let (ok, what) = check(&with(&[(5, &good), (7, &later)]));
+        assert!(ok, "the first line counts: {what}");
+
+        let bad = [
+            (with(&[(7, &good)]), "the line after the end"),
+            (log.clone(), "no line"),
+            (
+                with(&[(5, &good)])
+                    .into_iter()
+                    .filter(|l| !l.contains(SEPARATION_END_LINE))
+                    .collect(),
+                "no end of the separation",
+            ),
+            (
+                with(&[(5, &line(16_384, 64, "0.000"))]),
+                "each stem is silent",
+            ),
+            (with(&[(5, &line(16_384, 0, "0.250"))]), "no column"),
+            (
+                with(&[(4, &line(16_384, 0, "0.250")), (5, &good)]),
+                "the first line has no column",
+            ),
+            (
+                with(&[(5, &good.replace("separator: the", "listen: the"))]),
+                "the line of a growing song",
+            ),
+        ];
+        for (log, why) in bad {
+            let (ok, what) = check(&log);
+            assert!(!ok, "{why}: {what}");
         }
     }
 

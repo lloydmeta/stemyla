@@ -287,7 +287,10 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 29, `a_segment_fills_the_preview_on_the_memory_path`: "a preview at the post", `None` for 6 lanes with no column.
   * Tests 24 to 28 assert that no preview stays after an end.  With no preview at all, that assert holds, so each test has a control first: the preview has columns, and 6 rows draw, before the end.  The take of `open_song` failed first in native test 21.  No wasm mutant ran for it.
   * On the real code: `web-test --browser chrome preview`, 11 passed (tests 23 to 29, and 4 of the separator).  `cargo test -p app`, each test passed.
-* [ ] Step 6: the page scenario and the docs.
+* [x] Step 6: the page scenario and the docs, with test 30.  Done 2026-12-10.
+  * Test 30, `the_line_of_the_stem_lanes_must_come_before_the_end_of_the_separation` (`xtask/src/e2e.rs`): with a `stem_waves_before_the_end_check` that passes each log and names no line, it failed on "the check names its line".  On the real code it passed.  Its bad logs: the line after the end, no line, no end, each stem silent, no column, a first line with no column, and the line of a growing song.
+  * `e2e separate` checks the first "separator: the stem lanes at" line after the click.  The first `stored` of the clip is not silent, so the scenario needs no search for a later line.
+  * The docs.  `docs/ARCHITECTURE.md`: the new section "The waveforms of the stems while a separation runs" came with Step 5, and the sentence on `e2e separate` with Step 6; "A growing song" changed with Steps 2 and 3.  `README.md`, "Using it", step 3, and the doc of the field `peaks` in `protocol/src/lib.rs` changed with Step 5.  The module doc of `xtask/src/e2e.rs` changed with Step 6.  The doc comments of `Posted`, `Separator::separate` and `place_stems` changed with Step 4, and those of `SeparationJob` and `lanes_view` with Step 5.  No UI text names an app or a service: the new texts are the names of the stems and the label "separating".
 * [ ] The runs before review round 1.
 * [ ] The review rounds.
 
@@ -315,6 +318,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M5's implementer): `lanes_view` reads the preview only when no song grows (`live.is_none()`), as the plan says.  No test reaches a growing song with a preview: a capture's job gets none, and a capture starts only with no job.
 * 2026-12-10, agent (M5's implementer): the asserts on shapes of test 22 read `Harness::output().shapes`, so the test stays in `app/tests/ui.rs`, with the full app.  Its harness has 1,100 by 1,000 pixels.
 * 2026-12-10, agent (M5's implementer): `docs/ARCHITECTURE.md` gets a section "The waveforms of the stems while a separation runs", under "From a song to six stems".  It names no plan path, so it stays right when the plan moves.
+* 2026-12-10, agent (M5's implementer): the check of `e2e separate` reads the first line of the stem lanes only, and fails with no "as the separation ends" line.  Reason: the plan's first rule holds for the clip, and one rule is simpler than a search.
 * 2026-12-10, agent (M5's implementer): M4's test 8 is replaced by test 5, since its 600 stored frames can assert 0 only.  M4's test 11 gets a `done`, so it tells the block boundary and the trim apart.
 
 ## Outcomes and retrospective

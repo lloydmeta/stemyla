@@ -128,7 +128,7 @@ The state is `listen::StemPreview`: one `listen::StemOverviews`, the stored fram
 * On the storage path, the preview takes the peaks of each `stored`, which the worker makes from the 16-bit values of the stem files.
 * On the memory path, the preview takes the left and the right side of each stem of each `segment`, from the slices of `Assembly`, with no copy (MEM-1).  It shows whole columns of 256 frames only.  These peaks come from `f32` samples.
 
-After each `stored` with peaks, and after each `segment`, the separator logs "separator: the stem lanes at N stored frames have columns of F frames: bass C (peak P), ...".  The text after the prefix is that of `listen::StemOverviews::line`, as for a growing song.
+After each `stored` with peaks, and after each `segment`, the separator logs "separator: the stem lanes at N stored frames have columns of F frames: bass C (peak P), ...".  The text after the prefix is that of `listen::StemOverviews::line`, as for a growing song.  `e2e separate` checks the first such line: it comes before the end of the separation, and it passes `stem_waves_ok`.
 
 Each path that ends the job ends the preview: `done`, an error of `separate`, `unstored`, a stop of the worker and the reset.  After `unstored`, a song that goes again on the memory path gets a new job with a new preview.  A new song takes the preview out of the job (`StemApp::open_song`).  The job goes on for the song that left, and its late peaks go nowhere.  A song that the user opens again while its job runs shows no preview lane.  At `done`, the preview lanes leave.  The lanes of the stems show when the page has put them in place.
 
