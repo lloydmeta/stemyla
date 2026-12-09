@@ -192,7 +192,18 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Progress
 
-* [ ] Step 1: the lane overview and the stems' overviews, with tests 1 to 6e.
+* [x] Step 1: the lane overview and the stems' overviews, with tests 1 to 6e.  Done 2026-12-10.  The first failed assert of each test, with a `put`, a `put_columns` and a `clear` that do nothing, and a `wave` that gives the caller's frames, the scale 0 and the column frames 1:
+  * Test 1, `a_lane_overview_takes_each_frame_in_its_order`: no column for the 5 of the reference.
+  * Test 2, `a_lane_overview_refuses_an_odd_length`: "test did not panic as expected".
+  * Test 3, `a_lane_overview_takes_peak_columns`: "a new lane", the scale 0 and `u64::MAX` frames for the scale 1 and 0 frames.
+  * Test 4, `the_wave_of_a_lane_overview_ends_at_the_smaller_of_two_frames`: 3,000 for 2,048.
+  * Test 5, `the_short_last_column_draws_to_the_stored_frames`: 0 columns for 4.
+  * Test 6, `the_scale_of_a_lane_overview_follows_the_loudest_column`: 0 for 2.
+  * Test 6b, `the_short_last_column_after_a_join_completes_a_joined_column`: "one waits", 0 columns for 2,048.
+  * Test 6c, `the_stem_overviews_give_each_list_to_the_stem_of_its_name`: no column in each stem for the first lists.
+  * Test 6d, `the_wave_of_a_stem_ends_at_the_smaller_of_two_frames`: "stem 0", 600 for 512.
+  * Test 6e, `a_clear_removes_each_column_of_the_stems`: "stem 0", the scale 0 for 1.
+  * `cargo test -p app --lib listen`: 109 passed.
 * [ ] Step 2: the link holds the overview of each stem, and the separator gives the peaks, with tests 7 to 12.
 * [ ] Step 3: each lane gets its wave, with tests 13 to 15.
 * [ ] Step 4: the log line and `e2e capture-separate`, with tests 16 to 18.
@@ -202,7 +213,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Surprises and discoveries
 
-None yet.
+* 2026-12-10, Step 1: the first form of test 6b made its 4,097 columns with the columns of a reference `GrowingOverview`.  That reference joins at 4,097 columns, so the helper gave 2,048 columns of 512 frames, and the test failed on the real code: the column frames were 256 for 512.  The test now makes its first columns by hand, and the helper `peaks_of` asserts its count.
 
 ## Decision log
 
@@ -213,6 +224,10 @@ None yet.
 * 2026-12-10, agent (M4's team leader): the mix lane keeps its fill and its band, and draws the original's waveform under the band, to the live edge.
 * 2026-12-10, agent (M4's team leader): the page logs one line of the stems' columns at each `stored` with peaks.  The line holds the stored frames, so `e2e capture-separate` checks it.  `capture-play` gets no new check.
 * 2026-12-10, agent (M4's team leader): the peak of the log line is a fold of the lane's columns, in `app`.  `GrowingOverview` keeps the same value for its scale, but has no accessor.  Reason: the fold runs one time for each `stored`, only for a log line; an accessor is a change of `engine` for a log line.
+
+* 2026-12-10, agent (M4's implementer): Step 1 also changes `Link::original` to `LaneOverview`, which the plan has in Step 2.  Reason: Step 1 removes `put_kept` and `wave_frames`, and the link was their only caller, so the wasm32 build needs the change in the same commit.
+* 2026-12-10, agent (M4's implementer): `StemOverviews::line` comes with Step 4, with its test 16, not with the type in Step 1.  Reason: each step commits no code without a test.
+* 2026-12-10, agent (M4's implementer): `StemOverviews::put` reads the names and the lists in pairs, so a count of lists that differs from the count of names gives no panic.  The decoder refuses such a `stored` (M3).  `StemOverviews::clear` replaces the value with a new one.
 
 ## Outcomes and retrospective
 

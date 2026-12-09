@@ -16,7 +16,6 @@ use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
 use crate::playback::Growth;
 use crate::store_meta::LaneFile;
 use engine::SharedParams;
-use engine::overview::GrowingOverview;
 use engine::readahead::LaneFormat;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -164,7 +163,7 @@ pub struct Link {
     /// The waveform of the original lane: the columns of the samples that
     /// the capture accepted, in the order of the file (M2 of
     /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
-    original: RefCell<GrowingOverview>,
+    original: RefCell<super::LaneOverview>,
 }
 
 impl Link {
@@ -212,7 +211,7 @@ impl Link {
             kept: Cell::new(false),
             ending: Cell::new(false),
             end_token: Cell::new(None),
-            original: RefCell::new(GrowingOverview::new()),
+            original: RefCell::new(super::LaneOverview::new()),
         }
     }
 
@@ -245,24 +244,19 @@ impl Link {
     /// stereo: the waveform of the original lane takes them.  It borrows
     /// the block (MEM-1).
     pub fn put_original(&self, kept: &[f32]) {
-        super::put_kept(&mut self.original.borrow_mut(), kept);
+        self.original.borrow_mut().put(kept);
     }
 
     /// Gives `f` the waveform of the original lane: its whole columns, its
-    /// scale, and the frames to draw to ([`super::wave_frames`]).  The scale
-    /// is that of the overview, which allocates nothing.  After the trim,
+    /// scale, and the frames to draw to: the frames of the columns, and at
+    /// most the limit of the trim.  After the trim,
     /// the waveform ends at the last kept frame, or at the last whole
     /// column before it.  Its last line reads the whole column that holds
     /// the last frame of the waveform.  So that line can hold samples of
     /// less than one column after the kept song.
     pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
-        let original = self.original.borrow();
-        f(&super::LaneWave {
-            columns: original.columns(),
-            column_frames: original.column_frames() as u64,
-            scale: original.scale(),
-            frames: super::wave_frames(original.frames() as u64, self.limit.get()),
-        })
+        let limit = self.limit.get().unwrap_or(u64::MAX);
+        f(&self.original.borrow().wave(limit))
     }
 
     /// The log line of the waveform of the original lane
