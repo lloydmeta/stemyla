@@ -70,9 +70,9 @@ Tests, in the tests of `app/src/listen.rs`, with hand-made columns:
 
 1. The bound of `frames`: 8 columns of 100 frames, `view` 1,000, 10 pixels, `frames` 450.  The pixels are 0 to 4.  Pixel 4 (frames 400 to 500) has column 4 only.  With `frames` 400, the pixels are 0 to 3.  With `frames` 401, the pixels are 0 to 4.  Test 1b, `frames` in a pixel: 8 columns of 100 frames, `view` 800, 4 pixels, `frames` 250.  The pixels are 0 and 1.  Pixel 1 (frames 200 to 400) has column 2 only: column 3 holds the loudest value of the lane, and pixel 1's high does not have it.
 2. The bound of the columns: the lane of test 1 with `frames` 10,000 gives pixels 0 to 7, and no panic.
-3. The value: each column has its own low and high.  With more columns than pixels (8 columns, 4 pixels of `view` 800), each pixel has the lowest low and the highest high of its 2 columns, and the test puts the lowest low in the second column of one pixel and the highest high in the first.  With more pixels than columns (2 columns, `view` 200, 8 pixels), each pixel has the column of its first frame.  Test 3b, more pixels than frames: 2 columns of 2 frames, `view` 4, 8 pixels.  Each of the 8 pixels gives a line: pixels 0 to 3 have column 0, and pixels 4 to 7 have column 1.  It pins "`b` is at least `a + 1`", for a first block of few frames in a wide lane.
+3. The value: each column has its own low and high.  The first case has more columns than pixels: 8 columns, 4 pixels, `view` 800.  Each pixel has the lowest low and the highest high of its 2 columns.  In one pixel, the lowest low is in the second column and the highest high is in the first.  With more pixels than columns (2 columns, `view` 200, 8 pixels), each pixel has the column of its first frame.  Test 3b, more pixels than frames: 2 columns of 2 frames, `view` 4, 8 pixels.  Each of the 8 pixels gives a line: pixels 0 to 3 have column 0, and pixels 4 to 7 have column 1.  It pins "`b` is at least `a + 1`", for a first block of few frames in a wide lane.
 4. A pixel whose frames are not a whole count of columns: 3 columns of 100 frames, `view` 300, 2 pixels.  Pixel 0 (frames 0 to 150) has columns 0 and 1.  Pixel 1 (frames 150 to 300) has columns 1 and 2.
-5. A NaN: a column `(NaN, NaN)` beside a column with values gives the values.  A pixel with only `(NaN, NaN)` gives no line, and the next pixel gives its line.
+5. A NaN: a column `(NaN, NaN)` beside a column with values gives the values.  A pixel with only `(NaN, NaN)` gives no line, and the next pixel gives its line.  A pixel with one bound that is not finite gives no line (review round 1).
 6. Nothing to draw: `view` 0, `pixels` 0, `column_frames` 0, no column, and `frames` 0 each give no pixel.  `view` 0 is the test of the `view` term of `end`.  `column_frames` of `u64::MAX` with 2 columns gives no panic.
 7. The largest lane: 4,096 columns of 32,768 frames, `view` and `frames` of `1 << 27`, 4,096 pixels: 4,096 pixels come, and pixel `x` has column `x`.  A native test has a `usize` of 64 bits, so the same values also run as a `#[wasm_bindgen_test]` in `app/src/listen/web/tests/growing.rs`, through a shared helper.  That test pins the `u64` arithmetic in the page.
 
@@ -131,7 +131,7 @@ wasm tests, in `app/src/listen/web/tests/growing.rs` (or the test file of the ca
   * `frames` is at most `columns * column_frames` and at most `kept_frames`;
   * `kept_frames - frames` is less than `column_frames`.
 * The last rule holds because the part of the capture that is not in a whole column is less than one column (M1), and the trim's limit is at most the frames written.
-* Test 18 gives a good line, and one bad line for each rule: no line, 0 columns, 4,097 columns, a column size of 300, `frames` past the columns, `frames` past the kept frames, and a gap of one column or more.
+* Test 18 gives a good line, and one bad line for each rule.  The bad lines: no line, 0 columns, 4,097 columns, and a column size of 300.  Also `frames` past the columns, `frames` past the kept frames, and a gap of one column or more.
 * `capture-separate` takes `kept_frames` from the line `listen: capture stopped (User): N frames`, with `stopped_frames`.  `trim` runs in `finish`, so the wave line comes before the stop line.  The scenario looks for it from the mark before the click of "Stop listening", and checks it with `original_wave_ok`: "the original lane has the waveform of the kept song".
 * This step makes the parent plan's M2 acceptance line wrong (it names `e2e capture`).  Before the commit, the team leader gives a step checkpoint with the diff of the parent plan.  The commit adds the parent plan by name.
 * Run, in Chrome on this Mac: `cargo run -p xtask -- e2e capture-separate --browser chrome --weights third_party/models/<the model file>` (with the absolute path), and `cargo run -p xtask -- e2e capture --browser chrome`.  `docs/references/local-browser-testing.md` gives the setup.  On macOS, the fake route is the evidence (TD-109).
@@ -139,7 +139,7 @@ wasm tests, in `app/src/listen/web/tests/growing.rs` (or the test file of the ca
 ### Step 5: the docs (DOC-1)
 
 * `docs/ARCHITECTURE.md` ("Listen…"): where it says that the lanes have no waveform until the end, say that the original lane draws its waveform to the live edge, from the blocks of the capture, and that the stems have none until the end.  M4 changes the stems' part.
-* The doc comments of `paint_growing_lane`, `Link`, `on_block` and the module doc of `xtask/src/e2e/capture.rs` (the list of what `capture-separate` checks, if it has one).
+* The doc comments of `paint_growing_lane`, `Link` and `on_block`.  Also the module doc of `xtask/src/e2e/capture.rs`, if it lists what `capture-separate` checks.
 * `README.md` only if it says that the lanes of a capture have no waveform.
 * `docs/plans/completed/listen-along-m3.md` is a completed plan, so it stays.
 * A doc change goes in the commit of the step that makes the doc wrong.  Step 5 is a last check, and a commit only if something is left.
@@ -204,6 +204,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `e2e capture --browser chrome`: passed, on the fake route (TD-109).
   * `e2e capture-separate --browser chrome --weights <the f16 model>`: passed.  The page logged "listen: the original lane has 1587 columns of 256 frames, 406272 frames", and the capture kept 406,343 frames.
 * [ ] The review rounds.
+  * 2026-12-09: round 1, at `b7bd259`.  No blocker.  1 confirmed should-fix, a weak test that cargo-mutants and the reviewer both found: a pixel with one bound that is not finite.  Test 5 has the case now.  5 nits: 3 fixed in the docs and the plan, and 2 accepted with a Decision log line.  2 missed mutants refuted: their code is wasm32 only, and wasm tests 15 and 16 cover it.  Mutants: 88 tested, 3 missed.
 
 ## Surprises and discoveries
 
@@ -219,6 +220,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (team leader), from the plan review: the loop over a block and the clamp of the trim are pure functions in `listen.rs` (`put_kept`, `wave_frames`).  Reason: `Link` is wasm32 only and outside cargo-mutants.
 * 2026-12-09, agent (team leader), from the plan review: the overview holds the samples that the backlog accepted, not the file's.  Reason: the live edge counts them too, and `trim(written)` limits the wave after a failed write.
 * 2026-12-09, agent (team leader): the wave has the colour of the lane, over the fill at 0.55, with the half height of `draw_wave`.  Reason: the lane looks the same after the end (decision 2 of the parent plan).
+* 2026-12-09, agent (team leader), review round 1 (finding 1-2): no test in CI sees that `Link::trim` logs the wave line.  Test 12 pins the text and the clamp of `Link::original_wave_line`; only `e2e capture-separate` reads the page's log.  Reason: a test of the log call needs a change of `trim` for the test alone.
+* 2026-12-09, agent (team leader), review round 1 (finding 1-6): no test pins that a draw does not call `scale()`.  It is a choice of cost, 16 kB for each lane in each draw, not a rule: a draw is not the audio callback (RT-1).
 * 2026-12-09, agent (team leader): a pixel with no finite value draws no line.  Reason: `draw_wave` draws a line of `f32::MAX` there; the new code does not copy that.
 
 * 2026-12-09, agent (implementer): `wave_pixels` is `wave_pixels<'a>(wave: &LaneWave<'a>, view: u64, pixels: usize) -> impl Iterator<Item = (usize, f32, f32)> + 'a`.  Reason: the iterator borrows the columns, not the `LaneWave`, so the lifetime is in the signature.

@@ -8,7 +8,7 @@
 //! ready count and the reader going.
 //!
 //! The link also holds the waveform of the original lane (M2 of
-//! `docs/plans/active/graphs-while-live-m2.md`).  The capture glue gives it
+//! graphs-while-live).  The capture glue gives it
 //! the kept samples of each block that the backlog accepts.
 
 use crate::lane_store::LaneStore;

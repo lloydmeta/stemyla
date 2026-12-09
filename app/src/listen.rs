@@ -3550,7 +3550,8 @@ mod tests {
     }
 
     /// Test 5: a NaN column beside a column with values is ignored, in each
-    /// order.  A pixel of NaN columns only gives no line.
+    /// order.  A pixel of NaN columns only gives no line.  A pixel whose low
+    /// or high is not finite gives no line.
     #[test]
     fn a_nan_column_is_ignored_and_a_pixel_of_nan_gives_no_line() {
         let nan = (f32::NAN, f32::NAN);
@@ -3558,6 +3559,19 @@ mod tests {
         assert_eq!(
             pixels_of(&wave(&columns, 100, 600), 600, 3),
             vec![(0, -0.2, 0.3), (2, -0.4, 0.1)]
+        );
+        // Review round 1: one bound that is not finite is enough.
+        let one_bound = [
+            (f32::NAN, 0.3),
+            (-0.2, f32::NAN),
+            (f32::NEG_INFINITY, 0.3),
+            (-0.2, f32::INFINITY),
+            (-0.4, 0.1),
+        ];
+        assert_eq!(
+            pixels_of(&wave(&one_bound, 100, 500), 500, 5),
+            vec![(4, -0.4, 0.1)],
+            "a pixel with one bound that is not finite gives no line"
         );
     }
 
