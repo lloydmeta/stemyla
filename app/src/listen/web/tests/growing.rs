@@ -1699,7 +1699,8 @@ fn frames_seen(link: &Link) -> Vec<u64> {
 /// Test 7 of M4 of graphs-while-live: the separator's `onmessage` gives
 /// the peaks of each `stored` to the link, with no egui frame, as in a
 /// hidden tab.  Each stem has the joined columns of its own lists.  The
-/// columns limit the wave: 1 column for 300 frames, then 2 for 600.
+/// columns limit the wave: 1 column, then 2, each before the playable edge
+/// of 32,768 frames.
 #[wasm_bindgen_test]
 fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
     let (mut app, _posts) = ready_app();
@@ -1709,9 +1710,9 @@ fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
         assert!(link.stem_wave(name, |wave| wave.is_none()), "{name:?}");
     }
     assert_eq!(columns_seen(&link), vec![vec![]; 6], "before a stored");
-    deliver(&app, stored_with(300, usize::MAX, stem_peaks(0, 1)));
+    deliver(&app, stored_with(33_000, usize::MAX, stem_peaks(0, 1)));
     let first = stems_seen(&link);
-    deliver(&app, stored_with(600, usize::MAX, stem_peaks(1, 2)));
+    deliver(&app, stored_with(33_300, usize::MAX, stem_peaks(1, 2)));
     let second = stems_seen(&link);
     let joined = stem_peaks(0, 2);
     assert_ne!(joined[0], joined[1], "each stem has its own values");
@@ -1724,18 +1725,31 @@ fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
         let loudest = (stem * 100 + 2) as f32 / 1_000.0;
         assert_eq!(second[stem].scale, 1.0 / loudest, "stem {stem}");
     }
-    assert_eq!(app.params.clone().expect("params").ready(), 600);
+    assert_eq!(app.params.clone().expect("params").ready(), 33_300);
 }
 
-/// Test 8: the ready count limits the wave of each stem.
+/// Test 5 of M5 of graphs-while-live (test 8 of M4): the wave of each stem
+/// ends at the playable edge, where the fill of its lane ends.  While the
+/// song grows, that is a block boundary at or before the ready count.
 #[wasm_bindgen_test]
-fn the_ready_count_limits_the_wave_of_each_stem() {
+fn the_playable_edge_limits_the_wave_of_each_stem() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    deliver(&app, stored_with(600, usize::MAX, stem_peaks(0, 4)));
     let link = link(&app);
-    assert_eq!(columns_seen(&link), stem_peaks(0, 4));
-    assert_eq!(frames_seen(&link), [600; 6], "4 columns hold 1,024 frames");
+    let edge = || link.params.playable_edge(listen::LIMIT_FRAMES as u64);
+    deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
+    assert_eq!(columns_seen(&link), stem_peaks(0, 78));
+    assert_eq!(edge(), 0, "less than one block is ready");
+    assert_eq!(frames_seen(&link), [0; 6], "78 columns hold 19,968 frames");
+    deliver(&app, stored_with(40_000, usize::MAX, stem_peaks(78, 156)));
+    assert_eq!(columns_seen(&link), stem_peaks(0, 156));
+    assert_eq!(link.params.ready(), 40_000);
+    assert_eq!(edge(), 32_768, "one block");
+    assert_eq!(
+        frames_seen(&link),
+        [32_768; 6],
+        "156 columns hold 39,936 frames"
+    );
 }
 
 /// Test 9: a `stored` with no peaks gives no column, and sets the ready
@@ -1785,23 +1799,31 @@ fn each_failure_of_the_stems_removes_their_waves() {
 }
 
 /// Test 11: the trim limits the wave of each stem, and a later `stored`
-/// keeps the limit.
+/// keeps the limit.  While the song grows, the wave ends at the last block
+/// boundary before the trim.  After `done`, it ends at the trim.
 #[wasm_bindgen_test]
 fn the_trim_limits_the_wave_of_each_stem() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
-    deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
-    assert_eq!(frames_seen(&link), [78 * 256; 6], "the columns limit");
-    link.trim(10_000);
-    assert_eq!(frames_seen(&link), [10_000; 6], "the trim");
-    deliver(&app, stored_with(30_000, usize::MAX, stem_peaks(78, 117)));
-    assert_eq!(columns_seen(&link), stem_peaks(0, 117), "no column leaves");
-    assert_eq!(frames_seen(&link), [10_000; 6], "a later stored");
+    deliver(&app, stored_with(70_000, usize::MAX, stem_peaks(0, 273)));
+    assert_eq!(frames_seen(&link), [65_536; 6], "two blocks are ready");
+    link.trim(40_000);
+    assert_eq!(link.params.ready(), 40_000, "the trim");
+    assert_eq!(frames_seen(&link), [32_768; 6], "one block before the trim");
+    deliver(&app, stored_with(80_000, usize::MAX, stem_peaks(273, 312)));
+    assert_eq!(columns_seen(&link), stem_peaks(0, 312), "no column leaves");
+    assert_eq!(frames_seen(&link), [32_768; 6], "a later stored");
+    // After `done`, the playable edge is the ready count: the trim.
+    deliver(&app, stored(80_000, 80_000));
+    deliver(&app, Reply::Done { secs: 2.0 });
+    assert!(link.ended());
+    assert_eq!(frames_seen(&link), [40_000; 6], "after done, the trim");
 }
 
-/// Test 12: the last `stored` ends with a column of fewer than 256
-/// frames.  The wave has it, and ends at the stored frames.
+/// Test 12 of M4, and test 6 of M5: the last `stored` ends with a column
+/// of fewer than 256 frames.  The wave has it.  After `done`, the playable
+/// edge is the ready count, so the wave ends at the stored frames.
 #[wasm_bindgen_test]
 fn the_last_stored_gives_its_short_column_to_each_stem() {
     let (mut app, _posts) = ready_app();
@@ -1809,7 +1831,10 @@ fn the_last_stored_gives_its_short_column_to_each_stem() {
     let link = link(&app);
     deliver(&app, stored_with(868, 868, stem_peaks(0, 4)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 4));
-    assert_eq!(frames_seen(&link), [868; 6]);
+    assert_eq!(frames_seen(&link), [0; 6], "before done, no block is ready");
+    deliver(&app, Reply::Done { secs: 2.0 });
+    assert!(link.ended());
+    assert_eq!(frames_seen(&link), [868; 6], "4 columns hold 1,024 frames");
 }
 
 /// Test 17: the link logs the line of the stem lanes at each `stored`
@@ -1866,7 +1891,7 @@ pub(super) fn assert_each_lane_of_a_growing_song_has_its_wave(
     link.put_original(&noise(5, 2 * 3_000));
     link.grow(3_000);
     let no_stored = waves(&app);
-    deliver(&app, stored_with(600, usize::MAX, stem_peaks(0, 2)));
+    deliver(&app, stored_with(33_300, usize::MAX, stem_peaks(0, 2)));
     let seen = waves(&app);
     let of_link = wave_seen(&link);
     let of_stems = stems_seen(&link);
@@ -1910,9 +1935,9 @@ fn each_lane_of_a_growing_song_has_its_wave() {
 }
 
 /// Test 14 (test 16 of M2): the lanes view of a growing song paints the
-/// wave of each lane, one line for each pixel of the wave.  The ready
-/// count is behind the live edge, so each stem draws fewer lines than the
-/// original.  The mix lane draws the original's wave, past its fill.
+/// wave of each lane, one line for each pixel of the wave.  The playable
+/// edge is behind the live edge, so each stem draws fewer lines than the
+/// original, and none at or after the edge.  The mix lane draws the original's wave, past its fill.
 /// After a failure, no stem lane draws a line.  The playhead is one line
 /// across the lanes, so its height leaves it out.
 #[wasm_bindgen_test]
@@ -1921,9 +1946,9 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
-    link.put_original(&noise(6, 2 * 40_000));
-    link.grow(40_000);
-    deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
+    link.put_original(&noise(6, 2 * 80_000));
+    link.grow(80_000);
+    deliver(&app, stored_with(40_000, usize::MAX, stem_peaks(0, 156)));
     let lines_of = |app: &mut StemApp| -> (Vec<egui::Rect>, Vec<usize>) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -1954,7 +1979,7 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     let (rects, lines) = lines_of(&mut app);
     assert_eq!(rects.len(), 8, "the mix lane, 6 stems and the original");
     let pixels = rects[7].width().max(1.0) as usize;
-    let count = |wave: &listen::LaneWave| listen::wave_pixels(wave, 40_000, pixels).count();
+    let count = |wave: &listen::LaneWave| listen::wave_pixels(wave, 80_000, pixels).count();
     let original = link.original_wave(count);
     let stems: Vec<usize> = STEMS
         .iter()
@@ -1966,8 +1991,12 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     );
     assert!(
         stems.iter().all(|&stem| stem > 100 && stem < original),
-        "the ready count is behind the live edge: {stems:?} of {original}"
+        "the playable edge is behind the live edge: {stems:?} of {original}"
     );
+    let edge = link.params.playable_edge(listen::LIMIT_FRAMES as u64);
+    assert_eq!(edge, 32_768, "one block of the 40,000 ready frames");
+    let at_edge = (edge as usize * pixels).div_ceil(80_000);
+    assert_eq!(stems, [at_edge; 6], "each wave ends at the playable edge");
     assert_eq!(lines[7], original, "the original lane draws its wave");
     assert_eq!(lines[0], original, "the mix lane draws the original's wave");
     assert_eq!(lines[1..7], stems, "each stem lane draws its wave");

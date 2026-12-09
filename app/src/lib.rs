@@ -3325,7 +3325,8 @@ impl StemApp {
     /// for a lane with none.  The original lane has the link's waveform
     /// of the original (M2 of graphs-while-live).  The mix lane has the
     /// same waveform, to the live edge.  Each stem lane has the link's
-    /// waveform of its stem, to the ready count (M4).
+    /// waveform of its stem, to the playable edge (M4, and M5).  A lane
+    /// with another name has none.
     fn growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R {
         #[cfg(target_arch = "wasm32")]
         if let Some(link) = &self.growing

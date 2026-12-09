@@ -268,12 +268,15 @@ impl Link {
 
     /// Gives `f` the waveform of the stem with the name `name`: its whole
     /// columns, its scale, and the frames to draw to.  They are the frames
-    /// of the columns, and at most the ready count.  The ready count is at
-    /// most the limit of the trim, and is 0 after a failure.  `f` gets
-    /// `None` for a name that `STEMS` lacks.
+    /// of the columns, and at most the playable edge, where the fill of
+    /// the lane ends.  While the song grows, the playable edge is a block
+    /// boundary at or before the ready count.  After `done`, it is the
+    /// ready count.  The ready count is at most the limit of the trim, and
+    /// is 0 after a failure.  `f` gets `None` for a name that `STEMS`
+    /// lacks.
     pub fn stem_wave<R>(&self, name: &str, f: impl FnOnce(Option<&super::LaneWave>) -> R) -> R {
-        let stems = self.stems.borrow();
-        f(stems.wave_of(name, self.params.ready()).as_ref())
+        let edge = self.params.playable_edge(super::LIMIT_FRAMES as u64);
+        f(self.stems.borrow().wave_of(name, edge).as_ref())
     }
 
     /// The log line of the waveform of the original lane

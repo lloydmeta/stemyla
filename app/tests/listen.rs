@@ -474,11 +474,11 @@ fn growing_original_wave() {
     h.snapshot("growing_original_wave");
 }
 
-/// The shapes of a stem lane of M4 of graphs-while-live: the wave ends at
-/// the ready count, which is after the playable edge, inside the band.
-/// The band stays on top.
+/// The shapes of a stem lane of M4 of graphs-while-live, and test 7 of
+/// M5: the wave ends at the playable edge, where the band starts.  The
+/// band stays on top.
 fn assert_the_shapes_of_a_stem_wave() {
-    let (view, edge, ready) = (860_000, 400_000, 500_000);
+    let (view, edge) = (860_000, 400_000);
     let columns: Vec<(f32, f32)> = (0..2_580)
         .map(|i| 0.2 + 0.006 * (i % 100) as f32)
         .map(|a| (-a, 0.5 * a))
@@ -487,28 +487,24 @@ fn assert_the_shapes_of_a_stem_wave() {
         columns: &columns,
         column_frames: 250,
         scale: 1.25,
-        frames: ready,
+        frames: edge,
     };
     let span = lane_span(false, view, edge);
     assert_eq!(span.band, Some(edge..view));
     let (rect, segments) = lane_segments(view, &span, Some(&wave));
     let x_of = |frames: u64| rect.left() + frames as f32 / 1_000.0;
     let vertical: Vec<_> = segments.iter().filter(|s| is_vertical(s)).collect();
-    assert_eq!(wave_pixels(&wave, view, 860).count(), 500);
-    assert_eq!(vertical.len(), 500, "one line for each pixel of the wave");
+    assert_eq!(wave_pixels(&wave, view, 860).count(), 400);
+    assert_eq!(vertical.len(), 400, "one line for each pixel of the wave");
     assert!(
         vertical
             .iter()
-            .all(|[a, _]| a.x >= rect.left() && a.x < x_of(ready)),
-        "no line at or after the ready count"
+            .all(|[a, _]| a.x >= rect.left() && a.x < x_of(edge)),
+        "no line at or after the playable edge"
     );
     assert!(
-        vertical.iter().any(|[a, _]| a.x == x_of(ready) - 0.5),
-        "the last line is at the last pixel before the ready count"
-    );
-    assert!(
-        vertical.iter().any(|[a, _]| a.x > x_of(edge)),
-        "the wave passes the playable edge"
+        vertical.iter().any(|[a, _]| a.x == x_of(edge) - 0.5),
+        "the last line is at the last pixel before the playable edge"
     );
     let sloped: Vec<_> = segments.iter().filter(|s| !is_vertical(s)).collect();
     assert!(
@@ -522,12 +518,12 @@ fn assert_the_shapes_of_a_stem_wave() {
     );
     let first_sloped = segments.iter().position(|s| !is_vertical(s));
     let last_vertical = segments.iter().rposition(is_vertical);
-    assert_eq!(last_vertical, Some(499));
-    assert_eq!(first_sloped, Some(500), "each line comes before the band");
+    assert_eq!(last_vertical, Some(399));
+    assert_eq!(first_sloped, Some(400), "each line comes before the band");
 }
 
-/// The wave of stem `stem` to the ready count `ready`: a triangle whose
-/// period and height are the stem's own.
+/// The wave of stem `stem` to the frame `ready`: a triangle whose period
+/// and height are the stem's own.
 fn stem_wave(stem: usize, ready: u64) -> Wave {
     let column_frames = 2_048;
     let period = 120 + 40 * stem as u64;
@@ -545,19 +541,17 @@ fn stem_wave(stem: usize, ready: u64) -> Wave {
     }
 }
 
-/// Test 15 of M4 of graphs-while-live: each stem lane of a growing song
-/// draws its waveform to the ready count, under the band.  The ready
-/// count is 30,000 frames after the playable edge: less than one block of
-/// the reader, as in the app.
+/// Test 15 of M4 of graphs-while-live, and test 7 of M5: each stem lane
+/// of a growing song draws its waveform to the playable edge, where its
+/// fill ends and the band starts, as `Link::stem_wave` gives it.
 #[test]
 fn growing_stem_waves() {
     assert_the_shapes_of_a_stem_wave();
     let _render = one_render_at_a_time();
     let row = playing_row();
-    let ready = row.edge + 30_000;
     let mut waves = original_wave(three_quarter_wave(row.live));
     for (stem, wave) in waves.iter_mut().take(6).enumerate() {
-        *wave = Some(stem_wave(stem, ready));
+        *wave = Some(stem_wave(stem, row.edge));
     }
     let mut h = growing_harness(Some(sound(row.live)), row, waves);
     h.snapshot("growing_stem_waves");

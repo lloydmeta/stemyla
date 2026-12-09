@@ -240,7 +240,15 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 4: M4's wasm tests passed in Chrome with no change of an assert but one.  The assert of index 6 in M4's test 7 is now an assert of the names "original", "mix" and "".
   * `StemOverviews::wave(stem, frames)` left: it had no caller.  M4's tests 6c and 6e read `wave_of`.
   * On the real code: `cargo test -p engine`, passed.  `cargo test -p app --lib listen`, 110 passed.  `web-test --browser chrome tests::growing`, 56 passed.  Tests 13 and 13b (`web-test --browser chrome each_lane_of`) passed.
-* [ ] Step 2: a stem's waveform ends at the playable edge.
+* [x] Step 2: a stem's waveform ends at the playable edge, with tests 5 to 7.  Done 2026-12-10.  The first failed assert of each changed wasm test in Chrome (`web-test --browser chrome tests::growing`), on the link of M4:
+  * Test 5, `the_playable_edge_limits_the_wave_of_each_stem` (M4's test 8, replaced): "78 columns hold 19,968 frames", 19,968 for 0.  The test gives the `stored` of 20,000 frames first, so this assert comes before the plan's 39,936 for 32,768.
+  * Test 6, `the_last_stored_gives_its_short_column_to_each_stem` (M4's test 12): "before done, no block is ready", 868 for 0.  After `done`, it asserts 868.
+  * M4's test 11, `the_trim_limits_the_wave_of_each_stem`: "two blocks are ready", 69,888 for 65,536.  It now has 70,000 stored frames, a trim at 40,000 and a `done`: 65,536, then 32,768, then 40,000.
+  * M4's test 14, `the_lanes_view_draws_the_wave_of_each_lane`: "each wave ends at the playable edge", 445 lines for 365.  It now has a live edge of 80,000 and 40,000 stored frames.
+  * M4's tests 7 and 13 passed on the link of M4 with their new frame counts (33,000 and 33,300 stored frames): the columns limit their waves, 256 and 512 frames.
+  * Test 7, the UI test `growing_stem_waves`: a change of input, with no claim that it fails first.  Its shape asserts passed at once: 400 lines, none at or after the edge.  It failed on its snapshot, "Image did not match snapshot. Diff: 324".
+  * The snapshot `app/tests/snapshots/growing_stem_waves.png` changed: each stem's wave ends where the band starts, and no wave draws under the label "separating".  No other snapshot changed.
+  * On the real code: `web-test --browser chrome tests::growing`, 56 passed.  `cargo test -p app --test listen`, 32 passed.
 * [ ] Step 3: the preview state, and the log line with no prefix.
 * [ ] Step 4: each posted job carries its sink.
 * [ ] Step 5: the job owns the preview, and the page draws it.
@@ -250,7 +258,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Surprises and discoveries
 
-* None yet.
+* 2026-12-10, Step 2: while a song grows, a stem with fewer than 32,768 stored frames draws no waveform, since the playable edge is 0.  That is 0.74 s of a capture.  M4's tests 7, 8, 12 and 13 had fewer stored frames, so each got more frames or a `done`.
 
 ## Decision log
 
