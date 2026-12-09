@@ -44,7 +44,7 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 * `engine::overview::GrowingOverview`: `new()`, `put_frame(left, right)` and `put(left, right)` for samples, `put_columns(columns)` for peaks of `GROWING_COLUMN_FRAMES` frames, `columns()`, `column_frames()`, `frames()` and `scale()`.  `columns()` holds whole columns only, and `frames()` counts their frames.
 * `engine::overview::PeakColumns`: `push(left, right)` takes one frame, and gives each whole peak column of `GROWING_COLUMN_FRAMES` frames.  It keeps the open column (`open()`, `open_frames()`).  The worker and the page use the same code, with no copy of a block.
-* `GROWING_COLUMN_FRAMES` is 256, a power of two, so each later column size is a whole count of first columns.  A capture of 10 s has 1,722 columns (`docs/plans/active/graphs-while-live-m1.md`).
+* `GROWING_COLUMN_FRAMES` is 256, a power of two, so each later column size is a whole count of first columns.  A capture of 10 s has 1,722 columns (`docs/plans/completed/graphs-while-live-m1.md`).
 * Acceptance, `cargo test -p engine`:
   * For blocks of any size, each column equals the lowest and the highest sample of both channels in its frames.
   * After each join, the columns equal those of `dsp::peaks` with the doubled column size, joined as `lane_columns` joins them.
@@ -165,7 +165,7 @@ Decision 0024, through the `review-rounds` skill.
 
 ## Progress
 
-* [ ] M1: the growing overview (engine).
+* [x] M1: the growing overview (engine).  Done 2026-12-09.  `engine::overview` has `GROWING_COLUMN_FRAMES` (256), `PeakColumns` and `GrowingOverview`.  Review: 4 rounds, 12 agents, 590,206 tokens, 19.9 wall minutes, 0 interventions.  Rounds 1 to 3 fixed 3 weak tests and 11 of 12 nits; round 4 had no findings and no fix.  Debt: none.  The log is `docs/reviews/graphs-while-live-m1.md`.
 * [ ] M2: the original lane draws its waveform while the song grows.
 * [ ] M3: the worker sends the peaks of each stem with `stored`.
 * [ ] M4: the stem lanes draw their waveforms, and the docs.
@@ -181,6 +181,8 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, the maintainer: the answers to decisions 1 to 3 ("Decisions for the maintainer").  Decision 3 adds M5, and M3 sends peaks for each job of the storage path.
 * 2026-12-09, agent (M1's team leader): `GROWING_COLUMN_FRAMES` is 256.  The small type is `PeakColumns`, which takes one frame at a time, as `GrowingOverview::put_frame` does.  Reason: the capture's block is interleaved, and the worker makes 16-bit values one sample at a time.
 * 2026-12-09, agent (M1's team leader): a growing lane shows whole columns only.  After a join, a NaN follows the join rule, since the peaks on the wire do not hold each side.  The milestone plan gives the reasons.
+* 2026-12-09, agent (M1's team leader): a column of 4 or more first columns with a NaN can differ between the pending path and a join of whole columns.  The plan accepts it, since only a capture's block can hold a NaN (`docs/plans/completed/graphs-while-live-m1.md`).
+* 2026-12-09, agent (M1's team leader): for M2, `GrowingOverview::scale()` allocates 16 kB for each call.  The painter reads it once for each draw, or keeps it until the columns change.
 
 ## Outcomes and retrospective
 
