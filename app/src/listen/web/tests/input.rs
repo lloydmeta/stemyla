@@ -245,6 +245,25 @@ async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
     assert_eq!(params.ready(), frames as u64);
 }
 
+/// Test 13b of M4 of graphs-while-live: a capture with no live stems has
+/// the same link and the same `stored`, so each of its lanes has its wave
+/// too.  The spy removes `setSinkId`, so an input capture has no live
+/// stems.
+#[wasm_bindgen_test]
+fn each_lane_of_a_capture_with_no_live_stems_has_its_wave() {
+    sk_unspy();
+    sk_spy(true);
+    let gone = !crate::listen::devices::has_sink_id();
+    if gone {
+        super::growing::assert_each_lane_of_a_growing_song_has_its_wave(
+            crate::listen::Source::Input,
+            false,
+        );
+    }
+    sk_unspy();
+    assert!(gone, "the spy removes setSinkId");
+}
+
 /// The status of a growing song from an input names no tab.
 #[wasm_bindgen_test]
 fn the_status_of_a_growing_input_capture_names_no_tab() {

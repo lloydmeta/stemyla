@@ -1809,12 +1809,15 @@ fn the_last_stored_gives_its_short_column_to_each_stem() {
     assert_eq!(frames_seen(&link), [868; 6]);
 }
 
-/// Test 15 of M2 of graphs-while-live: of the 8 lanes that a growing song
-/// shows (the mix lane, the 6 stems and the original), the original lane
-/// alone has a wave, which is the link's.  With no growing song, no lane
-/// has one.
-#[wasm_bindgen_test]
-fn only_the_original_lane_of_a_growing_song_has_a_wave() {
+/// Test 13 of M4 of graphs-while-live (test 15 of M2): each of the 8
+/// lanes that a growing song shows has its wave.  The mix lane and the
+/// original lane have the link's wave of the original.  Each stem lane
+/// has the wave of its own stem.  With no growing song, no lane has one.
+/// The capture is from `source`, and its stems play live or not.
+pub(super) fn assert_each_lane_of_a_growing_song_has_its_wave(
+    source: crate::listen::Source,
+    live_stems: bool,
+) {
     let (mut app, _posts) = ready_app();
     let waves = |app: &StemApp| -> Vec<Option<WaveSeen>> {
         (0..9)
@@ -1822,13 +1825,17 @@ fn only_the_original_lane_of_a_growing_song_has_a_wave() {
             .collect()
     };
     let before = waves(&app);
-    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let _feed = app.begin_capture_separation(NAME, source);
     let link = link(&app);
     link.put_original(&noise(5, 2 * 3_000));
     link.grow(3_000);
+    let no_stored = waves(&app);
+    deliver(&app, stored_with(600, usize::MAX, stem_peaks(0, 2)));
     let seen = waves(&app);
     let of_link = wave_seen(&link);
+    let of_stems = stems_seen(&link);
     let shown: Vec<&str> = app.lanes.iter().map(|lane| lane.name.as_str()).collect();
+    assert_eq!(link.live_stems(), live_stems);
     assert_eq!(
         shown,
         [
@@ -1837,57 +1844,100 @@ fn only_the_original_lane_of_a_growing_song_has_a_wave() {
     );
     assert!(before.iter().all(Option::is_none), "no growing song");
     assert_eq!(of_link.columns.len(), 11, "3,000 frames");
-    assert_eq!(seen[7], Some(of_link), "the original lane");
-    assert!(
-        seen[..7].iter().all(Option::is_none),
-        "the mix lane and each stem lane"
-    );
+    assert_eq!(seen[7].as_ref(), Some(&of_link), "the original lane");
+    assert_eq!(seen[0].as_ref(), Some(&of_link), "the mix lane");
+    let empty = wave_of(&GrowingOverview::new());
+    for stem in 0..6 {
+        assert_eq!(
+            no_stored[1 + stem].as_ref(),
+            Some(&empty),
+            "stem {stem} before a stored"
+        );
+        assert_eq!(
+            seen[1 + stem].as_ref(),
+            Some(&of_stems[stem]),
+            "stem {stem}"
+        );
+        assert_eq!(
+            of_stems[stem].columns,
+            stem_peaks(0, 2)[stem],
+            "stem {stem}"
+        );
+        assert_eq!(of_stems[stem].frames, 512, "stem {stem}");
+    }
     assert_eq!(seen[8], None, "no such lane");
 }
 
-/// Test 16: the lanes view of a growing song paints the wave on the
-/// original lane, one line for each pixel of the wave, and on no other
-/// lane.  The playhead is one line across the lanes, so its height leaves
-/// it out.
 #[wasm_bindgen_test]
-fn the_lanes_view_draws_the_wave_on_the_original_lane_only() {
+fn each_lane_of_a_growing_song_has_its_wave() {
+    assert_each_lane_of_a_growing_song_has_its_wave(crate::listen::Source::Tab, true);
+}
+
+/// Test 14 (test 16 of M2): the lanes view of a growing song paints the
+/// wave of each lane, one line for each pixel of the wave.  The ready
+/// count is behind the live edge, so each stem draws fewer lines than the
+/// original.  The mix lane draws the original's wave, past its fill.
+/// After a failure, no stem lane draws a line.  The playhead is one line
+/// across the lanes, so its height leaves it out.
+#[wasm_bindgen_test]
+fn the_lanes_view_draws_the_wave_of_each_lane() {
     use eframe::egui;
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
     link.put_original(&noise(6, 2 * 40_000));
     link.grow(40_000);
-    let ctx = egui::Context::default();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1_100.0, 700.0),
-        )),
-        ..Default::default()
+    deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
+    let lines_of = |app: &mut StemApp| -> (Vec<egui::Rect>, Vec<usize>) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1_100.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.lanes_view(ui));
+        output.textures_delta.clear();
+        let rects = app.lane_rects.clone();
+        let lines_in = |rect: &egui::Rect| {
+            output
+                .shapes
+                .iter()
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points: [a, b], .. } => {
+                        a.x == b.x && (a.y - b.y).abs() <= crate::LANE_HEIGHT && rect.contains(*a)
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+        let lines = rects.iter().map(lines_in).collect();
+        (rects, lines)
     };
-    let mut output = ctx.run_ui(input, |ui| app.lanes_view(ui));
-    output.textures_delta.clear();
-    let rects = app.lane_rects.clone();
-    let lines_in = |rect: &egui::Rect| {
-        output
-            .shapes
-            .iter()
-            .filter(|clipped| match &clipped.shape {
-                egui::Shape::LineSegment { points: [a, b], .. } => {
-                    a.x == b.x && (a.y - b.y).abs() <= crate::LANE_HEIGHT && rect.contains(*a)
-                }
-                _ => false,
-            })
-            .count()
-    };
-    let lines: Vec<usize> = rects.iter().map(lines_in).collect();
+    let (rects, lines) = lines_of(&mut app);
     assert_eq!(rects.len(), 8, "the mix lane, 6 stems and the original");
     let pixels = rects[7].width().max(1.0) as usize;
-    let expected = link.original_wave(|wave| listen::wave_pixels(wave, 40_000, pixels).count());
+    let count = |wave: &listen::LaneWave| listen::wave_pixels(wave, 40_000, pixels).count();
+    let original = link.original_wave(count);
+    let stems: Vec<usize> = (0..6)
+        .map(|stem| link.stem_wave(stem, |wave| count(wave.expect("a stem"))))
+        .collect();
     assert!(
-        expected > 100 && expected < pixels,
-        "the wave ends before the live edge: {expected} of {pixels} pixels"
+        original > 100 && original < pixels,
+        "the wave ends before the live edge: {original} of {pixels} pixels"
     );
-    assert_eq!(lines[7], expected, "the original lane draws its wave");
-    assert_eq!(lines[..7], [0; 7], "no other lane draws a wave");
+    assert!(
+        stems.iter().all(|&stem| stem > 100 && stem < original),
+        "the ready count is behind the live edge: {stems:?} of {original}"
+    );
+    assert_eq!(lines[7], original, "the original lane draws its wave");
+    assert_eq!(lines[0], original, "the mix lane draws the original's wave");
+    assert_eq!(lines[1..7], stems, "each stem lane draws its wave");
+
+    link.fail();
+    let (_, lines) = lines_of(&mut app);
+    assert_eq!(lines[1..7], [0; 6], "after a failure, no stem draws a wave");
+    assert_eq!(lines[7], original, "the original lane keeps its wave");
+    assert_eq!(lines[0], original, "the mix lane keeps its wave");
 }

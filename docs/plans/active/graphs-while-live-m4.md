@@ -216,7 +216,13 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * One more mutant by hand, restored: with the `put` before the check of the failure in `stored`, test 10 failed on "unstored: a stored after the failure", 4 columns in each stem for none.
   * The log assert of test 10 has its mutant in Step 4, with the line.
   * On the real code: 55 passed, with M2's tests 10 to 13 and no change of their asserts.
-* [ ] Step 3: each lane gets its wave, with tests 13 to 15.
+* [x] Step 3: each lane gets its wave, with tests 13 to 15.  Done 2026-12-10.  The first failed assert of each wasm test in Chrome, with the `growing_wave_of` of M2:
+  * Test 13, `each_lane_of_a_growing_song_has_its_wave`: "the mix lane", `None` for the link's wave of 11 columns.
+  * Test 13b, `each_lane_of_a_capture_with_no_live_stems_has_its_wave` (`app/src/listen/web/tests/input.rs`, with the spy that removes `setSinkId`): the same assert.
+  * Test 14, `the_lanes_view_draws_the_wave_of_each_lane`: "the mix lane draws the original's wave", 0 lines for 889.
+  * Test 15, `growing_stem_waves`: its shape asserts passed at once, since the painter is M2's.  It failed first on "Missing snapshot".  Mutants by hand, each restored: with a `wave_pixels` that ignores the frames of the wave, the count of the pixels failed, 645 for 500.  With a painter that draws no wave on a lane with a band, "one line for each pixel of the wave" failed, 0 for 500.  The assert on the order of the lines and the band has no mutant of its own: M2's test has the same assert on the same painter.
+  * The new snapshot is `app/tests/snapshots/growing_stem_waves.png`.  No other snapshot changed.
+  * On the real code: `web-test --browser chrome`, each crate passed, 378 tests of `app`'s lib.  `cargo test -p app --test listen`: 32 passed.
 * [ ] Step 4: the log line and `e2e capture-separate`, with tests 16 to 18.
 * [ ] Step 5: the docs.
 * [ ] `web-test` in Chrome and in Safari, and the e2e runs.
@@ -225,6 +231,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 ## Surprises and discoveries
 
 * 2026-12-10, Step 1: the first form of test 6b made its 4,097 columns with the columns of a reference `GrowingOverview`.  That reference joins at 4,097 columns, so the helper gave 2,048 columns of 512 frames, and the test failed on the real code: the column frames were 256 for 512.  The test now makes its first columns by hand, and the helper `peaks_of` asserts its count.
+* 2026-12-10, Step 3: in the snapshot `growing_stem_waves`, the wave of a stem passes the playable edge, and covers the start of the label "separating": the label and the wave have the same colour.  The plan asks for the wave to the ready count, under the band, so the code does that.  The ready count passes the playable edge by less than one block of the reader, 32,768 frames (`engine::source::playable_edge`).  That is 0.74 s: a few pixels of a long capture, and up to 64 of 860 pixels of a capture of 10 s.  The snapshot has 30,000 frames.  A question for the team leader: is that label good enough for a short capture?
 
 ## Decision log
 
@@ -239,6 +246,9 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M4's implementer): Step 1 also changes `Link::original` to `LaneOverview`, which the plan has in Step 2.  Reason: Step 1 removes `put_kept` and `wave_frames`, and the link was their only caller, so the wasm32 build needs the change in the same commit.
 * 2026-12-10, agent (M4's implementer): `StemOverviews::line` comes with Step 4, with its test 16, not with the type in Step 1.  Reason: each step commits no code without a test.
 * 2026-12-10, agent (M4's implementer): `StemOverviews::put` reads the names and the lists in pairs, so a count of lists that differs from the count of names gives no panic.  The decoder refuses such a `stored` (M3).  `StemOverviews::clear` replaces the value with a new one.
+
+* 2026-12-10, agent (M4's implementer): test 13 is one function, `assert_each_lane_of_a_growing_song_has_its_wave(source, live_stems)`, and tests 13 and 13b call it.  Test 13b is in `input.rs`, where the spy of `setSinkId` is.
+* 2026-12-10, agent (M4's implementer): `growing_harness` takes `[Option<Wave>; 7]`, one wave for each lane of `GROWING_LANES`.
 
 ## Outcomes and retrospective
 

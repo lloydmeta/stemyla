@@ -3322,14 +3322,21 @@ impl StemApp {
     }
 
     /// Gives `f` the waveform of lane `lane` of a growing song, or `None`
-    /// for a lane with none (M2 of graphs-while-live).  The original lane
-    /// has the link's waveform.  Each stem has none until the end.
+    /// for a lane with none.  The original lane has the link's waveform
+    /// of the original (M2 of graphs-while-live).  The mix lane has the
+    /// same waveform, to the live edge.  Each stem lane has the link's
+    /// waveform of its stem, to the ready count (M4).
     fn growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R {
         #[cfg(target_arch = "wasm32")]
         if let Some(link) = &self.growing
-            && self.lanes.get(lane).is_some_and(|l| l.name == "original")
+            && let Some(name) = self.lanes.get(lane).map(|l| l.name.as_str())
         {
-            return link.original_wave(|wave| f(Some(wave)));
+            if name == "original" || name == "mix" {
+                return link.original_wave(|wave| f(Some(wave)));
+            }
+            if let Some(stem) = stem_protocol::STEMS.iter().position(|stem| *stem == name) {
+                return link.stem_wave(stem, f);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = lane;

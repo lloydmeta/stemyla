@@ -69,7 +69,8 @@ pub fn lane_paths(id: &str) -> Vec<String> {
 }
 
 /// The shown song of a growing capture, at the click: 7 stored lanes of
-/// [`super::LIMIT_FRAMES`] frames with no waveform.  The reader takes each
+/// [`super::LIMIT_FRAMES`] frames with empty overviews.  The link holds
+/// the waveform of each lane while the song grows.  The reader takes each
 /// lane's path from the link.
 pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     let frames = super::LIMIT_FRAMES;
