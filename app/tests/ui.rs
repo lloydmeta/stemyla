@@ -26,8 +26,15 @@ fn harness(load_demo: bool) -> Harness<'static, StemApp> {
 }
 
 fn harness_with(open: impl FnOnce(&mut StemApp) + 'static) -> Harness<'static, StemApp> {
+    harness_of(SIZE, open)
+}
+
+fn harness_of(
+    size: [f32; 2],
+    open: impl FnOnce(&mut StemApp) + 'static,
+) -> Harness<'static, StemApp> {
     let mut h = Harness::builder()
-        .with_size(SIZE)
+        .with_size(size)
         .with_pixels_per_point(1.0)
         .build_eframe(move |cc| {
             let mut app = StemApp::new(cc);
@@ -640,6 +647,158 @@ fn separated_stems_never_join_another_song() {
         "status: {}",
         h.state().status
     );
+}
+
+/// Tall enough for the 6 lanes of the demo song and 6 preview lanes, with
+/// no scroll.
+const TALL: [f32; 2] = [1100.0, 1000.0];
+
+/// For each stem of `STEMS`, `columns` peak columns: a triangle whose
+/// period and height are the stem's own.
+fn preview_peaks(columns: usize) -> Vec<Vec<(f32, f32)>> {
+    (0..stem_protocol::STEMS.len())
+        .map(|stem| {
+            let period = 120 + 40 * stem;
+            let height = 0.3 + 0.1 * stem as f32;
+            (0..columns)
+                .map(|i| (i % period) as f32 / period as f32)
+                .map(|t| height * (0.1 + 0.9 * (1.0 - (2.0 * t - 1.0).abs())))
+                .map(|a| (-a, 0.75 * a))
+                .collect()
+        })
+        .collect()
+}
+
+/// The demo song with a recorded separation, whose preview has the peaks
+/// of each stem to 40% of the song.  Gives the stored frames.
+fn start_preview(app: &mut StemApp) -> u64 {
+    app.load_demo();
+    let job = app.separation_job().expect("a job");
+    app.record_separation(job);
+    let preview = app.begin_stem_preview().expect("a preview");
+    let stored = preview.borrow().frames() * 2 / 5;
+    let names: Vec<String> = stem_protocol::STEMS.iter().map(|n| n.to_string()).collect();
+    let peaks = preview_peaks(stored as usize / stem_protocol::PEAK_COLUMN_FRAMES);
+    preview.borrow_mut().stored(stored as usize, &names, &peaks);
+    stored
+}
+
+/// The line segments of the last frame whose first point is in `rect`.
+fn segments_in(h: &Harness<'_, StemApp>, rect: egui::Rect) -> Vec<[Pos2; 2]> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, .. } if rect.contains(points[0]) => Some(*points),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Test 22 of M5 of graphs-while-live: while a separation of the open song
+/// runs, the page draws one preview lane for each stem under the lanes of
+/// the song.  Each draws the wave of its stem to the stored frames, and
+/// the band from there.  The frame above the preview lanes does not
+/// change.  A click on a preview lane seeks nothing.
+#[test]
+fn stem_preview() {
+    let stored = std::rc::Rc::new(std::cell::Cell::new(0));
+    let at = std::rc::Rc::clone(&stored);
+    let mut h = harness_of(TALL, move |app| at.set(start_preview(app)));
+    let mut plain = harness_of(TALL, |app| app.load_demo());
+    let stored = stored.get();
+    let frames = h.state().song.as_ref().expect("a song").frames as u64;
+    assert_eq!(stored, frames * 2 / 5, "40% of the song");
+
+    let lanes = h.state().lane_rects.clone();
+    let rows = h.state().preview_rects.clone();
+    assert_eq!(lanes.len(), 6, "the lanes of the song");
+    assert_eq!(rows.len(), 6, "one preview lane for each stem");
+    assert_eq!(plain.state().preview_rects.len(), 0, "no separation");
+    assert_eq!(plain.state().lane_rects, lanes, "the lanes do not move");
+    for pair in lanes[5..]
+        .iter()
+        .chain(&rows)
+        .collect::<Vec<_>>()
+        .windows(2)
+    {
+        assert!(
+            pair[1].top() >= pair[0].bottom(),
+            "each row is under the last"
+        );
+    }
+    assert!(rows[5].bottom() <= TALL[1], "no scroll");
+
+    let preview = h.state().stem_preview().expect("a preview");
+    let x_of =
+        |rect: egui::Rect| rect.left() + (stored as f64 / frames as f64) as f32 * rect.width();
+    for (name, rect) in stem_protocol::STEMS.iter().zip(&rows) {
+        assert_eq!(
+            (rect.left(), rect.right(), rect.height()),
+            (lanes[0].left(), lanes[0].right(), lanes[0].height()),
+            "{name}: under the lanes of the song"
+        );
+        let preview = preview.borrow();
+        let wave = preview.wave_of(name).expect("a stem");
+        let pixels = app::listen::wave_pixels(&wave, frames, rect.width() as usize).count();
+        let segments = segments_in(&h, *rect);
+        let vertical: Vec<&[Pos2; 2]> = segments.iter().filter(|s| s[0].x == s[1].x).collect();
+        let sloped: Vec<&[Pos2; 2]> = segments.iter().filter(|s| s[0].x != s[1].x).collect();
+        assert!(pixels > 300, "{name}: the wave has {pixels} pixels");
+        assert_eq!(vertical.len(), pixels, "{name}: one line for each pixel");
+        assert!(
+            vertical.iter().all(|[a, _]| a.x < x_of(*rect)),
+            "{name}: no line at or after the stored frames"
+        );
+        let band_start = sloped
+            .iter()
+            .map(|[a, _]| a.x)
+            .fold(f32::INFINITY, f32::min);
+        assert!(sloped.len() > 10, "{name}: the band has its lines");
+        assert_eq!(
+            band_start,
+            x_of(*rect) - rect.height(),
+            "{name}: the band starts at the stored frames, less one lane height for the slope"
+        );
+    }
+
+    // The frame above the first preview lane is that of the song alone.
+    let pixel_rows = |h: &mut Harness<'_, StemApp>| -> Vec<Vec<[u8; 4]>> {
+        let image = h.render().expect("a render");
+        (0..image.height())
+            .map(|y| {
+                (0..image.width())
+                    .map(|x| image.get_pixel(x, y).0)
+                    .collect()
+            })
+            .collect()
+    };
+    let (with, without) = (pixel_rows(&mut h), pixel_rows(&mut plain));
+    let above = rows[0].top() as usize - 2;
+    let changed: Vec<usize> = (0..with.len()).filter(|&y| with[y] != without[y]).collect();
+    assert!(
+        changed.first().is_some_and(|&y| y >= above),
+        "a row above the preview lanes changed: {:?}",
+        changed.first()
+    );
+    assert!(
+        changed.len() as f32 > 5.0 * rows[0].height(),
+        "the preview lanes show: {} rows",
+        changed.len()
+    );
+    h.snapshot("stem_preview");
+
+    // A preview lane takes no click.  A lane of the song does.
+    let params = h.state().params.clone().expect("params");
+    let quarter = |rect: egui::Rect| Pos2::new(rect.left() + 0.25 * rect.width(), rect.center().y);
+    click_at(&mut h, quarter(rows[2]));
+    assert_eq!(
+        params.playhead(),
+        0,
+        "a click on a preview lane seeks nothing"
+    );
+    click_at(&mut h, quarter(lanes[2]));
+    assert!(params.playhead() > 0, "a click on a lane of the song seeks");
 }
 
 /// "Spectrograms" in the top bar is one line high at each window width, as

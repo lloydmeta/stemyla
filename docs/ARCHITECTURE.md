@@ -119,6 +119,19 @@ flowchart TD
   TRIM --> STEMS["6 stems, each as long as the song"]
 ```
 
+### The waveforms of the stems while a separation runs
+
+While a separation of the open song runs, the page shows one preview lane for each stem, under the lanes of the song.  A preview lane draws the waveform of its stem to the stored frames, and a hatched band "separating" from there to the song's end.  It shows a waveform only.  The stems do not play, and have no mute, solo or save, before the end.  A preview lane takes no click, and the playhead does not cross it.
+
+The state is `listen::StemPreview`: one `listen::StemOverviews`, the stored frames and the song's frames.  It holds no audio, and about 200 kB (MEM-4).  The job of the app owns it (`SeparationJob`, `StemApp::begin_stem_preview`).  Each posted job of the separator carries a sink for its peaks: the link of a growing song, a `Weak` of a preview, or nothing (`app/src/separator.rs`).  Each reply belongs to the oldest posted job, so only the sink of that job gets peaks.  The separator gives the peaks in `onmessage`, so a hidden tab keeps them.  Then it requests a repaint.
+
+* On the storage path, the preview takes the peaks of each `stored`, which the worker makes from the 16-bit values of the stem files.
+* On the memory path, the preview takes the left and the right side of each stem of each `segment`, from the slices of `Assembly`, with no copy (MEM-1).  It shows whole columns of 256 frames only.  These peaks come from `f32` samples.
+
+After each `stored` with peaks, and after each `segment`, the separator logs "separator: the stem lanes at N stored frames have columns of F frames: bass C (peak P), ...".  The text after the prefix is that of `listen::StemOverviews::line`, as for a growing song.
+
+Each path that ends the job ends the preview: `done`, an error of `separate`, `unstored`, a stop of the worker and the reset.  After `unstored`, a song that goes again on the memory path gets a new job with a new preview.  A new song takes the preview out of the job (`StemApp::open_song`).  The job goes on for the song that left, and its late peaks go nowhere.  A song that the user opens again while its job runs shows no preview lane.  At `done`, the preview lanes leave.  The lanes of the stems show when the page has put them in place.
+
 ### A capture that grows
 
 With the model loaded, "Listen…" separates the capture while it grows (M2 of `plans/completed/listen-along.md`).  The page posts `separate` with the capture's number at the click of "A browser tab" or "Start listening".  The click runs while the app's tab is in front.  The page posts only if the model is ready and the worker has not stopped.  Browser storage must also have room for 10 minutes of capture, its stems and the `mix.f32` of the stop's decode (TD-113).  With too little room, the status line says so.  With no model or no room, the stems come only when the user presses "Separate 6 stems" after the stop.  The capture's job takes the one job slot until its `done`, `error` or `unstored`.  So "Separate 6 stems" is off while the page listens, and "Listen…" is off while a separation runs.

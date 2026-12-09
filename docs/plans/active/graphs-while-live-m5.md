@@ -272,13 +272,28 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Mutants by hand, restored.  With a sink that holds an `Rc` of the preview, test 18 failed on "the separator owns no preview", 2 owners for 1.  With a `stored` arm that logs the line for empty peaks too, test 20 failed on its lines.
   * The memory path needed only the lines that the plan names: `Assembly::place` gives the two slices of a part to the closure, in order.  So the memory path has its preview, and no TD.
   * On the real code: `web-test --browser chrome separator::tests`, 22 passed.
-* [ ] Step 5: the job owns the preview, and the page draws it.
+* [x] Step 5: the job owns the preview, and the page draws it, with tests 21 to 29.  Done 2026-12-10.  The first failed assert of each test:
+  * Test 21, `the_job_of_the_open_song_owns_its_preview` (native, `app/src/lib.rs`): with a `begin_stem_preview` and a `stem_preview` that give `None`, "a preview of the song's frames", `None` for 1,323,000.  Then, with the two real functions and an `open_song` with no take, "after a new song".
+  * Test 22, `stem_preview` (`app/tests/ui.rs`): with a `lanes_view` that draws no preview row, "one preview lane for each stem", 0 for 6.  On the real code, its shape asserts passed, and it failed on "Missing snapshot".
+  * Mutants by hand of test 22, each restored.  With a preview row that takes a click and seeks, "a click on a preview lane seeks nothing", 330,750 for 0.  With the preview rectangles also in `lane_rects`, "the lanes of the song", 12 for 6.  With the wave of the bass in each row, only the snapshot failed: each stem's wave has the same count of lines.
+  * The new snapshot is `app/tests/snapshots/stem_preview.png`, 1,100 by 1,000 pixels.  No snapshot that exists changed: `cargo test -p app`, each test passed.
+  * The wasm tests in Chrome (`web-test --browser chrome preview`), with an app that gives the separator no preview:
+  * Test 23, `a_stored_with_peaks_fills_the_preview_of_the_separation`: "a preview at the post", `None` for 6 lanes with no column.
+  * Test 24, `a_failed_separation_leaves_no_preview`: "the control", `None` for the columns of the `stored`.
+  * Test 25, `unstored_starts_a_new_preview_on_the_memory_path`: "the control", the same.
+  * Test 26, `a_stop_of_the_worker_leaves_no_preview`: "the control", no column and 0 rows for the columns and 6 rows.
+  * Test 27, `a_new_song_leaves_no_preview_and_the_old_job_goes_on`: "the control", the same.
+  * Test 28, `the_preview_leaves_at_done_and_the_stems_show`: "the control", the same.
+  * Test 29, `a_segment_fills_the_preview_on_the_memory_path`: "a preview at the post", `None` for 6 lanes with no column.
+  * Tests 24 to 28 assert that no preview stays after an end.  With no preview at all, that assert holds, so each test has a control first: the preview has columns, and 6 rows draw, before the end.  The take of `open_song` failed first in native test 21.  No wasm mutant ran for it.
+  * On the real code: `web-test --browser chrome preview`, 11 passed (tests 23 to 29, and 4 of the separator).  `cargo test -p app`, each test passed.
 * [ ] Step 6: the page scenario and the docs.
 * [ ] The runs before review round 1.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
 
+* 2026-12-10, Step 5: two more literals of `SeparationJob` needed the new field: the test helper `job` in `app/src/lib.rs`, and one in `app/src/decode_tests.rs`.  The two of `app/src/rename_tests.rs` use `..` of another job.
 * 2026-12-10, Step 2: while a song grows, a stem with fewer than 32,768 stored frames draws no waveform, since the playable edge is 0.  That is 0.74 s of a capture.  M4's tests 7, 8, 12 and 13 had fewer stored frames, so each got more frames or a `done`.
 
 ## Decision log
@@ -296,6 +311,10 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M5's implementer): `StemPreview::span` is `lane_span(false, frames, stored)`: the song's frames in the place of the live edge, and the stored frames in the place of the playable edge.  Reason: one code for the fill and the band.
 * 2026-12-10, agent (M5's implementer): the `segment` arm takes the preview only from a front job of the memory path.  `place_stems` calls `segment_end` and logs the line, after `Assembly::advance` passes.  Reason: `Assembly::segment` skips `place_stems` for a job that failed on the page, so only `place_stems` knows that a segment went in.  The arm requests the repaint when the front job has a preview.
 * 2026-12-10, agent (M5's implementer): in Step 4, the three calls of `Separator::separate` in `app/src/lib.rs` give no preview.  Step 5 gives it.
+* 2026-12-10, agent (M5's implementer): the view of a preview lane is `preview.frames().max(1)`.  Reason: the painter divides by the view, as `lanes_view` does with `song.frames.max(1)`.
+* 2026-12-10, agent (M5's implementer): `lanes_view` reads the preview only when no song grows (`live.is_none()`), as the plan says.  No test reaches a growing song with a preview: a capture's job gets none, and a capture starts only with no job.
+* 2026-12-10, agent (M5's implementer): the asserts on shapes of test 22 read `Harness::output().shapes`, so the test stays in `app/tests/ui.rs`, with the full app.  Its harness has 1,100 by 1,000 pixels.
+* 2026-12-10, agent (M5's implementer): `docs/ARCHITECTURE.md` gets a section "The waveforms of the stems while a separation runs", under "From a song to six stems".  It names no plan path, so it stays right when the plan moves.
 * 2026-12-10, agent (M5's implementer): M4's test 8 is replaced by test 5, since its 600 stored frames can assert 0 only.  M4's test 11 gets a `done`, so it tells the block boundary and the trim apart.
 
 ## Outcomes and retrospective
