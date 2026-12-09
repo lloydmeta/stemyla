@@ -75,7 +75,8 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 ### M4: the stem lanes draw their waveforms, and the docs
 
-* `Link` holds one `GrowingOverview` for each stem.  `Link::stored` takes the peaks, in `onmessage`, so a hidden tab keeps them.
+* A native type in `app/src/listen.rs` holds the overview of one lane and its kept scale: `put`, `put_columns` and `wave(frames) -> LaneWave`.  `Link` uses it for the original lane and for each stem.  M5 uses the same type with no `Link`.
+* `Link::stored` takes the peaks, in `onmessage`, so a hidden tab keeps them.
 * Each stem lane draws its waveform up to the smaller of the frames of its columns and the ready count.  The hatched band stays from the playable edge to the live edge.
 * A failure of the stems (`Link::fail`) removes the stems' waveforms.  The original lane keeps its waveform.
 * The mix lane, which `make_lanes` puts first, draws the original lane's waveform to the live edge.
@@ -93,7 +94,8 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 
 * Scope, from decision 3: the waveforms only.  The stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.
 * While a separation of the open song runs, the page shows one preview lane for each stem, under the song's lanes.  Each draws its waveform up to the stored frames, and the band "separating" from there to the song's end.
-* The preview lanes use the code of M4: the same `GrowingOverview` for each stem, the same painter and the same scale.  The view spans the song's frames.
+* The preview lanes use the code of M4: the same native type for each stem, the same painter and the same scale.  The view spans the song's frames.
+* The state of the preview lanes is native code, with its own picker of a lane's wave: `StemApp::growing_wave_of` reads only the link.  Its UI test paints with `paint_growing_lane`, as M2's does.
 * The storage path takes the peaks of each `stored`.  The memory path gets each segment's samples in the page: it gives them to the same type with `put`.  If that needs more than a small change, the memory path gets a TD and no preview.
 * A failure, a cancel or a new song removes the preview lanes.  At the end, the stems' lanes replace them, as today.
 * The preview lanes take no click: a seek on them does nothing, or seeks the song as its own lanes do.  The team picks one, and records it.
@@ -193,6 +195,7 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-09, agent (M2's team leader): after the stop, the waveform ends at the last kept frame, or at the last whole column before it.  Its last line reads its whole column, so it can hold samples of less than one column after the kept song.  Reason: a split of a column needs the samples, which the link does not keep; after a user stop those samples are zeros.
 * 2026-12-09, agent (M2's team leader): the page logs "listen: the original lane has C columns of F frames, N frames" at each stop that keeps the capture (`Link::trim`).  A wasm test reads the page's log with the test logger of `decode_tests` (`start_log`, `logged`, now `pub(crate)`).
 * 2026-12-09, agent (M2's team leader): a pixel of the wave with a low or a high that is not finite draws no line.  `draw_wave`, for the kept songs, still draws such a pixel; M2 did not change it.
+* 2026-12-09, agent (the orchestrator): M2's intent review had 1 round: 1 should-fix and 1 nit, both plan text, and no change of M2's code.  M4 now makes a native type for a lane's overview and scale, which M5 uses with no `Link`.  M5 says that its state is native.  The orchestrator stops at 1 round, as for M1.
 
 ## Outcomes and retrospective
 
