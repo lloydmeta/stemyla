@@ -291,12 +291,24 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 30, `the_line_of_the_stem_lanes_must_come_before_the_end_of_the_separation` (`xtask/src/e2e.rs`): with a `stem_waves_before_the_end_check` that passes each log and names no line, it failed on "the check names its line".  On the real code it passed.  Its bad logs: the line after the end, no line, no end, each stem silent, no column, a first line with no column, and the line of a growing song.
   * `e2e separate` checks the first "separator: the stem lanes at" line after the click.  The first `stored` of the clip is not silent, so the scenario needs no search for a later line.
   * The docs.  `docs/ARCHITECTURE.md`: the new section "The waveforms of the stems while a separation runs" came with Step 5, and the sentence on `e2e separate` with Step 6; "A growing song" changed with Steps 2 and 3.  `README.md`, "Using it", step 3, and the doc of the field `peaks` in `protocol/src/lib.rs` changed with Step 5.  The module doc of `xtask/src/e2e.rs` changed with Step 6.  The doc comments of `Posted`, `Separator::separate` and `place_stems` changed with Step 4, and those of `SeparationJob` and `lanes_view` with Step 5.  No UI text names an app or a service: the new texts are the names of the stems and the label "separating".
-* [ ] The runs before review round 1.
+* [x] The runs before review round 1.  Done 2026-12-10, at the commit of Step 6 (`af46086`), on the Apple silicon Mac, with Chrome 158 and Safari 27.2.
+  * `cargo run -p xtask -- web-test --browser chrome`: each crate passed.  `app`: 391 tests of its lib and 134 of `tests/web.rs`, with tests 4 to 6, 16 to 20 and 23 to 29.
+  * `cargo run -p xtask -- web-test --browser safari`, once: each crate passed, with the same counts.
+  * `e2e separate --browser chrome --weights <the f16 model>`: passed, with the new check.  The first line of the stem lanes after the click, which the check read: "separator: the stem lanes at 16384 stored frames have columns of 256 frames: bass 64 (peak 0.291), drums 64 (peak 0.466), other 64 (peak 0.013), vocals 64 (peak 0.000), guitar 64 (peak 0.253), piano 64 (peak 0.000)".  The page logged 6 such lines.  The last, before "as the separation ends": "separator: the stem lanes at 88200 stored frames have columns of 256 frames: bass 345 (peak 0.315), ...".  It has the short last column: 345 columns hold 88,320 frames.
+  * `e2e capture-separate --browser chrome --weights <the f16 model>`: passed.  Its check of the stem lanes read "listen: the stem lanes at 8192 stored frames have columns of 256 frames: bass 32 (peak 0.312), drums 32 (peak 0.391), other 32 (peak 0.000), vocals 32 (peak 0.000), guitar 32 (peak 0.085), piano 32 (peak 0.000)".  The scenario also separates the kept capture again, and that separation logged its "separator: the stem lanes" lines.
+  * `e2e capture-play --browser chrome --weights <the f16 model>`: passed.
+  * `e2e capture-input --browser chrome`: passed.
+  * The fake route is the evidence of each capture scenario (TD-109).
+  * `CHROMEDRIVER=$CHROMEDRIVER STEMYLA_PERF_WEIGHTS=third_party/models/bs_roformer_sw.f16.safetensors cargo run -p xtask -- check --tier push`: 15 passed.  The perf gate passed in Chrome (chunk lower quartile 3.46 s, bound 3.77 s) and in Safari (5.51 s, bound 5.91 s).  Then `cargo build -p xtask` passed.
+  * `git diff --stat 33d93e1..HEAD` names no file of `worker/`, `decoder/` or `writer/`.  Of `protocol/src/`, it names `lib.rs`: 3 lines of doc text in place of 2.  In `app/tests/snapshots/`, `growing_stem_waves.png` changed and `stem_preview.png` is new.
+  * Not run, as the plan says: `e2e stored-stems`, `worker-check` and `weights`.  No e2e scenario ran in Safari.  The tab route did not run (TD-109).
 * [ ] The review rounds.
 
 ## Surprises and discoveries
 
 * 2026-12-10, Step 5: two more literals of `SeparationJob` needed the new field: the test helper `job` in `app/src/lib.rs`, and one in `app/src/decode_tests.rs`.  The two of `app/src/rename_tests.rs` use `..` of another job.
+* 2026-12-10, the runs: for Steps 3 to 6, the commit check ran 12 lines, with the tests of the whole workspace and the Trunk build.  Each run took 7 to 12 minutes.
+* 2026-12-10, the runs: `e2e capture-separate` now shows the preview lanes too, when it separates the kept capture again.  It has no check of them.
 * 2026-12-10, Step 2: while a song grows, a stem with fewer than 32,768 stored frames draws no waveform, since the playable edge is 0.  That is 0.74 s of a capture.  M4's tests 7, 8, 12 and 13 had fewer stored frames, so each got more frames or a `done`.
 
 ## Decision log
