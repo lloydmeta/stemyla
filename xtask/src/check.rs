@@ -1680,8 +1680,9 @@ mod tests {
 
     /// `engine` takes `stem-protocol`, whose dependents `stem-worker` and
     /// `write-worker` are outside the family of `engine`.  So the crate
-    /// tests of `stem-protocol` merge features into `engine`, and run
-    /// `engine` alone.  The path is not a strict path of the member.
+    /// tests of a change of `stem-protocol` can merge features into
+    /// `engine`, and the check also runs `cargo test -p engine` alone.  The
+    /// path is not a strict path of the member.
     #[test]
     fn crate_tests_of_stem_protocol_run_engine_alone() {
         let head = vec![

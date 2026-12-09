@@ -335,11 +335,13 @@ Each step is one signed commit on `graphs/while-live`, and Step 1 is two.  A ses
   * The gate in Safari 27.2: chunk lower quartile 5.50 s, baseline 5.37 s, bound 5.91 s.
 * [x] `cargo run -p xtask -- web-test --browser safari` at `bdde098`, 2026-12-09, at the orchestrator's request (CI's macOS job failed on `65d76c6` with a page that did not load): each of the 6 crates passed (`app`, `stem-worker`, `decode-worker`, `write-worker`, `stem-protocol`, `engine`), 0 failed.
 * [ ] The review rounds.
-  * Review round 1, at `128dc7b`.  Fixed 2026-12-09: the confirmed findings 1-4, 1-5 and 1-14, and the nits 1-1, 1-2, 1-3 and 1-6 to 1-10.  The 16 missed mutants of `Reply::to_js` and `stored_peaks` are refuted: that code runs only in a browser, and the wasm tests cover it.  The first failed assert of each new assert:
+  * Review round 1, at `128dc7b`.  Fixed 2026-12-09: the confirmed findings 1-4, 1-5 and 1-14, and the nits 1-1, 1-2, 1-3 and 1-6 to 1-10.  The finding of 16 missed mutants of `Reply::to_js` and `stored_peaks` is refuted: that code runs only in a browser, and the wasm tests cover it.  For each new assert, the mutant and the assert that fails first:
     * 1-5, `crate_tests_of_stem_protocol_run_engine_alone` (`xtask/src/check.rs`), with the fixture row of `engine` without `stem-protocol`: the decisions differ from the expected ones, which run `cargo test -p engine` alone.
     * 1-14, `the_peaks_problem_names_the_first_pair_that_differs` (`xtask/src/e2e.rs`), with the mutant `==` for `!=` in `stored_peaks_problem`: "first difference at Some(0)" for "first difference at Some(1)".
     * 1-8, in `the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones`.  With no guard of the count of arrays: "five arrays", the text "piano: 0 pairs in the replies and 1 in the file, first difference at None".  With no guard of whole pairs: "half a pair", the text "other: 0 pairs in the replies and 1 in the file, first difference at None".
     * 1-10: test 8 names the two pairs `two_pairs`; no assert changed.
+  * Review round 2, at `631ad3d`: no blocker, no should-fix, 3 nits, and no mutants in the diff.  Fixed 2026-12-09: 2-1, 2-2 and 2-3.
+    * 2-1: the new test `the_peak_columns_name_no_js_crate` (`protocol/src/peaks.rs`) replaces "review enforces it" in decision 0036.  With a comment line that names `js_sys` in the code of the module, it failed first on "the code names `js_sys`".  `cargo test -p xtask --test rules` passes with the `include_str!` of the module's own file.
 
 ## Surprises and discoveries
 

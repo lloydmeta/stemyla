@@ -305,4 +305,21 @@ mod tests {
         assert_eq!(peaks.open(), Some((-0.5, 0.5)));
         assert_eq!(peaks.open_frames(), 1);
     }
+
+    /// Decision 0036: `engine` takes this module, so its code names no JS
+    /// crate.  The test reads the text of this file before its tests.
+    #[test]
+    fn the_peak_columns_name_no_js_crate() {
+        let file = include_str!("peaks.rs");
+        let marker = ["#[cfg(", "test)]"].concat();
+        let (code, tests) = file
+            .split_once(&format!("\n{marker}\n"))
+            .expect("the marker of the test module");
+        assert!(code.contains("pub struct PeakColumns"), "the cut is wrong");
+        assert!(tests.contains("mod tests"), "the cut is wrong");
+        for (crate_name, ending) in [("js", "sys"), ("wasm", "bindgen"), ("web", "sys")] {
+            let needle = format!("{crate_name}_{ending}");
+            assert!(!code.contains(&needle), "the code names `{needle}`");
+        }
+    }
 }
