@@ -1416,13 +1416,17 @@ struct WaveSeen {
     frames: u64,
 }
 
-fn wave_seen(link: &Link) -> WaveSeen {
-    link.original_wave(|wave| WaveSeen {
+fn seen_of(wave: &listen::LaneWave) -> WaveSeen {
+    WaveSeen {
         columns: Vec::from(wave.columns),
         column_frames: wave.column_frames,
         scale: wave.scale,
         frames: wave.frames,
-    })
+    }
+}
+
+fn wave_seen(link: &Link) -> WaveSeen {
+    link.original_wave(seen_of)
 }
 
 /// The wave that a link with no trim gives for the overview `reference`.
@@ -1630,4 +1634,87 @@ async fn the_wave_takes_no_block_that_the_backlog_refuses() {
     assert_eq!(expected.columns.len(), 48, "3 blocks of 4,096 frames");
     assert_eq!(after_refusal, expected, "after the refused block");
     assert_eq!(after_release, expected, "after the release and one block");
+}
+
+/// Test 15 of M2 of graphs-while-live: of the 8 lanes that a growing song
+/// shows (the mix lane, the 6 stems and the original), the original lane
+/// alone has a wave, which is the link's.  With no growing song, no lane
+/// has one.
+#[wasm_bindgen_test]
+fn only_the_original_lane_of_a_growing_song_has_a_wave() {
+    let (mut app, _posts) = ready_app();
+    let waves = |app: &StemApp| -> Vec<Option<WaveSeen>> {
+        (0..9)
+            .map(|lane| app.growing_wave_of(lane, |wave| wave.map(seen_of)))
+            .collect()
+    };
+    let before = waves(&app);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    link.put_original(&noise(5, 2 * 3_000));
+    link.grow(3_000);
+    let seen = waves(&app);
+    let of_link = wave_seen(&link);
+    let shown: Vec<&str> = app.lanes.iter().map(|lane| lane.name.as_str()).collect();
+    assert_eq!(
+        shown,
+        [
+            "mix", "bass", "drums", "other", "vocals", "guitar", "piano", "original"
+        ]
+    );
+    assert!(before.iter().all(Option::is_none), "no growing song");
+    assert_eq!(of_link.columns.len(), 11, "3,000 frames");
+    assert_eq!(seen[7], Some(of_link), "the original lane");
+    assert!(
+        seen[..7].iter().all(Option::is_none),
+        "the mix lane and each stem lane"
+    );
+    assert_eq!(seen[8], None, "no such lane");
+}
+
+/// Test 16: the lanes view of a growing song paints the wave on the
+/// original lane, one line for each pixel of the wave, and on no other
+/// lane.  The playhead is one line across the lanes, so its height leaves
+/// it out.
+#[wasm_bindgen_test]
+fn the_lanes_view_draws_the_wave_on_the_original_lane_only() {
+    use eframe::egui;
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    link.put_original(&noise(6, 2 * 40_000));
+    link.grow(40_000);
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1_100.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.lanes_view(ui));
+    output.textures_delta.clear();
+    let rects = app.lane_rects.clone();
+    let lines_in = |rect: &egui::Rect| {
+        output
+            .shapes
+            .iter()
+            .filter(|clipped| match &clipped.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } => {
+                    a.x == b.x && (a.y - b.y).abs() <= crate::LANE_HEIGHT && rect.contains(*a)
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let lines: Vec<usize> = rects.iter().map(lines_in).collect();
+    assert_eq!(rects.len(), 8, "the mix lane, 6 stems and the original");
+    let pixels = rects[7].width().max(1.0) as usize;
+    let expected = link.original_wave(|wave| listen::wave_pixels(wave, 40_000, pixels).count());
+    assert!(
+        expected > 100 && expected < pixels,
+        "the wave ends before the live edge: {expected} of {pixels} pixels"
+    );
+    assert_eq!(lines[7], expected, "the original lane draws its wave");
+    assert_eq!(lines[..7], [0; 7], "no other lane draws a wave");
 }

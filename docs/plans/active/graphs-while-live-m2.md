@@ -189,7 +189,9 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 12b, `the_wave_ends_at_the_frames_written_after_a_failed_write`: "the columns hold more than the 11150 frames of the file: 0 columns".  With `original_wave` and no limit, "the wave ends at the frames written" failed: 15,104 for 11,150.
   * Test 13, `the_wave_takes_no_block_that_the_backlog_refuses`: "after the refused block", no column for 48.  With `put_original` before the push to the backlog, the same assert failed: the wave had the 4th block.
   * One more mutant by hand, restored: with `put_original` of the whole block, test 10 failed (3 columns of zeros first).
-* [ ] Step 3: `lanes_view` gives the wave to the painter, with tests 15 and 16.
+* [x] Step 3: `lanes_view` gives the wave to the painter, with tests 15 and 16.  Done 2026-12-09.  The first failed assert of each test in Chrome:
+  * Test 15, `only_the_original_lane_of_a_growing_song_has_a_wave`: with a `growing_wave_of` that gives `None`, "the original lane", `None` for the link's wave of 11 columns.
+  * Test 16, `the_lanes_view_draws_the_wave_on_the_original_lane_only`: with `None` passed in `lanes_view`, "the original lane draws its wave", 0 lines for 889.
 * [ ] Step 4: the log line and `e2e capture-separate`, with tests 17 and 18.
 * [ ] Step 5: the docs.
 * [ ] `check --tier push`, `web-test`, `e2e capture` and `e2e capture-separate` pass.
@@ -198,6 +200,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 ## Surprises and discoveries
 
 * 2026-12-09: `e2e capture` has no growing song, since it runs with no model and `begin_capture_separation` makes the link only with the model ready.  The parent plan's M2 line names `e2e capture` for the log line.  The check goes in `e2e capture-separate`.
+* 2026-12-09: a growing song shows 8 lanes, not 7: `make_lanes` puts the mix lane first.  So `lane_rects` has 8 rectangles, and the original lane is `lane_rects[7]`.  The mix lane paints as a stem lane does, and gets no wave.  Tests 15 and 16 assert 8 lanes.
+* 2026-12-09: `xtask web-test --browser chrome <filter>` takes about 25 s for one filter on this Mac.
 
 ## Decision log
 
@@ -215,6 +219,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-09, agent (implementer): no name or signature of Step 2 changed.  Test 12 gives its samples to `Link::put_original`, with no capture.  Reason: the trim needs only a wave of more than 1,000 frames, and tests 10 and 13 cover `on_block`.
 * 2026-12-09, agent (implementer): test 12b is its own test with the fixture's script (`Script::FailAt(3)`).  It asserts that the wave ends at `Finished::written` exactly, after it asserts that the columns hold more.  Reason: "at most" passes with no column.
 * 2026-12-09, agent (implementer): the wasm tests of the wave have "wave" in their names.  Reason: `xtask web-test --browser chrome wave` runs them alone.
+* 2026-12-09, agent (implementer): the choice of Step 3 is `StemApp::growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R`, private.  `lane` is an index into `StemApp::lanes`.  Reason: the wave borrows the link's `RefCell`, so the function takes a closure, as `Link::original_wave` does.
 
 ## Outcomes and retrospective
 

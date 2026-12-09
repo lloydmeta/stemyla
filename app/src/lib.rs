@@ -3321,6 +3321,21 @@ impl StemApp {
         }
     }
 
+    /// Gives `f` the waveform of lane `lane` of a growing song, or `None`
+    /// for a lane with none (M2 of graphs-while-live).  The original lane
+    /// has the link's waveform.  Each stem has none until the end.
+    fn growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(link) = &self.growing
+            && self.lanes.get(lane).is_some_and(|l| l.name == "original")
+        {
+            return link.original_wave(|wave| f(Some(wave)));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = lane;
+        f(None)
+    }
+
     /// The controls that the shown song turns on: each is off while it
     /// grows.
     pub fn allowed(&self) -> listen::Allowed {
@@ -6887,14 +6902,16 @@ impl StemApp {
                     }
                     if let Some(live) = live {
                         let span = listen::lane_span(l.name == "original", live, edge);
-                        listen::paint_growing_lane(
-                            &painter,
-                            rect,
-                            frames as u64,
-                            &span,
-                            None,
-                            color,
-                        );
+                        self.growing_wave_of(lane, |wave| {
+                            listen::paint_growing_lane(
+                                &painter,
+                                rect,
+                                frames as u64,
+                                &span,
+                                wave,
+                                color,
+                            );
+                        });
                     } else if self.show_spectrograms {
                         if let Some(tex) = &l.spectrogram {
                             painter.image(
