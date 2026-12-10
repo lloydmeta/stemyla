@@ -541,7 +541,7 @@ fn segment_stem(name: &str) -> SegmentStem {
     }
 }
 
-/// Test 1 of `plans/active/graphs-while-live-segment-peaks.md`: the peaks
+/// Test 1 of `plans/completed/graphs-while-live-segment-peaks.md`: the peaks
 /// of a `segment` cross in their order, one `Float32Array` of `low, high,
 /// ...` for each stem.  Each buffer is in the transfer list, after those
 /// of the samples (MEM-2).

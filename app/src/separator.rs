@@ -1638,7 +1638,7 @@ export function spy_on_post(worker) {
         stem_peaks(from, to).into_iter().take(stems).collect()
     }
 
-    /// Test 10 of `plans/active/graphs-while-live-segment-peaks.md`: on the
+    /// Test 10 of `plans/completed/graphs-while-live-segment-peaks.md`: on the
     /// memory path, the preview of the job takes the peaks of each
     /// `segment`, in order.  The samples are noise, so the columns of the
     /// preview are those of the wire, and not those of the samples.  `done`
@@ -1820,7 +1820,7 @@ export function spy_on_post(worker) {
         .into()
     }
 
-    /// Tests 5b and 13 of `plans/active/graphs-while-live-segment-peaks.md`:
+    /// Tests 5b and 13 of `plans/completed/graphs-while-live-segment-peaks.md`:
     /// a `segment` with good samples and malformed peaks, an array of an
     /// odd length, fails its separation.  It adds no column to the preview,
     /// and does not move its stored frames.  The decoder refuses the

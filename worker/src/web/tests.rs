@@ -3009,7 +3009,7 @@ fn segments_seen() -> Vec<SegmentSeen> {
 }
 
 /// The asserts of tests 4 and 5 of
-/// `plans/active/graphs-while-live-segment-peaks.md`, on each `segment`
+/// `plans/completed/graphs-while-live-segment-peaks.md`, on each `segment`
 /// since the last [`fresh`].  Each `segment` has one list of peaks for
 /// each stem.  Before the last `segment`, each stem has only whole columns
 /// so far.  The last one adds the open column.  The joined pairs of each
@@ -3324,7 +3324,7 @@ async fn put_gives_only_whole_columns_until_the_end() {
 /// Test 8: `emit` adds the open column only to the `stored` that ends at
 /// the final length of a song that ended, and only when it has frames.
 /// The same rule holds for the `segment` replies of the memory path
-/// (test 6 of `plans/active/graphs-while-live-segment-peaks.md`).  Each
+/// (test 6 of `plans/completed/graphs-while-live-segment-peaks.md`).  Each
 /// sample of the test is a whole 16-bit value, so the two paths give the
 /// same pairs.
 #[wasm_bindgen_test]

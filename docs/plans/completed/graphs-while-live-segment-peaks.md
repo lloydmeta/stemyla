@@ -183,7 +183,9 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * 1-7, `the_segment_peaks_check_reads_minus_zero_as_zero`, before the change of the compare: "a column of -0.0", left "bass: 1 pairs in the replies and 1 in the samples, first difference at Some(0)", right `None`.
 * [x] Review round 2, 2026-12-10: 4 nits fixed in the commit "review round 2 fixes", in words and names only.  No test changed.
 * [x] Review round 3, 2026-12-10: 3 findings fixed in the commit "review round 3 fixes".  3-1 and 3-2 are older than the round's range.  3-1 is a rename.  3-2 is one new case of a native test of `xtask`, seen to fail with a mutant by hand (Decision log).
-* [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
+* [x] Review round 4, 2026-12-10, a late round: 1 nit on this plan's text (finding 4-1), reported and not fixed.  No fix commit.  It is the last round.
+* [x] The review rounds (decision 0024).  Done 2026-12-10: 4 rounds on base `2586fde`, 17 agents, 1,167,007 tokens, 42.4 wall minutes, 0 interventions in the rounds.  No blocker and no confirmed finding.  3 should-fix were older than their range, none significant, and each is fixed: 2 weak tests on VERIFY-1 and 1 helper name on TD-76.  2 missed mutants of round 1 are refuted.  The orchestrator copies the log to `docs/reviews/graphs-while-live-segment-peaks.md`.
+* [x] The checks at the last code commit, `31153a5`, 2026-12-10: the push check with the perf gate, 15 lines passed; `cargo build -p xtask` passed; the full `web-test` passed in Chrome and in Safari, 6 crates each.
 
 ## Surprises and discoveries
 
@@ -247,4 +249,28 @@ The figures of Step 3, after the change, with the same command, the same build s
 
 ## Outcomes and retrospective
 
-To fill in at the end.
+### What was achieved
+
+* Each `segment` reply of the stem worker carries the peaks of each stem, in the form of the peaks of `stored`.  One function writes the field and one reads it, for the two replies (PROTO-1).  The arrays are transferred (MEM-2).
+* The worker makes the peaks of the two paths with one type, `StemPeaks`, and `emit` has one end rule for the open column.  The memory path reads each sample one more time in the worker, with no copy (MEM-1).
+* The preview of a separation takes its columns from the wire on the two paths, through `StemPreview::stored`.  The scan of the samples on the page's main thread is gone, with its three `put_sides`.
+* The last `segment` of a song gives the open column.  So the last part of a preview lane of the memory path now shows.
+* The page's work for one `segment` of 294,400 frames, as medians of 20 on the M2 Pro: Chrome 158 from 7.89 ms to 0.58 ms, Safari 27.2 from 8.94 ms to 0.82 ms.  The part for the peaks went from 7.39 ms to 0.04 ms in Chrome, and from 8.29 ms to 0.04 ms in Safari.
+* `e2e stored-stems` checks the peaks of the `segment` replies of the real model against the `f32` samples.
+* The review found 3 gaps that were older than the follow-up, and each is fixed: no test of the front job for a `segment`, a helper name that `xtask attention` did not see, and a guard of the hand-written reader with no test.
+
+### What was not
+
+* Not verified: the memory path in the page under WebDriver, which no scenario reaches.  The wasm tests with a fake worker cover it.
+* Not verified: the time of the worker's new scan in a browser.  It has a native figure only, about 9 ms for a default segment.  The perf gate runs the storage path.
+* Not verified: `worker-check --reference` (TD-8), and each e2e scenario in Safari.
+* The figures are from a test build at `opt-level` 3, with no `wasm-opt`, and with no structured clone of the message.  They are not figures of the shipped page.
+* Finding 4-1 stays: the text of Step 2 of this plan names `stored_peaks_problem`, which round 3 renamed.  The Decision log has the new name.
+* A second `segment` from frame 0 inside one job is not defended, as on the storage path.  The worker sends none.
+
+### What to do differently
+
+* Name the build of a measure in the plan before the first run.  The first plan would have measured a build with no optimisation; the plan review found it.
+* When a review asks for a rename by a rule, find each item that the rule covers in one search.  The rename for TD-76 took two rounds, since round 2 renamed two helpers of three.
+* Keep fixtures of another task out of the folders that the checks read while a team works.  The PyTorch fixtures came during the run and failed the commit check of Step 1.
+* Do not state a behaviour in a doc without a test of it.  The sentence on a NaN peak, added for a nit in round 2, gave the should-fix of round 3.
