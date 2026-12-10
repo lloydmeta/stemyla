@@ -169,6 +169,7 @@ pub struct Link {
     original: RefCell<super::LaneOverview>,
     /// The waveform of each stem: the peaks of each `stored` of the job
     /// (M4 of graphs-while-live).  A failure of the stems removes them.
+    /// Unusable peaks suspend them until the job ends.
     stems: RefCell<super::StemOverviews>,
 }
 
@@ -284,6 +285,12 @@ impl Link {
         f(self.stems.borrow().wave_of(name, edge).as_ref())
     }
 
+    /// The cause, while the stem lanes are suspended
+    /// ([`super::StemOverviews::suspended`]).
+    pub fn stems_suspended(&self) -> Option<String> {
+        self.stems.borrow().suspended().map(str::to_string)
+    }
+
     /// The log line of the waveform of the original lane
     /// ([`super::original_wave_line`]), with the frames that the lane draws
     /// to.  After the trim, they are the frames of [`Link::original_wave`]:
@@ -364,21 +371,38 @@ impl Link {
         Some(super::first_part_estimate(c, since_t1, delay))
     }
 
-    /// A `stored` of the capture's job: the stems hold `frames` frames.
-    /// `peaks` holds the new peak columns of each stem of `stems`, or
-    /// nothing.  The waveform of each stem takes its list, by its name.
+    /// A `stored` of the capture's job: the stems hold `frames` frames of
+    /// the `len` known frames of the song.  `peaks` holds the new peak
+    /// columns of each stem of `stems`, or is unusable.  The waveform of
+    /// each stem takes its list, by its name.
     /// The first `stored` sets the time of the automatic start: now, plus
     /// the start delay of chunk 0's time (M4).  After a failure, a
-    /// `stored` changes nothing.  A `stored` with peaks logs the line of
+    /// `stored` changes nothing.  A `stored` with columns logs the line of
     /// the stem lanes ([`super::StemOverviews::line`]) after "listen: ".
-    pub fn stored(&self, frames: usize, stems: &[String], peaks: &[Vec<(f32, f32)>]) {
+    ///
+    /// Peaks never end the job.  Unusable peaks, and columns that do not
+    /// fit `frames`, suspend the stem lanes until the job ends
+    /// ([`super::StemOverviews::take`]).  The link then logs
+    /// [`super::suspended_line`] one time after "listen: ", and no more
+    /// line of the stem lanes.  The ready count rises as with good peaks.
+    pub fn stored(
+        &self,
+        frames: usize,
+        len: usize,
+        stems: &[String],
+        peaks: &stem_protocol::Peaks,
+    ) {
         if self.failed.get() {
             return;
         }
-        self.stems.borrow_mut().put(stems, peaks);
-        if !peaks.is_empty() {
-            // `e2e capture-separate` reads it.
-            log::info!("listen: {}", self.stems.borrow().line(frames));
+        let line = {
+            let mut overviews = self.stems.borrow_mut();
+            let took = overviews.take(stems, frames, len, peaks);
+            overviews.line_after(&took, frames)
+        };
+        if let Some(line) = line {
+            // `e2e capture-separate` reads the line of the stem lanes.
+            log::info!("listen: {line}");
         }
         self.params.set_ready(self.ready_of(frames));
         let now = lg_now();

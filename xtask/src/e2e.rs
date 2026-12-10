@@ -32,7 +32,8 @@
 //!   After a `stored`, each stem lane has columns for the stored frames,
 //!   and they are not all zero.
 //!   "Separate 6 stems" of the opened capture gives the same stem files
-//!   (M2 of listen-along, `e2e/capture.rs`).
+//!   (M2 of listen-along, `e2e/capture.rs`).  The page logs no line of
+//!   suspended stem graphs in the two separations.
 //! * `capture-play`: with the model loaded (`--weights`) and the default
 //!   chunk, a capture on the fake route plays its stems while it grows,
 //!   with the app's tab hidden at the start.  "Go live" brings the lag
@@ -76,7 +77,8 @@
 //!   the separation, the page's first line of the stem lanes names the
 //!   columns of each stem, and they are not all zero (M5 of
 //!   graphs-while-live).  Its stored frames are fewer than the clip's
-//!   frames.
+//!   frames.  The page logs no line of suspended stem graphs: the peaks of
+//!   the real worker fit the page's rule.
 //! * `worker-check`: the worker's separation against PyTorch's
 //!   (`--weights`, `--reference` from `tools/roformer_export.py`).
 //! * `memory-budget`: separate songs of 1 and 4 minutes, each in a new
@@ -1875,6 +1877,8 @@ fn separate(o: &Opts) -> Result<()> {
     p.check(ok, &what);
     let (ok, what) = stem_waves_before_the_end_check(&p.log[from..], CLIP_FRAMES);
     p.check(ok, &what);
+    let (ok, what) = no_suspended_graphs_check(&p.log[from..]);
+    p.check(ok, &what);
     p.idle(2.0)?;
     p.screenshot("separated")?;
     let errors: Vec<String> = p
@@ -2293,6 +2297,25 @@ fn stem_waves_before_the_end_check(log: &[String], frames: usize) -> (bool, Stri
             }
         },
     }
+}
+
+/// A part of the page's line of a job whose stem lanes became suspended
+/// (`app::listen::suspended_line`).  It has no prefix, so it finds the line
+/// of the separator and the line of a growing song.
+const SUSPENDED_GRAPHS_LINE: &str = "the stem graphs are suspended";
+
+/// The check that the peaks of the real worker fit the page's rule: no
+/// line of [`SUSPENDED_GRAPHS_LINE`] in `log`.  The page logs that line
+/// when the lanes of a job get peaks that they cannot use.
+fn no_suspended_graphs_check(log: &[String]) -> (bool, String) {
+    let found: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains(SUSPENDED_GRAPHS_LINE))
+        .collect();
+    (
+        found.is_empty(),
+        format!("no stem graph is suspended (lines: {found:?})"),
+    )
 }
 
 /// The page's lines that show a fallback to the memory path.
@@ -4040,6 +4063,27 @@ mod tests {
             let (ok, what) = no_fallback_check(&with);
             assert!(!ok, "{line}");
             assert!(what.contains(line), "{what}");
+        }
+    }
+
+    /// The check of the suspended graphs passes a log with no such line.
+    /// It fails the line of the separator and the line of a growing song,
+    /// and names the line.
+    #[test]
+    fn a_line_of_suspended_graphs_fails_its_check() {
+        let log = separation_log();
+        let (ok, what) = no_suspended_graphs_check(&log);
+        assert!(ok, "{what}");
+        for prefix in ["separator", "listen"] {
+            let line = format!(
+                "[5.0s] console.info: [app::separator] app/src/separator.rs:440: {prefix}: \
+                 the stem graphs are suspended until this job ends: no peaks field"
+            );
+            let mut with = log.clone();
+            with.insert(5, line.clone());
+            let (ok, what) = no_suspended_graphs_check(&with);
+            assert!(!ok, "{prefix}: {what}");
+            assert!(what.contains(&line), "the check names its line: {what}");
         }
     }
 

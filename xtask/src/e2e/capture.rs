@@ -1223,6 +1223,10 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         same_stems(&first, &second),
         &format!("each stem file of the growing separation equals the separation of the stopped capture: {first:?} and {second:?}"),
     );
+    // The two separations: the growing song's, and that of the opened
+    // capture.
+    let (ok, what) = super::no_suspended_graphs_check(&p.log[started..]);
+    p.check(ok, &what);
     let errors = p.errors();
     p.check(
         errors.is_empty(),

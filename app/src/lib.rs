@@ -9962,14 +9962,22 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         }
     }
 
-    /// The worker's last `stored` reply and its `done`, then a frame.
+    /// The worker's last `stored` reply, with no `peaks` field, and its
+    /// `done`, then a frame.
     pub(super) fn deliver_stored_and_done(app: &mut StemApp) {
+        let no_field = stem_protocol::Peaks::Unusable(stem_protocol::Peaks::NO_FIELD.into());
+        deliver_last_stored_and_done(app, no_field);
+    }
+
+    /// The worker's last `stored` reply with `peaks`, and its `done`, then
+    /// a frame.
+    fn deliver_last_stored_and_done(app: &mut StemApp, peaks: stem_protocol::Peaks) {
         let sep = app.separator.as_ref().expect("a separator");
         let (stored, _) = Reply::Stored {
             frames: FRAMES,
             len: FRAMES,
             stems: NAMES.iter().map(|n| n.to_string()).collect(),
-            peaks: stem_protocol::Peaks::Unusable(stem_protocol::Peaks::NO_FIELD.into()),
+            peaks,
         }
         .to_js();
         deliver(sep.worker(), &stored);
@@ -10674,10 +10682,14 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     /// Test 28: at `done`, the preview lanes stay, with each waveform to
     /// the song's end and no band, until the page has put the stems in
     /// place.  Then the lanes of the stems show, and the preview leaves.
+    /// The last `stored` has the other columns of the song: 344 whole
+    /// columns and the short last column.
     #[wasm_bindgen_test]
     async fn the_preview_stays_from_done_until_the_stems_show() {
         let (mut app, id, columns, rows) = app_with_a_preview().await;
-        deliver_stored_and_done(&mut app);
+        assert_eq!(FRAMES.div_ceil(256), 345, "the columns of the song");
+        let last = stem_protocol::Peaks::Columns(preview_peaks(2, 345));
+        deliver_last_stored_and_done(&mut app, last);
         let at_done = (preview_columns(&app), preview_rows(&mut app));
         let band = app.stem_preview().map(|p| p.borrow().span().band);
         let job = app.separating.is_some();
@@ -10694,7 +10706,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         );
         assert_eq!(
             at_done,
-            (Some(preview_peaks(0, 2)), 6),
+            (Some(preview_peaks(0, 345)), 6),
             "the preview stays after done"
         );
         assert_eq!(band, Some(None), "each frame is stored: no band");
@@ -10788,6 +10800,55 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(columns, Some(want), "the columns of the wire");
         assert_eq!(span, Some(listen::lane_span(false, FRAMES as u64, 1_000)));
         assert_eq!(rows, 6);
+    }
+
+    /// Test 13 of `plans/active/graphs-while-live-peaks-fallback.md`: on the
+    /// memory path, a `segment` with no `peaks` field suspends the preview
+    /// of the app.  A later `segment` with columns adds none.  Each preview
+    /// lane has a wave with no column, so the lanes view draws its fill and
+    /// its band only.  The span is that of the stored frames.
+    #[wasm_bindgen_test]
+    async fn unusable_peaks_suspend_the_preview_lanes_of_the_app() {
+        let (mut app, _posts, id) = app_with_a_stored_song().await;
+        app.session = None;
+        press_separate(&mut app).await;
+        let side = stem_wave(0);
+        let segment = |start: usize, peaks: stem_protocol::Peaks| {
+            let (segment, _) = Reply::Segment {
+                start,
+                len: FRAMES,
+                stems: vec![stem_protocol::SegmentStem {
+                    name: "bass".into(),
+                    left: js_sys::Float32Array::from(&side[start..start + 1_000]),
+                    right: js_sys::Float32Array::from(&side[start..start + 1_000]),
+                }],
+                peaks,
+            }
+            .to_js();
+            segment
+        };
+        let no_field = stem_protocol::Peaks::Unusable(stem_protocol::Peaks::NO_FIELD.into());
+        // With no suspended state, 7 columns fit the 2,000 frames.
+        let seven = stem_protocol::Peaks::Columns(vec![vec![(-0.5, 0.25); 7]]);
+        let worker = app
+            .separator
+            .as_ref()
+            .expect("a separator")
+            .worker()
+            .clone();
+        deliver(&worker, &segment(0, no_field));
+        deliver(&worker, &segment(1_000, seven));
+        let suspended = app
+            .stem_preview()
+            .and_then(|p| p.borrow().suspended().map(str::to_string));
+        let columns = preview_columns(&app);
+        let span = app.stem_preview().map(|p| p.borrow().span());
+        let rows = preview_rows(&mut app);
+        finish(app, &id).await;
+        assert_eq!(suspended.as_deref(), Some("no peaks field"));
+        assert_eq!(columns, Some(vec![Vec::new(); 6]), "no column");
+        assert_eq!(span, Some(listen::lane_span(false, FRAMES as u64, 2_000)));
+        assert_eq!(rows, 6, "each preview lane stays");
     }
 
     /// Finding 2-2 of review round 2 of M5 of graphs-while-live: the

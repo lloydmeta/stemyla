@@ -682,7 +682,15 @@ fn start_preview(app: &mut StemApp) -> u64 {
     let stored = preview.borrow().frames() / 2;
     let names: Vec<String> = stem_protocol::STEMS.iter().map(|n| n.to_string()).collect();
     let peaks = preview_peaks(stored as usize / stem_protocol::PEAK_COLUMN_FRAMES);
-    preview.borrow_mut().stored(stored as usize, &names, &peaks);
+    let len = preview.borrow().frames() as usize;
+    let peaks = stem_protocol::Peaks::Columns(peaks);
+    let line = preview
+        .borrow_mut()
+        .stored(stored as usize, len, &names, &peaks);
+    assert!(
+        line.is_some() && preview.borrow().suspended().is_none(),
+        "the columns fit the stored frames: {line:?}"
+    );
     stored
 }
 

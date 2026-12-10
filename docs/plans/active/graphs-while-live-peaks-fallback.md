@@ -136,7 +136,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 ## Progress
 
 * [x] The plan, reviewed by a `Plan` agent in 1 round, and committed.  Done 2026-12-10.
-* [x] Step A1: the decoder keeps the frames and the samples.  Done 2026-12-10, in the commit "The decoder keeps a reply whose peaks it cannot use".  The failed assert of each test, against a decoder that refused the 5 malformed forms and gave empty columns for a missing field:
+* [x] Step A1: the decoder keeps the frames and the samples.  Done 2026-12-10, in `ef8f096`, "The decoder keeps a reply whose peaks it cannot use".  The commit check ran tier `push` for the strict paths: 12 lines passed.  The full `web-test` in Chrome passed: 6 crates, 653 tests ok, 0 failed.  The failed assert of each test, against a decoder that refused the 5 malformed forms and gave empty columns for a missing field:
   * Test 1, `a_stored_reply_with_wrong_peaks_keeps_its_frames`: "null: Err(Malformed { kind: "stored", text: "stored message: peaks is not an array" })".
   * Test 1, `a_segment_reply_with_wrong_peaks_keeps_its_samples`: "null: Err(Malformed { kind: "segment", text: "segment message: peaks is not an array" })".
   * Test 2, `a_stored_reply_with_no_peaks_has_no_peaks_field`: "a hand-written stored", left `Ok(Columns([]))`, right `Ok(Unusable("no peaks field"))`.  Its `segment` twin, `a_segment_reply_with_no_peaks_has_no_peaks_field`: "a hand-written segment", with the same two values.
@@ -144,14 +144,26 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 4: the two round trips of good columns pass with no change of an assert but the type.  The columns of a reply of no stems, against an encoder that wrote no field for an empty list: "a field for no stems".  A reply of unusable peaks writes no field: the mutant by hand wrote an empty array for unusable peaks, and the two tests of test 2 failed on "no peaks field".
   * Test 5, `a_segment_with_malformed_peaks_does_not_fail_its_separation`: "no error of the separation", left `[("separate", "segment message: an array of peaks has the odd length 3")]`, right `[]`.
   * Test 5, `a_stored_with_malformed_peaks_does_not_fail_its_separation`: "no error at done", left `[("separate", "the separation ended before any stems were stored")]`, right `[]`.
-* [ ] Step A2: the peak lanes of the job are suspended.
+* [x] Step A2: the peak lanes of the job are suspended.  Done 2026-12-10, in the commit "Unusable peaks suspend the stem graphs of their job".  The failed assert of each test, against a `StemOverviews::take` that did nothing for unusable peaks and a fit rule that passed each count:
+  * Test 6, `unusable_peaks_suspend_the_stem_overviews_for_the_rest_of_the_job`: "the cause, one time", left `Nothing`, right `Suspended("an array of peaks has the odd length 3")`.
+  * Test 6, `a_suspended_preview_keeps_its_stored_frames_and_draws_no_column`: left `None`, right `Some("the stem graphs are suspended until this job ends: no peaks field")`.  It holds test 12 at the native level: a new preview draws.
+  * Test 6, the fit rule, `the_columns_of_each_reply_must_fit_its_frames`: "too few columns", left `None`, right `Some(0)`.  The table has 12 cases.  `a_preview_takes_the_peaks_and_the_frames_of_each_stored` failed too, on its new assert `preview.suspended().is_some()`.
+  * Tests 7 and 12, `a_segment_with_malformed_peaks_suspends_the_preview_of_its_job`: "at the odd array", left `(None, 300)`, right `(Some("an array of peaks has the odd length 3"), 300)`.
+  * Test 8, `a_stored_with_malformed_peaks_suspends_the_preview_of_its_job`: "at the odd arrays", with the same two values.
+  * Test 9, `a_stored_with_unusable_peaks_suspends_the_stems_of_the_link`: "the ready count rises, and the lanes are suspended", left `(40000, None)`, right `(40000, Some("no peaks field"))`.
+  * Test 10, `a_segment_with_no_peaks_sets_the_stored_frames_of_the_preview`, `a_stored_with_no_peaks_sets_the_stored_frames_of_the_preview` and `a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count`: each on its new assert of the state, left `None`, right `Some("no peaks field")`.
+  * Test 11, `a_second_segment_from_frame_0_suspends_the_preview`: "the second segment from frame 0", left no cause and 4 columns of the bass, right `Some("the peaks have 4 columns at 600 of 600 frames, where 2 fit")` and no column.
+  * Test 13, `unusable_peaks_suspend_the_preview_lanes_of_the_app`: left `None`, right `Some("no peaks field")`.  The painter did not change, so the step has no pixel test.
+  * Test 14: each fixture that did not fit is in the Decision log.  The first full `web-test` in Chrome after the change had 1 failed test, `the_preview_stays_from_done_until_the_stems_show`, from its fixture.  After its correction, the tests of the preview passed.
+  * The check of the scenarios, `a_line_of_suspended_graphs_fails_its_check` (`xtask`), against a check that passed each log: "separator: no stem graph is suspended (lines: [...])".
 * [ ] Step B: a set of hashes for each known GPU.
 * [ ] The runs of "Validation and acceptance".
 * [ ] The review rounds (decision 0024).
 
 ## Surprises and discoveries
 
-None yet.
+* The fit rule sees less of a capture that grows than the plan says.  While the song grows, `len` is the known frames, so `frames == len` can hold at each `stored`.  The rule then allows the count of whole columns or one more at each reply.  So an open column that comes too soon is found only by a later reply with `frames` before `len`.  The table of test 6 has the two cases.  The rule did not change: the plan forbids a change of the rule by the implementer, and the real worker sends the open column only at the end.
+* Each commit of this plan touches a strict path, so the commit check runs tier `push`: about 22 minutes on the M2 Pro.
 
 ## Decision log
 
@@ -170,6 +182,21 @@ None yet.
 * 2026-12-10, agent (the implementer): in Step A1 the page gives the arms an empty list for unusable peaks (`peaks.columns().unwrap_or(&[])`), and `StemPreview::stored` and `Link::stored` keep their forms.  Reason: the smallest valid state; Step A2 changes the two forms one time.
 * 2026-12-10, agent (the implementer): `xtask` needs no change in Step A1.  `stored_stems_joined_peaks` still fails a reply of the real worker with a missing field ("has no peaks"), another count of arrays, or an array that is not whole pairs.  `xtask/e2e/worker.js` and `xtask/src/e2e/weights.rs` read no `peaks`.  No sentence of their docs became wrong.
 * 2026-12-10, agent (the implementer): `.claude/rules/protocol.md` is not edited.  Its sentence "A missing field of a stem worker message decodes silently as a default today (TD-16)" stays true for each field but `peaks`, and it sends the reader to TD-16, which now names the `peaks` case.  The team leader gets a possible diff in the final report.
+* 2026-12-10, agent (the implementer): the function of Step A2 is `StemOverviews::take(stems, frames, len, peaks)`, which replaces `StemOverviews::put`.  It gives a `listen::Took`: `Took::Columns`, `Took::Nothing` or `Took::Suspended(cause)`.  `StemOverviews::line_after` gives the line to log for a `Took`: the line of the stem lanes, the line of `listen::suspended_line`, or none.  Reason: one function chooses the line for the preview and for the link, so the rule "no line of the stem lanes after the suspended line" is in one place.  `listen::misfit` is the fit rule.  Its cause is "the peaks have C columns at F of L frames, where W fit".
+* 2026-12-10, agent (the implementer): `StemPreview::stored(frames, len, stems, peaks)` gives the line to log, and the separator logs it after "separator: ".  `Link::stored(frames, len, stems, peaks)` logs its line after "listen: ".  The two lines are at the level `info`, as the line of the stem lanes.  `StemPreview::suspended` and `Link::stems_suspended` give the cause.
+* 2026-12-10, agent (the implementer): `StemOverviews::clear` also ends a suspended state.  Reason: only `Link::fail` calls it, and a failed link gives no more reply to its overviews (`Link::stored` returns first), as today.
+* 2026-12-10, agent (the implementer): the fixtures that did not fit the fit rule, each corrected (test 14):
+  * `app/src/separator.rs`, `the_peaks_of_a_segment_reach_only_the_preview_of_the_front_job`: each `segment` of 600 of 600 frames had 1 column, and now has 2.
+  * `app/src/listen/web/tests/growing.rs`, `the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame`: 33,000 frames had 1 column and 33,300 had 2; now 128 and 130.  Each wave now ends at the playable edge of 32,768 frames, so the test no longer shows a wave that ends at its columns before the edge.  The fit rule makes that state not reachable before the end.
+  * The same file, `assert_each_lane_of_a_growing_song_has_its_wave`: 33,300 frames had 2 columns, and now 130.
+  * The same file, `the_trim_limits_the_wave_of_each_stem`: the last `stored` had no `peaks` field, which now suspends the lanes.  It now has 6 empty lists.
+  * `app/src/lib.rs`, `the_preview_stays_from_done_until_the_stems_show`: the last `stored` had no `peaks` field.  It now has the other 343 columns of the song (`deliver_last_stored_and_done`).
+  * `app/src/listen.rs`, `a_preview_takes_the_peaks_and_the_frames_of_each_stored`: the `stored` of fewer frames is now at 520 frames with 6 empty lists.  The `stored` past the song's frames does not fit, and the test asserts that it suspends the lanes while the stored frames rise.
+  * `app/src/listen.rs`, `the_picker_of_a_preview_gives_the_wave_of_each_stem_by_its_name`: its early case had 4 columns at 300 frames.  It now has 1 column, and the wave ends at the 256 frames of the column.
+  * `app/src/listen.rs`, `the_span_of_a_preview_fills_to_the_stored_frames`: its replies now have no `peaks` field.
+* 2026-12-10, agent (the implementer): the fixtures with no `peaks` field now suspend the lanes of their job, and log the line of that state.  The tests that use them for the frames only did not change.
+* 2026-12-10, agent (the implementer): `e2e separate` and `e2e capture-separate` get one new check each, `no_suspended_graphs_check`: the log has no line "the stem graphs are suspended".  Reason: the scenarios print only the notes of their checks, not the page's log, and "Validation and acceptance" asks for this check then.  `e2e stored-stems` talks to the worker with no page, so it has no such line to read.
+* 2026-12-10, agent (the implementer): `README.md` needs no change.  Its one sentence on the lanes of a running separation stays right.
 * 2026-12-10, agent (the implementer): the test of the other refusals is one test for the two replies, `each_other_fault_is_refused_beside_wrong_peaks`, and PROTO-1's list names it.  `a_stored_reply_without_its_counts_is_refused` stays as it is.
 
 ## Outcomes and retrospective
