@@ -1,0 +1,172 @@
+# Waveforms while a capture grows, follow-up: the worker sends the peaks of each stem with `segment`
+
+## Purpose
+
+A follow-up of `docs/plans/completed/graphs-while-live.md`, in the same PR.  A separation on the memory path shows a preview lane for each stem while it runs.  Today the page makes the peaks of those lanes itself: it reads each sample of each `segment` on its main thread.  After this plan, the stem worker sends the peaks with each `segment`, as it does with each `stored`.  The page reads no sample for a waveform on either path, and the two paths use one mechanism.  The maintainer chose this on 2026-12-10 ("do 2", Decision log of the parent plan).  The PR shows the time of the page's peak work for one `segment`, before and after, from a browser.
+
+The section "How the work runs" of the parent plan governs this follow-up: the same branch, the same PR and the same review rule.  One team does it.
+
+## Context and orientation
+
+Terms:
+
+* Storage path, memory path, sink, preview, preview lane, peaks: as `docs/plans/completed/graphs-while-live-m5.md` defines them.
+* Peak column: the lowest and the highest sample of `stem_protocol::PEAK_COLUMN_FRAMES` (256) frames of one stem, both channels together.
+* Open column: the frames of a stem after its last whole column (`PeakColumns::open`).
+* The scan: the page's read of each sample of a `segment` for the preview (`StemPreview::put_sides`).
+* Default segment: 294,400 frames, the step of the default chunk of 588,800 samples.  It has 1,150 whole columns.
+
+The state at `2586fde`:
+
+* `protocol/src/lib.rs`: `Reply::Segment { start, len, stems: Vec<SegmentStem> }` and `Reply::Stored { frames, len, stems, peaks: Vec<Vec<(f32, f32)>> }`.  The encoder of `stored` writes `peaks` in its match arm.  The decoder reads it with `stored_peaks(field, stems)`.  The module text at the top of the file is the wire text.
+* `worker/src/web/stems.rs`: `StemWriter` holds `peaks: Vec<PeakColumns>`, one for each stem.  `StemWriter::put` gives each frame's 16-bit values to them, and returns the new whole columns.  `StemWriter::open_peaks` gives the open columns.
+* `worker/src/web.rs`: `emit(seg, song_len, ended, writer: Option<&mut StemWriter>)`.  With a writer, it calls `put`, adds the open columns when `ended && w.frames() == song_len`, and sends `stored`.  With no writer, it calls `post_segment(seg, song_len)`, which sends `segment` with no peaks.  `post_segment` is the only sender of `segment`.  `separate_chunks`, `worker/src/web/capture.rs` and a test in `worker/src/web/tests.rs` call `emit`.  A capture is always on the storage path.  `separate_song` uses the writer for `finish` and `abandon`.
+* `app/src/separator.rs`: the `Reply::Stored` arm of `onmessage` gives the peaks to the sink of the front job (`Sink::Link` or `Sink::Preview`).  The `Reply::Segment` arm calls `Assembly::segment` with a closure that calls `place_stems(asm, start, len, &stems, preview)`.  `place_stems` copies each side into `Assembly`, and gives the two slices to `StemPreview::put_sides`: the scan.  Then it calls `StemPreview::segment_end` and logs the line of the stem lanes.
+* `app/src/assemble.rs`: `Assembly::place` refuses a segment whose start is not the filled frames.  After a failure, `Assembly::segment` returns `Ok(())` for each later segment of the job, and does not run its closure.  So a call inside the closure runs only for a segment that `Assembly` takes.  A second segment with start 0 starts a new song; the worker sends none inside a job.
+* `app/src/listen.rs`: `StemPreview::stored(frames, stems, peaks)` calls `StemOverviews::put(stems, peaks)`, with no guard of its own.  `StemPreview::put_sides`, `StemPreview::segment_end`, `StemOverviews::put_sides` and `LaneOverview::put_sides` serve only the scan and their own tests.
+* `engine::overview::GrowingOverview::put(left, right)`: after this plan only tests call it.
+* `xtask/src/e2e.rs`: `stored_stems` posts a separation on the memory path and one on the storage path, with messages written by hand.  Its page script reads each `segment` in `place`, and each `stored` in `stored`.  `stored_peaks_problem` compares the peaks of the `stored` replies with those of the stem files.  `xtask/e2e/worker.js` gives each reply to the script as it is.  Two more scripts read `segment` by hand, and read only `d.stems`: `worker-check --reference` (`xtask/src/e2e.rs`) and `weights` (`xtask/src/e2e/weights.rs`).  They need no change.
+* `e2e separate` and `e2e perf` run the storage path only.  The page takes the memory path only when the song has no session or browser storage fails.  No e2e scenario reaches the memory path in the page.  The wasm tests of `app` reach it with a fake worker (`app/src/separator.rs`, `app/src/lib.rs`).
+* `xtask web-test` builds the tests with the `dev` profile: the workspace's own crates have no optimisation there.  The page ships with the profile `web-release`.
+* `docs/ARCHITECTURE.md` (the preview of a separation) says that the preview of the memory path takes the two sides of each `segment`, and shows whole columns only.
+* The one figure of the scan is native: about 9 ms for a default segment (the doc comment of `place_stems`).
+
+What the maintainer accepted: the peaks of a `segment` come from the `f32` samples.  The peaks of a `stored` come from the 16-bit values of the files.
+
+## Plan of work
+
+Each new test fails first, on an assert.  Write the test against a body that compiles and gives a wrong value.  Record the failed assert of each test in Progress.  A test that passes at once gets a mutant by hand: break the code, see the failed assert, restore, and record it.  Run `cargo run -p xtask -- check --tier commit` before each commit, joined to the commit with `&&`.  Sign each commit.  Each step is one commit.  A step fixes each doc that it makes wrong, in its commit (DOC-1).
+
+The design is the smallest that the Goal allows.  It adds one optional wire field, one small type and one small enum in the worker.  The page uses `StemPreview::stored`, which exists.  It removes the scan and its three `put_sides`.  It adds no module, no crate and no new message.
+
+### Step 1: the timing line, before the change (`app/src/separator.rs`)
+
+* In the `Reply::Segment` arm of `onmessage` and in `place_stems`, with a preview, measure two times with `performance.now()` (`crate::listen::growing::now_ms`):
+  * the whole: from before `Reply::from_js` of the message to the end of the arm;
+  * the peaks: the calls of `StemPreview::put_sides` of the segment, as a sum over the stems, without `copy_to`.
+* Log one line for each `segment` with a preview: "separator: a segment of N frames took W ms in the page, P ms of them for the peaks".
+* A wasm test in the tests of `app/src/separator.rs` runs 20 jobs of the memory path, each with a preview and one segment of the default size, 6 stems of noise, then `done`.  A job of one segment frees its stems at `done`, so the test holds about 42 MB at a time: the noise, the 12 arrays and the stems of `Assembly`.  It asserts one line for each segment, and that each line names 294,400 frames.  It asserts no bound on the time.
+* Take the figures from an optimised build, through `xtask web-test` (`docs/references/local-browser-testing.md`: never run a wasm test with a driver directly).  Run `cargo run -p xtask -- web-test --browser chrome <test name>`, and the same with `--browser safari`, with these variables in the environment: `CARGO_PROFILE_TEST_OPT_LEVEL=3`, `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false` and `CARGO_PROFILE_TEST_OVERFLOW_CHECKS=false`.  The runner's command takes the environment.  First show that the variables reach the build: the figures of a run with them are well below those of a run without.  If they do not reach it, stop and report to the team leader; do not run a driver by hand.
+* Say beside the figures: the dependencies stay at `opt-level = 2`, `wasm-opt` does not run on a test build, and the page ships with the profile `web-release`.
+* Make the figures readable from the run, for example with a failed assert that is not committed.
+* Record in "Surprises and discoveries", for each browser: the exact command, the 20 values of W and of P, their median and their sum, and the step of the clock that the values show.  A value below the step of the clock is "below the clock's step", not a number.
+* This step changes no behaviour.  It is a commit of its own, before each other change.
+
+### Step 2: the wire, the worker and the hand-written reader (`protocol/`, `worker/src/web/`, `xtask/src/e2e.rs`, the tests of `app/src/separator.rs`, docs)
+
+One commit holds the wire field, its sender and the change of `xtask e2e` (PROTO-1).
+
+The wire (`protocol/src/lib.rs`):
+
+* `Reply::Segment` gets `peaks: Vec<Vec<(f32, f32)>>`, with the form of `Reply::Stored::peaks`: empty, or one list for each stem of `stems`, in their order, each of the same length.
+* One function writes the field for the two replies, and one function reads it.  `stored_peaks` gets a name that fits both, and the encoder's code leaves the `Stored` arm for the shared function.  The field is not written twice.
+* The encoder writes no `peaks` for empty peaks.  It makes one new `Float32Array` for each stem, and transfers its buffer (MEM-2).
+* The decoder refuses, for `segment` as for `stored`: a `peaks` that is not an array, a count that differs from the count of `stems`, an entry that is not a `Float32Array`, an odd length, and arrays of different lengths.  A `segment` with no `peaks` decodes with empty peaks (TD-16).
+* A refused `segment` fails its separation in the page, as each other malformed `segment` does.  So a `segment` with good samples and malformed peaks ends its job.  This is the cost of one decoder with one rule; record it in the Decision log.
+* Each constructor and each match of `Reply::Segment` in the workspace gets `peaks`.  In this step the page ignores the field.
+
+The worker (`worker/src/web/stems.rs`, `worker/src/web.rs`, `worker/src/web/capture.rs`):
+
+* `StemPeaks` in `worker/src/web/stems.rs` holds one `PeakColumns` for each stem of one job:
+  * `new(stems)`;
+  * `push(stem, left, right) -> Option<(f32, f32)>`, one frame of one stem;
+  * `put(&Segment) -> Vec<Vec<(f32, f32)>>`, the new whole columns of each stem from the `f32` samples of a segment, with no copy of the samples (MEM-1);
+  * one function that adds the open column of each stem to the lists of a reply.
+* `StemWriter` holds a `StemPeaks` in place of its `Vec<PeakColumns>`, and gives it each 16-bit frame through `push`.
+* `emit` takes the place of the stems as an enum in place of `Option<&mut StemWriter>`, for example `Stems::Stored(&mut StemWriter)` and `Stems::Memory(&mut StemPeaks)`.  `separate_chunks` and `emit` each take `&mut Stems`.  One rule adds the open columns for the two arms: `ended`, and the frames so far equal `song_len`.  The frames so far of the memory arm are `seg.start` plus the frames of the segment.  `post_segment` takes the peaks and sends them with the `segment`.
+* `separate_song` makes the `StemPeaks` of a job with no session, so each job of the memory path starts its peaks at frame 0.  It still owns the writer for `finish` and `abandon`.
+* The new scan reads each sample of each stem one more time in the worker: about 9 ms for a default segment in a native build, beside a chunk of more than 3 s.
+
+`xtask` (`xtask/src/e2e.rs`):
+
+* The page script of `stored_stems` keeps the `peaks` of each `segment` of the memory path, as it keeps those of each `stored`.  It returns them in the field `segment_peaks`: one entry for each `segment`, in order.  The check reads that field.
+* `stored_stems_checks` runs the new check.  The fixture `stored_stems_reply()` gets `segment_peaks`, and the count of checks in its test goes from 17 to 18.
+* A new check, `stored_stems_segment_peaks_problem`: each such `segment` has one array of whole pairs for each stem, and the joined pairs of each stem equal `stem_protocol::PeakColumns` over that stem's `f32` samples of the memory path, with the open column last, bit for bit.  It shares the reading of the arrays with `stored_peaks_problem`.  Its name starts with `stored_stems`, so `xtask attention` lists it as a hand-run line (TD-76).
+* The doc comment of the scenario and the module text name the check.
+
+Docs, in this commit:
+
+* The wire text at the top of `protocol/src/lib.rs`, the docs of `Reply::Segment` and `Reply::Stored::peaks`, and the text of `protocol/src/peaks.rs` where it names only a `stored` reply (the module text and the doc of `PEAK_COLUMN_FRAMES`).
+* `docs/ARCHITECTURE.md`, the paragraph on the stem worker's peaks: the worker also sends peaks with each `segment`, from the `f32` samples.  The text on the preview stays for Step 3.
+* `docs/invariants.md`: MEM-2's text on the peak arrays, and PROTO-1's "Enforced by" list if it names the wire tests of the peaks.
+* `docs/tech-debt.md`, TD-16: the silent default of a `segment` with no `peaks`.
+* The module text of `worker/src/web/stems.rs`, and the doc of `emit`.
+* `.claude/rules/protocol.md` needs no change unless a sentence of it becomes wrong.  A change of it is a step checkpoint: give the diff to the orchestrator and wait.
+
+Tests:
+
+1. `protocol/tests/web.rs`, through a structured clone with its transfers: a `segment` with peaks makes the round trip.  It has the same pairs, and the buffers of the peaks are in the transfer list beside those of the samples.
+2. A `segment` with empty peaks has no `peaks` field (a mutant by hand, since it passes at once).  A `segment` with no `peaks` field decodes with empty peaks.
+3. Each of the 5 refusals, for `segment`.  The tests of `stored` stay and pass.
+4. A worker test (`worker/src/web/tests.rs`), with the fake network: a job of the memory path with several segments, whose length is no multiple of 256.  Each `segment` has 6 lists of the same length.  The joined pairs of each stem equal `PeakColumns` over the whole stem as the page assembles it from the segments, with the open column last.  Only the last `segment` adds the open column.  It fails first with a `post_segment` that sends empty peaks.
+5. The same test runs a second job of the memory path after the first, with other samples.  The joined pairs of the second job equal `PeakColumns` over its own stems: its peaks start at frame 0.  It passes at once with a `StemPeaks` made in `separate_song`.  Its mutant by hand: a `StemPeaks` that outlives the job.  If that mutant needs more than a few lines, drop this test and record why.
+5b. A wasm test in `app/src/separator.rs`: a `segment` with good samples and malformed peaks (an odd array) gives the error event of its separation.  It fails first on its assert before the decoder reads the field.
+6. `emit` has one end rule.  `emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended` gets the same cases for the memory arm: a song of whole columns adds no pair at its end, and `ended` false adds none.
+7. The tests of the storage path's peaks (`a_stored_separation_sends_the_peaks_of_its_stem_files`, `a_capture_sends_the_peaks_of_its_stem_files`) pass with no change of an assert.
+8. A native test in `xtask`, through `stored_stems_checks` and its table of cases: equal peaks pass; a missing `peaks`, a wrong count, an odd array and one wrong pair each fail the new check with a problem text.  So the test also fails if `stored_stems_checks` does not run the check.
+9. `e2e stored-stems` on this Mac's GPU, with the model: the new check passes.  Run `e2e worker-check` and `e2e weights` too.
+
+### Step 3: the page takes the peaks of each `segment`, and the scan leaves (`app/src/separator.rs`, `app/src/listen.rs`, `app/src/lib.rs`, docs)
+
+* `place_stems` takes no preview, reads no sample for a waveform, and returns the end of the segment.  Its doc comment loses the text on the scan.
+* The closure that the `Reply::Segment` arm gives to `Assembly::segment` calls `place_stems`.  After a good return, it calls `StemPreview::stored(end, names, &peaks)` on the preview of the front job's sink.  The call is inside the closure, so it runs only for a segment that `Assembly` takes.  A segment after a failure of the job, or one that does not follow on, adds no column and does not move the stored frames.
+* `StemPreview::stored` gets no guard and no second entry: the memory path has the trust of the storage path.  A second start 0 inside one job is not defended, as on the storage path.
+* The names come from the `SegmentStem` values.  `StemOverviews::put` and `StemPreview::stored` take the names as an iterator of `&str`, so a `segment` makes no new list of names.  The calls of the `stored` arm and of the link follow.
+* `StemPreview::put_sides`, `StemPreview::segment_end`, `StemOverviews::put_sides` and `LaneOverview::put_sides` leave, with their tests.
+* `GrowingOverview::put(left, right)` of `engine` stays.  Reason: the tests of `engine` and of `app` use it as the reference of `put_frame` and `put_columns`, and its removal is a change of `engine` beyond the Goal.
+* The line of the stem lanes is logged after each `segment` with peaks, as after each `stored` with peaks.  A `segment` with a preview still asks for a repaint.
+* Each end of a job still ends the preview, and late peaks of an old job still go nowhere: the sink did not change.
+* The timing line of Step 1 stays in this step.  Its second time is now the call of `StemPreview::stored`.  Its first time, the whole, now holds the decode of the `peaks` field.  The timing test sends peaks of 1,150 pairs for each stem.  Read the figures again in Chrome and in Safari, with the command of Step 1.  Record them beside the figures of Step 1, in the same form.
+* Docs, in this commit: `docs/ARCHITECTURE.md` (the preview of the memory path takes the peaks of each `segment` from the worker; the last `segment` gives the open column, so the last part of a lane shows; the page reads no sample for a waveform; the text on the log line follows), `README.md` if it says where the peaks of a preview come from, and the docs of `Sink`, `Posted::Memory`, `StemOverviews::put` and `StemOverviews::line`.
+
+Tests (wasm, `app/src/separator.rs` and `app/src/lib.rs`):
+
+10. `the_sides_of_each_segment_reach_the_preview_of_the_job` becomes a test of the peaks: two segments with peaks of known pairs fill the preview with those pairs, in order; the stored frames, the repaints, the log lines and the stems at `done` are as before.  It fails first with an arm that ignores the peaks.
+11. No scan: a `segment` whose samples are loud and whose peaks are small gives the columns of the wire, not those of the samples.  A `segment` with no peaks adds no column, sets the stored frames, and logs no line of the stem lanes (a mutant by hand where it passes at once).
+12. A `segment` with a gap before its start fails the job; it and a later `segment` add no column and do not move the stored frames of the preview.
+13. The `segment` with malformed peaks of test 5b adds no column to the preview.
+14. A `segment` after the app dropped the preview adds nothing and asks for no repaint (the test of M5 stays).
+15. `a_segment_fills_the_preview_on_the_memory_path` and `a_stored_input_on_the_memory_path_gets_a_preview` (`app/src/lib.rs`) send peaks, and assert the columns of the wire.
+
+### Step 4: the timing line's future
+
+* Decide if the timing line and its test stay.  The line stays only if it is cheap and useful after the change.  The expected choice: the line and its test leave, since the work that it measured is gone, and a line for each `segment` adds noise to the log.  Record the choice and the two sets of figures in the Decision log.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push` passes, with the perf gate (`STEMYLA_PERF_WEIGHTS` names the model, `CHROMEDRIVER` names the driver).  The gate runs the storage path: it bounds the change of `StemWriter`, not the new scan of the memory path.
+* `cargo build -p xtask` passes.
+* `cargo run -p xtask -- web-test` passes in Chrome and in Safari.
+* On this Mac's GPU, with `--weights third_party/models/<file>`: `e2e stored-stems` (with the new check of the `segment` peaks), `worker-check`, `weights` (its one known local failure), `separate` and `capture-separate` pass.
+* The before and the after figures of the page's work for one `segment`, for Chrome and for Safari, are in this plan and in the PR.
+* Not verified, to list in the PR: the memory path in the page under WebDriver, which no scenario reaches; the time of the worker's new scan in a browser, which has a native figure only; `worker-check --reference` (TD-8).
+
+## Idempotence and recovery
+
+Each step is one signed commit on `graphs/while-live`.  A session that resumes reads Progress first.  After Step 2, the worker sends peaks and the page still scans, and ignores the field: a valid pair.  A revert of Step 3 alone brings the scan back.  A revert of Step 2 needs a revert of Step 3 first, else the preview of the memory path has no waveform.
+
+## Progress
+
+* [ ] Step 1: the timing line and its figures before the change.
+* [ ] Step 2: the wire, the worker and the check of `e2e stored-stems`.
+* [ ] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.
+* [ ] Step 4: the timing line's future.
+* [ ] The runs of "Validation and acceptance".
+* [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
+
+## Surprises and discoveries
+
+* None yet.
+
+## Decision log
+
+* 2026-12-10, the maintainer: the stem worker sends the peaks with each `segment` (option 2 of 3), and the page's scan leaves.  The peaks of a `segment` come from the `f32` samples.
+* 2026-12-10, agent (the team leader): the browser figure comes from a wasm test with segments of the default size, built with optimisation.  Reason: no e2e scenario reaches the memory path in the page.  `xtask web-test` builds the workspace's crates with no optimisation, so the run sets the optimisation of the test profile from the environment.
+* 2026-12-10, agent (the team leader): the plan had 2 review rounds by a `Plan` agent.  Round 1: 1 blocker (the figures came from a build with no optimisation) and 8 should-fix.  Round 2: no blocker and 4 should-fix, all plan text.  Each is in the plan.
+* 2026-12-10, agent (the team leader): the check of the memory path with the real model is a new check of `e2e stored-stems`, which already runs the worker's memory path.  `e2e separate` stays on the storage path.
+* 2026-12-10, agent (the team leader), after the plan review: the preview takes the peaks of a `segment` through `StemPreview::stored`, called inside the closure of `Assembly::segment`, with no guard of its own.  Reason: `Assembly` runs the closure only for a segment that it takes, and the storage path has no guard either.
+* 2026-12-10, agent (the team leader), after the plan review: the wire field, the worker's sender and the reader of `e2e stored-stems` are one commit (PROTO-1), and each step holds its doc fixes (DOC-1).
+
+## Outcomes and retrospective
+
+To fill in at the end.
