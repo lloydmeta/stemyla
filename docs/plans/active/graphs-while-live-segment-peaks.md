@@ -166,8 +166,18 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 13: the test of Step 2, `a_segment_with_malformed_peaks_fails_its_separation`, has the asserts of no column and no stored frame.
   * Test 14: `a_segment_of_a_dropped_preview_requests_no_repaint` stays and passes.
   * Test 15, `a_segment_fills_the_preview_on_the_memory_path` and `a_stored_input_on_the_memory_path_gets_a_preview`: each "the columns of the wire", left the columns of the samples, right the pairs of the wire.
-* [x] Step 4: the timing line's future.  Done 2026-12-10, in the commit "Remove the timing line of a segment".  The line and its test left (Decision log).  No new test: the tests of Step 3 pass with no change.
-* [ ] The runs of "Validation and acceptance".
+* [x] Step 4: the timing line's future.  Done 2026-12-10, in `98317ea`, "Remove the timing line of a segment".  The line and its test left (Decision log).  No new test: the tests of Step 3 pass with no change.
+* [x] The runs of "Validation and acceptance".  Done 2026-12-10, at `98317ea`, on the M2 Pro, with `CHROMEDRIVER` set and the model file `third_party/models/bs_roformer_sw.f16.safetensors`:
+  * `cargo run -p xtask -- web-test --browser chrome`: 6 crates passed, 650 tests ok, 0 failed.
+  * `cargo run -p xtask -- web-test --browser safari`: 6 crates passed, 650 tests ok, 0 failed.  Safari 27.2.
+  * `(cd app && trunk build --release)`: passed.
+  * `e2e stored-stems`, Chrome 158: 18 ok, 0 failed, with the check of the `segment` peaks.
+  * `e2e worker-check`, Chrome 158, without `--reference` (TD-8): 2 ok, 0 failed.
+  * `e2e weights`, Chrome 158: 16 ok, 1 failed, the known local failure "part 1: the f32 stems have M3's six hashes".
+  * `e2e separate`, Chrome 158: 9 ok, 0 failed.
+  * `e2e capture-separate`, Chrome 158: 18 ok, 0 failed.
+  * `STEMYLA_PERF_WEIGHTS=third_party/models/<file> cargo run -p xtask -- check --tier push`: 15 lines passed.  The perf gate: Chrome 158.0.8127.108, chunk lower quartile 3.44 s (bound 3.77 s); Safari 27.2, 5.29 s (bound 5.91 s).
+  * `cargo build -p xtask`: passed.
 * [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
 
 ## Surprises and discoveries
