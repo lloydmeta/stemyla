@@ -138,12 +138,22 @@ export async function st_write(within, rel, body) {
     return (e && e.name) || "Error";
   }
 }
-export async function st_remove(path) {
+// Removes `path` with all that it holds: "" when it is gone, else the
+// name of the error.  A removal that fails removes nothing, so the log
+// names the path and the error.
+export async function st_remove_why(path) {
   try {
     const [d, n] = split(path);
     await (await dir(d, false)).removeEntry(n, { recursive: true });
-    return true;
-  } catch (e) { return e.name === "NotFoundError"; }
+    return "";
+  } catch (e) {
+    if (e.name === "NotFoundError") return "";
+    console.warn("storage: could not remove", path, e.name);
+    return e.name || "Error";
+  }
+}
+export async function st_remove(path) {
+  return (await st_remove_why(path)) === "";
 }
 export async function st_move(path, from, to) {
   try {
@@ -232,8 +242,13 @@ extern "C" {
     /// already.  True; "gone" when `within` does not exist; else the name
     /// of the error, such as "QuotaExceededError".
     async fn st_write(within: &str, rel: &str, body: &JsValue) -> JsValue;
-    /// Whether `path` is gone (removed, or never there).
+    /// Whether `path` is gone (removed, or never there).  A removal that
+    /// fails logs the path and the name of its error.
     async fn st_remove(path: &str) -> JsValue;
+    /// As [`st_remove`]: "" when `path` is gone, else the name of the
+    /// error.
+    #[cfg(test)]
+    async fn st_remove_why(path: &str) -> JsValue;
     /// Moves the file `from` onto `to` in the folder `path`, replacing
     /// `to`; whether it moved.
     async fn st_move(path: &str, from: &str, to: &str) -> JsValue;
@@ -2455,10 +2470,37 @@ pub(crate) async fn test_settled(id: &str) {
     settled(id).await;
 }
 
-/// Removes every stored session, for a test.
+/// Removes every stored session, for a test.  When a session folder is
+/// left after it, it logs the error of the removal and the names of the
+/// folders.  The test runner prints the console lines of a test that
+/// fails, so a test that fails after a failed clear shows the cause
+/// (TD-127).  It does not panic: the clear at the end of some tests fails
+/// while a read or a write of that test still runs, and the next clear
+/// removes the rest (TD-128).
 #[cfg(test)]
 pub(crate) async fn test_wipe() {
-    st_remove(ROOT).await;
+    if let Some(why) = wipe().await {
+        web_sys::console::warn_1(&format!("storage: {why}").into());
+    }
+}
+
+/// The clear of [`test_wipe`]: `None` when no folder is left in the root
+/// after it, else the error of the removal and the folders left.  It first
+/// ends each open stream of the fake writer, since an open stream keeps
+/// its folder.  A removal that fails with no folder left is not a failed
+/// clear: a write of the test that still runs can keep the root itself,
+/// and `st_remove` logs that error.
+#[cfg(test)]
+async fn wipe() -> Option<String> {
+    crate::writer::fake::end_streams().await;
+    let why = st_remove_why(ROOT).await.as_string().unwrap_or_default();
+    let left: Vec<String> = js_sys::Array::from(&st_list(ROOT).await)
+        .iter()
+        .filter_map(|name| name.as_string())
+        .collect();
+    (!left.is_empty()).then(|| {
+        format!("the clear of the storage root failed ({why}): it left the folders {left:?}")
+    })
 }
 
 /// The writes in progress that [`close`] waits for, for a test.
@@ -2582,6 +2624,31 @@ export function end_refusal() {
   unrefused = null;
   return true;
 }
+// The real `removeEntry` while the test refuses each removal.
+let unremoved = null;
+// The lines of `console.warn` while the test refuses each removal.
+let warned = [];
+let real_warn = null;
+// Each `removeEntry` is refused, and each `console.warn` is recorded.
+export function refuse_removals() {
+  const proto = FileSystemDirectoryHandle.prototype;
+  unremoved = proto.removeEntry;
+  proto.removeEntry = function () {
+    return Promise.reject(new DOMException("refused by the test", "NoModificationAllowedError"));
+  };
+  real_warn = console.warn;
+  warned = [];
+  console.warn = (...parts) => { warned.push(parts.join(" ")); };
+}
+// Puts back the real `removeEntry` and `console.warn`: the recorded
+// lines, joined by newlines.
+export function end_refused_removals() {
+  if (unremoved) FileSystemDirectoryHandle.prototype.removeEntry = unremoved;
+  if (real_warn) console.warn = real_warn;
+  unremoved = null;
+  real_warn = null;
+  return warned.join("\n");
+}
 // The names in the folder `path`, sorted, joined by spaces; null if there
 // is no such folder.
 export async function names_in(path) {
@@ -2613,11 +2680,67 @@ export function lloyd_in_a_larger_buffer(at) {
         /// The names in the folder `path`, sorted, joined by spaces, or
         /// `None` if there is no such folder.
         pub(crate) async fn names_in(path: &str) -> Option<String>;
+        fn refuse_removals();
+        fn end_refused_removals() -> String;
     }
 
     /// Records every write, refusing none.
     pub(crate) fn spy() {
         start_spy(&JsValue::UNDEFINED, f64::INFINITY);
+    }
+
+    /// TD-127: a test that ends before the `write-end` of a file leaves a
+    /// write stream of the fake writer open, and an open stream keeps its
+    /// folder from a removal.  The clear of the tests ends each such
+    /// stream first, so it removes the folder.
+    #[wasm_bindgen_test]
+    async fn the_clear_ends_each_open_stream_of_the_fake_writer() {
+        test_wipe().await;
+        write("sessions/9/meta", b"lloyd").await.expect("a session");
+        let block = WriteRequest::Block {
+            within: "sessions/9".into(),
+            rel: "src/0.f32".into(),
+            at: 0,
+            bytes: js_sys::Uint8Array::from(&[1u8, 2, 3, 4][..]),
+        };
+        let wrote = crate::writer::client().write(&block).await.is_ok();
+        // The control: with the stream open, a removal removes nothing.
+        let removed = test_remove(ROOT).await;
+        let held = names_in("sessions").await;
+        let cleared = wipe().await;
+        let left = names_in("sessions").await;
+        assert!(wrote, "the block at 0 opens the stream");
+        assert!(!removed, "an open stream keeps its folder");
+        assert_eq!(held.as_deref(), Some("9"));
+        assert_eq!(cleared, None, "the clear ends the stream first");
+        assert_eq!(left, None, "the root is gone");
+    }
+
+    /// TD-127: a removal that fails says so.  The page logs the path and
+    /// the name of the error.  The clear of the tests gives the name of
+    /// the error and each folder that is left, and `test_wipe` logs them,
+    /// so a test that fails after a failed clear shows the cause.
+    #[wasm_bindgen_test]
+    async fn a_failed_removal_names_its_error_and_what_is_left() {
+        test_wipe().await;
+        write("sessions/9/meta", b"lloyd").await.expect("a session");
+        refuse_removals();
+        let removed = test_remove("sessions/9").await;
+        test_wipe().await;
+        let lines = end_refused_removals();
+        test_wipe().await;
+        assert!(!removed, "the removal failed");
+        assert_eq!(
+            lines.lines().collect::<Vec<_>>(),
+            [
+                "storage: could not remove sessions/9 NoModificationAllowedError",
+                &format!("storage: could not remove {ROOT} NoModificationAllowedError"),
+                "storage: the clear of the storage root failed (NoModificationAllowedError): it \
+                 left the folders [\"9\"]",
+            ],
+            "one line for each failed removal, then the line of the clear"
+        );
+        assert_eq!(names_in("sessions").await, None, "the last clear worked");
     }
 
     /// MEM-5: a view reaches storage as a whole array.  The spy sees what
@@ -2627,7 +2750,7 @@ export function lloyd_in_a_larger_buffer(at) {
     /// end, so `whole` must check both the offset and the length.
     #[wasm_bindgen_test]
     async fn a_view_is_written_whole() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let starts = [0, 4, 11];
         let mut written = Vec::new();
         spy();
@@ -2642,7 +2765,7 @@ export function lloyd_in_a_larger_buffer(at) {
             let back = read(&format!("sessions/v/{at}")).await;
             assert_eq!(back.as_deref(), Some(&b"lloyd"[..]), "view at {at}");
         }
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     fn blob(bytes: &[u8]) -> web_sys::Blob {
@@ -2654,7 +2777,7 @@ export function lloyd_in_a_larger_buffer(at) {
     /// session, which would otherwise hold the file and never be listed.
     #[wasm_bindgen_test]
     async fn a_failed_save_leaves_no_session() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         start_spy(&JsValue::UNDEFINED, 1.0);
         let saved = save_sources(&[("acme.wav".into(), blob(&tone(80)))], 44_100).await;
         let record = stop_spy();
@@ -2662,7 +2785,7 @@ export function lloyd_in_a_larger_buffer(at) {
         let error = saved.expect_err("refused").to_string();
         assert!(error.ends_with("/meta (QuotaExceededError)"), "{error}");
         assert_eq!(st_list(ROOT).await.unchecked_into::<Array>().length(), 0);
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     #[wasm_bindgen(inline_js = r#"
@@ -2679,7 +2802,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// one could never remove the other's folder.
     #[wasm_bindgen_test]
     async fn two_saves_in_one_millisecond_get_two_sessions() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         freeze_now(1_792_640_000_000.0);
         let first = save_sources(&[("acme.wav".into(), blob(&tone(80)))], 44_100).await;
         let second = save_sources(&[("beachape.wav".into(), blob(&tone(80)))], 44_100).await;
@@ -2687,7 +2810,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         let (first, second) = (first.expect("saved"), second.expect("saved"));
         assert_ne!(first, second);
         assert_eq!(list().await.len(), 2);
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// After a reload the last id is gone, so a clock that went back can
@@ -2695,7 +2818,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// failure then cannot remove the stored session.
     #[wasm_bindgen_test]
     async fn a_save_never_takes_a_stored_session_id() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let stored = "1792640000000";
         write(&format!("{ROOT}/{stored}/meta"), b"name\tacme\n")
             .await
@@ -2709,7 +2832,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         assert_eq!(record, "refused");
         assert!(saved.is_err());
         assert!(read(&format!("{ROOT}/{stored}/meta")).await.is_some());
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// A stereo tone as a WAV file of `frames` frames at 44.1 kHz.
@@ -2722,7 +2845,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// page needs no copy of its bytes to save it.
     #[wasm_bindgen_test]
     async fn sources_are_saved_from_their_files() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let file = blob(&tone(800));
         start_spy(&file, f64::INFINITY);
         let saved = save_sources(&[("Lloyd - Tune.wav".into(), file)], 44_100).await;
@@ -2739,7 +2862,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             .expect("stored")
             .expect("readable");
         assert_eq!((got, song.frames, meta.rate), (id, 800, 44_100));
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// A session `id` with one source file and the `stem` lines of an
@@ -2764,7 +2887,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// `meta` names the new stems, once every file has moved.
     #[wasm_bindgen_test]
     async fn stored_stems_replace_the_kept_stems() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000000";
         let before = plant_session(id, &["old"]).await;
         let stems = format!("{ROOT}/{id}/stems");
@@ -2800,7 +2923,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         ));
         assert_eq!(meta.stems, names);
         assert_eq!((meta.files, meta.name), (before.files, before.name));
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// After the moves, the reader of a growing song reads each stem by its
@@ -2809,7 +2932,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// finding 3-5).
     #[wasm_bindgen_test]
     async fn the_paused_keep_gives_the_reader_each_stem_by_its_name() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000002";
         plant_session(id, &[]).await;
         let stems = format!("{ROOT}/{id}/stems");
@@ -2834,7 +2957,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             )))
             .collect();
         assert_eq!(growth.paths(), expected, "the reader's paths");
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// M4: the cut of the stems of a trimmed capture writes each header as
@@ -2843,7 +2966,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// header states the frames of the kept song.
     #[wasm_bindgen_test]
     async fn the_cut_writes_each_stem_header_whole_while_the_reader_pauses() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000003";
         plant_session(id, &[]).await;
         let stems = format!("{ROOT}/{id}/stems");
@@ -2904,7 +3027,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
                 "the header of {name}"
             );
         }
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// D5 of M3: when a file cannot move, `meta` names no stems, so a
@@ -2912,7 +3035,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// that stem from its `.part` file.
     #[wasm_bindgen_test]
     async fn a_stem_that_cannot_move_leaves_no_stem_lines() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000001";
         plant_session(id, &["bass", "drums"]).await;
         let stems = format!("{ROOT}/{id}/stems");
@@ -2935,7 +3058,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         ));
         assert!(meta.stems.is_empty(), "{:?}", meta.stems);
         assert_eq!(meta.files.len(), 1, "the song stays");
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// Finding 2-5 of review round 2: when the moves end and `meta` cannot
@@ -2943,7 +3066,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// separations.  The second write of `meta` is refused.
     #[wasm_bindgen_test]
     async fn a_stop_after_the_moves_leaves_no_stem_lines() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000002";
         plant_session(id, &["bass"]).await;
         let stems = format!("{ROOT}/{id}/stems");
@@ -2966,14 +3089,14 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             &read(&format!("{ROOT}/{id}/meta")).await.expect("meta"),
         ));
         assert!(meta.stems.is_empty(), "{:?}", meta.stems);
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// Finding 2-5: when `meta` cannot drop the old `stem` lines, nothing
     /// moves, so the kept stems stay as they were.
     #[wasm_bindgen_test]
     async fn a_refused_meta_moves_nothing() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000003";
         plant_session(id, &["bass"]).await;
         let stems = format!("{ROOT}/{id}/stems");
@@ -2999,14 +3122,14 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             &read(&format!("{ROOT}/{id}/meta")).await.expect("meta"),
         ));
         assert_eq!(meta.stems, ["bass"], "the kept stems stay");
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// D6 of M3: a stored stem reads back as its 16-bit samples, padded to
     /// the song's frames.
     #[wasm_bindgen_test]
     async fn a_stored_stem_reads_back_to_the_song_frames() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let path = format!("{ROOT}/1/stems/bass.wav");
         let left = [0.5, -0.25, 1.0 / 3.0];
         let right = [1.5, -1.0, 0.0];
@@ -3022,7 +3145,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         let missing = read_stem(&format!("{ROOT}/1/stems/drums.wav"), "drums", 5).await;
         let error = missing.expect_err("no file").to_string();
         assert!(error.contains("stem drums is missing"), "{error}");
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// A song of one source lane, `frames` long.
@@ -3142,7 +3265,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     #[wasm_bindgen_test]
     async fn a_stored_song_is_shown_with_no_samples() {
         const MB: f64 = 1e6;
-        st_remove(ROOT).await;
+        test_wipe().await;
         let client = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
         let mut opens = Vec::new();
         store_start_read_spy();
@@ -3177,7 +3300,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             ));
         }
         let reads = store_stop_read_spy();
-        st_remove(ROOT).await;
+        test_wipe().await;
         for (seconds, _, peak, no_samples, stored, note, lanes) in &opens {
             println!("open of {seconds} s: the heap peaked {peak:.1} MB above its start");
             assert!(no_samples, "{seconds} s: no lane has samples");
@@ -3211,7 +3334,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// WebAssembly memory would hide (the tests share one memory).
     #[wasm_bindgen_test]
     async fn write_mix_reads_lane_audio_in_blocks() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000030";
         plant_session(id, &[]).await;
         let frames = 30 * 44_100;
@@ -3261,7 +3384,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         let peak = (PEAK.with(Cell::get) - before) as f64 / 1e6;
         let record = stop_spy();
         let got = read(&mix_path(id)).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         written.expect("written");
         assert!(from_storage, "the lanes are read from storage");
         let blocks = frames.div_ceil(MIX_BLOCK_FRAMES);
@@ -3286,7 +3409,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// array.
     #[wasm_bindgen_test]
     async fn the_mix_is_written_in_whole_blocks() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000010";
         plant_session(id, &[]).await;
         spy();
@@ -3297,14 +3420,14 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             record, "whole whole whole",
             "two blocks of the mix, then meta"
         );
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// D1 and D3 of M4: the mix file holds the song's one lane, or the mix
     /// of its sources, interleaved, bit for bit, and `meta` names it.
     #[wasm_bindgen_test]
     async fn a_stored_mix_holds_the_song_interleaved() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let frames = MIX_BLOCK_FRAMES + 1000;
         let lane = one_lane(frames);
         let sources = three_sources(frames);
@@ -3349,21 +3472,21 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             Some(false),
             "a forgotten session does not come back"
         );
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// Finding 2-3 of review round 2 of M4: a mix write whose stream
     /// cannot open leaves no `.part` file.
     #[wasm_bindgen_test]
     async fn a_refused_mix_stream_leaves_no_part_file() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000030";
         plant_session(id, &[]).await;
         refuse_next_writable();
         let written = write_mix(id, input_of(&one_lane(1000))).await;
         let error = written.expect_err("refused").to_string();
         let part = file_size(&format!("{}.part", mix_path(id))).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(error.contains("NoModificationAllowedError"), "{error}");
         assert_eq!(part, None, "no .part file is left");
     }
@@ -3373,7 +3496,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// ends at its use.
     #[wasm_bindgen_test]
     async fn an_unused_refusal_ends_and_a_used_one_is_gone() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let path = format!("{ROOT}/lloyd");
         end_refusal();
         // A second refusal before a call keeps the real `createWritable`.
@@ -3387,7 +3510,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         let refused = write(&path, b"passw0rd").await;
         let after_the_use = (refusal_waits(), write(&path, b"passw0rd").await);
         let read = test_read(&path).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(waited, "a refusal waits for its call");
         assert!(ended, "end_refusal ends a refusal that waits");
         assert!(!again, "no refusal waits after its end");
@@ -3404,7 +3527,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
     /// 85 MB.  The lanes share one buffer, which the test keeps alive.
     #[wasm_bindgen_test]
     async fn the_mix_write_makes_no_song_length_buffer() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let frames = 4 * 60 * 44_100;
         let wave: Samples = (0..frames)
             .map(|i| 0.3 * (0.01 * i as f32).sin())
@@ -3438,7 +3561,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             results.push((case, grown, size));
         }
         drop(wave);
-        st_remove(ROOT).await;
+        test_wipe().await;
         for (case, grown, size) in results {
             assert_eq!(
                 size,
@@ -3457,7 +3580,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         write("sessions/1/meta", b"name\tacme\n")
             .await
             .expect("written");
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(st_list(ROOT).await.unchecked_into::<Array>().length() == 0);
         let refused = write_bytes("sessions/42", "stems/bass.wav", &[1, 2, 3]).await;
         assert_eq!(
@@ -3477,7 +3600,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             read("sessions/42/stems/bass.wav").await,
             Some(vec![1, 2, 3])
         );
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     #[wasm_bindgen(inline_js = r#"
@@ -3612,7 +3735,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// `decoded` line and the `mix` line of the new mix.
     #[wasm_bindgen_test]
     async fn a_decode_is_kept_with_its_decoded_and_mix_lines() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000040";
         plant_session(id, &["bass"]).await;
         let sources = sources_of(&["drums", "classic drums"]);
@@ -3633,7 +3756,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         );
         assert_eq!(meta.stems, ["bass"], "the other lines stay");
         assert_eq!(file_size(&mix_path(id)).await, Some(8.0 * frames as f64));
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// C of the catch-up plan (MixBusy): a separation names the session,
@@ -3643,7 +3766,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// page.  A usable `mix` line keeps its mix.
     #[wasm_bindgen_test]
     async fn a_decode_is_kept_while_a_separation_names_the_session() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let sources = sources_of(&["drums"]);
         let frames = 3_000;
         let kept_mix = vec![3u8; 8 * frames];
@@ -3679,7 +3802,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         let meta = meta_now(id).await.expect("meta");
         assert_eq!(meta.decoded.map(|d| d.frames), Some(frames));
         assert_eq!(meta.mix, Some((frames, MIX_FORMAT.into())));
-        st_remove(ROOT).await;
+        test_wipe().await;
     }
 
     /// A [`engine::mixdown::Pcm`] that is not ready until `open` is set.
@@ -3724,7 +3847,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// The session is complete, with no decode on the page.
     #[wasm_bindgen_test]
     async fn a_decode_waits_for_a_mix_write_and_keeps_its_mix() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000043";
         let sources = sources_of(&["drums"]);
         let song = one_lane(1_000);
@@ -3755,7 +3878,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         let mix = read(&mix_path(id)).await;
         let parts = parts_left(id, frames, &sources).await;
         let meta = meta_now(id).await.expect("meta");
-        st_remove(ROOT).await;
+        test_wipe().await;
         written.expect("the mix is written");
         kept.expect("the decode is kept");
         assert!(waited, "the decode waits for the mix write");
@@ -3771,7 +3894,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// writes nothing.
     #[wasm_bindgen_test]
     async fn a_usable_mix_of_the_song_is_not_written_again() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000044";
         let song = one_lane(1_000);
         let kept_mix = vec![5u8; 8 * song.frames];
@@ -3781,7 +3904,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         let written = write_mix(id, input_of(&song)).await;
         let record = stop_spy();
         let mix = read(&mix_path(id)).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         written.expect("kept");
         assert_eq!(record, "", "no write");
         assert!(mix == Some(kept_mix), "the mix stays");
@@ -3802,7 +3925,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// keep path ends.
     #[wasm_bindgen_test]
     async fn the_keep_path_does_not_wait_for_its_own_guard() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000043";
         let frames = 2_000;
         plant_mix_line(id, frames).await;
@@ -3821,14 +3944,14 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         });
         let ended = set_within(3_000, &done).await;
         drop(guard);
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(ended, "D7 under its own guard ends");
     }
 
     /// D9: `forget` waits for a decode of the session to end.
     #[wasm_bindgen_test]
     async fn forget_waits_for_a_decode() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000044";
         plant_session(id, &[]).await;
         let guard = DecodeGuard::new(id);
@@ -3842,7 +3965,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         let still_there = read(&format!("{ROOT}/{id}/meta")).await.is_some();
         drop(guard);
         let ended = set_within(3_000, &forgotten).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(!during && still_there, "forget waits while the decode runs");
         assert!(ended, "forget ends once the decode ends");
     }
@@ -3854,7 +3977,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// so both the stem lines and the `decoded` line stay.
     #[wasm_bindgen_test]
     async fn two_writers_of_meta_keep_each_others_lines() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000070";
         plant_session(id, &[]).await;
         let frames = 2_000;
@@ -3872,7 +3995,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         let kept = keep_decoded(id, &sources, frames, true, &[2]).await;
         let stems_kept = set_within(3_000, &stems_done).await;
         let meta = meta_now(id).await.expect("meta");
-        st_remove(ROOT).await;
+        test_wipe().await;
         kept.expect("kept");
         assert!(stems_kept, "the stems are kept");
         assert_eq!(meta.stems, ["bass"], "the stem lines stay");
@@ -3889,7 +4012,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     #[wasm_bindgen_test]
     async fn saved_stems_and_a_kept_decode_keep_each_others_lines() {
         for delay in [0, 5, 20] {
-            st_remove(ROOT).await;
+            test_wipe().await;
             let id = "1792640000072";
             plant_session(id, &[]).await;
             let frames = 2_000;
@@ -3909,7 +4032,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
             let kept = keep_decoded(id, &sources, frames, true, &[2]).await;
             let stems_saved = set_within(3_000, &saved).await;
             let meta = meta_now(id).await.expect("meta");
-            st_remove(ROOT).await;
+            test_wipe().await;
             kept.unwrap_or_else(|e| panic!("delay {delay}: {e:#}"));
             assert!(stems_saved, "delay {delay}: the stems are saved");
             assert_eq!(meta.stems, ["bass"], "delay {delay}: the stem lines stay");
@@ -3948,7 +4071,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// names from it.  MEM-5: the spy sees one write, of a whole array.
     #[wasm_bindgen_test]
     async fn a_rename_keeps_each_other_line_of_meta() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000080";
         let before = full_meta();
         write(&format!("{ROOT}/{id}/meta"), before.to_text().as_bytes())
@@ -3958,7 +4081,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         let renamed = rename(id, "lloyd").await;
         let record = stop_spy();
         let meta = meta_now(id).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         renamed.expect("renamed");
         assert_eq!(
             record, "whole",
@@ -3974,13 +4097,13 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// M5 of listen-along: the Storage list reads the new name.
     #[wasm_bindgen_test]
     async fn the_list_gives_the_new_name_after_a_rename() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let (id, other) = ("1792640000081", "1792640000082");
         plant_session(id, &[]).await;
         plant_session(other, &[]).await;
         let renamed = rename(id, "beachape").await;
         let listed = list().await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         renamed.expect("renamed");
         let names: Vec<(&str, &str)> = listed
             .iter()
@@ -3993,13 +4116,13 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// not make its folder again.
     #[wasm_bindgen_test]
     async fn a_rename_of_a_forgotten_session_fails_and_makes_no_folder() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000083";
         plant_session(id, &[]).await;
         assert!(forget(id).await, "forgotten");
         let renamed = rename(id, "lloyd").await;
         let folder = st_exists(&format!("{ROOT}/{id}")).await.as_bool();
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(renamed.is_err(), "the rename fails");
         assert_eq!(folder, Some(false), "no folder");
     }
@@ -4009,7 +4132,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// rename keeps it.
     #[wasm_bindgen_test]
     async fn a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000084";
         plant_session(id, &[]).await;
         let held = lock_meta(id).await;
@@ -4028,7 +4151,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         drop(held);
         let ended = set_within(3_000, &done).await;
         let meta = meta_now(id).await.expect("meta");
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(waited, "the rename waits for the lock");
         assert!(ended, "the rename ends after the lock");
         assert_eq!(meta.name, "lloyd", "the new name");
@@ -4040,7 +4163,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// removes meanwhile.  Then both end, and the folder is gone.
     #[wasm_bindgen_test]
     async fn a_forget_waits_for_a_rename_in_flight() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000085";
         plant_session(id, &[]).await;
         let held = lock_meta(id).await;
@@ -4057,7 +4180,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
             waits += 1;
         }
         let folder = st_exists(&format!("{ROOT}/{id}")).await.as_bool();
-        st_remove(ROOT).await;
+        test_wipe().await;
         assert!(
             waited && meta_kept,
             "the forget waits while the rename runs"
@@ -4072,7 +4195,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
     /// place, and the session heals.
     #[wasm_bindgen_test]
     async fn a_mix_line_with_a_wrong_size_file_is_replaced() {
-        st_remove(ROOT).await;
+        test_wipe().await;
         let id = "1792640000071";
         let frames = 2_000;
         plant_mix_line(id, frames).await;
@@ -4083,7 +4206,7 @@ export function store_sleep(ms) { return new Promise((r) => setTimeout(r, ms)); 
         plant_parts(id, frames, &sources, true).await;
         let kept = keep_decoded(id, &sources, frames, true, &[2]).await;
         let mix = read(&mix_path(id)).await;
-        st_remove(ROOT).await;
+        test_wipe().await;
         kept.expect("kept");
         assert_eq!(mix, Some(vec![7; 8 * frames]), "the worker's mix");
     }
