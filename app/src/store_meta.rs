@@ -394,8 +394,9 @@ mod name_tests {
 /// also when the last write named the same session: the file can change
 /// outside this page (review rounds speed 5 to 7 of M8).  The turns go in
 /// the order of the first poll of each request.  A removal of the file, or
-/// of the folder that holds it, takes a turn too ([`LastCurrent::hold`]):
-/// a removal fails while a write of the file runs.
+/// of the folder that holds it, takes a turn too ([`LastCurrent::hold`]).
+/// A write that runs during the removal can fail it, or can make the file
+/// again after it.
 #[derive(Default)]
 pub struct LastCurrent {
     state: std::cell::RefCell<CurrentState>,
@@ -515,22 +516,28 @@ impl LastCurrent {
     /// folder that holds it, and gives the result of `work`.  Each request
     /// that was polled before it has ended its write, and no write runs
     /// during `work`.  With `forgotten`, a request for that session that
-    /// still waits writes nothing after it: the session is removed.
+    /// waits when the turn starts, or that comes during `work`, writes
+    /// nothing after it: the session is removed.  A request that comes
+    /// after the end of `work` writes.
     pub async fn hold<F: std::future::Future>(
         &self,
         forgotten: Option<&str>,
         work: impl FnOnce() -> F,
     ) -> F::Output {
         Turn::of(self).await;
-        if let Some(id) = forgotten {
-            let mut state = self.state.borrow_mut();
-            if state.wanted.as_deref() == Some(id) {
-                state.wanted = None;
-            }
-        }
+        self.drop_wanted(forgotten);
         let done = work().await;
+        self.drop_wanted(forgotten);
         self.end_turn();
         done
+    }
+
+    /// Drops the last request, if it asks for the session `forgotten`.
+    fn drop_wanted(&self, forgotten: Option<&str>) {
+        let mut state = self.state.borrow_mut();
+        if forgotten.is_some() && state.wanted.as_deref() == forgotten {
+            state.wanted = None;
+        }
     }
 }
 
@@ -728,6 +735,42 @@ mod tests {
         gates.borrow()[0].1.set(Some(true));
         assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(true));
         assert_eq!(*file.borrow(), "acme");
+    }
+
+    /// Finding 2-1 of review round 2 of TD-128: a request for the forgotten
+    /// session that comes while the removal runs writes nothing too.
+    #[test]
+    fn a_hold_drops_a_request_that_comes_during_its_work() {
+        use std::task::{Context, Poll, Waker};
+        let file = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let gates: Gates = std::rc::Rc::default();
+        let last = LastCurrent::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let gate = std::rc::Rc::new(std::cell::Cell::new(None));
+        let removal = Write {
+            id: "removed".into(),
+            gate: std::rc::Rc::clone(&gate),
+            file: std::rc::Rc::clone(&file),
+        };
+        let mut hold = Box::pin(last.hold(Some("lloyd"), || removal));
+        assert!(hold.as_mut().poll(&mut cx).is_pending(), "the removal runs");
+        let mut b = Box::pin(last.make("lloyd", writer(&gates, &file)));
+        assert!(b.as_mut().poll(&mut cx).is_pending(), "B waits");
+        gate.set(Some(true));
+        assert_eq!(hold.as_mut().poll(&mut cx), Poll::Ready(true));
+        assert_eq!(
+            b.as_mut().poll(&mut cx),
+            Poll::Ready(false),
+            "the request that came during the removal writes nothing"
+        );
+        assert_eq!(gates.borrow().len(), 0, "no write of the forgotten session");
+        assert_eq!(*file.borrow(), "removed");
+        // A request that comes after the Forget writes, as before.
+        let mut c = Box::pin(last.make("lloyd", writer(&gates, &file)));
+        assert!(c.as_mut().poll(&mut cx).is_pending(), "C writes");
+        gates.borrow()[0].1.set(Some(true));
+        assert_eq!(c.as_mut().poll(&mut cx), Poll::Ready(true));
+        assert_eq!(*file.borrow(), "lloyd");
     }
 
     /// A Forget of a session takes a turn with the name of the session.  A

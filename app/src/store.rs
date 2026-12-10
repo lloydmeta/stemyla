@@ -1011,9 +1011,11 @@ pub async fn list() -> Vec<(String, Meta)> {
 /// Deletes session `id` (song and stems) once any save into it has
 /// finished; false if the browser refused.  If `sessions/current` names
 /// the session, it removes that file too.  That removal takes the write
-/// turn of [`make_current`], since a removal fails while a write of the
-/// file runs.  A request for the session that still waits then writes
-/// nothing, so the file does not name a removed session.
+/// turn of [`make_current`]: a write that runs during the removal can
+/// fail it, or can make the file again after it.  A request for the
+/// session that waits at that time, or that comes during the removal,
+/// writes nothing.  A request that comes after the removal writes the
+/// file again.
 pub async fn forget(id: &str) -> bool {
     settled(id).await;
     let removed = st_remove(&format!("{ROOT}/{id}")).await.as_bool() == Some(true);
@@ -1993,7 +1995,7 @@ pub async fn usable_mix_frames(id: &str, meta: &Meta) -> Option<usize> {
 /// ended well, and no later request asked for another session meanwhile
 /// (finding 4-2 of review round 4 of M5).  One write runs at a time, and each request writes, so
 /// a request after `forget` removed the file writes it again.  A request
-/// that waits while `forget` removes its session writes nothing.  A request
+/// that waits or comes while `forget` removes its session writes nothing.  A request
 /// that a later one replaced, or whose write failed, gives `false`: the
 /// last request wins (`LastCurrent`).
 pub async fn make_current(id: &str) -> bool {
