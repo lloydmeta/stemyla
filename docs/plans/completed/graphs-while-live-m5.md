@@ -302,7 +302,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `CHROMEDRIVER=$CHROMEDRIVER STEMYLA_PERF_WEIGHTS=third_party/models/bs_roformer_sw.f16.safetensors cargo run -p xtask -- check --tier push`: 15 passed.  The perf gate passed in Chrome (chunk lower quartile 3.46 s, bound 3.77 s) and in Safari (5.51 s, bound 5.91 s).  Then `cargo build -p xtask` passed.
   * `git diff --stat 33d93e1..HEAD` names no file of `worker/`, `decoder/` or `writer/`.  Of `protocol/src/`, it names `lib.rs`: 3 lines of doc text in place of 2.  In `app/tests/snapshots/`, `growing_stem_waves.png` changed and `stem_preview.png` is new.
   * Not run, as the plan says: `e2e stored-stems`, `worker-check` and `weights`.  No e2e scenario ran in Safari.  The tab route did not run (TD-109).
-* [x] The review rounds.  Done 2026-12-10: 3 rounds, 19 agents, 1,222,962 tokens, 27.5 wall minutes, 0 interventions.  The log is `docs/reviews/graphs-while-live-m5.md`.
+* [x] The review rounds.  Done 2026-12-10: 6 rounds, 33 agents, 1,842,563 tokens, 39.3 wall minutes, 1 intervention.  Rounds 1 to 3 came before the first close-out.  Rounds 4 to 6 are late rounds, after the intent review and the maintainer's request on TD-127.  The log is `docs/reviews/graphs-while-live-m5.md`.
   * Round 1, 2026-12-10: 3 confirmed should-fix (1-1, 1-2, 1-3), 5 nits (1-4 to 1-8), and one missed mutant, refuted (1-9: `>` to `>=` in `stem_waves_before_the_end_check` is equivalent).  The fixes are in one commit, "review round 1 fixes".
     * 1-1 (VERIFY-1): wasm tests 16, 18 and 19 count the requests for a repaint, with `Context::set_request_repaint_callback`.  The context calls its callback for the first request after a pass only, so the helper runs empty passes of the context first.  With the two `ctx.request_repaint()` calls removed, test 16 failed on "a repaint for each stored", (0, 0) for (1, 1), and test 19 on "a repaint for each segment", (0, 0) for (1, 1).  The `stored` arm requests no repaint after the preview is dropped, and test 18 asserts that.  Mutant by hand, restored: with a request for each `stored` of the storage path, test 18 failed on "no repaint after the drop", 1 for 0.
     * 1-2 (VERIFY-1): the filter `live.is_none()` left `lanes_view`, with a comment.  The state is not reachable, so no test came in its place.  The plan's Step 5 and its Decision log line follow.  `docs/ARCHITECTURE.md` did not name the guard.
@@ -332,6 +332,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * TD-127, 2026-12-10, at the maintainer's request: the cause of the Safari failure of CI is found and fixed, in its own commit.  With no end of the streams in the clear, `the_clear_ends_each_open_stream_of_the_fake_writer` failed on "the clear ends the stream first": the clear gave "NoModificationAllowedError" and the folder "9".  With no log line in `st_remove`, `a_failed_removal_names_its_error_and_what_is_left` failed on "one line for each failed removal", no line for 2.  With a `test_wipe` that logs nothing, it failed with 2 lines for 3.  Both passed in Chrome and in Safari on the real code.  The full `web-test` passed in Safari and in Chrome: 396 lib tests of `app` in each.
   * Round 4, 2026-12-10, the late rule: 3 confirmed should-fix, each significant (4-1 a bug, 4-2 and 4-3 on DOC-1), 5 nits (reported, not fixed), and one missed mutant, refuted (4-9: the line runs on wasm32 only).  4-1: a capture that started between `done` and the arrival of the stems kept the preview lanes of the earlier song under the growing song.  `a_capture_that_starts_after_done_removes_the_preview_lanes` failed first on "a growing song has no preview", with its 3 controls passed.  `song_changes` is now the one rule for an open, the start of a capture and the close of a song.  4-2: the first sentence of the paragraph of `docs/ARCHITECTURE.md` no longer says that `done` ends the preview on each path.  4-3: the parent plan had 4 stale lines; the orchestrator has the text.
   * Round 5, 2026-12-10, the late rule: 1 confirmed should-fix on VERIFY-1 (5-1, not significant), 3 nits (reported, not fixed), and no missed mutant (5 tested, 5 caught).  5-1: no test covered the call of `song_changes` in `close_song`.  `the_close_of_a_song_removes_a_held_preview` is new.  With the old line in `close_song`, it failed on "no preview with no song".  No preview can be held at a close today, so the call is a second guard.
+  * Round 6, 2026-12-10, the late rule: no findings, and no mutant in the diff.  No fix and no commit.  The stop rule of decision 0024 holds, so round 6 is the last round.
 
 ## Surprises and discoveries
 
@@ -391,6 +392,8 @@ Achieved:
 * The log line of the stem lanes has no prefix of its own; the link adds "listen: " and the separator adds "separator: ".  `e2e separate` checks the first such line before the end of the separation.
 * No wire message and no worker changed.
 * The review had 3 rounds, 19 agents, 1,222,962 tokens and 27.5 wall minutes.  It confirmed 6 should-fix, none significant: 3 weak tests on VERIFY-1 and 3 doc sentences on DOC-1.
+* After this retrospective was first written, the intent review and the maintainer's request on TD-127 gave 3 more rounds.  In all: 6 rounds, 33 agents, 1,842,563 tokens and 39.3 wall minutes.  Round 4 confirmed one bug of the fix that it reviewed (a capture that started after `done` kept the preview lanes) and two doc findings.  Round 5 confirmed one weak test.  Round 6 had no findings.
+* TD-127 is closed: the tests' clear of storage ends each open stream of the fake writer first.  TD-128 is new.
 
 Not achieved, or left for later:
 
@@ -405,6 +408,8 @@ Not achieved, or left for later:
 
 To do differently:
 
+* When a fix adds state that a change of the song must end, list each place that changes the song first.  The fix of the intent review cleared the held preview in `open_song` only, and round 4 found the start of a capture.  One function for each change of the song (`song_changes`) is the form that the first fix needed.
+* Before a new check is made loud, run the whole suite with it.  A `test_wipe` that panics failed 6 tests that pass, at clears that always failed in silence.
 * Put each edge of a new snapshot on a whole pixel from the start, and assert it.  The first `stem_preview` passed on the Mac and failed on CI's renderer.
 * When a round's fix adds a rule to a check, search the docs for each text that lists the rules of that check.  Rounds 2 and 3 each confirmed a doc sentence that the round before made wrong.
 * Read the result of each job of the last CI run that passed before a search for a cause.  That one fact, with the diff since, answered the Safari failure faster than the probe did.
