@@ -181,14 +181,24 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * 1-9, `the_suspended_graphs_line_is_the_text_of_the_app` (`xtask`), with the constant changed to "the stem graphs were suspended": "suspended_line has no "format!(\"the stem graphs were suspended": ...".
   * 1-10 to 1-20 and 1-22: `Peaks::columns` left, so its 12 mutants left with it.
   * 1-1, 1-5, 1-6, 1-7 and 1-8 are text only.
-* [ ] The review rounds (decision 0024).
-
 * [x] Review round 2, 2026-12-11: 5 findings fixed in the commit "review round 2 fixes": 1 should-fix on the plan's text (2-1) and 4 nits.  `misfit` makes the text of the counts only for columns that do not fit (2-5).  No test changed: the tests of the cause pass with no change of an assert.  The mutants run of the round missed none.
 * [x] Review round 3, 2026-12-11: 3 findings fixed in the commit "review round 3 fixes": 1 should-fix on VERIFY-1 (3-1) and 2 nits on a test doc and the comment of `HASH_SETS` (3-2, 3-3).  Finding 3-1 has 4 new cases, each with 4 columns at 868 of 2,000 frames.  Each passed at once.  The mutant by hand at each of the five call sites gave the frames so far in the place of the song's frames, and each failed the same assert: left `None`, right `Some("the peaks have 4 columns at 868 of 2000 frames, where 3 fit")`.
   * `StemPreview::stored` (`app/src/listen.rs`): the native test `a_preview_gives_the_songs_frames_of_a_reply_to_the_fit_rule`.
   * `Link::stored` (`app/src/listen/growing.rs`), and `link.stored` of the `stored` arm of `onmessage`: the wasm test `a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_link`, one mutant for each site.
   * `preview.stored` of the `segment` arm: the wasm test `a_segment_gives_the_songs_frames_to_the_fit_rule_of_the_preview`, with `end` in the place of `len`.
   * `preview.stored` of the `stored` arm: the wasm test `a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_preview`.
+* [x] Review round 4, 2026-12-11, a late round on the fix range of round 3: no findings from 3 reviewers, and no mutant in the diff.  No fix commit.  It is the last round.
+* [x] The review rounds (decision 0024).  Done 2026-12-11: 4 rounds on base `0e73083`, 21 agents, 1,323,793 tokens, 38.1 wall minutes, 0 interventions in the rounds.  No blocker.  Confirmed: 5 should-fix from reviewers, 1 of them significant (1-2, the sentence of `.claude/rules/protocol.md`), and 12 missed mutants of one method that left.  1 missed mutant is refuted (1-21, code for wasm32 only).  Each confirmed finding and each nit of rounds 1 to 3 is fixed.  No finding is reported and not fixed.  The orchestrator copies the log to `docs/reviews/`.
+* [x] The checks at the last code commit, `a56aadc`, 2026-12-11, on the M2 Pro, with `CHROMEDRIVER` set and the model file `third_party/models/bs_roformer_sw.f16.safetensors`.  The commit that completes this plan changes only the plan's path in docs and in test comments.
+  * `STEMYLA_PERF_WEIGHTS=third_party/models/<file> cargo run -p xtask -- check --tier push`: 15 lines passed (the orchestrator's run).  `cargo build -p xtask`: passed.
+  * `cargo run -p xtask -- web-test --browser chrome`: 6 crates passed, 661 tests ok, 0 failed.
+  * `cargo run -p xtask -- web-test --browser safari`: 6 crates passed, 661 tests ok, 0 failed.
+  * `(cd app && trunk build --release)`: passed.
+  * `e2e stored-stems`, Chrome: 18 ok, 0 failed.
+  * `e2e worker-check`, Chrome: 2 ok, 0 failed.  With `--reference third_party/roformer/web`: 4 ok, 0 failed.
+  * `e2e weights`, Chrome: 17 ok, 0 failed, with "the six hashes of a known GPU: Apple M2 Pro".  `e2e weights --browser safari`: 17 ok, 0 failed, with the same set.
+  * `e2e separate`, Chrome: 10 ok, 0 failed, with "no stem graph is suspended (lines: [])".
+  * `e2e capture-separate`, Chrome: 19 ok, 0 failed, with the same line.
 
 ## Surprises and discoveries
 
@@ -240,4 +250,29 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Outcomes and retrospective
 
-Not yet written.
+### What was achieved
+
+* Peaks never end a separation.  The decoder of `stored` and `segment` keeps a reply whose `peaks` it cannot use, with its frames or its samples.  It still refuses each other malformed part.  One function writes the field and one reads it, for the two replies (PROTO-1).
+* The decoded value is `stem_protocol::Peaks`: the columns, or unusable with the cause.  A missing `peaks` field is unusable too, so that silent default of TD-16 ended.
+* Unusable peaks, and columns that do not fit the frames of their reply, suspend the stem graphs of their job.  The state and the fit rule are in `StemOverviews`, one code for the preview of the two paths and for the link of a growing song.  A suspended lane is the plain fill and band.  Later peaks of the job do not draw.  The stored and ready frames still rise, and the final waveforms come from the samples.
+* The page logs one line for a job when its lanes become suspended, with the cause.  `e2e separate` and `e2e capture-separate` check that the real worker gives no such line.
+* A second `segment` from frame 0 with columns now suspends the preview.  The segment-peaks plan left that case with no guard.
+* `e2e weights` passes each check on the M2 Pro, in Chrome and in Safari.  Its hashes check takes the set of each known GPU, names the set that matched, and gives the six hashes of the run on no match.
+* The review found gaps that the first tests did not see, and each is fixed: a method with a test caller only, a branch with no test, a hand copy of a log text in `xtask`, and callers of the fit rule with no test of their `len`.
+
+### What was not
+
+* Not verified: the memory path in the page under WebDriver, which no scenario reaches.  The wasm tests with a fake worker cover it.
+* Not verified: a suspended lane on a screen.  No person saw one, and no pixel test draws one: the painter did not change.
+* Not verified: the Radeon set on the Radeon Mac at this commit.  Its six values did not change.
+* The fit rule cannot see an open column that comes too soon at the known frames of a capture that grows.  A later reply finds it.
+* The page logs a missing `peaks` only for a job that draws stem graphs.  A job with no sink logs nothing (`.claude/rules/protocol.md`).
+* The Goal named a bullet of TD-8 on the hashes check.  No such bullet was there, so none changed.
+
+### What to do differently
+
+* Check each claim of a plan reviewer on the code before it goes in the plan.  The claim that the worker sends replies of 0 frames was wrong, and cost two review findings.
+* When a rule takes a new argument, write one test for each caller that tells the argument from its neighbour.  The table test of the rule did not see the five call sites.
+* Do not add a public method for one test helper.  `Peaks::columns` gave 12 missed mutants, and left.
+* Give each wait loop an end.  A loop that waited for a log line that never came ran for 3 hours.
+* Join a script of edits to its commit with `&&`.  The first plan commit held the plan before its review fixes, since the edit script failed and the commit still ran.

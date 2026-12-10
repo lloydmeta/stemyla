@@ -1793,7 +1793,7 @@ fn suspended_lines() -> Vec<String> {
 
 /// Test 9: a `stored` with no peaks gives no column, and sets the ready
 /// count as before.  Test 10 of
-/// `plans/active/graphs-while-live-peaks-fallback.md`: it suspends the stem
+/// `plans/completed/graphs-while-live-peaks-fallback.md`: it suspends the stem
 /// lanes of the link, which logs the line of that state after "listen: ".
 #[wasm_bindgen_test]
 fn a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count() {
@@ -1814,7 +1814,7 @@ fn a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count() {
     );
 }
 
-/// Test 9 of `plans/active/graphs-while-live-peaks-fallback.md`: a `stored`
+/// Test 9 of `plans/completed/graphs-while-live-peaks-fallback.md`: a `stored`
 /// with unusable peaks, then a good one.  The ready count rises as with
 /// good peaks.  The stem lanes of the link are suspended: no stem has a
 /// column, also after the good `stored`.  The log has one line of the

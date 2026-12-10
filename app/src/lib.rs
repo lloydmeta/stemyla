@@ -10802,7 +10802,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(rows, 6);
     }
 
-    /// Test 13 of `plans/active/graphs-while-live-peaks-fallback.md`: on the
+    /// Test 13 of `plans/completed/graphs-while-live-peaks-fallback.md`: on the
     /// memory path, a `segment` with no `peaks` field suspends the preview
     /// of the app.  A later `segment` with columns adds none.  Each preview
     /// lane has a wave with no column, so the lanes view draws its fill and

@@ -4271,7 +4271,7 @@ mod tests {
         );
     }
 
-    /// Test 6 of `plans/active/graphs-while-live-peaks-fallback.md`: good
+    /// Test 6 of `plans/completed/graphs-while-live-peaks-fallback.md`: good
     /// replies in order add their columns.  Unusable peaks suspend the
     /// lanes: each column leaves, and the cause comes one time.  A later
     /// good reply adds nothing, and gives no cause.

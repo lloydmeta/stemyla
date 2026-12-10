@@ -495,7 +495,7 @@ fn a_stored_reply_with_no_peaks_has_no_peaks_field() {
     );
 }
 
-/// Test 1 of `plans/active/graphs-while-live-peaks-fallback.md`: a `stored`
+/// Test 1 of `plans/completed/graphs-while-live-peaks-fallback.md`: a `stored`
 /// with each wrong `peaks` field decodes.  Its peaks are unusable, with the
 /// cause of the fault.  Its frames, its length and its stem names are those
 /// of the message.
@@ -789,7 +789,7 @@ fn a_segment_reply_with_no_peaks_has_no_peaks_field() {
     );
 }
 
-/// Test 1 of `plans/active/graphs-while-live-peaks-fallback.md`: a
+/// Test 1 of `plans/completed/graphs-while-live-peaks-fallback.md`: a
 /// `segment` with each wrong `peaks` field decodes.  Its peaks are
 /// unusable, with the cause of the fault.  Its start, its length, its stem
 /// names and its samples are those of the message.

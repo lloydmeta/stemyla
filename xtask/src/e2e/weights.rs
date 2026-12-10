@@ -570,7 +570,7 @@ mod tests {
         HASH_SETS[set].1.iter().map(|h| h.to_string()).collect()
     }
 
-    /// Test 15 of `plans/active/graphs-while-live-peaks-fallback.md`: each
+    /// Test 15 of `plans/completed/graphs-while-live-peaks-fallback.md`: each
     /// set gives its name.  A run with one value of another set, a set in
     /// another stem order, and fewer or more than six hashes give nothing.
     #[test]

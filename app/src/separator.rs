@@ -1770,7 +1770,7 @@ export function spy_on_post(worker) {
 
     /// Test 11: a `segment` with no peaks sets the stored frames of the
     /// preview, adds no column, and logs no line of the stem lanes.  Test
-    /// 10 of `plans/active/graphs-while-live-peaks-fallback.md`: it suspends
+    /// 10 of `plans/completed/graphs-while-live-peaks-fallback.md`: it suspends
     /// the lanes of the preview, and the separator logs the line of that
     /// state.
     #[wasm_bindgen_test]
@@ -1823,7 +1823,7 @@ export function spy_on_post(worker) {
 
     /// Test 20: a `stored` with no peaks sets the stored frames of the
     /// preview, adds no column, and logs no line of the stem lanes.  Test
-    /// 10 of `plans/active/graphs-while-live-peaks-fallback.md`: it suspends
+    /// 10 of `plans/completed/graphs-while-live-peaks-fallback.md`: it suspends
     /// the lanes of the preview, and the separator logs the line of that
     /// state.
     #[wasm_bindgen_test]
@@ -1902,7 +1902,7 @@ export function spy_on_post(worker) {
             .collect()
     }
 
-    /// Test 5 of `plans/active/graphs-while-live-peaks-fallback.md`: a
+    /// Test 5 of `plans/completed/graphs-while-live-peaks-fallback.md`: a
     /// `segment` with good samples and malformed peaks, an array of an odd
     /// length, does not fail its separation.  No error event comes, the
     /// samples reach `Assembly`, and `done` gives the stems.  The preview
@@ -1979,7 +1979,7 @@ export function spy_on_post(worker) {
             .collect()
     }
 
-    /// Tests 7 and 12 of `plans/active/graphs-while-live-peaks-fallback.md`,
+    /// Tests 7 and 12 of `plans/completed/graphs-while-live-peaks-fallback.md`,
     /// the memory path: a `segment` with an odd array of peaks, then a good
     /// `segment`, then `done`.  The job gives its stems and no error.  The
     /// preview is suspended: no stem has a column, also after the good
