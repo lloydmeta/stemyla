@@ -1954,6 +1954,27 @@ fn each_lane_of_a_growing_song_has_its_wave() {
     assert_each_lane_of_a_growing_song_has_its_wave(crate::listen::Source::Tab, true);
 }
 
+/// Finding 5-1 of review round 5 of M5 of graphs-while-live: the close of
+/// a song is a change of the song too.  It gives a new serial, and ends a
+/// preview that the page holds.
+#[wasm_bindgen_test]
+fn the_close_of_a_song_removes_a_held_preview() {
+    let (mut app, _posts) = ready_app();
+    let preview = std::rc::Rc::new(std::cell::RefCell::new(listen::StemPreview::new(1_000)));
+    app.placing_preview = Some(std::rc::Rc::clone(&preview));
+    let held = app.stem_preview().is_some();
+    let serial = app.song_serial;
+    app.close_song();
+    assert!(held, "the control: the page holds the preview");
+    assert_eq!(app.song_serial, serial + 1, "a new serial");
+    assert!(app.stem_preview().is_none(), "no preview with no song");
+    assert_eq!(
+        std::rc::Rc::strong_count(&preview),
+        1,
+        "the page let the preview go"
+    );
+}
+
 /// Finding 4-1 of review round 4 of M5 of graphs-while-live: after `done`
 /// of a separation, the page holds its preview while it puts the stems in
 /// place.  A capture that starts in that time opens a growing song, which
