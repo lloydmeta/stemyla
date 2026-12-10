@@ -1486,7 +1486,11 @@ export function spy_on_post(worker) {
     fn link_columns(link: &Link) -> Vec<Vec<(f32, f32)>> {
         stem_protocol::STEMS
             .iter()
-            .map(|name| link.stem_wave(name, |wave| Vec::from(wave.expect("a stem").columns)))
+            .map(|name| {
+                link.stem_wave(name, u64::MAX, |wave| {
+                    Vec::from(wave.expect("a stem").columns)
+                })
+            })
             .collect()
     }
 

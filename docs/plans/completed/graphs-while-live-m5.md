@@ -328,6 +328,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
     * 3-5: the doc comment of `start_preview` no longer claims an assert of `app/tests/listen.rs`.
     * 3-6: no test fails when `Sense::hover()` of a preview lane changes.  The docs now state the effect that test 22 checks: a click on a preview lane seeks nothing.
     * 3-7: the new wasm test of round 2 uses `song_mix_file()`.
+  * After the intent review, 2026-12-10: at `done` on the storage path, the preview lanes left, and the stems' lanes came only when the page had put them in place.  Now the page holds the preview for that time (`StemApp::placing_preview`).  Wasm test 28 is `the_preview_stays_from_done_until_the_stems_show`, and `a_new_song_or_a_stop_after_done_leaves_no_preview` is new.  With a page that keeps no preview at `done`, test 28 failed on "the preview stays after done", (None, 0) for the columns and 6 lanes; the new test failed on "the control", (0, 0) for (6, 6).  Native test 21 has the same case; with a `stem_preview()` that reads only the job, it failed on "the page shows the preview while it puts the stems in place".  `Link::stem_wave` now takes the edge of `lanes_view`.
 
 ## Surprises and discoveries
 
@@ -365,6 +366,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M5's team leader): the snapshot `stem_preview` stores half of the song, not 40%, so its band starts on a whole pixel.  Reason: CI's renderer gave 9 pixels of another colour with the band between pixels.  No threshold changed.
 * 2026-12-10, agent (M5's team leader): the team leader made the snapshot fix and the fixes of round 3, not the implementer.  Reason: each was words, one test input and one helper call.
 * 2026-12-10, agent (M5's team leader): the Safari failure of CI at the round 3 fix commit gets TD-127 and no change of code.  Reason: the evidence does not put its cause in this branch.  The orchestrator agreed, and ran the failed job again.
+* 2026-12-10, agent (M5's team leader), after the intent review of M5: at `done` on the storage path, the preview lanes stay until the lanes of the stems show.  The page holds the preview in `StemApp::placing_preview` for that time, only for the open song.  A new song, the reset's stop and the arrival of the stems each end it.  This replaces the line above on `done`.  Reason: the finished waveforms left and came back, for a time that grows with the song.
+* 2026-12-10, agent (M5's team leader), after the intent review of M5: `Link::stem_wave` takes the edge from `lanes_view`, so one value limits the fill, the band and the waveform.  This replaces the line above on `params.playable_edge(LIMIT_FRAMES)`.
 
 ## Outcomes and retrospective
 
@@ -384,7 +387,7 @@ Achieved:
 
 Not achieved, or left for later:
 
-* At `done`, the preview lanes leave, and the stems' lanes show when the page has put them in place.  Between the two, the page shows no stem.
+* At `done`, the preview lanes left, and the page showed no stem until it had put the stems in place.  The intent review found it; review round 4 has the fix, and the preview lanes now stay for that time.
 * A song that the user opens again while its job runs shows no preview lane.
 * On the memory path, each `segment` scans the 6 stems on the main thread: about 9 ms for a default segment in a native build.  No browser measure exists.
 * While a capture grows, a stem with fewer than 32,768 stored frames draws no waveform, since its waveform ends at the playable edge.

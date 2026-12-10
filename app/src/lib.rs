@@ -1688,6 +1688,11 @@ pub struct StemApp {
     /// [`Self::record_separation`] records a job.  A native build starts
     /// no separation: its tests record a job.
     separating: Option<SeparationJob>,
+    /// The preview of a storage-path separation that ended, while the page
+    /// puts its stems in place for the open song.  The preview lanes stay
+    /// until the lanes of the stems show.  It holds the preview that the
+    /// job held: the two never hold one at the same time.
+    placing_preview: Option<std::rc::Rc<std::cell::RefCell<listen::StemPreview>>>,
     /// Stems of a storage-path separation are being moved and read; the
     /// Separate button waits for them (D6 of M3).
     #[cfg(target_arch = "wasm32")]
@@ -2482,6 +2487,7 @@ impl Default for StemApp {
             #[cfg(target_arch = "wasm32")]
             decoder: decoder::DecodeClient::new(decoder::LOADER),
             separating: None,
+            placing_preview: None,
             #[cfg(target_arch = "wasm32")]
             reading_stems: false,
             #[cfg(target_arch = "wasm32")]
@@ -2637,6 +2643,7 @@ impl StemApp {
         if let Some(job) = &mut self.separating {
             job.preview = None;
         }
+        self.placing_preview = None;
         #[cfg(target_arch = "wasm32")]
         self.drop_save_sources();
         self.load_song(song);
@@ -2704,10 +2711,13 @@ impl StemApp {
         Some(preview)
     }
 
-    /// The preview of the recorded job: the waveforms of the stems of the
-    /// separation of the open song, while it runs.
+    /// The preview that the page shows: the waveforms of the stems of the
+    /// separation of the open song.  It is the preview of the recorded
+    /// job while the separation runs.  After `done` on the storage path,
+    /// it is the same preview until the lanes of the stems show.
     pub fn stem_preview(&self) -> Option<std::rc::Rc<std::cell::RefCell<listen::StemPreview>>> {
-        self.separating.as_ref()?.preview.clone()
+        let running = self.separating.as_ref().and_then(|job| job.preview.clone());
+        running.or_else(|| self.placing_preview.clone())
     }
 
     /// Gives the stems of a memory-path separation to the song it was
@@ -3370,9 +3380,14 @@ impl StemApp {
     /// for a lane with none.  The original lane has the link's waveform
     /// of the original (M2 of graphs-while-live).  The mix lane has the
     /// same waveform, to the live edge.  Each stem lane has the link's
-    /// waveform of its stem, to the playable edge (M4, and M5).  A lane
-    /// with another name has none.
-    fn growing_wave_of<R>(&self, lane: usize, f: impl FnOnce(Option<&listen::LaneWave>) -> R) -> R {
+    /// waveform of its stem, to `edge`, the playable edge of the lanes
+    /// view (M4, and M5).  A lane with another name has none.
+    fn growing_wave_of<R>(
+        &self,
+        lane: usize,
+        edge: u64,
+        f: impl FnOnce(Option<&listen::LaneWave>) -> R,
+    ) -> R {
         #[cfg(target_arch = "wasm32")]
         if let Some(link) = &self.growing
             && let Some(name) = self.lanes.get(lane).map(|l| l.name.as_str())
@@ -3380,10 +3395,10 @@ impl StemApp {
             if name == "original" || name == "mix" {
                 return link.original_wave(|wave| f(Some(wave)));
             }
-            return link.stem_wave(name, f);
+            return link.stem_wave(name, edge, f);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = lane;
+        let _ = (lane, edge);
         f(None)
     }
 
@@ -4796,7 +4811,7 @@ impl StemApp {
         secs: f64,
         ctx: &egui::Context,
     ) {
-        let Some(job) = self.separating.take() else {
+        let Some(mut job) = self.separating.take() else {
             log::warn!("separator: stems were stored with no separation recorded");
             return;
         };
@@ -4818,6 +4833,10 @@ impl StemApp {
         let being_opened = self.opening.as_ref().is_some_and(|(_, o)| *o == id);
         let read = destination == StemsGo::Show || being_opened;
         self.reading_stems = read;
+        // The preview lanes stay until the lanes of the stems show, only
+        // for the open song.
+        let preview = job.preview.take();
+        self.placing_preview = preview.filter(|_| destination == StemsGo::Show);
         self.status = format!("Separated in {secs:.0} s; putting the stems in place…");
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         // D3 of the catch-up plan: a stem that is not complete is read
@@ -5730,6 +5749,7 @@ impl StemApp {
             sep.stop();
         }
         self.separating = None;
+        self.placing_preview = None;
         self.reading_stems = false;
     }
 
@@ -5975,6 +5995,7 @@ impl StemApp {
         }
         if let Some(stored) = inbox.stored {
             self.reading_stems = false;
+            self.placing_preview = None;
             self.stored_stems_arrived(stored);
         }
     }
@@ -6934,7 +6955,8 @@ impl StemApp {
         let mut preview_rects = Vec::new();
         // A growing song has no preview: a capture's job gets none, and a
         // capture starts only with no job.  Separate is off while a song
-        // grows.
+        // grows.  The preview is that of the job that runs.  After `done`
+        // on the storage path, it stays until the stems' lanes show.
         let preview = self.stem_preview();
         let mut seek_to = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -6974,7 +6996,7 @@ impl StemApp {
                     }
                     if let Some(live) = live {
                         let span = listen::lane_span(l.name == "original", live, edge);
-                        self.growing_wave_of(lane, |wave| {
+                        self.growing_wave_of(lane, edge, |wave| {
                             listen::paint_growing_lane(
                                 &painter,
                                 rect,
@@ -9036,6 +9058,19 @@ mod tests {
         assert!(app.stem_preview().is_none(), "after a new song");
         assert_eq!(Rc::strong_count(&preview), 1, "the job let it go");
         assert!(app.separating.is_some(), "the job goes on");
+
+        // After `done`, the page holds the preview while it puts the stems
+        // in place.  A new song ends that too.
+        app.separating = None;
+        app.placing_preview = Some(Rc::clone(&preview));
+        let shown = app.stem_preview();
+        assert!(
+            shown.is_some_and(|shown| Rc::ptr_eq(&shown, &preview)),
+            "the page shows the preview while it puts the stems in place"
+        );
+        app.load_demo();
+        assert!(app.stem_preview().is_none(), "a new song in that time");
+        assert_eq!(Rc::strong_count(&preview), 1, "the page let it go");
     }
 
     fn staged(session: &str, stage: JobStage) -> SeparationJob {
@@ -10628,13 +10663,16 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(end, (None, 0));
     }
 
-    /// Test 28: at `done`, the preview lanes leave.  The stems show when
-    /// the page has put them in place, as before.
+    /// Test 28: at `done`, the preview lanes stay, with each waveform to
+    /// the song's end and no band, until the page has put the stems in
+    /// place.  Then the lanes of the stems show, and the preview leaves.
     #[wasm_bindgen_test]
-    async fn the_preview_leaves_at_done_and_the_stems_show() {
+    async fn the_preview_stays_from_done_until_the_stems_show() {
         let (mut app, id, columns, rows) = app_with_a_preview().await;
         deliver_stored_and_done(&mut app);
         let at_done = (preview_columns(&app), preview_rows(&mut app));
+        let band = app.stem_preview().map(|p| p.borrow().span().band);
+        let job = app.separating.is_some();
         let (reading, between) = (app.reading_stems, song_names(&app));
         settle(&mut app).await;
         let shown = song_names(&app);
@@ -10646,7 +10684,13 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             (Some(preview_peaks(0, 2)), 6),
             "the control"
         );
-        assert_eq!(at_done, (None, 0), "no preview from done on");
+        assert_eq!(
+            at_done,
+            (Some(preview_peaks(0, 2)), 6),
+            "the preview stays after done"
+        );
+        assert_eq!(band, Some(None), "each frame is stored: no band");
+        assert!(!job, "the job ended");
         assert!(reading, "the page puts the stems in place");
         assert_eq!(between, ["acme"], "no stem lane yet");
         assert_eq!(
@@ -10655,8 +10699,43 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 "bass", "drums", "other", "vocals", "guitar", "piano", "original"
             ]
         );
-        assert_eq!(end, (None, 0));
+        assert_eq!(end, (None, 0), "no preview when the stems show");
         assert!(status.starts_with("Separated into 6 stems"), "{status}");
+    }
+
+    /// After `done`, while the page puts the stems in place, a new song
+    /// and the reset's stop each remove the preview lanes.
+    #[wasm_bindgen_test]
+    async fn a_new_song_or_a_stop_after_done_leaves_no_preview() {
+        let (mut app, id, _, _) = app_with_a_preview().await;
+        deliver_stored_and_done(&mut app);
+        let at_done = preview_rows(&mut app);
+        app.open_memory_song(Song {
+            sample_rate: 44_100,
+            frames: FRAMES,
+            stems: vec![Stem {
+                name: "beachape".into(),
+                left: tone(FRAMES).into(),
+                right: tone(FRAMES).into(),
+            }],
+        });
+        app.session = None;
+        let after_song = (preview_columns(&app), preview_rows(&mut app));
+        settle(&mut app).await;
+        let end = (preview_columns(&app), preview_rows(&mut app));
+        finish(app, &id).await;
+
+        let (mut app, id, _, _) = app_with_a_preview().await;
+        deliver_stored_and_done(&mut app);
+        let before_stop = preview_rows(&mut app);
+        app.stop_separation();
+        let after_stop = (preview_columns(&app), preview_rows(&mut app));
+        settle(&mut app).await;
+        finish(app, &id).await;
+        assert_eq!((at_done, before_stop), (6, 6), "the control");
+        assert_eq!(after_song, (None, 0), "no preview after a new song");
+        assert_eq!(end, (None, 0), "none when the stems are in place");
+        assert_eq!(after_stop, (None, 0), "no preview after the reset's stop");
     }
 
     /// Test 29: on the memory path, the preview takes the sides of each

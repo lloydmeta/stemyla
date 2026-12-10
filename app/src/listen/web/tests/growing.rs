@@ -1677,11 +1677,27 @@ fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
         .collect()
 }
 
-/// What the link gives of the wave of each stem.
+/// The playable edge of the growing song of `link`, as the lanes view
+/// gives it to each lane.
+fn edge_of(link: &Link) -> u64 {
+    link.params
+        .playable_edge(crate::listen::LIMIT_FRAMES as u64)
+}
+
+/// The playable edge that the lanes view of `app` gives to each lane: 0
+/// with no song.
+fn edge_in(app: &StemApp) -> u64 {
+    match (&app.params, &app.song) {
+        (Some(params), Some(song)) => params.playable_edge(song.frames as u64),
+        _ => 0,
+    }
+}
+
+/// What the link gives of the wave of each stem, to the playable edge.
 fn stems_seen(link: &Link) -> Vec<WaveSeen> {
     STEMS
         .iter()
-        .map(|name| link.stem_wave(name, |wave| seen_of(wave.expect("a stem"))))
+        .map(|name| link.stem_wave(name, edge_of(link), |wave| seen_of(wave.expect("a stem"))))
         .collect()
 }
 
@@ -1707,7 +1723,10 @@ fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
     for name in ["original", "mix", ""] {
-        assert!(link.stem_wave(name, |wave| wave.is_none()), "{name:?}");
+        assert!(
+            link.stem_wave(name, u64::MAX, |wave| wave.is_none()),
+            "{name:?}"
+        );
     }
     assert_eq!(columns_seen(&link), vec![vec![]; 6], "before a stored");
     deliver(&app, stored_with(33_000, usize::MAX, stem_peaks(0, 1)));
@@ -1883,7 +1902,7 @@ pub(super) fn assert_each_lane_of_a_growing_song_has_its_wave(
     let (mut app, _posts) = ready_app();
     let waves = |app: &StemApp| -> Vec<Option<WaveSeen>> {
         (0..9)
-            .map(|lane| app.growing_wave_of(lane, |wave| wave.map(seen_of)))
+            .map(|lane| app.growing_wave_of(lane, edge_in(app), |wave| wave.map(seen_of)))
             .collect()
     };
     let before = waves(&app);
@@ -1984,7 +2003,7 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     let original = link.original_wave(count);
     let stems: Vec<usize> = STEMS
         .iter()
-        .map(|name| link.stem_wave(name, |wave| count(wave.expect("a stem"))))
+        .map(|name| link.stem_wave(name, edge_of(&link), |wave| count(wave.expect("a stem"))))
         .collect();
     assert!(
         original > 100 && original < pixels,
