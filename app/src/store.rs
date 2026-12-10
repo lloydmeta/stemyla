@@ -1011,11 +1011,11 @@ pub async fn list() -> Vec<(String, Meta)> {
 /// Deletes session `id` (song and stems) once any save into it has
 /// finished; false if the browser refused.  If `sessions/current` names
 /// the session, it removes that file too.  That removal takes the write
-/// turn of [`make_current`]: a write that runs during the removal can
+/// turn of [`make_current`].  A write that runs during the removal can
 /// fail it, or can make the file again after it.  A request for the
 /// session that waits at that time, or that comes during the removal,
 /// writes nothing.  A request that comes after the removal writes the
-/// file again.
+/// file again, and a request that waits then writes too.
 pub async fn forget(id: &str) -> bool {
     settled(id).await;
     let removed = st_remove(&format!("{ROOT}/{id}")).await.as_bool() == Some(true);
@@ -1995,7 +1995,8 @@ pub async fn usable_mix_frames(id: &str, meta: &Meta) -> Option<usize> {
 /// ended well, and no later request asked for another session meanwhile
 /// (finding 4-2 of review round 4 of M5).  One write runs at a time, and each request writes, so
 /// a request after `forget` removed the file writes it again.  A request
-/// that waits or comes while `forget` removes its session writes nothing.  A request
+/// that waits or comes while `forget` removes the file writes nothing, unless
+/// a later request asks for that session again.  A request
 /// that a later one replaced, or whose write failed, gives `false`: the
 /// last request wins (`LastCurrent`).
 pub async fn make_current(id: &str) -> bool {
@@ -2498,7 +2499,9 @@ pub(crate) async fn test_wipe() {
 /// spawned before it start.  Then it takes the write turn of
 /// [`make_current`], as [`forget`] does.  In that turn it ends each open
 /// stream of the fake writer and removes the root.  An open stream keeps
-/// its folder, and a write during the removal fails it.
+/// its folder, and a write during the removal fails it.  A request of
+/// [`make_current`] that comes during the turn writes after it.  The
+/// clear does not wait for that write, so it can pass and leave the file.
 #[cfg(test)]
 async fn wipe() -> Option<String> {
     tasks_started().await;

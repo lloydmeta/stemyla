@@ -515,17 +515,16 @@ impl LastCurrent {
     /// Takes a turn for `work`, which removes `sessions/current` or the
     /// folder that holds it, and gives the result of `work`.  Each request
     /// that was polled before it has ended its write, and no write runs
-    /// during `work`.  With `forgotten`, a request for that session that
-    /// waits when the turn starts, or that comes during `work`, writes
-    /// nothing after it: the session is removed.  A request that comes
-    /// after the end of `work` writes.
+    /// during `work`.  `forgotten` names a session that is removed.  A
+    /// request for it that waits when the turn starts, or that comes
+    /// during `work`, writes nothing after it.  A request that comes after
+    /// the end of `work` writes, and a request that waits then writes too.
     pub async fn hold<F: std::future::Future>(
         &self,
         forgotten: Option<&str>,
         work: impl FnOnce() -> F,
     ) -> F::Output {
         Turn::of(self).await;
-        self.drop_wanted(forgotten);
         let done = work().await;
         self.drop_wanted(forgotten);
         self.end_turn();
