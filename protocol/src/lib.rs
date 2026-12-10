@@ -788,14 +788,6 @@ pub enum Peaks {
 impl Peaks {
     /// The cause that the decoder gives for a reply with no `peaks` field.
     pub const NO_FIELD: &str = "no peaks field";
-
-    /// The lists of the columns, or `None` for unusable peaks.
-    pub fn columns(&self) -> Option<&[Vec<(f32, f32)>]> {
-        match self {
-            Peaks::Columns(columns) => Some(columns),
-            Peaks::Unusable(_) => None,
-        }
-    }
 }
 
 /// A reply from the worker to the page.

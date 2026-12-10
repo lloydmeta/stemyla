@@ -114,9 +114,9 @@ The reference runs of 2026-12-10 on the M2 Pro, at `50ad0d4`, with fixtures from
 
 The check "part 1: the f32 stems have the six hashes of a known GPU" of `e2e weights` takes one set of hashes for each known GPU (`HASH_SETS` in `xtask/src/e2e/weights.rs`).  Its text names the set that matched: "Radeon Pro 5500M" or "Apple M2 Pro".  With no match, the check fails, and its text has the six hashes of the run.
 
-* The sets differ by the GPU.  The Radeon set comes from the Radeon Pro 5500M of the other Mac (`plans/completed/stream-from-storage-m3.md`, Progress, 2026-10-25).  The M2 Pro set comes from two runs in Chrome 158 and one run in Safari 27.2 on 2026-12-10, at `ef8f096`, each with the same six hashes.
+* The sets differ by the GPU.  The Radeon set comes from the Radeon Pro 5500M of the other Mac (`plans/completed/stream-from-storage-m3.md`, Progress, 2026-10-25).  The M2 Pro set comes from runs of 2026-12-10, at `ef8f096`.  Two runs in Chrome 158 and one run in Safari 27.2 gave the same six hashes.
 * Of the six 16-bit WAV hashes of part 1, vocals (`f1b79d87...`) and piano (`3166e0de...`) are equal in the two sets.  Bass, drums, other and guitar differ: on the M2 Pro they are `55b981ea...`, `7f0b47d6...`, `6f97ecca...` and `87fc0cc2...`.
-* Before 2026-12-10, the check had only the Radeon set, and failed on the M2 Pro in Chrome and in Safari (runs c2 and s3 of M5.1 of `plans/completed/gpu-speed.md`, 2026-11-14).
+* Before 2026-12-10, the check had only the Radeon set.  It failed on the M2 Pro in Chrome and in Safari (runs c2 and s3 of M5.1 of `plans/completed/gpu-speed.md`, 2026-11-14).
 * The model file is not the cause of the difference.  On 2026-12-10, at `50ad0d4`, part 1 with the f32 file of `tools/roformer_export.py` gave the same six hashes as with the f16 file.
 * The scenario needs the f16 file: with an f32 file, 6 more checks fail, since they read the f16 lines of the log.
 

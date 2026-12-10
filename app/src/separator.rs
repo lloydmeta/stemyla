@@ -2114,7 +2114,7 @@ export function spy_on_post(worker) {
         let events = sep.take_events();
         let suspended = suspended_lines();
         sep.stop();
-        let cause = "the peaks have 4 columns at 600 of 600 frames, where 2 fit";
+        let cause = "the peaks have 4 columns at 600 of 600 frames, where 2 or 3 fit";
         assert_eq!(first, (None, 2), "the first segment draws");
         assert_eq!(
             after,

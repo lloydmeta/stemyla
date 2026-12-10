@@ -357,9 +357,10 @@ fn no_field() -> Peaks {
 /// The bits of each pair, so -0.0 and a NaN compare as they are.  It
 /// panics on unusable peaks.
 fn peak_bits(peaks: &Peaks) -> Vec<Vec<(u32, u32)>> {
-    peaks
-        .columns()
-        .expect("the columns")
+    let Peaks::Columns(columns) = peaks else {
+        panic!("the columns: {peaks:?}");
+    };
+    columns
         .iter()
         .map(|stem| {
             stem.iter()

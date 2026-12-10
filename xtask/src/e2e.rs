@@ -2299,9 +2299,11 @@ fn stem_waves_before_the_end_check(log: &[String], frames: usize) -> (bool, Stri
     }
 }
 
-/// A part of the page's line of a job whose stem lanes became suspended
+/// The start of the page's line of a job whose stem lanes became suspended
 /// (`app::listen::suspended_line`).  It has no prefix, so it finds the line
-/// of the separator and the line of a growing song.
+/// of the separator and the line of a growing song.  The test
+/// `the_suspended_graphs_line_is_the_text_of_the_app` ties it to the text
+/// of the app.
 const SUSPENDED_GRAPHS_LINE: &str = "the stem graphs are suspended";
 
 /// The check that the peaks of the real worker fit the page's rule: no
@@ -4064,6 +4066,26 @@ mod tests {
             assert!(!ok, "{line}");
             assert!(what.contains(line), "{what}");
         }
+    }
+
+    /// Finding 1-9 of review round 1 of the peaks fallback follow-up: the
+    /// app's `suspended_line` makes its text with a `format!` that starts
+    /// with [`SUSPENDED_GRAPHS_LINE`].  So a change of the app's text fails
+    /// here, and not only in a run with the model.
+    #[test]
+    fn the_suspended_graphs_line_is_the_text_of_the_app() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/src/listen.rs");
+        let source = std::fs::read_to_string(path).expect("app/src/listen.rs");
+        let start = source
+            .find("pub fn suspended_line(")
+            .expect("the app has suspended_line");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").expect("the end of the function")];
+        let text = format!("format!(\"{SUSPENDED_GRAPHS_LINE}");
+        assert!(
+            body.contains(&text),
+            "suspended_line has no {text:?}: {body}"
+        );
     }
 
     /// The check of the suspended graphs passes a log with no such line.

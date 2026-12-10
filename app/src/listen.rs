@@ -1453,13 +1453,18 @@ pub fn suspended_line(cause: &str) -> String {
 /// column only with the reply that ends the song, where `frames` is `len`.
 /// So the columns fit when they are the whole columns of `frames`.  When
 /// `frames` is `len`, they also fit with one more column for the frames
-/// after the last whole column.
+/// after the last whole column.  The cause names each count that fits.
 fn misfit(columns: usize, frames: usize, len: usize) -> Option<String> {
     let whole = frames / stem_protocol::PEAK_COLUMN_FRAMES;
     let with_open = frames.div_ceil(stem_protocol::PEAK_COLUMN_FRAMES);
     let fits = columns == whole || (frames == len && columns == with_open);
+    let counts = if frames == len && with_open != whole {
+        format!("{whole} or {with_open}")
+    } else {
+        whole.to_string()
+    };
     (!fits).then(|| {
-        format!("the peaks have {columns} columns at {frames} of {len} frames, where {whole} fit")
+        format!("the peaks have {columns} columns at {frames} of {len} frames, where {counts} fit")
     })
 }
 
@@ -4317,6 +4322,23 @@ mod tests {
         }
     }
 
+    /// Finding 1-3 of review round 1 of the peaks fallback follow-up: a
+    /// reply with the columns of no stem changes nothing, and gives no line
+    /// to log.  The control: a reply with one empty list for each stem
+    /// gives the line of the stem lanes.
+    #[test]
+    fn the_columns_of_no_stem_give_no_line() {
+        let mut stems = StemOverviews::new();
+        let none: [&str; 0] = [];
+        let took = stems.take(none, 0, 2_000, &columns(&[]));
+        assert_eq!(took, Took::Nothing, "the columns of no stem");
+        assert_eq!(stems.line_after(&took, 0), None, "no line to log");
+        assert_eq!(stems.suspended(), None);
+        let took = stems.take(stem_names(), 0, 2_000, &columns(&vec![Vec::new(); 6]));
+        assert_eq!(took, Took::Columns, "one empty list for each stem");
+        assert_eq!(stems.line_after(&took, 0), Some(stems.line(0)));
+    }
+
     /// Test 6: the stored frames of a preview rise with good and with
     /// unusable peaks.  The preview gives the line of the suspended state
     /// one time, and no line of the stem lanes after it.
@@ -4415,6 +4437,22 @@ mod tests {
         assert_eq!(
             took,
             Took::Suspended("the peaks have 1 columns at 600 of 2000 frames, where 2 fit".into())
+        );
+        // At the song's frames, the cause names the two counts that fit.
+        let mut stems = StemOverviews::new();
+        let took = stems.take(stem_names(), 868, 868, &columns(&stem_peaks(300, 5)));
+        assert_eq!(
+            took,
+            Took::Suspended(
+                "the peaks have 5 columns at 868 of 868 frames, where 3 or 4 fit".into()
+            )
+        );
+        // A song of whole columns has one count that fits.
+        let mut stems = StemOverviews::new();
+        let took = stems.take(stem_names(), 768, 768, &columns(&stem_peaks(300, 4)));
+        assert_eq!(
+            took,
+            Took::Suspended("the peaks have 4 columns at 768 of 768 frames, where 3 fit".into())
         );
         // One count serves a reply of fewer stems than 6.
         let mut stems = StemOverviews::new();

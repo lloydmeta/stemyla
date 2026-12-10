@@ -28,7 +28,7 @@ The state at `0e73083`, part A:
 * `xtask/src/e2e.rs`: the page script of `stored-stems` reads `peaks` of each `segment` and each `stored` by hand, and its checks compare them with the samples.  `xtask/e2e/worker.js` gives each reply as it is.
 * Text that states the refusals: the wire text of `protocol/src/lib.rs`, the doc of `Reply::Stored::peaks`, the comment above the refused `segment` in `onmessage`, and the "Enforced by" list of PROTO-1 in `docs/invariants.md`, which names `a_stored_reply_with_wrong_peaks_is_refused` and `a_segment_reply_with_wrong_peaks_is_refused`.  TD-16 in `docs/tech-debt.md` names the silent defaults.  `docs/ARCHITECTURE.md` describes the preview and the stem lanes, and does not state the refusal.  The Decision log of the segment-peaks plan is history, and is not edited.
 * `StemOverviews::wave_of` gives `None` only for a name that is not a stem.  A wave with no column paints no waveform (`wave_pixels`).  `Link::stem_wave` and `growing_wave_of` read the link's overviews through `wave_of`.
-* The real worker sends several replies of 0 frames from frame 0 at the start of a song: the demixer's first segments are inside the front padding.  Each has 0 columns.
+* The fit rule takes replies of 0 frames and 0 columns from frame 0.  The real worker sends none (corrected in review round 1, finding 1-8; see "Surprises and discoveries").
 
 The state at `0e73083`, part B:
 
@@ -152,7 +152,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 8, `a_stored_with_malformed_peaks_suspends_the_preview_of_its_job`: "at the odd arrays", with the same two values.
   * Test 9, `a_stored_with_unusable_peaks_suspends_the_stems_of_the_link`: "the ready count rises, and the lanes are suspended", left `(40000, None)`, right `(40000, Some("no peaks field"))`.
   * Test 10, `a_segment_with_no_peaks_sets_the_stored_frames_of_the_preview`, `a_stored_with_no_peaks_sets_the_stored_frames_of_the_preview` and `a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count`: each on its new assert of the state, left `None`, right `Some("no peaks field")`.
-  * Test 11, `a_second_segment_from_frame_0_suspends_the_preview`: "the second segment from frame 0", left no cause and 4 columns of the bass, right `Some("the peaks have 4 columns at 600 of 600 frames, where 2 fit")` and no column.
+  * Test 11, `a_second_segment_from_frame_0_suspends_the_preview`: "the second segment from frame 0", left no cause and 4 columns of the bass, right `Some("the peaks have 4 columns at 600 of 600 frames, where 2 fit")` and no column.  Since review round 1, the cause ends "where 2 or 3 fit".
   * Test 13, `unusable_peaks_suspend_the_preview_lanes_of_the_app`: left `None`, right `Some("no peaks field")`.  The painter did not change, so the step has no pixel test.
   * Test 14: each fixture that did not fit is in the Decision log.  The first full `web-test` in Chrome after the change had 1 failed test, `the_preview_stays_from_done_until_the_stems_show`, from its fixture.  After its correction, the tests of the preview passed.
   * The check of the scenarios, `a_line_of_suspended_graphs_fails_its_check` (`xtask`), against a check that passed each log: "separator: no stem graph is suspended (lines: [...])".
@@ -175,11 +175,18 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `e2e separate`, Chrome 158: 10 ok, 0 failed, with "ok: no stem graph is suspended (lines: [])".
   * `e2e capture-separate`, Chrome 158: 19 ok, 0 failed, with the same line for its two separations.
   * Not verified, to list in the PR: the memory path in the page under WebDriver; a suspended lane on a screen, which no person saw; the Radeon set on the Radeon Mac at this commit.
+* [x] Review round 1, 2026-12-11: 9 findings and 12 missed mutants fixed in the commit "review round 1 fixes".  Finding 1-2 is the orchestrator's edit of `.claude/rules/protocol.md`, and 1-21 is refuted.  The failed asserts:
+  * 1-3, `the_columns_of_no_stem_give_no_line`, passed at once.  The mutant by hand `if false {` in `StemOverviews::take`: "the columns of no stem", left `Columns`, right `Nothing`.
+  * 1-4, `the_columns_of_each_reply_must_fit_its_frames`, before the change of `misfit`: left `Suspended("the peaks have 5 columns at 868 of 868 frames, where 3 fit")`, right the same text with "where 3 or 4 fit".
+  * 1-9, `the_suspended_graphs_line_is_the_text_of_the_app` (`xtask`), with the constant changed to "the stem graphs were suspended": "suspended_line has no "format!(\"the stem graphs were suspended": ...".
+  * 1-10 to 1-20 and 1-22: `Peaks::columns` left, so its 12 mutants left with it.
+  * 1-1, 1-5, 1-6, 1-7 and 1-8 are text only.
 * [ ] The review rounds (decision 0024).
 
 ## Surprises and discoveries
 
 * The fit rule sees less of a capture that grows than the plan says.  While the song grows, `len` is the known frames, so `frames == len` can hold at each `stored`.  The rule then allows the count of whole columns or one more at each reply.  So an open column that comes too soon is found only by a later reply with `frames` before `len`.  The table of test 6 has the two cases.  The rule did not change: the plan forbids a change of the rule by the implementer, and the real worker sends the open column only at the end.
+* The real worker sends no reply of 0 frames (review round 1, finding 1-8).  `Demixer::take_ready` in `roformer/src/demix.rs` gives no segment when nothing new is ready (`if ready <= self.base { return None; }`), and `emit` runs only for a segment.  The plan's Context said that the worker sends several such replies at the start of a song.  The fit rule takes them, and its table case stays, but no real reply needs it.
 * Each commit of this plan touches a strict path, so the commit check runs tier `push`: about 22 minutes on the M2 Pro.
 
 ## Decision log
@@ -217,6 +224,10 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (the implementer): the table of Step B is `HASH_SETS` in `xtask/src/e2e/weights.rs`, with the sets "Radeon Pro 5500M" and "Apple M2 Pro".  `known_gpu` gives the name of the set that equals a run, and `known_gpu_check` gives the pass and the text of the check.  `M3_HASHES` left.  A run of fewer or more than six hashes matches no set.
 * 2026-12-10, agent (the implementer): the note on the hashes in `docs/references/local-browser-testing.md` moved from "Known local failures" to "The model".  Reason: the check passes on the M2 Pro now.  The facts on the cause stay.
 * 2026-12-10, agent (the implementer): `README.md` needs no change.  Its one sentence on the lanes of a running separation stays right.
+* 2026-12-11, the orchestrator and the team leader: `.claude/rules/protocol.md` got the exception of a missing `peaks` in the commit "Name the exception of a missing peaks field in the protocol rule", after the commit of Step A1, since only the orchestrator edits `.claude/**`.  Review round 1 (finding 1-2) then narrowed the sentence to a job that draws stem graphs.  This line replaces the claim of the implementer's line of 2026-12-10 that the rule file is not edited.
+* 2026-12-11, agent (the implementer), review round 1, findings 1-10 to 1-20 and 1-22: `Peaks::columns` left `stem_protocol`.  Reason: after Step A2 its one caller was `peak_bits` of `protocol/tests/web.rs`, which now matches on the enum.  A search of the workspace found no product caller.
+* 2026-12-11, agent (the implementer), review round 1, finding 1-4: the cause of `misfit` names each count that fits.  At the song's frames with a short last column it says "where W or W+1 fit"; else "where W fit".
+* 2026-12-11, agent (the implementer), review round 1, finding 1-9: the test of `xtask` reads the body of `suspended_line` in `app/src/listen.rs`, and asserts that its `format!` text starts with `SUSPENDED_GRAPHS_LINE`.  Reason: `xtask` cannot take `app` as a dependency for one text, and the scenarios that read the line need the model.
 * 2026-12-10, agent (the implementer): the test of the other refusals is one test for the two replies, `each_other_fault_is_refused_beside_wrong_peaks`, and PROTO-1's list names it.  `a_stored_reply_without_its_counts_is_refused` stays as it is.
 
 ## Outcomes and retrospective
