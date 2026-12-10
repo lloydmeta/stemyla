@@ -156,12 +156,25 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 13, `unusable_peaks_suspend_the_preview_lanes_of_the_app`: left `None`, right `Some("no peaks field")`.  The painter did not change, so the step has no pixel test.
   * Test 14: each fixture that did not fit is in the Decision log.  The first full `web-test` in Chrome after the change had 1 failed test, `the_preview_stays_from_done_until_the_stems_show`, from its fixture.  After its correction, the tests of the preview passed.
   * The check of the scenarios, `a_line_of_suspended_graphs_fails_its_check` (`xtask`), against a check that passed each log: "separator: no stem graph is suspended (lines: [...])".
-* [x] Step B: a set of hashes for each known GPU.  Done 2026-12-10, in the commit "e2e weights takes the hashes of each known GPU".  The six hashes of part 1 on the M2 Pro, at `ef8f096`: two runs in Chrome 158.0.8127.108 and one run in Safari 27.2 gave the same six values.  So the table has two sets, and Safari has no set of its own.  The failed assert of each test:
+* [x] Step B: a set of hashes for each known GPU.  Done 2026-12-10, in `c984b16`, "e2e weights takes the hashes of each known GPU".  The commit check ran tier `push`: 12 lines passed.  The six hashes of part 1 on the M2 Pro, at `ef8f096`: two runs in Chrome 158.0.8127.108 and one run in Safari 27.2 gave the same six values.  So the table has two sets, and Safari has no set of its own.  The failed assert of each test:
   * Test 15, `a_run_matches_only_the_set_with_its_six_hashes_in_order`.  Against a body that gave the first set's name always: left `Some("Radeon Pro 5500M")`, right `Some("Apple M2 Pro")`.  Against a body that gave nothing always: left `None`, right `Some("Radeon Pro 5500M")`.
   * Test 16, `each_set_has_six_hashes_and_no_two_sets_are_equal`, passed at once.  The mutant by hand gave the bass of the M2 Pro set an upper-case digit: "Apple M2 Pro: 55B981ea...".
   * Test 17, `the_hashes_check_names_the_set_or_gives_the_six_hashes`.  Against the first wrong body: left the text with "Radeon Pro 5500M", right the text with "Apple M2 Pro".  Its asserts of the failed text passed at once.  The mutant by hand gave the count of the hashes in place of the hashes: "bass: part 1: the f32 stems have the six hashes of a known GPU: none (6)".
   * Test 18 is in the runs of "Validation and acceptance", below.
-* [ ] The runs of "Validation and acceptance".
+* [x] The runs of "Validation and acceptance".  Done 2026-12-10, at `c984b16`, the last code commit, on the M2 Pro, with `CHROMEDRIVER` set and the model file `third_party/models/bs_roformer_sw.f16.safetensors`:
+  * `STEMYLA_PERF_WEIGHTS=third_party/models/<file> cargo run -p xtask -- check --tier push`: 15 lines passed.  The perf gate: Chrome 158.0.8127.108, chunk lower quartile 3.44 s (bound 3.77 s); Safari 27.2, 5.37 s (bound 5.91 s).
+  * `cargo build -p xtask`: passed.
+  * `cargo run -p xtask -- web-test --browser chrome`: 6 crates passed, 658 tests ok, 0 failed.
+  * `cargo run -p xtask -- web-test --browser safari`: 6 crates passed, 658 tests ok, 0 failed.  Safari 27.2.
+  * `(cd app && trunk build --release)`: passed.
+  * `e2e stored-stems`, Chrome 158: 18 ok, 0 failed.
+  * `e2e worker-check`, Chrome 158: 2 ok, 0 failed.
+  * `e2e worker-check --reference third_party/roformer/web`, Chrome 158: 4 ok, 0 failed.  The worst stem was 114.6 dB against the mix; the bound is 30 dB.
+  * Test 18, `e2e weights`, Chrome 158: 17 ok, 0 failed, with "ok: part 1: the f32 stems have the six hashes of a known GPU: Apple M2 Pro".
+  * `e2e weights --browser safari`, Safari 27.2: 17 ok, 0 failed, with the same line: it matched "Apple M2 Pro".
+  * `e2e separate`, Chrome 158: 10 ok, 0 failed, with "ok: no stem graph is suspended (lines: [])".
+  * `e2e capture-separate`, Chrome 158: 19 ok, 0 failed, with the same line for its two separations.
+  * Not verified, to list in the PR: the memory path in the page under WebDriver; a suspended lane on a screen, which no person saw; the Radeon set on the Radeon Mac at this commit.
 * [ ] The review rounds (decision 0024).
 
 ## Surprises and discoveries
