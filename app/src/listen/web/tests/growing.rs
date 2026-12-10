@@ -1882,7 +1882,7 @@ fn each_stored_with_peaks_logs_the_line_of_the_stem_lanes() {
     deliver(&app, stored(900, usize::MAX));
     let with_none = lines();
     let mut expected = listen::StemOverviews::new();
-    expected.put(&stem_names(), &stem_peaks(0, 2));
+    expected.put(stem_names(), &stem_peaks(0, 2));
     assert!(
         expected.line(600).contains("at 600 stored frames")
             && expected.line(600).contains("drums 2 (peak 0.102)"),

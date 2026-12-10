@@ -10746,8 +10746,14 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(after_stop, (None, 0), "no preview after the reset's stop");
     }
 
-    /// Test 29: on the memory path, the preview takes the sides of each
-    /// `segment`.
+    /// The peaks of the bass of a `segment` of 1,000 frames: 3 whole
+    /// columns.  The values are not those of the samples of the test.
+    fn bass_peaks() -> Vec<(f32, f32)> {
+        vec![(-0.5, 0.25), (-0.125, 0.75), (-0.375, 0.062_5)]
+    }
+
+    /// Test 29: on the memory path, the preview takes the peaks of each
+    /// `segment` from the wire.
     #[wasm_bindgen_test]
     async fn a_segment_fills_the_preview_on_the_memory_path() {
         let (mut app, _posts, id) = app_with_a_stored_song().await;
@@ -10764,7 +10770,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 left: js_sys::Float32Array::from(&side[..1_000]),
                 right: js_sys::Float32Array::from(&side[..1_000]),
             }],
-            peaks: Vec::new(),
+            peaks: vec![bass_peaks()],
         }
         .to_js();
         deliver(
@@ -10775,14 +10781,11 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let span = app.stem_preview().map(|p| p.borrow().span());
         let rows = preview_rows(&mut app);
         finish(app, &id).await;
-        let mut reference = engine::overview::GrowingOverview::new();
-        reference.put(&side[..1_000], &side[..1_000]);
         let mut want = vec![Vec::new(); 6];
-        want[0] = Vec::from(reference.columns());
+        want[0] = bass_peaks();
         assert_eq!(stage, Some(JobStage::Memory));
         assert_eq!(posted, Some(vec![Vec::new(); 6]), "a preview at the post");
-        assert_eq!(want[0].len(), 3, "1,000 frames");
-        assert_eq!(columns, Some(want), "the columns of the bass");
+        assert_eq!(columns, Some(want), "the columns of the wire");
         assert_eq!(span, Some(listen::lane_span(false, FRAMES as u64, 1_000)));
         assert_eq!(rows, 6);
     }
@@ -10825,7 +10828,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 left: js_sys::Float32Array::from(&side[..1_000]),
                 right: js_sys::Float32Array::from(&side[..1_000]),
             }],
-            peaks: Vec::new(),
+            peaks: vec![bass_peaks()],
         }
         .to_js();
         deliver(
@@ -10835,10 +10838,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let columns = preview_columns(&app);
         let rows = preview_rows(&mut app);
         finish(app, &id).await;
-        let mut reference = engine::overview::GrowingOverview::new();
-        reference.put(&side[..1_000], &side[..1_000]);
         let mut want = vec![Vec::new(); 6];
-        want[0] = Vec::from(reference.columns());
+        want[0] = bass_peaks();
         assert_eq!(reading, (0, None), "no post while the page reads the input");
         assert_eq!(stage, Some(JobStage::Memory));
         assert_eq!(
@@ -10846,7 +10847,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             (1, Some(vec![Vec::new(); 6])),
             "a preview at the post of the input that the page read"
         );
-        assert_eq!(columns, Some(want), "the columns of the bass");
+        assert_eq!(columns, Some(want), "the columns of the wire");
         assert_eq!(rows, 6);
     }
 

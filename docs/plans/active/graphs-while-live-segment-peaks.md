@@ -147,8 +147,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Progress
 
-* [x] Step 1: the timing line and its figures before the change.  Done 2026-12-10, in the commit "Log the time of the page's work for each segment with a preview".  The test `the_page_logs_its_time_for_each_segment_with_a_preview` failed first on its assert of the line, against a line that named 0 frames: "separator: a segment of 0 frames took 39.690 ms in the page, 36.210 ms of them for the peaks".  The figures are in "Surprises and discoveries".
-* [x] Step 2: the wire, the worker and the check of `e2e stored-stems`.  Done 2026-12-10, in the commit "The stem worker sends the peaks of each stem with each segment".  The failed assert of each test, before its code:
+* [x] Step 1: the timing line and its figures before the change.  Done 2026-12-10, in `c97df92`, "Log the time of the page's work for each segment with a preview".  The test `the_page_logs_its_time_for_each_segment_with_a_preview` failed first on its assert of the line, against a line that named 0 frames: "separator: a segment of 0 frames took 39.690 ms in the page, 36.210 ms of them for the peaks".  The figures are in "Surprises and discoveries".
+* [x] Step 2: the wire, the worker and the check of `e2e stored-stems`.  Done 2026-12-10, in `9ba365f`, "The stem worker sends the peaks of each stem with each segment".  The failed assert of each test, before its code:
   * Test 1, `a_segment_reply_keeps_its_peaks_and_transfers_them`, against an encoder that wrote no `peaks`: "one array for each stem", left 0, right 2.
   * Test 2, `a_segment_reply_with_no_peaks_has_no_peaks_field`, against a decoder that read no `peaks`: "a hand-written segment with peaks", left `Ok([])`, right `Ok([[(-0.5, 0.25)]])`.  It did not pass at once, so it has no mutant.
   * Test 3, `a_segment_reply_with_wrong_peaks_is_refused`, against the same decoder: "null: Ok(Segment { .. peaks: [] })".
@@ -158,7 +158,14 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 7: the two tests of the storage path's peaks pass with no change of an assert.
   * Test 8, `the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones`, against a `stored_stems_checks` that did not run the new check: "twelve checks, and one for each stem", left 17, right 18.
   * Test 9, on this Mac's GPU in Chrome 158, with `third_party/models/bs_roformer_sw.f16.safetensors`: `e2e stored-stems` 18 ok, 0 failed, with the new check; `e2e worker-check` 2 ok, 0 failed; `e2e weights` 16 ok, 1 failed, the known local failure "part 1: the f32 stems have M3's six hashes".
-* [ ] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.
+* [x] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.  Done 2026-12-10, in the commit "The page takes the peaks of each segment, and reads no sample for a waveform".  The figures are in "Surprises and discoveries".  The failed assert of each test, against the arm that ignored the peaks and scanned the samples:
+  * Test 10, `the_peaks_of_each_segment_reach_the_preview_of_the_job`: "the columns of the first segment", left the columns of the noise, right the pairs of the wire.
+  * Test 11, `a_segment_gives_the_columns_of_the_wire_not_of_its_samples`: "the columns of the wire", left two columns of `(0.25, 0.25)`, right the pairs of the wire.
+  * Test 11, `a_segment_with_no_peaks_sets_the_stored_frames_of_the_preview`: left one column of `(0.25, 0.25)` for the bass, right no column.  It did not pass at once, so it has no mutant.
+  * Test 12, `a_segment_after_a_gap_gives_no_peaks_to_the_preview`: "the segment before the gap", left a column of `(0.25, 0.25)`, right the pair of the wire.  Its asserts on the gap passed at once after the change.  The mutant gave the peaks to the preview before `place_stems` returned: "no column and no frame after the gap", left 2 columns and 900 frames, right 1 column and 300 frames.
+  * Test 13: the test of Step 2, `a_segment_with_malformed_peaks_fails_its_separation`, has the asserts of no column and no stored frame.
+  * Test 14: `a_segment_of_a_dropped_preview_requests_no_repaint` stays and passes.
+  * Test 15, `a_segment_fills_the_preview_on_the_memory_path` and `a_stored_input_on_the_memory_path_gets_a_preview`: each "the columns of the wire", left the columns of the samples, right the pairs of the wire.
 * [ ] Step 4: the timing line's future.
 * [ ] The runs of "Validation and acceptance".
 * [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
@@ -176,6 +183,23 @@ The figures of Step 1, before the change, on the M2 Pro, 2026-12-10.  Each is fr
   * W: 11.160, 9.960, 9.280, 9.020, 9.000, 9.120, 8.880, 9.060, 9.140, 9.640, 9.020, 8.760, 8.760, 8.640, 8.660, 8.620, 8.620, 8.700, 8.680, 8.760.  Median 8.940, sum 181.480.
   * P: 9.040, 8.600, 8.460, 8.380, 8.320, 8.420, 8.200, 8.320, 8.460, 8.660, 8.420, 8.160, 8.260, 8.200, 8.220, 8.200, 8.200, 8.220, 8.240, 8.160.  Median 8.290, sum 167.140.
 * The scan is 93 % of the page's work for one `segment` in each browser.  The rest, about 0.5 ms, is the decode and the 12 copies.
+
+The figures of Step 3, after the change, with the same command, the same build settings and the same 20 segments.  Each `segment` has peaks of 1,150 pairs for each stem.  W now holds the decode of the `peaks` field.  P is the call of `StemPreview::stored`.  No value is below the clock's step.
+
+* Chrome 158, after.  The values show a clock step of 0.005 ms.
+  * W: 2.575, 1.670, 0.550, 0.595, 0.580, 0.555, 0.575, 0.590, 0.545, 0.575, 0.615, 0.595, 0.550, 0.560, 0.575, 0.665, 0.565, 0.560, 0.550, 0.640.  Median 0.575, sum 14.685.
+  * P: 0.125, 0.105, 0.040, 0.035, 0.045, 0.040, 0.045, 0.040, 0.045, 0.040, 0.045, 0.055, 0.045, 0.045, 0.050, 0.040, 0.040, 0.040, 0.040, 0.040.  Median 0.0425, sum 1.000.
+* Safari 27.2, after.  The values show a clock step of 0.020 ms.
+  * W: 2.480, 1.720, 2.700, 0.660, 0.700, 1.000, 0.900, 1.140, 0.840, 0.860, 0.800, 0.920, 0.960, 0.580, 0.540, 0.540, 0.480, 0.520, 0.480, 0.480.  Median 0.820, sum 19.300.
+  * P: 0.220, 0.060, 0.040, 0.040, 0.040, 0.060, 0.060, 0.060, 0.040, 0.060, 0.040, 0.040, 0.040, 0.040, 0.040, 0.060, 0.040, 0.040, 0.040, 0.040.  Median 0.040, sum 1.100.
+* Before and after, the medians in ms:
+
+| Browser | W before | W after | P before | P after |
+| - | - | - | - | - |
+| Chrome 158 | 7.890 | 0.575 | 7.390 | 0.0425 |
+| Safari 27.2 | 8.940 | 0.820 | 8.290 | 0.040 |
+
+* The page's work for one `segment` went down by 7.3 ms in Chrome and by 8.1 ms in Safari.  What stays is the decode and the 12 copies.
 * The PyTorch fixtures came to `third_party/roformer/` during the run.  With them, `forward_matches_pytorch` failed the commit check of Step 1, and the orchestrator moved them away.  The failure is a separate task.
 
 ## Decision log
@@ -194,6 +218,9 @@ The figures of Step 1, before the change, on the M2 Pro, 2026-12-10.  Each is fr
 * 2026-12-10, agent (the implementer): the test of the refusals of a `segment` shares its 9 wrong fields with the test of `stored` (`wrong_peaks` in `protocol/tests/web.rs`).  The asserts of the test of `stored` did not change.
 * 2026-12-10, agent (the implementer): the page script of `stored-stems` gives `null` for a `segment` with no `peaks`.  `stored_stems_segment_peaks_problem` shares `joined_peaks` and `peaks_difference` with `stored_peaks_problem`.  The texts of the problems of `stored` did not change.
 * 2026-12-10, agent (the implementer): `.claude/rules/protocol.md` needs no change.  No sentence of it became wrong.
+* 2026-12-10, agent (the implementer): `StemOverviews::put` and `StemPreview::stored` take the names as `impl IntoIterator<Item = impl AsRef<str>>`, not as an iterator of `&str` only.  Reason: a `segment` gives the names of its `SegmentStem` values with no new list, and the `stored` arm and the link give their `&[String]` as before, with no change of a call.  Clippy refuses `&stem_names()` for this form, so the tests give the list by value.
+* 2026-12-10, agent (the implementer): the test of no scan is two tests, one for the columns of the wire and one for a `segment` with no peaks.  The four tests of the scan in `app/src/listen.rs` left with the scan: `a_lane_overview_takes_two_sides`, `a_lane_overview_refuses_sides_of_different_lengths`, `the_stem_overviews_give_two_sides_to_the_stem_of_their_name` and `a_preview_takes_the_sides_of_each_segment_in_order`.
+* 2026-12-10, agent (the implementer): `README.md` needs no change.  It does not say where the peaks of a preview come from.
 
 ## Outcomes and retrospective
 
