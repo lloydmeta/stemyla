@@ -255,6 +255,10 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-10, agent (the orchestrator): TD-128 stays as debt.  The 6 tests that clear storage while their own read or write runs are not fixed in this PR.  Reason: the maintainer asked for TD-127 only if it is not much more work.
 * 2026-12-10, agent (the orchestrator): CI's macOS job got no runner 4 times on this branch ("not acquired by Runner of type hosted").  Each such run is not a failure; a later push gave the result.
 * 2026-12-10, the maintainer: decision 0036 is accepted, with each default of the PR's "Needs your attention".  The memory path's peak scan and "Listen…" after `done` stay as they are.  TD-128 is to be fixed in this PR.
+* 2026-12-10, the maintainer: for the memory path, the stem worker sends the peaks with each `segment` (option 2 of 3), and the page's scan of the samples leaves.  It is a follow-up in this PR, after TD-128.
+* 2026-12-10, agent (the team of TD-128): one cause for each test of TD-128.  `StemApp::apply_inbox` starts `store::make_current` in a task with no handle, and the tests cleared storage while it wrote `sessions/current`.  The tests' clear now removes the root inside the write turn of `LastCurrent`, and panics when something is left.  The orchestrator accepted one wait in the clear in place of a wait in each test: a seventh test showed the same race.
+* 2026-12-10, the maintainer, through the orchestrator: fix the product's side of that race if a path is exposed.  One was: the Storage menu's Forget removed `sessions/current` with no wait for that write.  `LastCurrent::hold` takes a write turn around the removal, and the turns are first in, first out.  The tests' clear uses the same code.  No TD.
+* 2026-12-10, agent (the team of TD-128): `a_pause_leaves_the_capture_and_the_ready_count_growing` waits for a capture block up to 10 s, not for 500 ms.  It failed one time in CI's Safari, and passed in the rerun.
 
 ## Outcomes and retrospective
 
@@ -270,7 +274,7 @@ Decision 0024, through the `review-rounds` skill.
 ### What was not
 
 * Playback of a stem before the end of a normal separation: out of scope by decision 3.
-* TD-128 is new debt: 6 tests clear browser storage while their own read or write runs.
+* TD-128 was new debt at the retrospective: tests cleared browser storage while a write of the current session ran.  It was closed after the retrospective, in this PR.
 * Not verified: the tab route of a capture on macOS (TD-109), each e2e scenario in Safari, `worker-check --reference`, and the look of the waveforms with real music.
 * The time of the memory path's peak scan has a native figure only.
 
