@@ -1434,7 +1434,7 @@ pub enum Took {
     /// The columns of the reply are in the lanes.
     Columns,
     /// The reply changed nothing.  The lanes were suspended before it, or
-    /// it has the columns of no stem.
+    /// it has the columns of no stem, and they fit its frames.
     Nothing,
     /// The lanes became suspended with this reply, for this cause.
     Suspended(String),
@@ -1458,12 +1458,12 @@ fn misfit(columns: usize, frames: usize, len: usize) -> Option<String> {
     let whole = frames / stem_protocol::PEAK_COLUMN_FRAMES;
     let with_open = frames.div_ceil(stem_protocol::PEAK_COLUMN_FRAMES);
     let fits = columns == whole || (frames == len && columns == with_open);
-    let counts = if frames == len && with_open != whole {
-        format!("{whole} or {with_open}")
-    } else {
-        whole.to_string()
-    };
     (!fits).then(|| {
+        let counts = if frames == len && with_open != whole {
+            format!("{whole} or {with_open}")
+        } else {
+            whole.to_string()
+        };
         format!("the peaks have {columns} columns at {frames} of {len} frames, where {counts} fit")
     })
 }
@@ -4323,8 +4323,8 @@ mod tests {
     }
 
     /// Finding 1-3 of review round 1 of the peaks fallback follow-up: a
-    /// reply with the columns of no stem changes nothing, and gives no line
-    /// to log.  The control: a reply with one empty list for each stem
+    /// reply at frame 0 with the columns of no stem changes nothing, and
+    /// gives no line to log.  The control: a reply with one empty list for each stem
     /// gives the line of the stem lanes.
     #[test]
     fn the_columns_of_no_stem_give_no_line() {

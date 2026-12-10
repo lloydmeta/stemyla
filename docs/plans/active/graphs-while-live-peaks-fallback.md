@@ -183,10 +183,12 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * 1-1, 1-5, 1-6, 1-7 and 1-8 are text only.
 * [ ] The review rounds (decision 0024).
 
+* [x] Review round 2, 2026-12-11: 5 findings fixed in the commit "review round 2 fixes": 1 should-fix on the plan's text (2-1) and 4 nits.  `misfit` makes the text of the counts only for columns that do not fit (2-5).  No test changed: the tests of the cause pass with no change of an assert.  The mutants run of the round missed none.
+
 ## Surprises and discoveries
 
 * The fit rule sees less of a capture that grows than the plan says.  While the song grows, `len` is the known frames, so `frames == len` can hold at each `stored`.  The rule then allows the count of whole columns or one more at each reply.  So an open column that comes too soon is found only by a later reply with `frames` before `len`.  The table of test 6 has the two cases.  The rule did not change: the plan forbids a change of the rule by the implementer, and the real worker sends the open column only at the end.
-* The real worker sends no reply of 0 frames (review round 1, finding 1-8).  `Demixer::take_ready` in `roformer/src/demix.rs` gives no segment when nothing new is ready (`if ready <= self.base { return None; }`), and `emit` runs only for a segment.  The plan's Context said that the worker sends several such replies at the start of a song.  The fit rule takes them, and its table case stays, but no real reply needs it.
+* The real worker sends no reply of 0 frames (review round 1, finding 1-8).  `Demixer::take_ready` in `roformer/src/demix.rs` has two guards.  It gives no segment when nothing new is ready: `if ready <= self.base { return None; }`.  It gives no segment when the ready part is all padding, as at the start of a song: `(hi > lo).then_some(..)`.  The second guard covers the case that the plan's Context named (review round 2, finding 2-1).  `emit` runs only for a segment.  The plan's Context said that the worker sends several such replies at the start of a song.  The fit rule takes them, and its table case stays, but no real reply needs it.
 * Each commit of this plan touches a strict path, so the commit check runs tier `push`: about 22 minutes on the M2 Pro.
 
 ## Decision log
@@ -224,11 +226,11 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (the implementer): the table of Step B is `HASH_SETS` in `xtask/src/e2e/weights.rs`, with the sets "Radeon Pro 5500M" and "Apple M2 Pro".  `known_gpu` gives the name of the set that equals a run, and `known_gpu_check` gives the pass and the text of the check.  `M3_HASHES` left.  A run of fewer or more than six hashes matches no set.
 * 2026-12-10, agent (the implementer): the note on the hashes in `docs/references/local-browser-testing.md` moved from "Known local failures" to "The model".  Reason: the check passes on the M2 Pro now.  The facts on the cause stay.
 * 2026-12-10, agent (the implementer): `README.md` needs no change.  Its one sentence on the lanes of a running separation stays right.
-* 2026-12-11, the orchestrator and the team leader: `.claude/rules/protocol.md` got the exception of a missing `peaks` in the commit "Name the exception of a missing peaks field in the protocol rule", after the commit of Step A1, since only the orchestrator edits `.claude/**`.  Review round 1 (finding 1-2) then narrowed the sentence to a job that draws stem graphs.  This line replaces the claim of the implementer's line of 2026-12-10 that the rule file is not edited.
+* 2026-12-10, agent (the implementer): the test of the other refusals is one test for the two replies, `each_other_fault_is_refused_beside_wrong_peaks`, and PROTO-1's list names it.  `a_stored_reply_without_its_counts_is_refused` stays as it is.
+* 2026-12-11, the orchestrator and the team leader: `.claude/rules/protocol.md` got the exception of a missing `peaks` after the commit of Step A1.  The commit is "Name the exception of a missing peaks field in the protocol rule".  It came later since only the orchestrator edits `.claude/**`.  Review round 1 (finding 1-2) then narrowed the sentence to a job that draws stem graphs.  This line replaces the claim of the implementer's line of 2026-12-10 that the rule file is not edited.
 * 2026-12-11, agent (the implementer), review round 1, findings 1-10 to 1-20 and 1-22: `Peaks::columns` left `stem_protocol`.  Reason: after Step A2 its one caller was `peak_bits` of `protocol/tests/web.rs`, which now matches on the enum.  A search of the workspace found no product caller.
 * 2026-12-11, agent (the implementer), review round 1, finding 1-4: the cause of `misfit` names each count that fits.  At the song's frames with a short last column it says "where W or W+1 fit"; else "where W fit".
 * 2026-12-11, agent (the implementer), review round 1, finding 1-9: the test of `xtask` reads the body of `suspended_line` in `app/src/listen.rs`, and asserts that its `format!` text starts with `SUSPENDED_GRAPHS_LINE`.  Reason: `xtask` cannot take `app` as a dependency for one text, and the scenarios that read the line need the model.
-* 2026-12-10, agent (the implementer): the test of the other refusals is one test for the two replies, `each_other_fault_is_refused_beside_wrong_peaks`, and PROTO-1's list names it.  `a_stored_reply_without_its_counts_is_refused` stays as it is.
 
 ## Outcomes and retrospective
 
