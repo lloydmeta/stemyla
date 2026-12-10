@@ -2470,37 +2470,47 @@ pub(crate) async fn test_settled(id: &str) {
     settled(id).await;
 }
 
-/// Removes every stored session, for a test.  When a session folder is
-/// left after it, it logs the error of the removal and the names of the
-/// folders.  The test runner prints the console lines of a test that
-/// fails, so a test that fails after a failed clear shows the cause
-/// (TD-127).  It does not panic: the clear at the end of some tests fails
-/// while a read or a write of that test still runs, and the next clear
-/// removes the rest (TD-128).
+/// Removes every stored session, for a test.  It panics when the clear
+/// fails, with the name of the error and the names that the root still
+/// holds.  So a test that leaves a read or a write at its clear fails
+/// there, and not a later test (TD-127).
 #[cfg(test)]
 pub(crate) async fn test_wipe() {
     if let Some(why) = wipe().await {
-        web_sys::console::warn_1(&format!("storage: {why}").into());
+        panic!("storage: {why}");
     }
 }
 
-/// The clear of [`test_wipe`]: `None` when no folder is left in the root
-/// after it, else the error of the removal and the folders left.  It first
-/// ends each open stream of the fake writer, since an open stream keeps
-/// its folder.  A removal that fails with no folder left is not a failed
-/// clear: a write of the test that still runs can keep the root itself,
-/// and `st_remove` logs that error.
+/// The clear of [`test_wipe`]: `None` when the removal of the root gave no
+/// error and the root is gone.  Else it gives the name of the error and
+/// the names that the root still holds.  It first ends each open stream of
+/// the fake writer, and waits for each write of `sessions/current`.  An
+/// open stream keeps its folder, and a write during the removal fails it.
 #[cfg(test)]
 async fn wipe() -> Option<String> {
     crate::writer::fake::end_streams().await;
+    current_settled().await;
     let why = st_remove_why(ROOT).await.as_string().unwrap_or_default();
-    let left: Vec<String> = js_sys::Array::from(&st_list(ROOT).await)
-        .iter()
-        .filter_map(|name| name.as_string())
-        .collect();
-    (!left.is_empty()).then(|| {
-        format!("the clear of the storage root failed ({why}): it left the folders {left:?}")
+    let left = tests::names_in(ROOT).await;
+    (!why.is_empty() || left.is_some()).then(|| {
+        let why = if why.is_empty() { "no error" } else { &why };
+        let left: Vec<&str> = left
+            .iter()
+            .flat_map(|names| names.split_whitespace())
+            .collect();
+        format!("the clear of the storage root failed ({why}): it left {left:?}")
     })
+}
+
+/// Waits until each request of [`make_current`] that a task made before
+/// this call has ended its write, for a test.  The page makes such a
+/// request in a task with no handle, when it shows the song of a session.
+#[cfg(test)]
+async fn current_settled() {
+    // One turn of the task queue: each task that was spawned before this
+    // call makes its request.
+    let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&JsValue::NULL)).await;
+    LAST_CURRENT.with(std::rc::Rc::clone).idle().await;
 }
 
 /// The writes in progress that [`close`] waits for, for a test.
@@ -2716,17 +2726,50 @@ export function lloyd_in_a_larger_buffer(at) {
         assert_eq!(left, None, "the root is gone");
     }
 
+    /// TD-128: a write of `sessions/current` during the removal of the
+    /// root fails the removal, and the page makes that write in a task
+    /// with no handle.  The clear waits for the write first, also for one
+    /// whose task did not run yet.  A file left in the root fails a clear.
+    #[wasm_bindgen_test]
+    async fn the_clear_waits_for_the_write_of_the_current_session() {
+        test_wipe().await;
+        write("sessions/9/meta", b"lloyd").await.expect("a session");
+        wasm_bindgen_futures::spawn_local(async {
+            make_current("td-128").await;
+        });
+        let cleared = wipe().await;
+        let made = test_made_current();
+        let left = names_in(ROOT).await;
+        // The control: a file in the root, with no folder, is left.
+        write("sessions/current", b"9").await.expect("a file");
+        refuse_removals();
+        let with_a_file = wipe().await;
+        end_refused_removals();
+        test_wipe().await;
+        assert_eq!(cleared, None, "the clear waits for the write");
+        assert_eq!(made.as_deref(), Some("td-128"), "the write ended first");
+        assert_eq!(left, None, "the root is gone");
+        assert_eq!(
+            with_a_file.as_deref(),
+            Some(
+                "the clear of the storage root failed (NoModificationAllowedError): it left \
+                 [\"current\"]"
+            ),
+            "a file left in the root fails the clear"
+        );
+    }
+
     /// TD-127: a removal that fails says so.  The page logs the path and
     /// the name of the error.  The clear of the tests gives the name of
-    /// the error and each folder that is left, and `test_wipe` logs them,
-    /// so a test that fails after a failed clear shows the cause.
+    /// the error and each name that the root still holds, and `test_wipe`
+    /// panics with them, so the test that leaves them fails.
     #[wasm_bindgen_test]
     async fn a_failed_removal_names_its_error_and_what_is_left() {
         test_wipe().await;
         write("sessions/9/meta", b"lloyd").await.expect("a session");
         refuse_removals();
         let removed = test_remove("sessions/9").await;
-        test_wipe().await;
+        let failed = wipe().await;
         let lines = end_refused_removals();
         test_wipe().await;
         assert!(!removed, "the removal failed");
@@ -2735,10 +2778,16 @@ export function lloyd_in_a_larger_buffer(at) {
             [
                 "storage: could not remove sessions/9 NoModificationAllowedError",
                 &format!("storage: could not remove {ROOT} NoModificationAllowedError"),
-                "storage: the clear of the storage root failed (NoModificationAllowedError): it \
-                 left the folders [\"9\"]",
             ],
-            "one line for each failed removal, then the line of the clear"
+            "one line for each failed removal"
+        );
+        assert_eq!(
+            failed.as_deref(),
+            Some(
+                "the clear of the storage root failed (NoModificationAllowedError): it left \
+                 [\"9\"]"
+            ),
+            "the clear gives the error and what is left"
         );
         assert_eq!(names_in("sessions").await, None, "the last clear worked");
     }

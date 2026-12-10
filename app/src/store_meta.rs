@@ -463,6 +463,14 @@ impl LastCurrent {
         self.end_turn();
         ok && self.state.borrow().wanted.as_deref() == Some(id)
     }
+
+    /// Waits for a turn and ends it with no write, for a test.  So each
+    /// request that started before it has ended its write.
+    #[cfg(test)]
+    pub(crate) async fn idle(&self) {
+        Turn(self).await;
+        self.end_turn();
+    }
 }
 
 #[cfg(test)]
@@ -570,6 +578,47 @@ mod tests {
         assert_eq!(b.as_mut().poll(&mut b_cx), Poll::Ready(true));
         assert_eq!(*file.borrow(), "acme-b", "the last request wins");
         assert_eq!(gates.borrow().len(), 2, "no write after B's");
+    }
+
+    /// TD-128: `idle` ends only after the write that runs and each request
+    /// that waited before it.  It writes nothing, and a later request
+    /// writes as before.
+    #[test]
+    fn idle_ends_after_each_earlier_request() {
+        use std::task::{Context, Poll, Waker};
+        let file = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let gates: Gates = std::rc::Rc::default();
+        let last = LastCurrent::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let (idle_wakes, idle_waker) = counting_waker();
+        let mut idle_cx = Context::from_waker(&idle_waker);
+        let mut a = Box::pin(last.make("acme-a", writer(&gates, &file)));
+        let mut b = Box::pin(last.make("acme-b", writer(&gates, &file)));
+        let mut idle = Box::pin(last.idle());
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            idle.as_mut().poll(&mut idle_cx).is_pending(),
+            "it waits for A's write"
+        );
+        gates.borrow()[0].1.set(Some(true));
+        assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(false));
+        assert_eq!(woken(&idle_wakes), 1, "the end of A's write wakes it");
+        assert!(b.as_mut().poll(&mut cx).is_pending(), "B writes B");
+        assert!(
+            idle.as_mut().poll(&mut idle_cx).is_pending(),
+            "it waits for B's write"
+        );
+        gates.borrow()[1].1.set(Some(true));
+        assert_eq!(b.as_mut().poll(&mut cx), Poll::Ready(true));
+        assert_eq!(woken(&idle_wakes), 2, "the end of B's write wakes it");
+        assert_eq!(idle.as_mut().poll(&mut idle_cx), Poll::Ready(()));
+        assert_eq!(gates.borrow().len(), 2, "it wrote nothing");
+        assert_eq!(*file.borrow(), "acme-b");
+        let mut c = Box::pin(last.make("acme-c", writer(&gates, &file)));
+        assert!(c.as_mut().poll(&mut cx).is_pending(), "its turn ended");
+        gates.borrow()[2].1.set(Some(true));
+        assert_eq!(c.as_mut().poll(&mut cx), Poll::Ready(true));
     }
 
     /// Review rounds speed 6 and 7 of M8: a failed write gives no `true`.
