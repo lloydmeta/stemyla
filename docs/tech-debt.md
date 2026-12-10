@@ -947,6 +947,21 @@ It breaks no rule.  It concerns the run rule of `plans/completed/gpu-speed.md`: 
 * What guards it: a line in each review prompt.  Agents run in parallel, so a line does not order their runs.
 * Fix: a lock that `xtask web-test` and `xtask e2e` hold for the whole browser run, at one fixed path for the whole machine, such as `/tmp/stemyla-browser.lock`.  Not in a target folder: each worktree has its own.  A second run then waits, or fails with a clear error.  Not planned.
 
+### TD-129: a Forget can leave `sessions/current` with the name of a removed session
+
+It breaks no rule.  It concerns `store::forget` and `store::make_current` (`app/src/store.rs`).  When a song with a session shows, `StemApp::apply_inbox` starts `make_current` in a task with no handle.  That task writes `sessions/current` through a write stream.  `forget` removes the session's folder, and then the file `sessions/current` if it names the session.  `forget` waits only for the saves of the session (`settled`), not for that write.  It does not read the result of the removal of the file.  Two orders leave the file with the name of the removed session:
+
+* The write is open when `forget` removes the file.  A removal fails while a write stream is open (`docs/references/browser-quirks.md`, for a folder; not measured for the file itself).
+* The write ends after `forget`.  The doc of `make_current` says that a request after `forget` writes the file again.
+
+* The effect, from a read of the code and no run: at the next load, the page reads `sessions/current`, finds no `meta` for that session, and opens no song, with no message.  No data is lost.
+* The time for it is short: the Storage menu offers Forget for the shown session, and the write takes a few milliseconds after the song shows.
+* The reset is covered: `store::close` refuses each later write and waits for each write in progress before the reset removes the root.
+* Each other removal of the product removes a session folder or a file in one, which does not hold `sessions/current`.
+* Not known: the order with a `make_current` of another tab of the app.
+* What guards it: nothing.  No test runs a `forget` against a `make_current` write.  `the_clear_waits_for_the_write_of_the_current_session` covers the clear of the tests only.
+* Fix: `forget` takes the write turn of `LastCurrent` around its read and its removal of `sessions/current`, as `LastCurrent::idle` does for the tests, and drops a request that waits for the forgotten session.  Or the task gets a handle that `forget` awaits.
+
 ## Legibility for agents
 
 ### TD-18: large files and JavaScript inside Rust strings
