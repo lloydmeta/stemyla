@@ -392,7 +392,10 @@ mod name_tests {
 /// time.  A request that comes during a write waits for it, then writes
 /// its session if it is still the last request.  Each such request writes,
 /// also when the last write named the same session: the file can change
-/// outside this page (review rounds speed 5 to 7 of M8).
+/// outside this page (review rounds speed 5 to 7 of M8).  The turns go in
+/// the order of the first poll of each request.  A removal of the file, or
+/// of the folder that holds it, takes a turn too ([`LastCurrent::hold`]):
+/// a removal fails while a write of the file runs.
 #[derive(Default)]
 pub struct LastCurrent {
     state: std::cell::RefCell<CurrentState>,
@@ -402,30 +405,74 @@ pub struct LastCurrent {
 struct CurrentState {
     /// The last session asked to be current.
     wanted: Option<String>,
-    /// A write runs.
+    /// A write runs, or a removal holds the turn.
     writing: bool,
-    /// The requests that wait for the write to end.
+    /// The tickets of the turns that wait, the oldest first.
+    queue: std::collections::VecDeque<u64>,
+    /// The ticket of the next turn that waits.
+    next_ticket: u64,
+    /// The tasks that wait for the turn to end.
     waiting: Vec<std::task::Waker>,
 }
 
-/// Resolves when no write of a [`LastCurrent`] runs, and then marks a
-/// write as running, in the same poll.
-struct Turn<'a>(&'a LastCurrent);
+/// Resolves when no turn of a [`LastCurrent`] runs and each turn that was
+/// polled before it has started.  It then marks a turn as running, in the
+/// same poll.  A turn that is dropped while it waits leaves the queue.
+struct Turn<'a> {
+    last: &'a LastCurrent,
+    /// Its place in the queue, from its first poll until it starts.
+    ticket: Option<u64>,
+}
+
+impl<'a> Turn<'a> {
+    fn of(last: &'a LastCurrent) -> Self {
+        Turn { last, ticket: None }
+    }
+}
 
 impl std::future::Future for Turn<'_> {
     type Output = ();
 
     fn poll(
-        self: std::pin::Pin<&mut Self>,
+        mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<()> {
-        let mut state = self.0.state.borrow_mut();
-        if !state.writing {
+        let last = self.last;
+        let mut state = last.state.borrow_mut();
+        let ticket = match self.ticket {
+            Some(ticket) => ticket,
+            None => {
+                let ticket = state.next_ticket;
+                state.next_ticket += 1;
+                state.queue.push_back(ticket);
+                self.ticket = Some(ticket);
+                ticket
+            }
+        };
+        if !state.writing && state.queue.front() == Some(&ticket) {
+            state.queue.pop_front();
             state.writing = true;
+            self.ticket = None;
             return std::task::Poll::Ready(());
         }
         state.waiting.push(cx.waker().clone());
         std::task::Poll::Pending
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let Some(ticket) = self.ticket else {
+            return;
+        };
+        let waiting = {
+            let mut state = self.last.state.borrow_mut();
+            state.queue.retain(|waits| *waits != ticket);
+            std::mem::take(&mut state.waiting)
+        };
+        for waker in waiting {
+            waker.wake();
+        }
     }
 }
 
@@ -454,7 +501,7 @@ impl LastCurrent {
         F: std::future::Future<Output = bool>,
     {
         self.state.borrow_mut().wanted = Some(id.to_string());
-        Turn(self).await;
+        Turn::of(self).await;
         if self.state.borrow().wanted.as_deref() != Some(id) {
             self.end_turn();
             return false;
@@ -464,12 +511,26 @@ impl LastCurrent {
         ok && self.state.borrow().wanted.as_deref() == Some(id)
     }
 
-    /// Waits for a turn and ends it with no write, for a test.  So each
-    /// request that started before it has ended its write.
-    #[cfg(test)]
-    pub(crate) async fn idle(&self) {
-        Turn(self).await;
+    /// Takes a turn for `work`, which removes `sessions/current` or the
+    /// folder that holds it, and gives the result of `work`.  Each request
+    /// that was polled before it has ended its write, and no write runs
+    /// during `work`.  With `forgotten`, a request for that session that
+    /// still waits writes nothing after it: the session is removed.
+    pub async fn hold<F: std::future::Future>(
+        &self,
+        forgotten: Option<&str>,
+        work: impl FnOnce() -> F,
+    ) -> F::Output {
+        Turn::of(self).await;
+        if let Some(id) = forgotten {
+            let mut state = self.state.borrow_mut();
+            if state.wanted.as_deref() == Some(id) {
+                state.wanted = None;
+            }
+        }
+        let done = work().await;
         self.end_turn();
+        done
     }
 }
 
@@ -580,45 +641,157 @@ mod tests {
         assert_eq!(gates.borrow().len(), 2, "no write after B's");
     }
 
-    /// TD-128: `idle` ends only after the write that runs and each request
-    /// that waited before it.  It writes nothing, and a later request
-    /// writes as before.
+    /// TD-128: a removal takes a turn (`hold`).  Its work starts only after
+    /// the write that runs and each request that waited before it.  It
+    /// writes nothing, and a later request writes as before.
     #[test]
-    fn idle_ends_after_each_earlier_request() {
+    fn a_hold_starts_after_each_earlier_request() {
         use std::task::{Context, Poll, Waker};
         let file = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let gates: Gates = std::rc::Rc::default();
         let last = LastCurrent::default();
         let mut cx = Context::from_waker(Waker::noop());
-        let (idle_wakes, idle_waker) = counting_waker();
-        let mut idle_cx = Context::from_waker(&idle_waker);
+        let (hold_wakes, hold_waker) = counting_waker();
+        let mut hold_cx = Context::from_waker(&hold_waker);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let work = || {
+            *seen.borrow_mut() = Some(file.borrow().clone());
+            std::future::ready(7)
+        };
         let mut a = Box::pin(last.make("acme-a", writer(&gates, &file)));
         let mut b = Box::pin(last.make("acme-b", writer(&gates, &file)));
-        let mut idle = Box::pin(last.idle());
+        let mut hold = Box::pin(last.hold(None, work));
         assert!(a.as_mut().poll(&mut cx).is_pending());
         assert!(b.as_mut().poll(&mut cx).is_pending());
         assert!(
-            idle.as_mut().poll(&mut idle_cx).is_pending(),
+            hold.as_mut().poll(&mut hold_cx).is_pending(),
             "it waits for A's write"
         );
         gates.borrow()[0].1.set(Some(true));
         assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(false));
-        assert_eq!(woken(&idle_wakes), 1, "the end of A's write wakes it");
+        assert_eq!(woken(&hold_wakes), 1, "the end of A's write wakes it");
+        // Finding 1-1 of review round 1 of TD-128: B was woken and is not
+        // polled yet.  The turn is B's, since B waited first.
+        assert!(
+            hold.as_mut().poll(&mut hold_cx).is_pending(),
+            "it waits for B, an earlier request that has not written yet"
+        );
+        assert_eq!(*seen.borrow(), None, "its work did not start");
         assert!(b.as_mut().poll(&mut cx).is_pending(), "B writes B");
         assert!(
-            idle.as_mut().poll(&mut idle_cx).is_pending(),
+            hold.as_mut().poll(&mut hold_cx).is_pending(),
             "it waits for B's write"
         );
         gates.borrow()[1].1.set(Some(true));
         assert_eq!(b.as_mut().poll(&mut cx), Poll::Ready(true));
-        assert_eq!(woken(&idle_wakes), 2, "the end of B's write wakes it");
-        assert_eq!(idle.as_mut().poll(&mut idle_cx), Poll::Ready(()));
+        assert_eq!(
+            woken(&hold_wakes),
+            3,
+            "the end of B's write wakes it, one time for each poll that waited"
+        );
+        assert_eq!(hold.as_mut().poll(&mut hold_cx), Poll::Ready(7));
+        assert_eq!(
+            seen.borrow().as_deref(),
+            Some("acme-b"),
+            "its work ran after B's write"
+        );
         assert_eq!(gates.borrow().len(), 2, "it wrote nothing");
-        assert_eq!(*file.borrow(), "acme-b");
         let mut c = Box::pin(last.make("acme-c", writer(&gates, &file)));
         assert!(c.as_mut().poll(&mut cx).is_pending(), "its turn ended");
         gates.borrow()[2].1.set(Some(true));
         assert_eq!(c.as_mut().poll(&mut cx), Poll::Ready(true));
+    }
+
+    /// No write runs during the work of a `hold`: a request that comes
+    /// then waits for the end of the work.
+    #[test]
+    fn no_write_runs_during_a_hold() {
+        use std::task::{Context, Poll, Waker};
+        let file = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let gates: Gates = std::rc::Rc::default();
+        let last = LastCurrent::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let gate = std::rc::Rc::new(std::cell::Cell::new(None));
+        let removal = Write {
+            id: "removed".into(),
+            gate: std::rc::Rc::clone(&gate),
+            file: std::rc::Rc::clone(&file),
+        };
+        let mut hold = Box::pin(last.hold(None, || removal));
+        assert!(hold.as_mut().poll(&mut cx).is_pending(), "the work runs");
+        let mut a = Box::pin(last.make("acme", writer(&gates, &file)));
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(gates.borrow().len(), 0, "no write starts during the work");
+        gate.set(Some(true));
+        assert_eq!(hold.as_mut().poll(&mut cx), Poll::Ready(true));
+        assert!(a.as_mut().poll(&mut cx).is_pending(), "then A writes");
+        gates.borrow()[0].1.set(Some(true));
+        assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(true));
+        assert_eq!(*file.borrow(), "acme");
+    }
+
+    /// A Forget of a session takes a turn with the name of the session.  A
+    /// request for that session that still waits writes nothing after it,
+    /// so the file does not name a removed session.  A request for another
+    /// session writes.
+    #[test]
+    fn a_hold_drops_the_request_that_waits_for_the_forgotten_session() {
+        use std::task::{Context, Poll, Waker};
+        for (asked, written) in [("lloyd", false), ("acme", true)] {
+            let file = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+            let gates: Gates = std::rc::Rc::default();
+            let last = LastCurrent::default();
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut a = Box::pin(last.make("beachape", writer(&gates, &file)));
+            assert!(a.as_mut().poll(&mut cx).is_pending());
+            let mut hold = Box::pin(last.hold(Some("lloyd"), || std::future::ready(())));
+            assert!(hold.as_mut().poll(&mut cx).is_pending());
+            let mut b = Box::pin(last.make(asked, writer(&gates, &file)));
+            assert!(b.as_mut().poll(&mut cx).is_pending());
+            gates.borrow()[0].1.set(Some(true));
+            assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(false));
+            assert_eq!(hold.as_mut().poll(&mut cx), Poll::Ready(()));
+            if written {
+                assert!(b.as_mut().poll(&mut cx).is_pending(), "{asked} writes");
+                gates.borrow()[1].1.set(Some(true));
+                assert_eq!(b.as_mut().poll(&mut cx), Poll::Ready(true));
+                assert_eq!(*file.borrow(), asked);
+            } else {
+                assert_eq!(
+                    b.as_mut().poll(&mut cx),
+                    Poll::Ready(false),
+                    "the request for the forgotten session writes nothing"
+                );
+                assert_eq!(gates.borrow().len(), 1, "one write: that of beachape");
+            }
+        }
+    }
+
+    /// A request that is dropped while it waits leaves the queue: the next
+    /// request gets the turn.
+    #[test]
+    fn a_dropped_request_does_not_keep_the_turn() {
+        use std::task::{Context, Poll, Waker};
+        let file = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let gates: Gates = std::rc::Rc::default();
+        let last = LastCurrent::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let (c_wakes, c_waker) = counting_waker();
+        let mut c_cx = Context::from_waker(&c_waker);
+        let mut a = Box::pin(last.make("acme-a", writer(&gates, &file)));
+        let mut b = Box::pin(last.make("acme-b", writer(&gates, &file)));
+        let mut c = Box::pin(last.make("acme-c", writer(&gates, &file)));
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut cx).is_pending());
+        assert!(c.as_mut().poll(&mut c_cx).is_pending());
+        drop(b);
+        assert_eq!(woken(&c_wakes), 1, "the drop wakes the requests that wait");
+        gates.borrow()[0].1.set(Some(true));
+        assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(false));
+        assert!(c.as_mut().poll(&mut c_cx).is_pending(), "C writes");
+        gates.borrow()[1].1.set(Some(true));
+        assert_eq!(c.as_mut().poll(&mut c_cx), Poll::Ready(true));
+        assert_eq!(*file.borrow(), "acme-c");
     }
 
     /// Review rounds speed 6 and 7 of M8: a failed write gives no `true`.
@@ -657,8 +830,9 @@ mod tests {
 
     /// Finding 8-1 of review round speed 8 of M8: a request that a later
     /// one replaced while it waited writes nothing.  A, B and C ask; A
-    /// writes, B and C wait.  C writes first; B then gives `false` with no
-    /// write, and ends its turn, so a later request D writes.
+    /// writes, B and C wait.  The turn goes to B, which waited first.  B
+    /// gives `false` with no write, and ends its turn.  Then C writes, and
+    /// a later request D writes.
     #[test]
     fn a_replaced_request_writes_nothing_and_ends_its_turn() {
         use std::task::{Context, Poll, Waker};
@@ -674,17 +848,18 @@ mod tests {
         assert!(c.as_mut().poll(&mut cx).is_pending(), "C waits");
         gates.borrow()[0].1.set(Some(true));
         assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(false));
+        assert!(
+            c.as_mut().poll(&mut cx).is_pending(),
+            "C waits for B, which waited first"
+        );
+        assert_eq!(gates.borrow().len(), 1, "C did not write yet");
+        assert_eq!(b.as_mut().poll(&mut cx), Poll::Ready(false), "C replaced B");
+        assert_eq!(gates.borrow().len(), 1, "B wrote nothing");
         assert!(c.as_mut().poll(&mut cx).is_pending(), "C writes");
         assert_eq!(gates.borrow()[1].0, "acme-c");
-        assert!(
-            b.as_mut().poll(&mut cx).is_pending(),
-            "B waits for C's write"
-        );
         gates.borrow()[1].1.set(Some(true));
         assert_eq!(c.as_mut().poll(&mut cx), Poll::Ready(true));
-        assert_eq!(*file.borrow(), "acme-c");
-        assert_eq!(b.as_mut().poll(&mut cx), Poll::Ready(false), "C replaced B");
-        assert_eq!(gates.borrow().len(), 2, "B wrote nothing");
+        assert_eq!(gates.borrow().len(), 2, "one write of C");
         assert_eq!(*file.borrow(), "acme-c");
         let mut d = Box::pin(last.make("acme-d", writer(&gates, &file)));
         assert!(

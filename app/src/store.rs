@@ -1009,13 +1009,21 @@ pub async fn list() -> Vec<(String, Meta)> {
 }
 
 /// Deletes session `id` (song and stems) once any save into it has
-/// finished; false if the browser refused.
+/// finished; false if the browser refused.  If `sessions/current` names
+/// the session, it removes that file too.  That removal takes the write
+/// turn of [`make_current`], since a removal fails while a write of the
+/// file runs.  A request for the session that still waits then writes
+/// nothing, so the file does not name a removed session.
 pub async fn forget(id: &str) -> bool {
     settled(id).await;
     let removed = st_remove(&format!("{ROOT}/{id}")).await.as_bool() == Some(true);
-    if current().await.as_deref() == Some(id) {
-        st_remove(&format!("{ROOT}/current")).await;
-    }
+    let last = LAST_CURRENT.with(std::rc::Rc::clone);
+    last.hold(Some(id), || async {
+        if current().await.as_deref() == Some(id) {
+            st_remove(&format!("{ROOT}/current")).await;
+        }
+    })
+    .await;
     removed
 }
 
@@ -1985,6 +1993,7 @@ pub async fn usable_mix_frames(id: &str, meta: &Meta) -> Option<usize> {
 /// ended well, and no later request asked for another session meanwhile
 /// (finding 4-2 of review round 4 of M5).  One write runs at a time, and each request writes, so
 /// a request after `forget` removed the file writes it again.  A request
+/// that waits while `forget` removes its session writes nothing.  A request
 /// that a later one replaced, or whose write failed, gives `false`: the
 /// last request wins (`LastCurrent`).
 pub async fn make_current(id: &str) -> bool {
@@ -2483,17 +2492,30 @@ pub(crate) async fn test_wipe() {
 
 /// The clear of [`test_wipe`]: `None` when the removal of the root gave no
 /// error and the root is gone.  Else it gives the name of the error and
-/// the names that the root still holds.  It first ends each open stream of
-/// the fake writer, and waits for each write of `sessions/current`.  An
-/// open stream keeps its folder, and a write during the removal fails it.
+/// the names that the root still holds.  It first lets each task that was
+/// spawned before it start.  Then it takes the write turn of
+/// [`make_current`], as [`forget`] does.  In that turn it ends each open
+/// stream of the fake writer and removes the root.  An open stream keeps
+/// its folder, and a write during the removal fails it.
 #[cfg(test)]
 async fn wipe() -> Option<String> {
-    crate::writer::fake::end_streams().await;
-    current_settled().await;
-    let why = st_remove_why(ROOT).await.as_string().unwrap_or_default();
-    let left = tests::names_in(ROOT).await;
+    tasks_started().await;
+    let last = LAST_CURRENT.with(std::rc::Rc::clone);
+    let why = last
+        .hold(None, || async {
+            crate::writer::fake::end_streams().await;
+            st_remove_why(ROOT).await.as_string().unwrap_or_default()
+        })
+        .await;
+    clear_failure(&why, tests::names_in(ROOT).await.as_deref())
+}
+
+/// What a clear that gave the error `why` (or "") and left the names
+/// `left` in the root (or no root) says: `None` for a clear that worked.
+#[cfg(test)]
+fn clear_failure(why: &str, left: Option<&str>) -> Option<String> {
     (!why.is_empty() || left.is_some()).then(|| {
-        let why = if why.is_empty() { "no error" } else { &why };
+        let why = if why.is_empty() { "no error" } else { why };
         let left: Vec<&str> = left
             .iter()
             .flat_map(|names| names.split_whitespace())
@@ -2502,15 +2524,13 @@ async fn wipe() -> Option<String> {
     })
 }
 
-/// Waits until each request of [`make_current`] that a task made before
-/// this call has ended its write, for a test.  The page makes such a
-/// request in a task with no handle, when it shows the song of a session.
+/// One turn of the task queue, for a test: each task that was spawned
+/// before this call runs to its first wait.  The page asks for the current
+/// session in a task with no handle, when it shows the song of a session;
+/// after this turn, that request has its place in the write turns.
 #[cfg(test)]
-async fn current_settled() {
-    // One turn of the task queue: each task that was spawned before this
-    // call makes its request.
+async fn tasks_started() {
     let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&JsValue::NULL)).await;
-    LAST_CURRENT.with(std::rc::Rc::clone).idle().await;
 }
 
 /// The writes in progress that [`close`] waits for, for a test.
@@ -2650,6 +2670,16 @@ export function refuse_removals() {
   warned = [];
   console.warn = (...parts) => { warned.push(parts.join(" ")); };
 }
+// The next `removeEntry` is refused, and puts the real one back by itself:
+// a test that panics after it cannot.
+export function refuse_one_removal() {
+  const proto = FileSystemDirectoryHandle.prototype;
+  const real = proto.removeEntry;
+  proto.removeEntry = function () {
+    proto.removeEntry = real;
+    return Promise.reject(new DOMException("refused by the test", "NoModificationAllowedError"));
+  };
+}
 // Puts back the real `removeEntry` and `console.warn`: the recorded
 // lines, joined by newlines.
 export function end_refused_removals() {
@@ -2691,6 +2721,7 @@ export function lloyd_in_a_larger_buffer(at) {
         /// `None` if there is no such folder.
         pub(crate) async fn names_in(path: &str) -> Option<String>;
         fn refuse_removals();
+        fn refuse_one_removal();
         fn end_refused_removals() -> String;
     }
 
@@ -2729,7 +2760,8 @@ export function lloyd_in_a_larger_buffer(at) {
     /// TD-128: a write of `sessions/current` during the removal of the
     /// root fails the removal, and the page makes that write in a task
     /// with no handle.  The clear waits for the write first, also for one
-    /// whose task did not run yet.  A file left in the root fails a clear.
+    /// whose task did not run yet: it gives the task queue one turn, then
+    /// takes the write turn.  A file left in the root fails a clear.
     #[wasm_bindgen_test]
     async fn the_clear_waits_for_the_write_of_the_current_session() {
         test_wipe().await;
@@ -2756,6 +2788,78 @@ export function lloyd_in_a_larger_buffer(at) {
                  [\"current\"]"
             ),
             "a file left in the root fails the clear"
+        );
+    }
+
+    /// The Storage menu's Forget against the write of `sessions/current`
+    /// that the page makes in a task with no handle, when a song shows.
+    /// The removal of the file waits for that write.  So the file does not
+    /// name the removed session after the Forget.
+    #[wasm_bindgen_test]
+    async fn a_forget_waits_for_the_write_of_the_current_session() {
+        test_wipe().await;
+        write("sessions/7/meta", b"lloyd").await.expect("a session");
+        wasm_bindgen_futures::spawn_local(async {
+            make_current("7").await;
+        });
+        let removed = forget("7").await;
+        let made = test_made_current();
+        tasks_started().await;
+        let named = current().await;
+        let left = names_in(ROOT).await;
+        test_wipe().await;
+        assert!(removed, "the folder of the session is gone");
+        assert_eq!(
+            made.as_deref(),
+            Some("7"),
+            "the Forget waited for the write"
+        );
+        assert_eq!(named, None, "no file names the removed session");
+        assert_eq!(left.as_deref(), Some(""), "the root holds nothing");
+    }
+
+    /// TD-128: `test_wipe` panics when its clear fails, with the name of
+    /// the error.  So the test whose clear fails is the test that fails.
+    /// The refusal puts the real removal back by itself.
+    #[wasm_bindgen_test]
+    #[should_panic(
+        expected = "storage: the clear of the storage root failed (NoModificationAllowedError)"
+    )]
+    async fn a_failed_clear_panics_with_its_error() {
+        test_wipe().await;
+        write("sessions/9/meta", b"lloyd").await.expect("a session");
+        refuse_one_removal();
+        test_wipe().await;
+    }
+
+    /// The text of a failed clear, for each case: an error with names
+    /// left, an error with no name left, no error with a name left, and a
+    /// root that is left empty.  A clear with no error and no root says
+    /// nothing.
+    #[wasm_bindgen_test]
+    fn a_clear_fails_on_an_error_or_on_a_root_that_is_left() {
+        let text = |why: &str, left: &str| {
+            format!("the clear of the storage root failed ({why}): it left {left}")
+        };
+        assert_eq!(clear_failure("", None), None);
+        assert_eq!(
+            clear_failure("NoModificationAllowedError", Some("9 current")),
+            Some(text("NoModificationAllowedError", "[\"9\", \"current\"]"))
+        );
+        assert_eq!(
+            clear_failure("InvalidModificationError", None),
+            Some(text("InvalidModificationError", "[]")),
+            "an error alone fails the clear"
+        );
+        assert_eq!(
+            clear_failure("", Some("current")),
+            Some(text("no error", "[\"current\"]")),
+            "a name left alone fails the clear"
+        );
+        assert_eq!(
+            clear_failure("", Some("")),
+            Some(text("no error", "[]")),
+            "a root that is left fails the clear"
         );
     }
 
