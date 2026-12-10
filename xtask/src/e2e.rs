@@ -2942,7 +2942,7 @@ fn stem_file_peaks(wav: &[u8]) -> Vec<(f32, f32)> {
 /// the 6 stems.  The joined pairs of each stem must equal the peaks of its
 /// stem file in `files` ([`stem_file_peaks`]), bit for bit.  It reads only
 /// `peaks` of each reply.
-fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String>> {
+fn stored_stems_stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String>> {
     let peaks: Vec<&Value> = stored.iter().map(|reply| &reply["peaks"]).collect();
     let joined = match stored_stems_joined_peaks(&peaks, "stored") {
         Ok(joined) => joined,
@@ -3155,7 +3155,7 @@ fn stored_stems_checks(
             ),
         ));
     }
-    let problem = stored_peaks_problem(&stored, &r["files"])?;
+    let problem = stored_stems_stored_peaks_problem(&stored, &r["files"])?;
     checks.push((
         problem.is_none(),
         format!(
@@ -3194,7 +3194,7 @@ fn stored_stems_checks(
 /// storage path must send no `segment` reply, and its last `stored` reply must
 /// cover the song.  Each `stored` reply must have the peaks of its stems, and
 /// the joined peaks must equal those of the stem files, bit for bit
-/// ([`stored_peaks_problem`]).  Each `segment` reply of the memory path
+/// ([`stored_stems_stored_peaks_problem`]).  Each `segment` reply of the memory path
 /// must have the peaks of its stems, and the joined peaks must equal those
 /// of the stem's `f32` samples, bit for bit but for the sign of a zero
 /// ([`stored_stems_segment_peaks_problem`]).  It prints the SHA-256 of each
@@ -3774,6 +3774,13 @@ mod tests {
             said.ends_with("(segment 0 has an array of peaks that is not whole pairs of numbers)"),
             "half a pair: {said}"
         );
+        // A NaN peak crosses as `null`: whole pairs, with a value that is
+        // not a number.
+        let said = problem_of("/segment_peaks/0/4", json!([null, 0.25]));
+        assert!(
+            said.ends_with("(segment 0 has an array of peaks that is not whole pairs of numbers)"),
+            "a null in a pair: {said}"
+        );
         let said = problem_of("/segment_peaks/1/1/0", json!(-0.5));
         assert!(
             said.ends_with(
@@ -3816,15 +3823,20 @@ mod tests {
             let peaks: Vec<[f64; 4]> = (0..6).map(|k| if k == 2 { other } else { good }).collect();
             vec![json!({ "peaks": peaks })]
         };
-        assert_eq!(stored_peaks_problem(&stored(good), &files).unwrap(), None);
+        assert_eq!(
+            stored_stems_stored_peaks_problem(&stored(good), &files).unwrap(),
+            None
+        );
         // Only the second pair of "other" differs: its high.
-        let problem = stored_peaks_problem(&stored([-0.25, 0.25, -0.5, 0.75]), &files).unwrap();
+        let problem =
+            stored_stems_stored_peaks_problem(&stored([-0.25, 0.25, -0.5, 0.75]), &files).unwrap();
         assert_eq!(
             problem.as_deref(),
             Some("other: 2 pairs in the replies and 2 in the file, first difference at Some(1)")
         );
         // Only the first pair differs: its low.
-        let problem = stored_peaks_problem(&stored([-0.125, 0.25, -0.5, 0.5]), &files).unwrap();
+        let problem =
+            stored_stems_stored_peaks_problem(&stored([-0.125, 0.25, -0.5, 0.5]), &files).unwrap();
         assert_eq!(
             problem.as_deref(),
             Some("other: 2 pairs in the replies and 2 in the file, first difference at Some(0)")
@@ -3833,7 +3845,9 @@ mod tests {
         let one_pair: Vec<[f64; 2]> = vec![[-0.25, 0.25]; 6];
         let short = vec![json!({ "peaks": one_pair })];
         assert_eq!(
-            stored_peaks_problem(&short, &files).unwrap().as_deref(),
+            stored_stems_stored_peaks_problem(&short, &files)
+                .unwrap()
+                .as_deref(),
             Some("bass: 1 pairs in the replies and 2 in the file, first difference at None")
         );
     }
