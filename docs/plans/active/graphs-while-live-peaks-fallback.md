@@ -1,0 +1,158 @@
+# Waveforms while a capture grows, follow-up: peaks never end a separation, and `e2e weights` knows each GPU
+
+## Purpose
+
+A follow-up of `docs/plans/completed/graphs-while-live.md`, in the same PR.  It does the maintainer's two decisions of 2026-12-10.
+
+* Part A: a `stored` or a `segment` reply with good frames or samples and unusable `peaks` no longer ends its separation.  The separation goes on to `done`.  The lanes that draw from peaks show no waveform for the rest of that job.  The final waveforms come from the samples at the end, as today.  The maintainer's reason: a visualisation must not break a separation.
+* Part B: the check "part 1: the f32 stems have M3's six hashes" of `e2e weights` fails on the M2 Pro, since its recorded hashes come from another GPU.  After this plan the check passes on a known set of hashes for each known GPU, and names the set that matched.
+
+The section "How the work runs" of the parent plan governs this follow-up: the same branch, the same PR and the same review rule.  One team does it.
+
+## Context and orientation
+
+Terms:
+
+* Storage path, memory path, sink, preview, preview lane, link, peaks, peak column, open column: as `docs/plans/completed/graphs-while-live-segment-peaks.md` defines them.
+* Peak lane: a lane that draws its waveform from the peaks of the wire while a job runs.  It is a preview lane of a separation of the open song (the two paths), or a stem lane of a growing song.
+* Unusable peaks: a `peaks` field that is missing, that the decoder cannot read, or whose column count does not fit the frames of its message.
+* Suspended: the state of the peak lanes of one job after unusable peaks.  The lanes draw no waveform, and take no more peaks, until the job ends.
+
+The state at `0e73083`, part A:
+
+* `protocol/src/lib.rs`: `Reply::Segment` and `Reply::Stored` each have `peaks: Vec<Vec<(f32, f32)>>`.  `put_peaks` writes the field for the two replies, and `read_peaks` reads it.  `read_peaks` gives empty peaks for a missing field (TD-16).  It gives an error for 5 malformed forms: not an array, a count of arrays that differs from the count of stems, an entry that is not a `Float32Array`, an odd length, and arrays of different lengths.  `Reply::from_js` then refuses the whole message.  The module text at the top of the file is the wire text, and says so.
+* `app/src/separator.rs`, `onmessage`: a refused reply becomes an error event of the separation, so the job fails.  The `Reply::Segment` arm gives the peaks to `StemPreview::stored` inside the closure of `Assembly::segment`.  The `Reply::Stored` arm gives them to `Link::stored` (`Sink::Link`) or to `StemPreview::stored` (`Sink::Preview`).  Each arm logs the line of the stem lanes when the peaks are not empty.
+* `app/src/listen.rs`: `StemOverviews` holds the 6 `LaneOverview` values of one job.  `StemOverviews::put(stems, peaks)` adds the columns.  `StemPreview` and `Link` (`app/src/listen/growing.rs`) each hold one `StemOverviews`.  `StemPreview::stored` has no guard against peaks that come twice: a second `segment` from frame 0 inside one job adds its columns again.
+* `app/src/lib.rs`: a preview lane is painted from `StemPreview::span` and `StemPreview::wave_of`.  A stem lane of a growing song is painted through `growing_wave_of`.  `listen::paint_growing_lane` draws a lane with no waveform when it gets no wave: the fill and the band, the look of the lanes before the waveforms of this PR.
+* The worker (`worker/src/web.rs`, `emit`): each reply of a job gives each stem the new whole columns of 256 frames.  The open column comes only with the reply that ends the song: `ended`, and the frames so far equal the song's frames.  So after a reply at `frames` frames of a song of `len`, a stem has `frames / 256` columns, rounded down.  Only if `frames == len` can it have one more, for the open column.
+* `xtask/src/e2e.rs`: the page script of `stored-stems` reads `peaks` of each `segment` and each `stored` by hand, and its checks compare them with the samples.  `xtask/e2e/worker.js` gives each reply as it is.
+* Docs that state the refusals: the wire text of `protocol/src/lib.rs`, the doc of `Reply::Stored::peaks`, `docs/ARCHITECTURE.md` (the preview of a separation, and the stem lanes of a growing song), TD-16 in `docs/tech-debt.md`, and the Decision log of the segment-peaks plan (history, not edited).
+
+The state at `0e73083`, part B:
+
+* `xtask/src/e2e/weights.rs`: `M3_HASHES` holds six SHA-256 values of the 16-bit stem files of part 1, from the Radeon Pro 5500M of the other Mac.  The check is `hashes == M3_HASHES`.  Its text does not show the hashes of a failed run; `note_run` writes them as notes.
+* `docs/references/local-browser-testing.md`, the note that starts "On the M2 Pro, `e2e weights`": the check fails on the M2 Pro in Chrome and in Safari, with four hashes that differ.  The cause is the GPU.  The note gives each hash by its first 8 digits only.
+* `docs/tech-debt.md`, TD-8: one bullet repeats the note.
+
+## Plan of work
+
+Each new test fails first, on an assert.  Write the test against a body that compiles and gives a wrong value.  Record the failed assert of each test in Progress.  A test that passes at once gets a mutant by hand: break the code, see the failed assert, restore, and record it.  Run `cargo run -p xtask -- check --tier commit` before each commit, joined to the commit with `&&`.  Sign each commit.  Each step is one commit.  A step fixes each doc that it makes wrong, in its commit (DOC-1).
+
+The design is the smallest that the Goal allows.  It adds one small enum to the wire's decoded value, and one state with one counter to `StemOverviews`.  It adds no module, no crate, no message, no wire field and no asset.  The painter does not change.
+
+### Step A1: the decoder keeps the frames and the samples (`protocol/`, each user of the field, `xtask` if a reader changes, docs)
+
+The decoded value:
+
+* `Reply::Segment::peaks` and `Reply::Stored::peaks` get one new type of `stem_protocol`, an enum.  The names are the implementer's choice; this plan calls it `Peaks`.  It has two cases:
+  * the columns: one list for each stem of `stems`, each of the same length, which can be 0;
+  * unusable, with the cause as a text for a log line.
+* The wire's bytes do not change.  `read_peaks` returns `Peaks` and never fails.  A missing field gives unusable peaks with the cause "no peaks field" (an old cached worker, TD-16).  Each of the 5 malformed forms gives unusable peaks with the cause that `read_peaks` gives today.
+* `put_peaks` writes the field for the columns, and no field for unusable peaks.  The worker never makes unusable peaks.  Say in the doc of the enum that the cause does not cross the wire.
+* The worker (`worker/src/web.rs`, `post_segment` and the `stored` of `emit`) always sends the columns, with one list for each stem.  A reply of no stems writes an empty array.  Check each site that builds a reply with `Vec::new()` for "no peaks", in the worker and in each test, and give it the case that it means.
+* `Reply::from_js` still refuses each other malformed part of a `segment` and of a `stored`: `start`, `len`, `frames`, `stems`, a stem entry, a channel.
+* One function writes the field and one reads it, for the two replies, as today (PROTO-1).  No code of the rule is written twice.
+* In this step the page keeps today's drawing.  For unusable peaks, the two arms of `onmessage` give no columns and log no line of the stem lanes.  So this commit alone is a valid state: the job goes on, and the lanes get no new column.  Step A2 adds the suspended state.
+* `xtask` (`xtask/src/e2e.rs`, `xtask/src/e2e/weights.rs`, `xtask/e2e/worker.js`): read each hand-written reader of `peaks`.  The checks of `stored-stems` still fail a reply of the real worker with missing or malformed peaks: the real worker must send good peaks.  Change a reader or its doc only where a sentence or a check becomes wrong, in this commit.  Record the result in the Decision log.
+
+Docs, in this commit: the wire text at the top of `protocol/src/lib.rs` (the decoder keeps a reply with unusable peaks, and the page suspends the lanes; no "A refused `segment` fails its separation" for peaks), the docs of the two fields, `docs/ARCHITECTURE.md` where it names the refusal, `docs/invariants.md` only if a sentence becomes wrong, and TD-16 (a missing `peaks` is no silent default now: it is a named state).  `.claude/rules/protocol.md` changes only if a sentence becomes wrong; then give the diff to the team leader before the commit, and wait.
+
+Tests (`protocol/tests/web.rs`, through a structured clone where the test has one today):
+
+1. Each of the wrong fields of `wrong_peaks`, for `segment` and for `stored`: the reply decodes, with unusable peaks whose cause names the fault, and with the same `start`, `len`, `frames`, stem names and samples as the good reply.  The two tests `a_segment_reply_with_wrong_peaks_is_refused` and its `stored` twin become these tests.
+2. A reply with no `peaks` field decodes with unusable peaks, cause "no peaks field", for the two replies.
+3. Each other refusal stays, for the two replies, with unusable peaks in the same message: at least a missing `len`, a malformed stem entry of a `segment` and a stem name of a `stored` that is not text.  Use the tests that exist where they cover a case, and add the cases with a wrong `peaks` beside the other fault.
+4. The round trip of good columns passes with no change of an assert but the type.  A reply of unusable peaks writes no field (a mutant by hand if it passes at once).
+5. `app/src/separator.rs`: `a_segment_with_malformed_peaks_fails_its_separation` becomes `a_segment_with_malformed_peaks_does_not_fail_its_separation`: no error event, the samples reach `Assembly`, `done` gives the stems, and the preview has no column.  The same for a `stored` with malformed peaks on the storage path: `done` gives `Event::StemsStored`.  These fail first before the decoder changes.
+
+### Step A2: the peak lanes of the job are suspended (`app/src/listen.rs`, `app/src/listen/growing.rs`, `app/src/separator.rs`, docs)
+
+One state and one rule, in `StemOverviews`, since the preview and the link each hold one:
+
+* `StemOverviews` gets the suspended state and a count of the columns that each stem got so far in the job.  The count is of wire columns, not of the columns of `GrowingOverview`, which merges them.
+* One function takes a reply: the stem names, `frames` (the frames so far: `frames` of a `stored`, the end of a `segment`), `len`, and the `Peaks`.  It replaces `StemOverviews::put`, or wraps it.
+  * Suspended already: it changes nothing.  Later good peaks of the job do not draw, so no column is misplaced.
+  * Unusable peaks: it becomes suspended, with the cause of the decoder.
+  * The columns do not fit: it becomes suspended, with a cause that names the counts.  The fit rule: the count after the reply equals `frames / 256` rounded down, or, only when `frames == len`, that value or the value rounded up.  `256` is `stem_protocol::PEAK_COLUMN_FRAMES`.  This covers a second `segment` from frame 0.
+  * Else it adds the columns.
+  * At the change to suspended, it removes each column, and returns the cause one time.  A caller logs it.
+* Suspended overviews give no wave (`wave_of` gives `None`), so `paint_growing_lane` draws the fill and the band with no waveform.  The painter does not change.  Find how `growing_wave_of` of `app/src/lib.rs` reads the link's overviews, and make it give no wave when suspended.  No label and no new colour: the plain lane is the fallback look that the maintainer named.
+* `StemPreview::stored` and `Link::stored` pass the reply to that one function.  Each still sets its stored or ready frames from `frames`, with good or unusable peaks: the fill and playback go on.
+* The log line, one for each job, from one function of `listen.rs` that makes the text: "the stem graphs are suspended until this job ends: CAUSE".  The separator logs it after "separator: " for a preview, and the link after "listen: ".  After it, no line of the stem lanes is logged for the job.
+* A new job starts with new overviews (`StemPreview::new`, a new `Link`), so the state ends with its job.  `StemOverviews::clear` (a failure of the link's stems) keeps what it does today; check that a cleared link takes no more peaks, as today.
+* If the fit rule suspends a lane in a real run (`e2e separate`, `e2e capture-separate`, `e2e stored-stems`, the wasm tests with the real worker), the rule or this plan's reading of the worker is wrong.  Stop, and report to the team leader with the cause line.  Do not loosen the rule alone.
+
+Docs, in this commit: `docs/ARCHITECTURE.md` (the preview of a separation and the stem lanes of a growing song: the suspended state, its three causes, the log line), the docs of `StemOverviews`, `StemPreview::stored` (its text on no guard becomes wrong) and `Link::stored`, the docs of `Sink` if a sentence becomes wrong, and `README.md` only if it describes the lanes of a running separation in a way that becomes wrong.
+
+Tests:
+
+6. Native, `app/src/listen.rs`, on `StemOverviews` and `StemPreview`: good replies in order add their columns; unusable peaks suspend, remove the columns, and return the cause one time; a later good reply adds nothing and returns no cause; the stored frames still rise.  The fit rule, as a table: whole columns in the middle of a song; the open column at `frames == len`; no open column at `frames == len` (a song of whole columns, or a capture that grows); too few columns; too many columns; an open column before the end; a second `segment` from frame 0.
+7. Wasm, `app/src/separator.rs`, the memory path: a `segment` with an odd array, then a good `segment`, then `done`.  The job gives its stems and no error.  The preview has no wave for each stem (`wave_of` gives `None` or no column), and its stored frames are those of the second segment.  The log has one line "separator: the stem graphs are suspended until this job ends: " with the cause of the odd length, and no line of the stem lanes after it.  Read the log as the tests of the line of the stem lanes read it.
+8. Wasm, the storage path with a preview: the same with `stored` replies, and `done` gives `Event::StemsStored`.
+9. Wasm or native, the link (`app/src/listen/growing.rs` has the tests of `Link::stored`): a `stored` with unusable peaks, then a good one.  The ready frames rise as with good peaks, the stem lanes have no wave, and the log has one line "listen: the stem graphs are suspended until this job ends: ".  The original lane keeps its waveform.
+10. A reply with no `peaks` field suspends: `a_segment_with_no_peaks_sets_the_stored_frames_of_the_preview` and `a_stored_with_no_peaks_sets_the_stored_frames_of_the_preview` keep their assert of the stored frames, and get the asserts of the state and the line.
+11. A second `segment` from frame 0 inside one job suspends the preview, and the job's stems at `done` are those of the second song, as `Assembly` gives them today.
+12. The next job after a suspended job draws: a new preview takes good peaks.
+13. A test at the level of the app (`app/src/lib.rs`, beside `a_segment_fills_the_preview_on_the_memory_path`): after unusable peaks, the preview lane's wave is `None` and its span is that of the stored frames.  The painter does not change, so no pixel test is needed.  If the painter must change after all, add a snapshot or a pixel test of a suspended lane, and record why.
+14. Each test of today that sends good peaks passes with no change of an assert.  Their fixtures must fit the fit rule; where a fixture sends columns that do not fit its frames, correct the fixture and record each one in the Decision log.
+
+### Step B: a set of hashes for each known GPU (`xtask/src/e2e/weights.rs`, docs)
+
+* Get the six hashes of part 1 on the M2 Pro first.  After `(cd app && trunk build --release)`, run `cargo run -p xtask -- e2e weights --browser chrome --weights third_party/models/bs_roformer_sw.f16.safetensors` with `CHROMEDRIVER` set.  `note_run` prints the six hashes.  Run it two times: the six hashes must be equal.  Then run it with `--browser safari`.
+* Replace `M3_HASHES` by a table of named sets, for example `HASH_SETS: [(&str, [&str; 6]); N]`:
+  * "Radeon Pro 5500M": the six values of today;
+  * "Apple M2 Pro": the six of the Chrome run here;
+  * only if Safari's six differ from Chrome's: "Apple M2 Pro, Safari", and name the Chrome set "Apple M2 Pro, Chrome".
+* One pure function gives the name of the set that equals the six hashes of a run, or nothing.  A set matches only when each of its six values is equal, in the stem order.
+* The check passes when a set matches.  Its text names the set: "part 1: the f32 stems have the six hashes of a known GPU: NAME".  With no match it fails, and its text holds the six hashes of the run, each with its stem name.
+* The comment of the constant says where each set comes from: the GPU, the browser, the date and the commit.  Each other user of `M3_HASHES` in the workspace follows (search `xtask/` and `docs/`).
+* Docs, in this commit: the note of `docs/references/local-browser-testing.md` (the check now passes on the M2 Pro; keep the facts on the cause), the bullet of TD-8 in `docs/tech-debt.md` that repeats it, the module text of `weights.rs`, and each other doc line that says the check fails here.
+* The two sets differ by the GPU's floating-point results.  This plan does not make the kernels give equal bits on each GPU.
+
+Tests (native, `xtask`):
+
+15. The function: the Radeon set gives its name; the M2 Pro set gives its name; six hashes with one value of another set give nothing; a set in another stem order gives nothing; fewer than six give nothing.  It fails first against a body that gives the first set's name always, and one that gives nothing always.
+16. The table: each set has six values of 64 lower-case hex digits, and no two sets are equal.
+17. The text of the failed check holds each of the six hashes of the run.  Make the text in a pure function so the test reads it.
+18. `e2e weights --browser chrome --weights third_party/models/bs_roformer_sw.f16.safetensors` passes each check on the M2 Pro, and its output names "Apple M2 Pro".  Record the counts.  Record the Safari run and what it matched.
+
+## Validation and acceptance
+
+At the last code commit, on the M2 Pro, with `CHROMEDRIVER` set and the model file `third_party/models/bs_roformer_sw.f16.safetensors`:
+
+* `STEMYLA_PERF_WEIGHTS=third_party/models/<file> cargo run -p xtask -- check --tier push` passes, with the perf gate and the PyTorch reference tests.
+* `cargo build -p xtask` passes.
+* `cargo run -p xtask -- web-test` passes in Chrome, and with `--browser safari`.
+* After `(cd app && trunk build --release)`, each of these passes each check, with `--browser chrome --weights third_party/models/<file>`: `e2e stored-stems`, `e2e worker-check`, `e2e worker-check --reference third_party/roformer/web`, `e2e weights`, `e2e separate`, `e2e capture-separate`.
+* In `e2e separate` and `e2e capture-separate`, the log has no line "the stem graphs are suspended": the real worker's peaks fit the rule.  Read the log or the scenario's notes to show it; if the scenario does not show the log, add a check that the line is absent to the scenario, with a native test of it.
+* Not verified, to list in the PR: the memory path in the page under WebDriver, which no scenario reaches (the wasm tests with a fake worker cover it); a suspended lane on a screen, which no person saw; the Radeon set on the Radeon Mac at this commit.
+
+## Idempotence and recovery
+
+Each step is one signed commit on `graphs/while-live`.  A session that resumes reads Progress first.  After Step A1 alone, unusable peaks give a job that goes on with lanes that get no more columns: a valid state.  Step B does not depend on part A.  A revert of A1 needs a revert of A2 first.
+
+## Progress
+
+* [ ] The plan, reviewed by a `Plan` agent, and committed.
+* [ ] Step A1: the decoder keeps the frames and the samples.
+* [ ] Step A2: the peak lanes of the job are suspended.
+* [ ] Step B: a set of hashes for each known GPU.
+* [ ] The runs of "Validation and acceptance".
+* [ ] The review rounds (decision 0024).
+
+## Surprises and discoveries
+
+None yet.
+
+## Decision log
+
+* 2026-12-10, the maintainer: peaks never end a separation.  A reply with good frames or samples and unusable peaks decodes; the peak lanes of that job are suspended; the final waveforms come at the end, as today.  One rule and one code for `stored` and `segment`.
+* 2026-12-10, the maintainer: `e2e weights` gets a second set of hashes, of the M2 Pro, beside the Radeon set.  The check names the set that matched.
+* 2026-12-10, agent (the team leader): the decoded value is an enum with two cases, the columns or unusable with its cause.  Reason: the page must tell "no new column" (a list of length 0 for each stem) from "no usable peaks", which an empty list held as one value before.  A missing field is unusable too, so TD-16's silent default of `peaks` ends.
+* 2026-12-10, agent (the team leader): the suspended state and the fit rule are in `StemOverviews`.  Reason: the preview and the link each hold one, so one code serves the two replies and the three kinds of peak lane.
+* 2026-12-10, agent (the team leader): the fit rule is in the plan.  Reason: it is one counter and one compare, and it closes the gap of a second `segment` from frame 0 that the segment-peaks plan left.
+* 2026-12-10, agent (the team leader): a suspended lane is the plain fill and band, with no label and no new colour.  Reason: the painter draws it today with no wave, and the maintainer asked for a visible fallback only if it is simple.
+
+## Outcomes and retrospective
+
+Not yet written.
