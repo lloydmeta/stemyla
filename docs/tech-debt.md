@@ -653,6 +653,18 @@ It concerns VERIFY-1 and the rename dialog of M5 of `plans/completed/listen-alon
 * Only the rename dialog sets `keyboard_wanted`.  A new text field must set it too.
 * Fix: remove `prevent_default_of`, `focus_agent_on_click`, `keyboard_wanted`, `drop_tap_mouse_moves` and the touch lines of the canvas CSS when eframe opens the keyboard on a tap.  Check it on an iPhone first.
 
+### TD-127: in CI's Safari, a clear of the storage root removes nothing at times
+
+It breaks VERIFY-1: tests of `app` then fail on a correct page.  It concerns the browser tests of `app` in Safari, in CI's job `browser tests (macOS)`.  Each of 9 tests of `decode_tests` and `store::tests` clears the storage root at its start, with `store::test_wipe` or `st_remove(ROOT)`, and then asserts on the list of sessions.  `st_remove` (`app/src/store.rs`) is one recursive `removeEntry`.  It returns false for each error but `NotFoundError`, and logs nothing.  So one entry that Safari does not remove leaves the whole root, and no log names the entry.
+
+* Evidence: CI run 48432571191 on d0006c2, 2026-12-09.  `app`'s lib had "384 passed; 9 failed".  The first failed test found 45 sessions.  The oldest were of `listen::web::tests`, which ran first, so no clear removed anything from the first clear in `playback_tests` on.
+* The same wasm code passed in CI run 48424953476 on 72430b4: the commits between change one helper call of a wasm test, with the same bytes.
+* CI run 47979499201 on 336d028, on another branch before this code, failed the same 4 tests of `decode_tests` at the same asserts.
+* The full Safari run passes on the Apple silicon Mac: 393 of 393 tests at d0006c2.
+* The cause is not known.  A recursive removal in Safari removes nothing while a sync access handle in the folder is open (`docs/references/browser-quirks.md`), which fits.  No run shows an open handle.
+* What guards it: nothing.  A rerun of the failed job is the only answer today.
+* Fix: first make `st_remove` log the error's name and the path, so the next failure names the entry.  Then close the handle, or fix the test that holds it.
+
 ## Known breaches
 
 ### TD-123: a rename in another tab can race a write of `meta` in this tab

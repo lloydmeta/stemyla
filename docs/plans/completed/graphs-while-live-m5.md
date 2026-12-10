@@ -302,7 +302,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `CHROMEDRIVER=$CHROMEDRIVER STEMYLA_PERF_WEIGHTS=third_party/models/bs_roformer_sw.f16.safetensors cargo run -p xtask -- check --tier push`: 15 passed.  The perf gate passed in Chrome (chunk lower quartile 3.46 s, bound 3.77 s) and in Safari (5.51 s, bound 5.91 s).  Then `cargo build -p xtask` passed.
   * `git diff --stat 33d93e1..HEAD` names no file of `worker/`, `decoder/` or `writer/`.  Of `protocol/src/`, it names `lib.rs`: 3 lines of doc text in place of 2.  In `app/tests/snapshots/`, `growing_stem_waves.png` changed and `stem_preview.png` is new.
   * Not run, as the plan says: `e2e stored-stems`, `worker-check` and `weights`.  No e2e scenario ran in Safari.  The tab route did not run (TD-109).
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-10: 3 rounds, 19 agents, 1,222,962 tokens, 27.5 wall minutes, 0 interventions.  The log is `docs/reviews/graphs-while-live-m5.md`.
   * Round 1, 2026-12-10: 3 confirmed should-fix (1-1, 1-2, 1-3), 5 nits (1-4 to 1-8), and one missed mutant, refuted (1-9: `>` to `>=` in `stem_waves_before_the_end_check` is equivalent).  The fixes are in one commit, "review round 1 fixes".
     * 1-1 (VERIFY-1): wasm tests 16, 18 and 19 count the requests for a repaint, with `Context::set_request_repaint_callback`.  The context calls its callback for the first request after a pass only, so the helper runs empty passes of the context first.  With the two `ctx.request_repaint()` calls removed, test 16 failed on "a repaint for each stored", (0, 0) for (1, 1), and test 19 on "a repaint for each segment", (0, 0) for (1, 1).  The `stored` arm requests no repaint after the preview is dropped, and test 18 asserts that.  Mutant by hand, restored: with a request for each `stored` of the storage path, test 18 failed on "no repaint after the drop", 1 for 0.
     * 1-2 (VERIFY-1): the filter `live.is_none()` left `lanes_view`, with a comment.  The state is not reachable, so no test came in its place.  The plan's Step 5 and its Decision log line follow.  `docs/ARCHITECTURE.md` did not name the guard.
@@ -338,6 +338,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, the runs: `e2e capture-separate` now shows the preview lanes too, when it separates the kept capture again.  It has no check of them.
 * 2026-12-10, Step 2: while a song grows, a stem with fewer than 32,768 stored frames draws no waveform, since the playable edge is 0.  That is 0.74 s of a capture.  M4's tests 7, 8, 12 and 13 had fewer stored frames, so each got more frames or a `done`.
 * 2026-12-10, CI's job `test` at the round 1 fix commit: `stem_preview` failed on Linux (lavapipe) with 8 pixels over the default threshold.  CI's picture and the snapshot of this Mac differ by 1 level of a colour in 32,082 pixels.  The default threshold passes those.  They differ by 2 levels in 9 pixels, and the threshold fails 8 of the 9.  Each of the 9 is in a preview lane, where a letter of the label "separating" lies on a line of the band.  The stored frames were 40% of the song, at x 565.6 of the frame (the lane starts at x 216 and is 874 wide), so the band's lines started between pixels.  The growing-song snapshots of `app/tests/listen.rs` pass on both renderers.  Their harness has 1,000 frames for each pixel, and their edges are whole thousands of frames; no test asserts it.  The test now stores half of the song, at x 653 exactly, and asserts the whole pixel.  This Mac cannot run lavapipe, so CI's next run is the proof.
+* 2026-12-10, CI's job `browser tests (macOS)` at the round 3 fix commit: 9 tests of `app` failed in Safari, in `decode_tests` and `store::tests`.  Each clears the storage root, and the root kept 45 sessions and more.  The cause is not in a change of M5 that the team found.  The same wasm code passed in CI one commit before; the commits between change one helper call of a wasm test.  A run on another branch, before this code, failed 4 of the same tests.  The full Safari run passed on this Mac (393 of 393).  A probe refuted the first suspect, the new test with a stored lane: Safari removed its session with the app alive.  The gap is TD-127.
 
 ## Decision log
 
@@ -361,6 +362,41 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (M5's implementer): the check of `e2e separate` reads the first line of the stem lanes only, and fails with no "as the separation ends" line.  Reason: the plan's first rule holds for the clip, and one rule is simpler than a search.
 * 2026-12-10, agent (M5's implementer): M4's test 8 is replaced by test 5, since its 600 stored frames can assert 0 only.  M4's test 11 gets a `done`, so it tells the block boundary and the trim apart.
 
+* 2026-12-10, agent (M5's team leader): the snapshot `stem_preview` stores half of the song, not 40%, so its band starts on a whole pixel.  Reason: CI's renderer gave 9 pixels of another colour with the band between pixels.  No threshold changed.
+* 2026-12-10, agent (M5's team leader): the team leader made the snapshot fix and the fixes of round 3, not the implementer.  Reason: each was words, one test input and one helper call.
+* 2026-12-10, agent (M5's team leader): the Safari failure of CI at the round 3 fix commit gets TD-127 and no change of code.  Reason: the evidence does not put its cause in this branch.  The orchestrator agreed, and ran the failed job again.
+
 ## Outcomes and retrospective
 
-Not yet written.
+Written 2026-12-10.
+
+Achieved:
+
+* While a separation of the open song runs, the page shows one preview lane for each stem under the lanes of the song.  Each draws the waveform of its stem to the stored frames, and the band "separating" from there to the song's end.
+* The preview shows waveforms only.  A click on a preview lane seeks nothing, and the playhead does not cross it.  The end of a separation is as before.
+* The preview is `listen::StemPreview`, native, with its own picker.  It uses `listen::StemOverviews`, `listen::LaneOverview` and `paint_growing_lane` of M4.
+* The job owns the preview, and each posted job of the separator carries a sink: a link, a `Weak` of a preview, or nothing.  So an error, `unstored`, a stop of the worker, the reset and a new song each end the preview, and late peaks of an old job go nowhere.
+* The storage path takes the peaks of each `stored`.  The memory path takes the two sides of each `segment` from the slices of `Assembly`, with no copy (MEM-1), and has no TD.
+* Three repairs of M4: a stem's waveform of a growing song ends at the playable edge; `GrowingOverview::loudest()` replaces the fold in `app`; one lookup of a stem by its name.
+* The log line of the stem lanes has no prefix of its own; the link adds "listen: " and the separator adds "separator: ".  `e2e separate` checks the first such line before the end of the separation.
+* No wire message and no worker changed.
+* The review had 3 rounds, 19 agents, 1,222,962 tokens and 27.5 wall minutes.  It confirmed 6 should-fix, none significant: 3 weak tests on VERIFY-1 and 3 doc sentences on DOC-1.
+
+Not achieved, or left for later:
+
+* At `done`, the preview lanes leave, and the stems' lanes show when the page has put them in place.  Between the two, the page shows no stem.
+* A song that the user opens again while its job runs shows no preview lane.
+* On the memory path, each `segment` scans the 6 stems on the main thread: about 9 ms for a default segment in a native build.  No browser measure exists.
+* While a capture grows, a stem with fewer than 32,768 stored frames draws no waveform, since its waveform ends at the playable edge.
+* A preview lane of the memory path never shows its last part of less than one column.
+* No test fails when `Sense::hover()` of a preview lane changes; test 22 checks the effect.
+* The tab route did not run (TD-109).  No e2e scenario ran in Safari.  The e2e scenarios did not run again after round 1's fixes.
+* CI's Safari failed 9 tests one time at the last commit of the rounds (TD-127).  The cause is not known.
+
+To do differently:
+
+* Put each edge of a new snapshot on a whole pixel from the start, and assert it.  The first `stem_preview` passed on the Mac and failed on CI's renderer.
+* When a round's fix adds a rule to a check, search the docs for each text that lists the rules of that check.  Rounds 2 and 3 each confirmed a doc sentence that the round before made wrong.
+* Read the result of each job of the last CI run that passed before a search for a cause.  That one fact, with the diff since, answered the Safari failure faster than the probe did.
+* Give `CHROMEDRIVER` to each `web-test` command.  One run did not start without it.
+* Wait in the foreground for an agent that makes a fix.  A hand-back while the implementer still worked cost one more exchange with the orchestrator.
