@@ -27,6 +27,19 @@
 | 2026-12-10 | 3 | 21fdc58 | 3-5 | docs-reviewer | nit | - | doc | none | app/tests/ui.rs:674 | The doc comment of `start_preview` reads as if `app/tests/listen.rs` asserts a whole pixel | unvalidated | none | d0006c2 review round 3 fixes |
 | 2026-12-10 | 3 | 21fdc58 | 3-6 | reviewer | nit | - | weak-test | VERIFY-1 | app/tests/ui.rs:800 | No test fails when `Sense::hover()` of a preview lane changes | unvalidated | none | d0006c2 review round 3 fixes |
 | 2026-12-10 | 3 | 21fdc58 | 3-7 | memory-reviewer | nit | - | other | none | app/src/lib.rs:10709 | The new wasm test builds the bytes of its file inline, and `song_mix_file()` gives the same bytes | unvalidated | none | d0006c2 review round 3 fixes |
+| 2026-12-10 | 4 | 476f24c | 4-1 | reviewer | should-fix | yes | bug | DOC-1 | app/src/lib.rs:5539 | A capture that starts between `done` and the arrival of the stems keeps the preview lanes of the earlier song under the growing song | confirmed | none | e22d44d review round 4 fixes |
+| 2026-12-10 | 4 | 476f24c | 4-2 | docs-reviewer | should-fix | yes | doc | DOC-1 | docs/ARCHITECTURE.md:135 | The paragraph still says that `done` ends the preview on each path, and says the opposite five sentences later | confirmed | none | e22d44d review round 4 fixes |
+| 2026-12-10 | 4 | 476f24c | 4-3 | docs-reviewer | should-fix | yes | doc | DOC-1 | docs/plans/active/graphs-while-live.md:187 | Four lines of the parent plan are wrong after the two last commits: the debt, TD-127, `done` and the edge | confirmed | none | parent-plan-r4.diff, which the orchestrator applies to its file |
+| 2026-12-10 | 4 | 476f24c | 4-4 | reviewer | nit | - | weak-test | VERIFY-1 | app/src/lib.rs:4839 | No test fails when the filter `destination == StemsGo::Show` of `separation_stored` leaves | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 4 | 476f24c | 4-5 | reviewer | nit | - | doc | none | app/src/listen/growing.rs:273 | One doc comment line of `Link::stem_wave` is longer than its neighbours | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 4 | 476f24c | 4-6 | docs-reviewer | nit | - | doc | TD-21, DOC-1 | docs/tech-debt.md:664 | TD-128 names CI run 48432571191 as its example, and the closed TD-127 gives another cause for that run | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 4 | 476f24c | 4-7 | docs-reviewer | nit | - | doc | none | docs/references/browser-quirks.md:223 | A sentence of the new bullet has about 41 words | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 4 | 476f24c | 4-8 | docs-reviewer | nit | - | doc | DOC-1 | docs/plans/completed/graphs-while-live-m5.md:177 | Step 5 still says that the preview lanes leave at `done`, with no pointer to the line that replaces it | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 4 | 476f24c | 4-9 | cargo-mutants | should-fix | - | weak-test | VERIFY-1 | app/src/lib.rs:6998 | no test fails with this mutant: replace == with != in StemApp::lanes_view | refuted | none | refuted |
+| 2026-12-10 | 5 | cb427a8 | 5-1 | docs-reviewer, memory-reviewer | should-fix | no | weak-test | VERIFY-1 | app/src/lib.rs:5708 | No test covers the call of `song_changes` in `close_song` | confirmed | none | 3ec1e44 review round 5 fixes |
+| 2026-12-10 | 5 | cb427a8 | 5-2 | reviewer, docs-reviewer | nit | - | doc | DOC-1 | docs/plans/active/graphs-while-live.md:240 | A Decision log line of the parent plan still gives the old reason that `lanes_view` needs no guard | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 5 | cb427a8 | 5-3 | docs-reviewer | nit | - | doc | none | docs/ARCHITECTURE.md:135 | Two changed sentences are over 25 words | unvalidated | none | reported, not fixed |
+| 2026-12-10 | 5 | cb427a8 | 5-4 | docs-reviewer | nit | - | doc | none | docs/ARCHITECTURE.md:135 | The sentence on a change of the song is loose for the start of a capture, which has no job | unvalidated | none | reported, not fixed |
 
 ## Rounds
 
@@ -35,3 +48,6 @@
 | 1 | 8 | 508934 | 10.5 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 51 (caught 42, missed 1, unviable 8), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 2 | 6 | 380653 | 7.2 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 9 (caught 9, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
 | 3 | 5 | 333375 | 9.8 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 1 (caught 1, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
+| 4 | 8 | 397727 | 4.5 | 1 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 6 (caught 3, missed 1, unviable 2), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
+| 5 | 4 | 150118 | 2.9 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 5 (caught 5, missed 0, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
+| 6 | 2 | 71756 | 4.4 | 0 | 1 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |

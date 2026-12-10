@@ -2,7 +2,7 @@
 
 ## Purpose
 
-M4 of `docs/plans/active/graphs-while-live.md`.  Today, each stem lane and the mix lane of a growing song are a plain fill, with no waveform until the end.  After M4, each stem lane draws its waveform as each part of the stems is stored.  The mix lane draws the waveform of the original lane.  The user sees the shape of each stem during the capture.  M4 also makes the native type that M5 uses, with no `Link`, for the preview lanes of a normal separation.  M4 changes no wire message and no worker.
+M4 of `docs/plans/completed/graphs-while-live.md`.  Today, each stem lane and the mix lane of a growing song are a plain fill, with no waveform until the end.  After M4, each stem lane draws its waveform as each part of the stems is stored.  The mix lane draws the waveform of the original lane.  The user sees the shape of each stem during the capture.  M4 also makes the native type that M5 uses, with no `Link`, for the preview lanes of a normal separation.  M4 changes no wire message and no worker.
 
 ## Context and orientation
 

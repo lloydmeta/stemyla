@@ -2,7 +2,7 @@
 
 ## Purpose
 
-M2 of `docs/plans/active/graphs-while-live.md`.  Today, the original lane of a growing song is a plain fill.  After M2, it draws its waveform up to the live edge, while the capture runs.  The user sees the shape of the capture at once.  M2 also makes the painter that M4 and M5 use for the stems: it takes the columns, the column frames and the scale of any lane.  M2 changes no wire message and no worker.
+M2 of `docs/plans/completed/graphs-while-live.md`.  Today, the original lane of a growing song is a plain fill.  After M2, it draws its waveform up to the live edge, while the capture runs.  The user sees the shape of the capture at once.  M2 also makes the painter that M4 and M5 use for the stems: it takes the columns, the column frames and the scale of any lane.  M2 changes no wire message and no worker.
 
 ## Context and orientation
 

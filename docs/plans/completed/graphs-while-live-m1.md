@@ -2,7 +2,7 @@
 
 ## Purpose
 
-M1 of `docs/plans/active/graphs-while-live.md`.  A growing song has no known length, so `engine::overview::OverviewBuilder` cannot make its waveform.  After M1, `engine::overview` has a type that makes the waveform of a lane whose length is not known.  It also has a type that makes peak columns of a fixed size from blocks.  M2 to M5 use the two types from the page and from the stem worker.  M1 changes no behaviour of the app.
+M1 of `docs/plans/completed/graphs-while-live.md`.  A growing song has no known length, so `engine::overview::OverviewBuilder` cannot make its waveform.  After M1, `engine::overview` has a type that makes the waveform of a lane whose length is not known.  It also has a type that makes peak columns of a fixed size from blocks.  M2 to M5 use the two types from the page and from the stem worker.  M1 changes no behaviour of the app.
 
 ## Context and orientation
 

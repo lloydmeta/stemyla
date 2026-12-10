@@ -2,11 +2,11 @@
 
 Status: proposed (2026-12-09, by an agent; only a person accepts it)
 
-The maintainer chose on 2026-12-09 that `PeakColumns` moves to `stem-protocol` (decision 4 of `plans/active/graphs-while-live.md`, "Decisions for the maintainer").  This record states how `engine` gets the moved code.  The agents chose option a) in `plans/completed/graphs-while-live-m3.md`.
+The maintainer chose on 2026-12-09 that `PeakColumns` moves to `stem-protocol` (decision 4 of `plans/completed/graphs-while-live.md`, "Decisions for the maintainer").  This record states how `engine` gets the moved code.  The agents chose option a) in `plans/completed/graphs-while-live-m3.md`.
 
 ## Context
 
-The stem worker sends the peaks of each stem with each `stored` reply (M3 of `plans/active/graphs-while-live.md`).  The page makes the waveform of a growing lane from peak columns of the same size (`engine::overview::GrowingOverview`).  `stem-worker` cannot take `engine`: LAYER-1 lets the page side and the worker side share only `stem-protocol`.  So the code of a peak column is in `stem_protocol::peaks`.  `engine::overview` needs that code for `GrowingOverview`.  `OverviewBuilder` needs the same comparisons for its open column.
+The stem worker sends the peaks of each stem with each `stored` reply (M3 of `plans/completed/graphs-while-live.md`).  The page makes the waveform of a growing lane from peak columns of the same size (`engine::overview::GrowingOverview`).  `stem-worker` cannot take `engine`: LAYER-1 lets the page side and the worker side share only `stem-protocol`.  So the code of a peak column is in `stem_protocol::peaks`.  `engine::overview` needs that code for `GrowingOverview`.  `OverviewBuilder` needs the same comparisons for its open column.
 
 ## Options
 

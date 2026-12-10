@@ -2,7 +2,7 @@
 
 ## Purpose
 
-M3 of `docs/plans/active/graphs-while-live.md`.  Today, a `stored` reply says only how many frames each stem file holds.  After M3, each `stored` also carries the peaks of the new frames of each stem.  M4 and M5 draw the waveforms of the stems from these peaks, with no read of a stem file.  M3 changes the wire (`protocol/`), the stem worker (`worker/`) and `xtask e2e stored-stems`.  The page does not use the peaks until M4, so M3 changes nothing that a user sees.  M3 also moves `PeakColumns` from `engine` to `stem-protocol`, so the worker and the page use one code.  With the move, it makes four repairs of M1 and M2 (Step 1).
+M3 of `docs/plans/completed/graphs-while-live.md`.  Today, a `stored` reply says only how many frames each stem file holds.  After M3, each `stored` also carries the peaks of the new frames of each stem.  M4 and M5 draw the waveforms of the stems from these peaks, with no read of a stem file.  M3 changes the wire (`protocol/`), the stem worker (`worker/`) and `xtask e2e stored-stems`.  The page does not use the peaks until M4, so M3 changes nothing that a user sees.  M3 also moves `PeakColumns` from `engine` to `stem-protocol`, so the worker and the page use one code.  With the move, it makes four repairs of M1 and M2 (Step 1).
 
 ## Context and orientation
 

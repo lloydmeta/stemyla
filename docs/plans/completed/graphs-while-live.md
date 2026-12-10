@@ -108,13 +108,13 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 * The preview state holds one `StemOverviews`, the stored frames and the song's frames.
 * The memory path gets each segment in the page as a left and a right side.  `LaneOverview` gets a `put` of two sides, over `GrowingOverview::put(left, right)`, and `StemOverviews` gets an entry for one stem's samples.  No interleaved copy is made (MEM-1).  These peaks come from `f32` samples, not from the 16-bit values of a file.  If that needs more than a small change, the memory path gets a TD and no preview.
 * The log line of the stem lanes starts with "listen:" today.  M5 gives it a prefix that fits both uses, or one prefix for each, and changes the e2e check with it.
-* A failure, a cancel or a new song removes the preview lanes.  At the end, the stems' lanes replace them, as today.
-* The preview lanes take no click: a seek on them does nothing, or seeks the song as its own lanes do.  The team picks one, and records it.
+* A failure, a cancel or a new song removes the preview lanes.  At the end, the stems' lanes replace them.  On the storage path, the preview lanes stay from `done` until the stems' lanes show.
+* The preview lanes take no click: a seek on them does nothing.  The team picked this, of the two options that the plan gave.
 * DOC-1: `docs/ARCHITECTURE.md` and `README.md`, where they say when the stems show.
 * Acceptance:
   * A wasm test with the fake separation worker: after a `stored` with peaks, the app holds the columns of each stem, and `self.song` has no stem lane yet.
   * A UI test: the preview lanes paint during a separation, and a snapshot changes only where the lanes are.
-  * A test for each of a failure, a cancel and a new song: no preview lane stays.
+  * A test for each of a failure, a cancel and a new song: no preview lane stays.  The cancel is the reset's stop of the worker.
   * The scenario that separates a song in the page: the page's log names the columns of each stem before `done`.
 
 ## Validation and acceptance
@@ -123,7 +123,9 @@ Each new test fails first, on an assert.  Each milestone ends with `cargo run -p
 * `cargo run -p xtask -- web-test` passes in Chrome.
 * `cargo run -p xtask -- e2e capture`, `capture-separate`, `capture-play` and `capture-input` pass on this Mac.
 * `e2e stored-stems`, `worker-check` and `weights` pass on this Mac's GPU (PROTO-1).
+* `cargo run -p xtask -- e2e separate` passes on this Mac's GPU, with its check of the line of the stem lanes (M5).
 * By hand, for the maintainer: "Listen…" on a tab with music shows the original's waveform at once and the stems' waveforms about 20 s later.
+* By hand, for the maintainer: "Separate 6 stems" on an open song shows the waveform of each stem as it is made.
 
 ## Idempotence and recovery
 
@@ -162,7 +164,7 @@ Decision 0024, through the `review-rounds` skill.
 #### Kick-off prompt
 
 ```text
-/orchestrate docs/plans/active/graphs-while-live.md
+/orchestrate docs/plans/completed/graphs-while-live.md
 ```
 
 #### Extra stop conditions
@@ -184,7 +186,7 @@ Decision 0024, through the `review-rounds` skill.
 * [x] M2: the original lane draws its waveform while the song grows.  Done 2026-12-09.  `listen::paint_growing_lane` takes the wave of any lane (`listen::LaneWave`), `Link` holds one `GrowingOverview` for the original lane, and `e2e capture-separate` checks the page's line of the wave.  Review: 5 rounds, 16 agents, 874,167 tokens, 15.8 wall minutes, 0 interventions.  Rounds 1 and 3 each added one assert to a test; rounds 2, 4 and 5 changed docs only; round 4 fixed one significant doc sentence, and 5 nits of rounds 4 and 5 are reported and not fixed.  Debt: none.  The log is `docs/reviews/graphs-while-live-m2.md`.
 * [x] M3: the worker sends the peaks of each stem with `stored`.  Done 2026-12-10.  `Reply::Stored` has `peaks`, one transferred `Float32Array` of `low, high` pairs for each stem; the stem worker makes them in `StemWriter::put` with `stem_protocol::PeakColumns`.  `PeakColumns`, its open column and `PEAK_COLUMN_FRAMES` moved to `stem-protocol`, and `engine` takes `stem-protocol` (decision 0036, `proposed`).  M3 also repaired M1 and M2: one constant, a `scale()` with no cost, an associative join, and M2's nits 4-2, 4-4 and 5-2.  Review: 5 rounds, 27 agents, 1,605,588 tokens, 36.8 wall minutes, 2 interventions (both before round 1: the maintainer chose the shared crate, and asked for the repairs).  Round 4 fixed one confirmed should-fix on DOC-1 and VERIFY-1, in words only; round 5 had 4 nits and no fix.  5 nits of rounds 4 and 5 are reported and not fixed.  Debt: none new; TD-16 names the new silent default of `peaks`.  The log is `docs/reviews/graphs-while-live-m3.md`.
 * [x] M4: the stem lanes draw their waveforms, and the docs.  Done 2026-12-10.  Each stem lane of a growing song draws its waveform to the ready count, from the peaks that `Link::stored` takes in `onmessage`; the mix lane draws the original's.  `listen::LaneOverview` (one lane) and `listen::StemOverviews` (the 6 stems of a job) are native, with no `Link`; `put_kept` and `wave_frames` left.  The page logs one line of the stem lanes at each `stored` with peaks, and `e2e capture-separate` checks the first one.  Review: 3 rounds, 12 agents, 735,343 tokens, 20.2 wall minutes, 0 interventions.  Round 1 fixed one confirmed weak test on VERIFY-1 and 4 nits; round 2 fixed 2 nits in words; round 3 had 2 nits and no fix.  No late round, so no late-round fix.  Debt: none.  The log is `docs/reviews/graphs-while-live-m4.md`.
-* [x] M5: a normal separation shows the waveforms of its stems while it runs.  Done 2026-12-10.  While a separation of the open song runs, the page draws one preview lane for each stem under the song's lanes, from `listen::StemPreview`.  The storage path takes the peaks of each `stored`; the memory path takes the two sides of each `segment`, with no copy.  The job owns the preview, and each posted job of the separator carries a sink, so each end of the job and a new song end the preview.  M5 also repaired three choices of M4: a stem's waveform of a growing song ends at the playable edge, `GrowingOverview::loudest()`, and one lookup of a stem by its name.  `e2e separate` checks the first line of the stem lanes before the end.  After the intent review, the preview lanes stay from `done` until the lanes of the stems show.  Review: 4 rounds, 27 agents, 1,620,689 tokens, 32.0 wall minutes, 1 intervention (the maintainer asked for a try at TD-127).  Rounds 1 to 3 confirmed 6 should-fix, none significant: 3 weak tests on VERIFY-1 and 3 doc sentences on DOC-1; each is fixed.  Round 4, a late round, confirmed 3 significant should-fix and fixed them: a capture that started after `done` kept the preview lanes, and two doc texts; its 5 nits are reported and not fixed.  Debt: TD-127 is closed (the tests' clear of storage now ends each open stream of the fake writer); TD-128 is new (the clear at the end of 6 browser tests fails, and nothing fails).  The log is `docs/reviews/graphs-while-live-m5.md`.
+* [x] M5: a normal separation shows the waveforms of its stems while it runs.  Done 2026-12-10.  While a separation of the open song runs, the page draws one preview lane for each stem under the song's lanes, from `listen::StemPreview`.  The storage path takes the peaks of each `stored`; the memory path takes the two sides of each `segment`, with no copy.  The job owns the preview, and each posted job of the separator carries a sink, so each end of the job and a new song end the preview.  M5 also repaired three choices of M4: a stem's waveform of a growing song ends at the playable edge, `GrowingOverview::loudest()`, and one lookup of a stem by its name.  `e2e separate` checks the first line of the stem lanes before the end.  After the intent review, the preview lanes stay from `done` until the lanes of the stems show.  Review: 6 rounds, 33 agents, 1,842,563 tokens, 39.3 wall minutes, 1 intervention (the maintainer asked for a try at TD-127).  Rounds 1 to 3 confirmed 6 should-fix, none significant: 3 weak tests on VERIFY-1 and 3 doc sentences on DOC-1; each is fixed.  Round 4, a late round, confirmed 3 significant should-fix and fixed them: a capture that started after `done` kept the preview lanes, and two doc texts; its 5 nits are reported and not fixed.  Round 5 confirmed one weak test on VERIFY-1 (the close of a song), fixed with a test; its 3 nits are reported and not fixed.  Round 6 had no findings.  Debt: TD-127 is closed (the tests' clear of storage now ends each open stream of the fake writer); TD-128 is new (the clear at the end of 6 browser tests fails, and nothing fails).  The log is `docs/reviews/graphs-while-live-m5.md`.
 
 ## Surprises and discoveries
 
@@ -247,7 +249,38 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-10, agent (M5's team leader): TD-127 is closed.  `app`'s tests write through a page-side fake of the write worker, which keeps a write stream open until its `write-end`, and an open stream keeps its folder from a removal.  A test that returned early left one open.  The clear of the tests now ends each open stream first; `st_remove` and `test_wipe` log a failed clear.  This replaces the line above on TD-127 with no change of code.
 * 2026-12-10, agent (M5's team leader): `test_wipe` logs a failed clear and does not panic.  Reason: with a panic, 6 tests that pass today failed at a clear while their own read or write still ran (TD-128); a fix of each is more than the maintainer asked.
 * 2026-12-10, agent (M5's team leader), review round 4: `StemApp::song_changes` is the one rule for an open, the start of a capture and the close of a song: a new serial, and no preview of the song that left.
+* 2026-12-10, agent (M5's team leader), review round 5: the close of a song calls `StemApp::song_changes` as a second guard.  No preview can be held at a close today, since each path to it follows the start of a capture.  A wasm test holds a preview by hand and checks the close.
+* 2026-12-10, agent (the orchestrator), review finding 5-2: the line above on `StemApp::song_changes` completes the line on finding 1-2.  The start of a capture ends each held preview, so `lanes_view` needs no guard.
+* 2026-12-10, agent (the orchestrator): M5's intent review had 1 round: 1 should-fix that needed code (the preview from `done` until the stems show) and 4 nits.  Review rounds 4 to 6 of M5 covered the fix.  The orchestrator stops at 1 round, as before.
+* 2026-12-10, agent (the orchestrator): TD-128 stays as debt.  The 6 tests that clear storage while their own read or write runs are not fixed in this PR.  Reason: the maintainer asked for TD-127 only if it is not much more work.
+* 2026-12-10, agent (the orchestrator): CI's macOS job got no runner 4 times on this branch ("not acquired by Runner of type hosted").  Each such run is not a failure; a later push gave the result.
 
 ## Outcomes and retrospective
 
-Not yet written.
+### What was achieved
+
+* During "Listen…", the original lane and the mix lane draw their waveform to the live edge, and each stem lane draws its waveform as each part is stored.
+* During "Separate 6 stems", a preview lane for each stem draws its waveform while the separation runs, on the storage path and on the memory path.  The preview shows waveforms only (decision 3).
+* The answer to the worker question: no new worker.  The stem worker makes the peaks from the samples that it writes, and sends them with `stored`.  The page reads no stem file for a waveform, and draws in the page.
+* One code of the peaks, `stem_protocol::PeakColumns`, for the worker and the page (decision 4), and one set of lane types and one painter for a capture and for a separation.
+* TD-127 is closed: the cause of a Safari failure of CI that was older than the branch is found and fixed.  CI's Safari tests passed on the commit of the fix.
+* The review: 23 rounds in 5 milestones, 100 review agents, 5,647,867 tokens, 132.0 wall minutes, 3 interventions.
+
+### What was not
+
+* Playback of a stem before the end of a normal separation: out of scope by decision 3.
+* TD-128 is new debt: 6 tests clear browser storage while their own read or write runs.
+* Decision 0036 is `proposed`; the maintainer accepts it or not.
+* Not verified: the tab route of a capture on macOS (TD-109), each e2e scenario in Safari, `worker-check --reference`, and the look of the waveforms with real music.
+* The time of the memory path's peak scan has a native figure only.
+
+### What to do differently
+
+* Pick the clean design at once.  In M3 the orchestrator accepted duplicate peak code as the smaller change, and the maintainer overruled it.  The move to `stem-protocol` and four repairs of M1 and M2 followed.
+* Keep each intent review, and give it the accepted behaviours to judge.  The intent reviews of M3 to M5 found what the review rounds did not: plan gaps of the next milestone, and the preview that left at `done`.
+* The orchestrator stopped each intent review at 1 round; the skill asks for 3.  A second round after the fix of M5 came from the review rounds, not from a new intent review.
+* Do not fix a nit with a new check in a late round.  In M3, a guard test for a nit of round 2 cost rounds 3 and 4.
+* Run the full Safari `web-test` after each round that adds a wasm test, not only before round 1.
+* Read CI's own picture of a failed snapshot before any change of a threshold; the cause in M5 was an edge between two pixels.
+* A flake that CI shows in a PR gets a fix attempt in that PR with a time limit.  For TD-127, one hour of agent work found a cause that a TD had called unknown.
+* Tell each team leader to wait for its agents in the foreground; two hand-backs came while an implementer still ran.

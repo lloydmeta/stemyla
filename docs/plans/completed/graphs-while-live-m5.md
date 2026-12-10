@@ -2,7 +2,7 @@
 
 ## Purpose
 
-M5 of `docs/plans/active/graphs-while-live.md`.  Today, "Separate 6 stems" shows nothing of the stems until the separation ends.  After M5, the page shows one preview lane for each stem under the song's lanes while the separation runs.  Each preview lane draws the waveform of its stem as each part is stored.  The preview lanes show waveforms only: the stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.  M5 first repairs three choices of M4.
+M5 of `docs/plans/completed/graphs-while-live.md`.  Today, "Separate 6 stems" shows nothing of the stems until the separation ends.  After M5, the page shows one preview lane for each stem under the song's lanes while the separation runs.  Each preview lane draws the waveform of its stem as each part is stored.  The preview lanes show waveforms only: the stems do not play, and have no mute, solo or save, before the end.  The end of a separation is as today.  M5 first repairs three choices of M4.
 
 ## Context and orientation
 
