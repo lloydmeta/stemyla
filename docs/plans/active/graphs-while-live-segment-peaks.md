@@ -181,6 +181,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * [x] Review round 1, 2026-12-10: 8 findings fixed in the commit "review round 1 fixes".  The failed asserts:
   * 1-1, `the_peaks_of_a_segment_reach_only_the_preview_of_the_front_job`, against a mutant by hand that took the preview of the back job (`.back()`): "the first segment fills only the first preview", left no column and 0 frames for the first preview, and 1 column and 600 frames for the second.
   * 1-7, `the_segment_peaks_check_reads_minus_zero_as_zero`, before the change of the compare: "a column of -0.0", left "bass: 1 pairs in the replies and 1 in the samples, first difference at Some(0)", right `None`.
+* [x] Review round 2, 2026-12-10: 4 nits fixed in the commit "review round 2 fixes", in words and names only.  No test changed.
 * [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
 
 ## Surprises and discoveries
@@ -238,6 +239,8 @@ The figures of Step 3, after the change, with the same command, the same build s
 * 2026-12-10, agent (the implementer), review round 1, finding 1-3: a second `segment` from frame 0 inside one job starts `Assembly` again, and the preview takes its peaks a second time.  No code defends it, as the plan decided: the worker sends none.  The doc of `StemPreview::stored` says so.
 * 2026-12-10, agent (the implementer), review round 1, finding 1-7: the check of the `segment` peaks in `e2e stored-stems` reads -0.0 as 0.0 on the two sides.  Reason: the peaks cross to `xtask` as JSON, which drops the sign of -0.0, and the samples cross as bytes.  A column of digital silence that starts with -0.0 gave a false difference.  The compare of the `stored` peaks did not change: a 16-bit value divided by 32,768 is never -0.0.  The test of the rule is a small test of its own, on `stored_stems_segment_peaks_problem`.
 * 2026-12-10, agent (the implementer), review round 1, finding 1-4: the page reads no sample for a preview lane.  At `done` on the memory path, the page makes the waveform of the final lane from the samples, as before.
+* 2026-12-10, agent (the team leader), review round 2, finding 2-3: the two helpers that read the `peaks` fields in `xtask/src/e2e.rs` are now `stored_stems_joined_peaks` and `stored_stems_peaks_difference`.  Reason: `xtask attention` finds a hand-run helper by the prefix `stored_stems` (TD-76).  This replaces the names in the line above on the page script.
+* 2026-12-10, agent (the team leader), review round 2, findings 2-2 and 2-4: the sign of -0.0 is lost in the browser's JSON text of a number, not in JSON as a format.  A NaN peak crosses as `null`, and the check then reports an array that is not whole pairs.  The doc of the check says both.  No code changed: a NaN stem also fails the hash checks.
 
 ## Outcomes and retrospective
 

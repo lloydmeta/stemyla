@@ -2944,7 +2944,7 @@ fn stem_file_peaks(wav: &[u8]) -> Vec<(f32, f32)> {
 /// `peaks` of each reply.
 fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String>> {
     let peaks: Vec<&Value> = stored.iter().map(|reply| &reply["peaks"]).collect();
-    let joined = match joined_peaks(&peaks, "stored") {
+    let joined = match stored_stems_joined_peaks(&peaks, "stored") {
         Ok(joined) => joined,
         Err(problem) => return Ok(Some(problem)),
     };
@@ -2953,7 +2953,7 @@ fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String
             return Ok(Some(format!("no stem file of {name}")));
         };
         let want = stem_file_peaks(&crate::webdriver::base64_decode(file)?);
-        if let Some(problem) = peaks_difference(name, got, &want, "the file") {
+        if let Some(problem) = stored_stems_peaks_difference(name, got, &want, "the file") {
             return Ok(Some(problem));
         }
     }
@@ -2964,7 +2964,7 @@ fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String
 /// `peaks` of the replies of the type `kind`, in their order.  Each field
 /// must have one array of whole pairs of numbers for each stem.  Else it
 /// gives what is wrong.
-fn joined_peaks(peaks: &[&Value], kind: &str) -> Result<Vec<Vec<(f32, f32)>>, String> {
+fn stored_stems_joined_peaks(peaks: &[&Value], kind: &str) -> Result<Vec<Vec<(f32, f32)>>, String> {
     let stems = roformer::STEMS.len();
     let mut joined: Vec<Vec<(f32, f32)>> = vec![Vec::new(); stems];
     for (i, field) in peaks.iter().enumerate() {
@@ -2997,7 +2997,7 @@ fn joined_peaks(peaks: &[&Value], kind: &str) -> Result<Vec<Vec<(f32, f32)>>, St
 
 /// What differs between the pairs `got` of the replies and the pairs
 /// `want` of `source`, for the stem `name`, bit for bit, or `None`.
-fn peaks_difference(
+fn stored_stems_peaks_difference(
     name: &str,
     got: &[(f32, f32)],
     want: &[(f32, f32)],
@@ -3026,9 +3026,11 @@ fn peaks_difference(
 /// each of the 6 stems.  The joined pairs of each stem must equal
 /// `stem_protocol::PeakColumns` over that stem's `f32` samples in
 /// `memory`, with the open column last, bit for bit but for the sign of a
-/// zero.  The peaks cross to `xtask` as JSON, which drops the sign of
-/// -0.0, and the samples cross as bytes, which keep it.  So the check
-/// reads -0.0 as 0.0 on the two sides.  The worker uses the same
+/// zero.  The peaks cross to `xtask` as the browser's JSON text of each
+/// number, which can drop the sign of -0.0.  The samples cross as bytes,
+/// which keep it.  So the check reads -0.0 as 0.0 on the two sides.  A
+/// NaN peak crosses as `null`, and the check then reports an array that
+/// is not whole pairs of numbers.  The worker uses the same
 /// `PeakColumns`.  So the scenario checks the worker's use of it and the
 /// wire, not the columns themselves.
 fn stored_stems_segment_peaks_problem(
@@ -3039,7 +3041,7 @@ fn stored_stems_segment_peaks_problem(
         .as_array()
         .map(|peaks| peaks.iter().collect())
         .unwrap_or_default();
-    let joined = match joined_peaks(&peaks, "segment") {
+    let joined = match stored_stems_joined_peaks(&peaks, "segment") {
         Ok(joined) => joined,
         Err(problem) => return Ok(Some(problem)),
     };
@@ -3066,7 +3068,7 @@ fn stored_stems_segment_peaks_problem(
             .collect();
         want.extend(columns.open());
         let (got, want) = (unsigned_zeros(got), unsigned_zeros(&want));
-        if let Some(problem) = peaks_difference(name, &got, &want, "the samples") {
+        if let Some(problem) = stored_stems_peaks_difference(name, &got, &want, "the samples") {
             return Ok(Some(problem));
         }
     }
@@ -3836,8 +3838,9 @@ mod tests {
         );
     }
 
-    /// Finding 1-7 of review round 1 of the segment peaks follow-up: JSON
-    /// drops the sign of -0.0, and the samples keep it.  So the check of
+    /// Finding 1-7 of review round 1 of the segment peaks follow-up: the
+    /// browser's JSON text of a number can drop the sign of -0.0, and the
+    /// samples keep it.  So the check of
     /// the `segment` peaks reads -0.0 as 0.0.  A column of -0.0 samples
     /// passes, and a pair that differs still fails.
     #[test]

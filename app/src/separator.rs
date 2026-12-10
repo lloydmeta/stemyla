@@ -1712,7 +1712,7 @@ export function spy_on_post(worker) {
         );
     }
 
-    /// Test 11: the page reads no sample for a waveform.  A `segment`
+    /// Test 11: the page reads no sample for a preview lane.  A `segment`
     /// whose samples are 0.25 and whose peaks are small gives the columns
     /// of the wire, not those of the samples.
     #[wasm_bindgen_test]
