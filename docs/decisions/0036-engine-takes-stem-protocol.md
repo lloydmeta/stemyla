@@ -1,6 +1,6 @@
 # 0036: `engine` takes `stem-protocol` for the peak columns
 
-Status: proposed (2026-12-09, by an agent; only a person accepts it)
+Status: accepted (2026-12-10, by the maintainer)
 
 The maintainer chose on 2026-12-09 that `PeakColumns` moves to `stem-protocol` (decision 4 of `plans/completed/graphs-while-live.md`, "Decisions for the maintainer").  This record states how `engine` gets the moved code.  The agents chose option a) in `plans/completed/graphs-while-live-m3.md`.
 

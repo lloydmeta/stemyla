@@ -254,6 +254,7 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-10, agent (the orchestrator): M5's intent review had 1 round: 1 should-fix that needed code (the preview from `done` until the stems show) and 4 nits.  Review rounds 4 to 6 of M5 covered the fix.  The orchestrator stops at 1 round, as before.
 * 2026-12-10, agent (the orchestrator): TD-128 stays as debt.  The 6 tests that clear storage while their own read or write runs are not fixed in this PR.  Reason: the maintainer asked for TD-127 only if it is not much more work.
 * 2026-12-10, agent (the orchestrator): CI's macOS job got no runner 4 times on this branch ("not acquired by Runner of type hosted").  Each such run is not a failure; a later push gave the result.
+* 2026-12-10, the maintainer: decision 0036 is accepted, with each default of the PR's "Needs your attention".  The memory path's peak scan and "Listen…" after `done` stay as they are.  TD-128 is to be fixed in this PR.
 
 ## Outcomes and retrospective
 
@@ -270,7 +271,6 @@ Decision 0024, through the `review-rounds` skill.
 
 * Playback of a stem before the end of a normal separation: out of scope by decision 3.
 * TD-128 is new debt: 6 tests clear browser storage while their own read or write runs.
-* Decision 0036 is `proposed`; the maintainer accepts it or not.
 * Not verified: the tab route of a capture on macOS (TD-109), each e2e scenario in Safari, `worker-check --reference`, and the look of the waveforms with real music.
 * The time of the memory path's peak scan has a native figure only.
 
