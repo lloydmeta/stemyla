@@ -344,17 +344,6 @@ fn place_stems(
     Ok(end)
 }
 
-/// The log line of the page's work for one `segment` of `frames` frames
-/// with a preview.  `whole_ms` is the time from before the decode of the
-/// message to the end of its arm.  `peaks_ms` is the part for the peaks:
-/// the call of [`StemPreview::stored`].
-fn segment_time_line(frames: usize, whole_ms: f64, peaks_ms: f64) -> String {
-    format!(
-        "a segment of {frames} frames took {whole_ms:.3} ms in the page, \
-         {peaks_ms:.3} ms of them for the peaks"
-    )
-}
-
 impl Separator {
     pub fn new(ctx: egui::Context) -> Result<Self, String> {
         // Ask the browser not to evict the cached model under storage
@@ -377,7 +366,6 @@ impl Separator {
             ctx.clone(),
         );
         let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            let began_ms = crate::listen::growing::now_ms();
             let reply = match Reply::from_js(&e.data()) {
                 Ok(reply) => reply,
                 // A segment that cannot be read fails its separation, as one
@@ -443,7 +431,6 @@ impl Separator {
                         Some(Posted::Memory(sink)) => sink.preview(),
                         _ => None,
                     };
-                    let mut peaks_ms = 0.0;
                     // The preview takes the peaks inside the closure, so only
                     // for a segment that `Assembly` takes.
                     let placed = asm.borrow_mut().segment(start == 0, |asm| {
@@ -451,9 +438,7 @@ impl Separator {
                         if let Some(preview) = &preview {
                             let mut preview = preview.borrow_mut();
                             let names = stems.iter().map(|stem| stem.name.as_str());
-                            let before = crate::listen::growing::now_ms();
                             preview.stored(end, names, &peaks);
-                            peaks_ms = crate::listen::growing::now_ms() - before;
                             if !peaks.is_empty() {
                                 log::info!("separator: {}", preview.line());
                             }
@@ -465,19 +450,10 @@ impl Separator {
                         // the frame that draws the preview lanes.
                         ctx.request_repaint();
                     }
-                    let event = placed.err().map(|text| Event::Error {
+                    placed.err().map(|text| Event::Error {
                         of: kind::SEPARATE.into(),
                         text,
-                    });
-                    if preview.is_some() {
-                        let frames = stems.first().map_or(0, |s| s.left.length() as usize);
-                        let whole_ms = crate::listen::growing::now_ms() - began_ms;
-                        log::info!(
-                            "separator: {}",
-                            segment_time_line(frames, whole_ms, peaks_ms)
-                        );
-                    }
-                    event
+                    })
                 }
                 Reply::Stored {
                     frames,
@@ -1654,70 +1630,6 @@ export function spy_on_post(worker) {
                 (state >> 8) as f32 / 8_388_608.0 - 1.0
             })
             .collect()
-    }
-
-    /// The frames of a segment of the default settings: the step of the
-    /// default chunk of 588,800 samples.
-    const DEFAULT_SEGMENT: usize = 294_400;
-
-    /// The lines of the page's time for a `segment` that the page logged
-    /// since `start_log`.
-    fn segment_time_lines() -> Vec<String> {
-        crate::decode_tests::logged("separator: a segment of ")
-            .into_iter()
-            .map(|(line, _)| line)
-            .collect()
-    }
-
-    /// Step 1 of `plans/active/graphs-while-live-segment-peaks.md`: the page
-    /// logs the time of its work for each `segment` with a preview.  20 jobs
-    /// of the memory path run, each with one segment of the default size
-    /// and 6 stems of noise, with peaks of 1,150 pairs for each stem.  A
-    /// job of one segment frees its stems at `done`, so the test holds
-    /// about 42 MB at a time.  The test asserts
-    /// no bound on the time: the figures of the plan come from its lines.
-    #[wasm_bindgen_test]
-    fn the_page_logs_its_time_for_each_segment_with_a_preview() {
-        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
-        let _posts = spy_on_post(&sep.worker);
-        let step = sep.step_frames();
-        let sides: Vec<Vec<f32>> = (1..=12).map(|seed| noise(seed, DEFAULT_SEGMENT)).collect();
-        crate::decode_tests::start_log();
-        let stems_at_done: Vec<usize> = (0..20)
-            .map(|_| {
-                let preview = new_preview(DEFAULT_SEGMENT as u64);
-                let sent = sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview));
-                let stems: Vec<(&str, &[f32], &[f32])> = stem_protocol::STEMS
-                    .iter()
-                    .zip(sides.chunks_exact(2))
-                    .map(|(name, pair)| (*name, pair[0].as_slice(), pair[1].as_slice()))
-                    .collect();
-                let peaks = stem_peaks(0, DEFAULT_SEGMENT / 256);
-                deliver(&sep.worker, &segment_of(0, DEFAULT_SEGMENT, &stems, peaks));
-                deliver(&sep.worker, &done());
-                let stems = sep
-                    .take_events()
-                    .iter()
-                    .filter(
-                        |e| matches!(e, Event::Stem { left, .. } if left.len() == DEFAULT_SEGMENT),
-                    )
-                    .count();
-                if sent { stems } else { 0 }
-            })
-            .collect();
-        sep.stop();
-        let lines = segment_time_lines();
-        assert_eq!(step, DEFAULT_SEGMENT, "the step of the default settings");
-        assert_eq!(stems_at_done, [6; 20], "each job gives its 6 stems");
-        assert_eq!(lines.len(), 20, "one line for each segment: {lines:?}");
-        for line in &lines {
-            assert!(
-                line.starts_with("separator: a segment of 294400 frames took ")
-                    && line.contains(" ms in the page, ")
-                    && line.ends_with(" ms of them for the peaks"),
-                "{line}"
-            );
-        }
     }
 
     /// The first `stems` lists of [`stem_peaks`], for a `segment` of that

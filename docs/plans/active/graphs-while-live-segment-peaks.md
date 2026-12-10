@@ -158,7 +158,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 7: the two tests of the storage path's peaks pass with no change of an assert.
   * Test 8, `the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones`, against a `stored_stems_checks` that did not run the new check: "twelve checks, and one for each stem", left 17, right 18.
   * Test 9, on this Mac's GPU in Chrome 158, with `third_party/models/bs_roformer_sw.f16.safetensors`: `e2e stored-stems` 18 ok, 0 failed, with the new check; `e2e worker-check` 2 ok, 0 failed; `e2e weights` 16 ok, 1 failed, the known local failure "part 1: the f32 stems have M3's six hashes".
-* [x] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.  Done 2026-12-10, in the commit "The page takes the peaks of each segment, and reads no sample for a waveform".  The figures are in "Surprises and discoveries".  The failed assert of each test, against the arm that ignored the peaks and scanned the samples:
+* [x] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.  Done 2026-12-10, in `282f706`, "The page takes the peaks of each segment, and reads no sample for a waveform".  The figures are in "Surprises and discoveries".  The failed assert of each test, against the arm that ignored the peaks and scanned the samples:
   * Test 10, `the_peaks_of_each_segment_reach_the_preview_of_the_job`: "the columns of the first segment", left the columns of the noise, right the pairs of the wire.
   * Test 11, `a_segment_gives_the_columns_of_the_wire_not_of_its_samples`: "the columns of the wire", left two columns of `(0.25, 0.25)`, right the pairs of the wire.
   * Test 11, `a_segment_with_no_peaks_sets_the_stored_frames_of_the_preview`: left one column of `(0.25, 0.25)` for the bass, right no column.  It did not pass at once, so it has no mutant.
@@ -166,7 +166,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * Test 13: the test of Step 2, `a_segment_with_malformed_peaks_fails_its_separation`, has the asserts of no column and no stored frame.
   * Test 14: `a_segment_of_a_dropped_preview_requests_no_repaint` stays and passes.
   * Test 15, `a_segment_fills_the_preview_on_the_memory_path` and `a_stored_input_on_the_memory_path_gets_a_preview`: each "the columns of the wire", left the columns of the samples, right the pairs of the wire.
-* [ ] Step 4: the timing line's future.
+* [x] Step 4: the timing line's future.  Done 2026-12-10, in the commit "Remove the timing line of a segment".  The line and its test left (Decision log).  No new test: the tests of Step 3 pass with no change.
 * [ ] The runs of "Validation and acceptance".
 * [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
 
@@ -221,6 +221,7 @@ The figures of Step 3, after the change, with the same command, the same build s
 * 2026-12-10, agent (the implementer): `StemOverviews::put` and `StemPreview::stored` take the names as `impl IntoIterator<Item = impl AsRef<str>>`, not as an iterator of `&str` only.  Reason: a `segment` gives the names of its `SegmentStem` values with no new list, and the `stored` arm and the link give their `&[String]` as before, with no change of a call.  Clippy refuses `&stem_names()` for this form, so the tests give the list by value.
 * 2026-12-10, agent (the implementer): the test of no scan is two tests, one for the columns of the wire and one for a `segment` with no peaks.  The four tests of the scan in `app/src/listen.rs` left with the scan: `a_lane_overview_takes_two_sides`, `a_lane_overview_refuses_sides_of_different_lengths`, `the_stem_overviews_give_two_sides_to_the_stem_of_their_name` and `a_preview_takes_the_sides_of_each_segment_in_order`.
 * 2026-12-10, agent (the implementer): `README.md` needs no change.  It does not say where the peaks of a preview come from.
+* 2026-12-10, agent (the implementer): the timing line of Step 1 and its test leave, with the read of the clock for each message.  Reason: the work that the line measured is gone, and a line for each `segment` adds noise to the log.  The two sets of figures, as medians of 20 segments of 294,400 frames in ms: Chrome 158, W 7.890 before and 0.575 after, P 7.390 before and 0.0425 after; Safari 27.2, W 8.940 before and 0.820 after, P 8.290 before and 0.040 after.  "Surprises and discoveries" has each value and the command.  To measure again, check out `282f706`, which has the line and the test.
 
 ## Outcomes and retrospective
 
