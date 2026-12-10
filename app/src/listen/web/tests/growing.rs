@@ -546,7 +546,13 @@ async fn a_pause_leaves_the_capture_and_the_ready_count_growing() {
     params.playing.store(false, Relaxed);
     let grows_before = super::separate::grows(&posts).len();
     deliver(&app, stored(10_000, usize::MAX));
-    lt_sleep(500).await;
+    // A slow browser can give no block in a fixed time, so the wait is for
+    // the block, up to a bound.
+    wait_until(
+        || super::separate::grows(&posts).len() > grows_before,
+        10_000,
+    )
+    .await;
     deliver(&app, stored(20_000, usize::MAX));
     let grows_after = super::separate::grows(&posts).len();
     assert!(
