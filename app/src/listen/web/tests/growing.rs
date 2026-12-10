@@ -1954,6 +1954,43 @@ fn each_lane_of_a_growing_song_has_its_wave() {
     assert_each_lane_of_a_growing_song_has_its_wave(crate::listen::Source::Tab, true);
 }
 
+/// Finding 4-1 of review round 4 of M5 of graphs-while-live: after `done`
+/// of a separation, the page holds its preview while it puts the stems in
+/// place.  A capture that starts in that time opens a growing song, which
+/// is a new song: the preview lanes of the earlier song leave.
+#[wasm_bindgen_test]
+fn a_capture_that_starts_after_done_removes_the_preview_lanes() {
+    use eframe::egui;
+    let (mut app, _posts) = ready_app();
+    let preview = std::rc::Rc::new(std::cell::RefCell::new(listen::StemPreview::new(1_000)));
+    app.placing_preview = Some(std::rc::Rc::clone(&preview));
+    let held = app.stem_preview().is_some();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let growing = app.growing_live().is_some();
+    let shown = app.stem_preview().is_some();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1_100.0, 1_200.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = egui::Context::default().run_ui(input, |ui| app.lanes_view(ui));
+    output.textures_delta.clear();
+    let rects = app.lane_rects.clone();
+    let rows = app.preview_rects.len();
+    assert!(held, "the control: the page holds the preview");
+    assert!(growing, "the control: the capture is the open song");
+    assert_eq!(rects.len(), 8, "the lanes of the growing song");
+    assert!(!shown, "a growing song has no preview");
+    assert_eq!(rows, 0, "no preview lane under the growing song");
+    assert_eq!(
+        std::rc::Rc::strong_count(&preview),
+        1,
+        "the page let the preview go"
+    );
+}
+
 /// Test 14 (test 16 of M2): the lanes view of a growing song paints the
 /// wave of each lane, one line for each pixel of the wave.  The playable
 /// edge is behind the live edge, so each stem draws fewer lines than the

@@ -2636,17 +2636,24 @@ impl StemApp {
     /// is for the shown song with lanes added or replaced.  A separation
     /// that runs loses its preview lanes.
     pub fn open_song(&mut self, song: Shown) {
+        self.song_changes();
+        #[cfg(target_arch = "wasm32")]
+        self.drop_save_sources();
+        self.load_song(song);
+    }
+
+    /// Another song shows from now, or none: a new serial, and no preview
+    /// lane of the song that left.  It is the one rule for each change of
+    /// the song (M5 of graphs-while-live): an open, the start of a capture
+    /// and the close of a song.  The job of the song that left goes on,
+    /// with no preview, so its late peaks go nowhere.  A preview that the
+    /// page holds after `done` leaves too.
+    fn song_changes(&mut self) {
         self.song_serial += 1;
-        // The one rule for a new song (M5 of graphs-while-live): the job
-        // of the song that left goes on, with no preview.  So its late
-        // peaks go nowhere.
         if let Some(job) = &mut self.separating {
             job.preview = None;
         }
         self.placing_preview = None;
-        #[cfg(target_arch = "wasm32")]
-        self.drop_save_sources();
-        self.load_song(song);
     }
 
     /// [`Self::open_song`] for a song whose lanes all play from memory.
@@ -5537,7 +5544,7 @@ impl StemApp {
         // `e2e capture-play` checks the bytes of each block that plays.
         growth.set_check_reads(separator::has_param("checkreads"));
         self.session = None;
-        self.song_serial += 1;
+        self.song_changes();
         self.drop_save_sources();
         self.growing_source = source;
         self.load_song_with(
@@ -5698,7 +5705,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn close_song(&mut self) {
-        self.song_serial += 1;
+        self.song_changes();
         self.drop_save_sources();
         self.mix_follower = None;
         self.spectrograms = spectrogram::Spectrograms::default();
@@ -6953,10 +6960,11 @@ impl StemApp {
         let any_solo = (0..song.lanes.len()).any(|i| params.is_soloed(i));
         let mut rects = Vec::with_capacity(self.lanes.len());
         let mut preview_rects = Vec::new();
-        // A growing song has no preview: a capture's job gets none, and a
-        // capture starts only with no job.  Separate is off while a song
-        // grows.  The preview is that of the job that runs.  After `done`
-        // on the storage path, it stays until the stems' lanes show.
+        // A growing song has no preview: a capture's job gets none, and
+        // the start of a capture ends each preview of the song that left
+        // (`song_changes`).  Separate is off while a song grows.  The
+        // preview is that of the job that runs.  After `done` on the
+        // storage path, it stays until the stems' lanes show.
         let preview = self.stem_preview();
         let mut seek_to = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
