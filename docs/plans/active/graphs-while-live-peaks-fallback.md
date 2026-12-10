@@ -184,6 +184,11 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * [ ] The review rounds (decision 0024).
 
 * [x] Review round 2, 2026-12-11: 5 findings fixed in the commit "review round 2 fixes": 1 should-fix on the plan's text (2-1) and 4 nits.  `misfit` makes the text of the counts only for columns that do not fit (2-5).  No test changed: the tests of the cause pass with no change of an assert.  The mutants run of the round missed none.
+* [x] Review round 3, 2026-12-11: 3 findings fixed in the commit "review round 3 fixes": 1 should-fix on VERIFY-1 (3-1) and 2 nits on a test doc and the comment of `HASH_SETS` (3-2, 3-3).  Finding 3-1 has 4 new cases, each with 4 columns at 868 of 2,000 frames.  Each passed at once.  The mutant by hand at each of the five call sites gave the frames so far in the place of the song's frames, and each failed the same assert: left `None`, right `Some("the peaks have 4 columns at 868 of 2000 frames, where 3 fit")`.
+  * `StemPreview::stored` (`app/src/listen.rs`): the native test `a_preview_gives_the_songs_frames_of_a_reply_to_the_fit_rule`.
+  * `Link::stored` (`app/src/listen/growing.rs`), and `link.stored` of the `stored` arm of `onmessage`: the wasm test `a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_link`, one mutant for each site.
+  * `preview.stored` of the `segment` arm: the wasm test `a_segment_gives_the_songs_frames_to_the_fit_rule_of_the_preview`, with `end` in the place of `len`.
+  * `preview.stored` of the `stored` arm: the wasm test `a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_preview`.
 
 ## Surprises and discoveries
 
@@ -231,6 +236,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-11, agent (the implementer), review round 1, findings 1-10 to 1-20 and 1-22: `Peaks::columns` left `stem_protocol`.  Reason: after Step A2 its one caller was `peak_bits` of `protocol/tests/web.rs`, which now matches on the enum.  A search of the workspace found no product caller.
 * 2026-12-11, agent (the implementer), review round 1, finding 1-4: the cause of `misfit` names each count that fits.  At the song's frames with a short last column it says "where W or W+1 fit"; else "where W fit".
 * 2026-12-11, agent (the implementer), review round 1, finding 1-9: the test of `xtask` reads the body of `suspended_line` in `app/src/listen.rs`, and asserts that its `format!` text starts with `SUSPENDED_GRAPHS_LINE`.  Reason: `xtask` cannot take `app` as a dependency for one text, and the scenarios that read the line need the model.
+* 2026-12-11, agent (the implementer), review round 3, finding 3-1: the cases of the three callers in `onmessage` are three small wasm tests in `app/src/separator.rs`, and the case of the link is there too.  Reason: that file reaches `onmessage` with a link and with a preview, and one mutant then fails one test.
 
 ## Outcomes and retrospective
 

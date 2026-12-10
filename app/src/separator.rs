@@ -2130,6 +2130,63 @@ export function spy_on_post(worker) {
         );
     }
 
+    /// The cause of 4 columns at 868 of 2,000 frames: one column too many.
+    /// With 868 as the song's frames, the 4 columns fit.
+    const ONE_TOO_MANY: &str = "the peaks have 4 columns at 868 of 2000 frames, where 3 fit";
+
+    /// Finding 3-1 of review round 3 of the peaks fallback follow-up: the
+    /// `segment` arm gives the song's frames of the reply to the fit rule
+    /// of the preview, and not the end of the segment.
+    #[wasm_bindgen_test]
+    fn a_segment_gives_the_songs_frames_to_the_fit_rule_of_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        deliver(
+            &sep.worker,
+            &segment_with(0, 868, 2_000, peaks_of_stems(1, 0, 4)),
+        );
+        let suspended = suspended_of(&preview);
+        sep.stop();
+        assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
+    /// Finding 3-1: the `stored` arm gives the song's frames of the reply
+    /// to the fit rule of the preview, and not its stored frames.
+    #[wasm_bindgen_test]
+    fn a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
+        let suspended = suspended_of(&preview);
+        sep.stop();
+        assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
+    /// Finding 3-1: the `stored` arm gives the song's frames of the reply
+    /// to the link of a growing song, and the link gives them to its fit
+    /// rule.
+    #[wasm_bindgen_test]
+    fn a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_link() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let link = link();
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(Rc::clone(&link)));
+        deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
+        let suspended = link.stems_suspended();
+        drop(feed);
+        sep.stop();
+        assert_eq!(
+            link.params.ready(),
+            868,
+            "the control: the link has its stored"
+        );
+        assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
     /// Finding 1-1 of review round 1 of the segment peaks follow-up: the
     /// peaks of a `segment` go to the preview of the front job only.  Two
     /// jobs of the memory path wait, each with its own preview.  A

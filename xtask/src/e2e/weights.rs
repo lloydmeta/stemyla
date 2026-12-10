@@ -33,8 +33,9 @@ use serde_json::{Value, json};
 /// stem order.  The sets differ by the floating-point results of each GPU.
 /// On one GPU, the hashes are the same in each run.
 ///
-/// * "Radeon Pro 5500M": the Radeon Pro 5500M of the Intel Mac, on
-///   2026-10-25 (`plans/completed/stream-from-storage-m3.md`, Progress).
+/// * "Radeon Pro 5500M": the Radeon Pro 5500M of the Intel Mac, in
+///   Chrome, on 2026-10-25, at `a705989`.  Two runs gave the same six
+///   hashes (`plans/completed/stream-from-storage-m3.md`, Progress).
 /// * "Apple M2 Pro": the M2 Pro, in Chrome 158 and in Safari 27.2, on
 ///   2026-12-10, at `ef8f096`.  Two runs in Chrome gave the same six
 ///   hashes.

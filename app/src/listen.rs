@@ -4371,6 +4371,19 @@ mod tests {
         assert_eq!(preview_waves(&next), waves_to(&peaks, 256));
     }
 
+    /// Finding 3-1 of review round 3 of the peaks fallback follow-up: the
+    /// preview gives the song's frames of the reply to the fit rule, and not
+    /// its frames so far.  4 columns at 868 of 2,000 frames are one too
+    /// many.  With 868 as the song's frames, they fit.
+    #[test]
+    fn a_preview_gives_the_songs_frames_of_a_reply_to_the_fit_rule() {
+        let cause = "the peaks have 4 columns at 868 of 2000 frames, where 3 fit";
+        let mut preview = StemPreview::new(2_000);
+        let line = preview.stored(868, 2_000, stem_names(), &columns(&stem_peaks(320, 4)));
+        assert_eq!(preview.suspended(), Some(cause));
+        assert_eq!(line, Some(suspended_line(cause)));
+    }
+
     /// Test 6, the fit rule.  Each case is the replies of one job, as
     /// (frames so far, frames of the song, new columns), and the reply that
     /// suspends the lanes, if one does.
