@@ -308,16 +308,19 @@ pub fn page_wasm_mb() -> f64 {
 /// The preview reads each sample of each stem here, on the main thread.
 /// A native release build read 6 stems of 352,800 frames in 10.7 ms,
 /// about 5 ns for each frame of a stem.  That gives about 9 ms for a
-/// segment of the default step, 294,400 frames.  No browser measure
-/// exists.
+/// segment of the default step, 294,400 frames.
+///
+/// It returns the time of those reads in ms, as a sum over the stems,
+/// without the copies.  It is 0 with no preview.
 fn place_stems(
     asm: &mut Assembly,
     start: usize,
     len: usize,
     stems: &[SegmentStem],
     preview: Option<&RefCell<StemPreview>>,
-) -> Result<(), String> {
+) -> Result<f64, String> {
     let mut end = None;
+    let mut peaks_ms = 0.0;
     for (
         i,
         SegmentStem {
@@ -343,7 +346,9 @@ fn place_stems(
                 l.copy_to(ld);
                 r.copy_to(rd);
                 if let Some(preview) = preview {
+                    let before = crate::listen::growing::now_ms();
                     preview.borrow_mut().put_sides(name, start, ld, rd);
+                    peaks_ms += crate::listen::growing::now_ms() - before;
                 }
             },
             n,
@@ -356,7 +361,17 @@ fn place_stems(
         preview.segment_end(end);
         log::info!("separator: {}", preview.line());
     }
-    Ok(())
+    Ok(peaks_ms)
+}
+
+/// The log line of the page's work for one `segment` of `frames` frames
+/// with a preview.  `whole_ms` is the time from before the decode of the
+/// message to the end of its arm.  `peaks_ms` is the part for the peaks.
+fn segment_time_line(frames: usize, whole_ms: f64, peaks_ms: f64) -> String {
+    format!(
+        "a segment of {frames} frames took {whole_ms:.3} ms in the page, \
+         {peaks_ms:.3} ms of them for the peaks"
+    )
 }
 
 impl Separator {
@@ -381,6 +396,7 @@ impl Separator {
             ctx.clone(),
         );
         let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
+            let began_ms = crate::listen::growing::now_ms();
             let reply = match Reply::from_js(&e.data()) {
                 Ok(reply) => reply,
                 // A segment that cannot be read fails its separation, as one
@@ -441,18 +457,29 @@ impl Separator {
                         Some(Posted::Memory(sink)) => sink.preview(),
                         _ => None,
                     };
+                    let mut peaks_ms = 0.0;
                     let placed = asm.borrow_mut().segment(start == 0, |asm| {
-                        place_stems(asm, start, len, &stems, preview.as_deref())
+                        peaks_ms = place_stems(asm, start, len, &stems, preview.as_deref())?;
+                        Ok(())
                     });
                     if preview.is_some() {
                         // A good `segment` gives no event, so it asks for
                         // the frame that draws the preview lanes.
                         ctx.request_repaint();
                     }
-                    placed.err().map(|text| Event::Error {
+                    let event = placed.err().map(|text| Event::Error {
                         of: kind::SEPARATE.into(),
                         text,
-                    })
+                    });
+                    if preview.is_some() {
+                        let frames = stems.first().map_or(0, |s| s.left.length() as usize);
+                        let whole_ms = crate::listen::growing::now_ms() - began_ms;
+                        log::info!(
+                            "separator: {}",
+                            segment_time_line(frames, whole_ms, peaks_ms)
+                        );
+                    }
+                    event
                 }
                 Reply::Stored {
                     frames,
@@ -1613,22 +1640,86 @@ export function spy_on_post(worker) {
         .into()
     }
 
+    /// Noise in -1 to 1, from a seed.
+    fn noise(seed: u32, len: usize) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / 8_388_608.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// The frames of a segment of the default settings: the step of the
+    /// default chunk of 588,800 samples.
+    const DEFAULT_SEGMENT: usize = 294_400;
+
+    /// The lines of the page's time for a `segment` that the page logged
+    /// since `start_log`.
+    fn segment_time_lines() -> Vec<String> {
+        crate::decode_tests::logged("separator: a segment of ")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
+    /// Step 1 of `plans/active/graphs-while-live-segment-peaks.md`: the page
+    /// logs the time of its work for each `segment` with a preview.  20 jobs
+    /// of the memory path run, each with one segment of the default size
+    /// and 6 stems of noise.  A job of one segment frees its stems at
+    /// `done`, so the test holds about 42 MB at a time.  The test asserts
+    /// no bound on the time: the figures of the plan come from its lines.
+    #[wasm_bindgen_test]
+    fn the_page_logs_its_time_for_each_segment_with_a_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let step = sep.step_frames();
+        let sides: Vec<Vec<f32>> = (1..=12).map(|seed| noise(seed, DEFAULT_SEGMENT)).collect();
+        crate::decode_tests::start_log();
+        let stems_at_done: Vec<usize> = (0..20)
+            .map(|_| {
+                let preview = new_preview(DEFAULT_SEGMENT as u64);
+                let sent = sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview));
+                let stems: Vec<(&str, &[f32], &[f32])> = stem_protocol::STEMS
+                    .iter()
+                    .zip(sides.chunks_exact(2))
+                    .map(|(name, pair)| (*name, pair[0].as_slice(), pair[1].as_slice()))
+                    .collect();
+                deliver(&sep.worker, &segment_of(0, DEFAULT_SEGMENT, &stems));
+                deliver(&sep.worker, &done());
+                let stems = sep
+                    .take_events()
+                    .iter()
+                    .filter(
+                        |e| matches!(e, Event::Stem { left, .. } if left.len() == DEFAULT_SEGMENT),
+                    )
+                    .count();
+                if sent { stems } else { 0 }
+            })
+            .collect();
+        sep.stop();
+        let lines = segment_time_lines();
+        assert_eq!(step, DEFAULT_SEGMENT, "the step of the default settings");
+        assert_eq!(stems_at_done, [6; 20], "each job gives its 6 stems");
+        assert_eq!(lines.len(), 20, "one line for each segment: {lines:?}");
+        for line in &lines {
+            assert!(
+                line.starts_with("separator: a segment of 294400 frames took ")
+                    && line.contains(" ms in the page, ")
+                    && line.ends_with(" ms of them for the peaks"),
+                "{line}"
+            );
+        }
+    }
+
     /// Test 19: on the memory path, the preview of the job takes the two
     /// sides of each stem of each `segment`.  Its columns are those of the
     /// joined sides.  `done` gives the same samples as with no preview.
     /// Each `segment` requests a repaint, since a good one gives no event.
     #[wasm_bindgen_test]
     fn the_sides_of_each_segment_reach_the_preview_of_the_job() {
-        // Noise in -1 to 1, from a seed: each side has its own values.
-        let noise = |seed: u32, len: usize| -> Vec<f32> {
-            let mut state = seed;
-            (0..len)
-                .map(|_| {
-                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    (state >> 8) as f32 / 8_388_608.0 - 1.0
-                })
-                .collect()
-        };
+        // Each side has its own values.
         let len = 1_500;
         let (bl, br, dl, dr) = (noise(1, len), noise(2, len), noise(3, len), noise(4, len));
         let repaints = Repaints::new();

@@ -147,7 +147,7 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Progress
 
-* [ ] Step 1: the timing line and its figures before the change.
+* [x] Step 1: the timing line and its figures before the change.  Done 2026-12-10, in the commit "Log the time of the page's work for each segment with a preview".  The test `the_page_logs_its_time_for_each_segment_with_a_preview` failed first on its assert of the line, against a line that named 0 frames: "separator: a segment of 0 frames took 39.690 ms in the page, 36.210 ms of them for the peaks".  The figures are in "Surprises and discoveries".
 * [ ] Step 2: the wire, the worker and the check of `e2e stored-stems`.
 * [ ] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.
 * [ ] Step 4: the timing line's future.
@@ -156,7 +156,18 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 
 ## Surprises and discoveries
 
-* None yet.
+The figures of Step 1, before the change, on the M2 Pro, 2026-12-10.  Each is from 20 segments of 294,400 frames with 6 stems of noise.  W is the whole of the page's work for one `segment`, in ms.  P is the part for the peaks, in ms.  The dependencies stay at `opt-level = 2`, `wasm-opt` does not run on a test build, and the page ships with the profile `web-release`.  The test page delivers each message with no structured clone.
+
+* The command, with `<browser>` as `chrome` or `safari`: `CARGO_PROFILE_TEST_OPT_LEVEL=3 CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false CARGO_PROFILE_TEST_OVERFLOW_CHECKS=false cargo run -p xtask -- web-test --browser <browser> the_page_logs_its_time_for_each_segment_with_a_preview`, with `CHROMEDRIVER` set for Chrome.  An assert that is not committed printed the 20 lines.
+* The variables reach the build.  In Chrome, without them, the median of W is 32.288 and that of P is 31.783.  With them, the medians are 7.890 and 7.390.
+* Chrome 158, before.  The values show a clock step of 0.005 ms.
+  * W: 10.115, 8.540, 7.885, 8.040, 8.135, 7.945, 7.865, 8.045, 7.855, 7.980, 7.930, 7.805, 7.775, 7.970, 7.895, 7.700, 7.760, 7.715, 7.775, 7.815.  Median 7.890, sum 160.545.
+  * P: 7.670, 7.545, 7.280, 7.455, 7.420, 7.410, 7.330, 7.500, 7.390, 7.505, 7.415, 7.295, 7.360, 7.490, 7.390, 7.265, 7.240, 7.270, 7.355, 7.360.  Median 7.390, sum 147.945.
+* Safari 27.2, before.  The values show a clock step of 0.020 ms.
+  * W: 11.160, 9.960, 9.280, 9.020, 9.000, 9.120, 8.880, 9.060, 9.140, 9.640, 9.020, 8.760, 8.760, 8.640, 8.660, 8.620, 8.620, 8.700, 8.680, 8.760.  Median 8.940, sum 181.480.
+  * P: 9.040, 8.600, 8.460, 8.380, 8.320, 8.420, 8.200, 8.320, 8.460, 8.660, 8.420, 8.160, 8.260, 8.200, 8.220, 8.200, 8.200, 8.220, 8.240, 8.160.  Median 8.290, sum 167.140.
+* The scan is 93 % of the page's work for one `segment` in each browser.  The rest, about 0.5 ms, is the decode and the 12 copies.
+* The PyTorch fixtures came to `third_party/roformer/` during the run.  With them, `forward_matches_pytorch` failed the commit check of Step 1, and the orchestrator moved them away.  The failure is a separate task.
 
 ## Decision log
 
@@ -166,6 +177,8 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 * 2026-12-10, agent (the team leader): the check of the memory path with the real model is a new check of `e2e stored-stems`, which already runs the worker's memory path.  `e2e separate` stays on the storage path.
 * 2026-12-10, agent (the team leader), after the plan review: the preview takes the peaks of a `segment` through `StemPreview::stored`, called inside the closure of `Assembly::segment`, with no guard of its own.  Reason: `Assembly` runs the closure only for a segment that it takes, and the storage path has no guard either.
 * 2026-12-10, agent (the team leader), after the plan review: the wire field, the worker's sender and the reader of `e2e stored-stems` are one commit (PROTO-1), and each step holds its doc fixes (DOC-1).
+* 2026-12-10, agent (the implementer): the timing line prints each time with 3 decimals, and `place_stems` returns the time of the peaks.  The page reads the clock one time for each message of the worker, before the decode.  Reason: the page knows that a message is a `segment` only after the decode, and one read of the clock costs less than the clock's step.
+* 2026-12-10, agent (the implementer): the timing test reads the step of the test page's settings, and asserts that it is 294,400 frames.  Reason: the figures are for the default segment, so a change of the default fails the test.
 
 ## Outcomes and retrospective
 
