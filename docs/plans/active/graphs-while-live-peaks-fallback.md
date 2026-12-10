@@ -136,7 +136,14 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 ## Progress
 
 * [x] The plan, reviewed by a `Plan` agent in 1 round, and committed.  Done 2026-12-10.
-* [ ] Step A1: the decoder keeps the frames and the samples.
+* [x] Step A1: the decoder keeps the frames and the samples.  Done 2026-12-10, in the commit "The decoder keeps a reply whose peaks it cannot use".  The failed assert of each test, against a decoder that refused the 5 malformed forms and gave empty columns for a missing field:
+  * Test 1, `a_stored_reply_with_wrong_peaks_keeps_its_frames`: "null: Err(Malformed { kind: "stored", text: "stored message: peaks is not an array" })".
+  * Test 1, `a_segment_reply_with_wrong_peaks_keeps_its_samples`: "null: Err(Malformed { kind: "segment", text: "segment message: peaks is not an array" })".
+  * Test 2, `a_stored_reply_with_no_peaks_has_no_peaks_field`: "a hand-written stored", left `Ok(Columns([]))`, right `Ok(Unusable("no peaks field"))`.  Its `segment` twin, `a_segment_reply_with_no_peaks_has_no_peaks_field`: "a hand-written segment", with the same two values.
+  * Test 3, `each_other_fault_is_refused_beside_wrong_peaks`: "the control of stored".  The 9 refusals are a missing `frames`, `len` and `stems` and a stem name that is not text of a `stored`, and a missing `start`, `len` and `stems` and two malformed stem entries of a `segment`.  Each has `peaks: null` beside the fault.
+  * Test 4: the two round trips of good columns pass with no change of an assert but the type.  The columns of a reply of no stems, against an encoder that wrote no field for an empty list: "a field for no stems".  A reply of unusable peaks writes no field: the mutant by hand wrote an empty array for unusable peaks, and the two tests of test 2 failed on "no peaks field".
+  * Test 5, `a_segment_with_malformed_peaks_does_not_fail_its_separation`: "no error of the separation", left `[("separate", "segment message: an array of peaks has the odd length 3")]`, right `[]`.
+  * Test 5, `a_stored_with_malformed_peaks_does_not_fail_its_separation`: "no error at done", left `[("separate", "the separation ended before any stems were stored")]`, right `[]`.
 * [ ] Step A2: the peak lanes of the job are suspended.
 * [ ] Step B: a set of hashes for each known GPU.
 * [ ] The runs of "Validation and acceptance".
@@ -157,6 +164,13 @@ None yet.
 * 2026-12-10, agent (the team leader), after the plan review: `wave_of` does not change.  Reason: a wave with no column paints nothing already, and `None` of `wave_of` means a name that is not a stem.
 * 2026-12-10, agent (the team leader), after the plan review: the Goal's edit of a TD-8 bullet has no target.  TD-8 has no bullet on the hashes check at `0e73083`, so the plan adds none.
 * 2026-12-10, agent (the team leader): a suspended lane is the plain fill and band, with no label and no new colour.  Reason: the painter draws it today with no wave, and the maintainer asked for a visible fallback only if it is simple.
+* 2026-12-10, agent (the implementer): the enum is `stem_protocol::Peaks`, with the cases `Peaks::Columns` (the lists) and `Peaks::Unusable` (the cause).  `Peaks::NO_FIELD` is the cause "no peaks field".  `Peaks::columns` gives the lists, or `None`.  `read_peaks` never fails, and `read_columns` holds the 5 causes with the texts of before.
+* 2026-12-10, agent (the implementer): `put_peaks` writes an empty array for the columns of a reply of no stems.  Before, an empty list wrote no field.  Reason: no field now means unusable peaks, and the plan asks for an empty array.  The worker sends no reply of no stems.
+* 2026-12-10, agent (the implementer): the fixtures of "no peaks" (`Vec::new()` before) are now unusable peaks with `Peaks::NO_FIELD`, so their messages have no `peaks` field as before.  They are `stored` and `segment` of `app/src/separator.rs`, `stored` of `app/src/listen/web/tests/growing.rs`, and the two `deliver_stored_and_done` of `app/src/lib.rs` and `app/src/listen/web/tests/separate.rs`.  The `segment` of no stems in the unit test of the kinds has the columns with no list.
+* 2026-12-10, agent (the implementer): in Step A1 the page gives the arms an empty list for unusable peaks (`peaks.columns().unwrap_or(&[])`), and `StemPreview::stored` and `Link::stored` keep their forms.  Reason: the smallest valid state; Step A2 changes the two forms one time.
+* 2026-12-10, agent (the implementer): `xtask` needs no change in Step A1.  `stored_stems_joined_peaks` still fails a reply of the real worker with a missing field ("has no peaks"), another count of arrays, or an array that is not whole pairs.  `xtask/e2e/worker.js` and `xtask/src/e2e/weights.rs` read no `peaks`.  No sentence of their docs became wrong.
+* 2026-12-10, agent (the implementer): `.claude/rules/protocol.md` is not edited.  Its sentence "A missing field of a stem worker message decodes silently as a default today (TD-16)" stays true for each field but `peaks`, and it sends the reader to TD-16, which now names the `peaks` case.  The team leader gets a possible diff in the final report.
+* 2026-12-10, agent (the implementer): the test of the other refusals is one test for the two replies, `each_other_fault_is_refused_beside_wrong_peaks`, and PROTO-1's list names it.  `a_stored_reply_without_its_counts_is_refused` stays as it is.
 
 ## Outcomes and retrospective
 

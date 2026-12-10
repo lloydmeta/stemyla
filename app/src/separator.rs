@@ -369,7 +369,8 @@ impl Separator {
             let reply = match Reply::from_js(&e.data()) {
                 Ok(reply) => reply,
                 // A segment that cannot be read fails its separation, as one
-                // that does not fit does.
+                // that does not fit does.  Unusable peaks do not make a
+                // segment unreadable: the decoder keeps its samples.
                 Err(bad) if bad.kind == kind::SEGMENT => {
                     let failed = asm.borrow_mut().segment(true, |_| Err(bad.text));
                     if let Err(text) = failed {
@@ -431,6 +432,8 @@ impl Separator {
                         Some(Posted::Memory(sink)) => sink.preview(),
                         _ => None,
                     };
+                    // Unusable peaks give no column, and do not end the job.
+                    let peaks = peaks.columns().unwrap_or(&[]);
                     // The preview takes the peaks inside the closure, so only
                     // for a segment that `Assembly` takes.
                     let placed = asm.borrow_mut().segment(start == 0, |asm| {
@@ -438,7 +441,7 @@ impl Separator {
                         if let Some(preview) = &preview {
                             let mut preview = preview.borrow_mut();
                             let names = stems.iter().map(|stem| stem.name.as_str());
-                            preview.stored(end, names, &peaks);
+                            preview.stored(end, names, peaks);
                             if !peaks.is_empty() {
                                 log::info!("separator: {}", preview.line());
                             }
@@ -461,15 +464,17 @@ impl Separator {
                     stems,
                     peaks,
                 } => {
+                    // Unusable peaks give no column, and do not end the job.
+                    let peaks = peaks.columns().unwrap_or(&[]);
                     if let Some(Posted::Storage(last, sink)) = posted.borrow_mut().front_mut() {
                         // At once: a hidden tab runs no egui frame (M3), and
                         // keeps the peaks of each stem.
                         if let Some(link) = sink.link() {
-                            link.stored(frames, &stems, &peaks);
+                            link.stored(frames, &stems, peaks);
                         }
                         if let Some(preview) = sink.preview() {
                             let mut preview = preview.borrow_mut();
-                            preview.stored(frames, &stems, &peaks);
+                            preview.stored(frames, &stems, peaks);
                             if !peaks.is_empty() {
                                 // `e2e separate` reads it.
                                 log::info!("separator: {}", preview.line());
@@ -907,6 +912,7 @@ impl Separator {
 mod tests {
     use super::*;
     use js_sys::{Float32Array, Object, Reflect, Uint8Array};
+    use stem_protocol::Peaks;
     use wasm_bindgen_test::*;
 
     #[wasm_bindgen(inline_js = r#"
@@ -1246,14 +1252,20 @@ export function spy_on_post(worker) {
         }
     }
 
-    /// A `stored` reply of `frames` of a song of `len`.
+    /// The peaks of a reply that gets no `peaks` field.
+    fn no_peaks_field() -> Peaks {
+        Peaks::Unusable(Peaks::NO_FIELD.into())
+    }
+
+    /// A `stored` reply of `frames` of a song of `len`, with no `peaks`
+    /// field.
     fn stored(frames: usize, len: usize) -> JsValue {
         let names = ["bass", "drums", "other", "vocals", "guitar", "piano"];
         Reply::Stored {
             frames,
             len,
             stems: names.iter().map(|n| n.to_string()).collect(),
-            peaks: Vec::new(),
+            peaks: no_peaks_field(),
         }
         .to_js()
         .0
@@ -1327,7 +1339,7 @@ export function spy_on_post(worker) {
             frames,
             len,
             stems: stem_names(),
-            peaks,
+            peaks: Peaks::Columns(peaks),
         }
         .to_js()
         .0
@@ -1595,8 +1607,7 @@ export function spy_on_post(worker) {
     }
 
     /// A `segment` reply of `stems` (name, left, right) from `start`, of a
-    /// song of `len`, with the peaks `peaks`: none, or one list for each
-    /// stem.
+    /// song of `len`, with the peaks `peaks`: one list for each stem.
     fn segment_of(
         start: usize,
         len: usize,
@@ -1614,7 +1625,7 @@ export function spy_on_post(worker) {
                     right: Float32Array::from(*right),
                 })
                 .collect(),
-            peaks,
+            peaks: Peaks::Columns(peaks),
         }
         .to_js()
         .0
@@ -1796,14 +1807,18 @@ export function spy_on_post(worker) {
     }
 
     /// A `segment` reply of one stem, `n` frames from `start`, of a song
-    /// of `len`, with no peaks.
+    /// of `len`, with no `peaks` field.
     fn segment(start: usize, n: usize, len: usize) -> JsValue {
-        segment_with(start, n, len, Vec::new())
+        segment_of_peaks(start, n, len, no_peaks_field())
     }
 
     /// A `segment` reply of one stem, `n` frames of 0.25 from `start`, of
-    /// a song of `len`, with the peaks `peaks`.
+    /// a song of `len`, with the columns `peaks`.
     fn segment_with(start: usize, n: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>) -> JsValue {
+        segment_of_peaks(start, n, len, Peaks::Columns(peaks))
+    }
+
+    fn segment_of_peaks(start: usize, n: usize, len: usize, peaks: Peaks) -> JsValue {
         let samples = vec![0.25_f32; n];
         Reply::Segment {
             start,
@@ -1820,38 +1835,97 @@ export function spy_on_post(worker) {
         .into()
     }
 
-    /// Tests 5b and 13 of `plans/completed/graphs-while-live-segment-peaks.md`:
-    /// a `segment` with good samples and malformed peaks, an array of an
-    /// odd length, fails its separation.  It adds no column to the preview,
-    /// and does not move its stored frames.  The decoder refuses the
-    /// message before the arm runs, so these two asserts cannot fail alone
-    /// today.  They guard a later decoder that keeps the samples of such a
-    /// message.
+    /// An array of peaks of an odd length, as the `peaks` field of a reply
+    /// of one stem.
+    fn odd_peaks() -> JsValue {
+        let odd = Float32Array::from(&[-0.5_f32, 0.25, 0.5][..]);
+        js_sys::Array::of1(&odd).into()
+    }
+
+    /// `message` with the `peaks` field `peaks`.
+    fn with_peaks_field(message: JsValue, peaks: &JsValue) -> JsValue {
+        Reflect::set(&message, &"peaks".into(), peaks).expect("set");
+        message
+    }
+
+    /// The errors of the events `events`, as (of, text).
+    fn errors_of(events: &[Event]) -> Vec<(String, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Error { of, text } => Some((of.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Test 5 of `plans/active/graphs-while-live-peaks-fallback.md`: a
+    /// `segment` with good samples and malformed peaks, an array of an odd
+    /// length, does not fail its separation.  No error event comes, the
+    /// samples reach `Assembly`, and `done` gives the stems.  The preview
+    /// has no column.
     #[wasm_bindgen_test]
-    fn a_segment_with_malformed_peaks_fails_its_separation() {
+    fn a_segment_with_malformed_peaks_does_not_fail_its_separation() {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
         assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
-        let message = segment(0, 300, 600);
-        let odd = Float32Array::from(&[-0.5_f32, 0.25, 0.5][..]);
-        Reflect::set(&message, &"peaks".into(), &js_sys::Array::of1(&odd)).expect("set");
-        deliver(&sep.worker, &message);
-        let errors: Vec<(String, String)> = sep
-            .take_events()
-            .into_iter()
+        deliver(
+            &sep.worker,
+            &with_peaks_field(segment(0, 600, 600), &odd_peaks()),
+        );
+        let at_segment = errors_of(&sep.take_events());
+        let columns = columns_of(&preview);
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let stems: Vec<(String, Vec<f32>)> = events
+            .iter()
             .filter_map(|e| match e {
-                Event::Error { of, text } => Some((of, text)),
+                Event::Stem { name, left, .. } => Some((name.clone(), left.clone())),
                 _ => None,
             })
             .collect();
-        let (columns, stored) = (columns_of(&preview), stored_of(&preview));
         sep.stop();
-        assert_eq!(errors.len(), 1, "one error of the separation: {errors:?}");
-        assert_eq!(errors[0].0, kind::SEPARATE);
-        assert!(errors[0].1.contains("peaks"), "{}", errors[0].1);
+        assert_eq!(at_segment, [], "no error of the separation");
+        assert_eq!(errors_of(&events), [], "no error at done");
+        assert_eq!(
+            stems,
+            [("bass".to_string(), vec![0.25; 600])],
+            "the stems at done"
+        );
         assert_eq!(columns, vec![vec![]; 6], "no column");
-        assert_eq!(stored, 0, "no stored frame");
+    }
+
+    /// Test 5, on the storage path: the last `stored` of a job has
+    /// malformed peaks.  The page keeps its frames, so `done` gives
+    /// `Event::StemsStored`.  The preview has no column.
+    #[wasm_bindgen_test]
+    fn a_stored_with_malformed_peaks_does_not_fail_its_separation() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        let six: js_sys::Array = (0..6)
+            .map(|_| JsValue::from(Float32Array::from(&[-0.5_f32, 0.25, 0.5][..])))
+            .collect();
+        deliver(
+            &sep.worker,
+            &with_peaks_field(stored(600, 600), &six.into()),
+        );
+        let columns = columns_of(&preview);
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let stored: Vec<(usize, usize)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::StemsStored { frames, len, .. } => Some((*frames, *len)),
+                _ => None,
+            })
+            .collect();
+        sep.stop();
+        assert_eq!(errors_of(&events), [], "no error at done");
+        assert_eq!(stored, [(600, 600)], "the stems at done");
+        assert_eq!(columns, vec![vec![]; 6], "no column");
     }
 
     /// Finding 1-1 of review round 1 of the segment peaks follow-up: the

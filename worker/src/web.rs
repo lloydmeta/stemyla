@@ -14,7 +14,8 @@ use roformer_gpu::{
     Gpu, STEPS_IN_FLIGHT, Signal, StepClock, Steps, WeightFormat, Window, step_check,
 };
 use stem_protocol::{
-    self as protocol, Mix, ModelSource, Reply, Request, SegmentStem, Settings, ToWorker, kind,
+    self as protocol, Mix, ModelSource, Peaks, Reply, Request, SegmentStem, Settings, ToWorker,
+    kind,
 };
 use wasm_bindgen::prelude::*;
 use web_sys::{Blob, DedicatedWorkerGlobalScope, MessageEvent};
@@ -1664,7 +1665,7 @@ async fn emit(
             frames,
             len: song_len,
             stems: STEMS.iter().map(|n| n.to_string()).collect(),
-            peaks,
+            peaks: Peaks::Columns(peaks),
         }),
         Stems::Memory(_) => post_segment(seg, song_len, peaks),
     }
@@ -1699,7 +1700,7 @@ fn post_segment(seg: Segment, song_len: usize, peaks: Vec<Vec<(f32, f32)>>) {
         start: seg.start,
         len: song_len,
         stems,
-        peaks,
+        peaks: Peaks::Columns(peaks),
     });
 }
 

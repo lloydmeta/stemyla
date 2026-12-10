@@ -15,7 +15,7 @@ use crate::{ListenStage, Output, StemApp, listen};
 use engine::overview::GrowingOverview;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use stem_protocol::{Reply, kind};
+use stem_protocol::{Peaks, Reply, kind};
 
 #[wasm_bindgen(inline_js = r#"
 export function gt_connect(from, to) { from.connect(to); }
@@ -40,7 +40,12 @@ pub(super) fn names(app: &StemApp) -> Vec<String> {
 }
 
 pub(super) fn stored(frames: usize, len: usize) -> Reply {
-    stored_with(frames, len, Vec::new())
+    Reply::Stored {
+        frames,
+        len,
+        stems: stem_names(),
+        peaks: Peaks::Unusable(Peaks::NO_FIELD.into()),
+    }
 }
 
 /// A `stored` with the peaks `peaks`: one list for each stem of `STEMS`.
@@ -49,7 +54,7 @@ pub(super) fn stored_with(frames: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>
         frames,
         len,
         stems: stem_names(),
-        peaks,
+        peaks: Peaks::Columns(peaks),
     }
 }
 

@@ -106,12 +106,17 @@
 //!   column of [`PEAK_COLUMN_FRAMES`] (256) frames of that stem.  The last
 //!   reply of a song also has, as its last pair, the column of the frames
 //!   after the last whole column, if there are any.  Each array of one
-//!   reply has the same even length, which can be 0.  A missing `peaks` is
-//!   a reply with no peaks.  The decoder refuses a `peaks` that is not an
-//!   array, or with another count of arrays than `stems`.  It refuses an
-//!   entry that is not a `Float32Array`, an odd length, and arrays of
-//!   different lengths.  A refused `segment` fails its separation in the
-//!   page.
+//!   reply has the same even length, which can be 0.  The decoder never
+//!   refuses a reply for its `peaks`: peaks never end a separation.  A
+//!   `peaks` that it cannot use gives unusable peaks with the cause
+//!   ([`Peaks::Unusable`]), and the reply keeps its frames or its samples.
+//!   The causes are a missing `peaks`, a `peaks` that is not an array, and
+//!   another count of arrays than `stems`.  The others are an entry that
+//!   is not a `Float32Array`, an odd length, and arrays of different
+//!   lengths.  The page then draws no waveform of the stems for the rest
+//!   of that job.  The decoder still refuses each other malformed part of
+//!   a `segment` and of a `stored`.  A refused `segment` fails its
+//!   separation in the page.
 //! * `{type: "unstored", text}`: browser storage failed, for the reason
 //!   `text`.  It could not hold the stems, or could not give the stored
 //!   mix (missing, of the wrong size, or not readable).  The worker
@@ -767,6 +772,32 @@ pub struct SegmentStem {
     pub right: Float32Array,
 }
 
+/// The decoded `peaks` field of a [`Reply::Segment`] or a
+/// [`Reply::Stored`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Peaks {
+    /// One list for each stem of the reply, in the order of its stems.
+    /// Each list has the same length, which can be 0.
+    Columns(Vec<Vec<(f32, f32)>>),
+    /// The page cannot use the field.  The text is the cause, for a log
+    /// line.  The cause does not cross the wire: the encoder writes no
+    /// field for this case, and the worker never makes it.
+    Unusable(String),
+}
+
+impl Peaks {
+    /// The cause that the decoder gives for a reply with no `peaks` field.
+    pub const NO_FIELD: &str = "no peaks field";
+
+    /// The lists of the columns, or `None` for unusable peaks.
+    pub fn columns(&self) -> Option<&[Vec<(f32, f32)>]> {
+        match self {
+            Peaks::Columns(columns) => Some(columns),
+            Peaks::Unusable(_) => None,
+        }
+    }
+}
+
 /// A reply from the worker to the page.
 #[derive(Clone, Debug)]
 pub enum Reply {
@@ -799,8 +830,10 @@ pub enum Reply {
         /// samples.  It has the form of the `peaks` of [`Reply::Stored`].
         /// The last `segment` of a song has the column of the frames after
         /// the last whole column.  The page draws the waveform of each
-        /// stem from the lists, when the job has a preview.
-        peaks: Vec<Vec<(f32, f32)>>,
+        /// stem from the lists, when the job has a preview.  The decoder
+        /// keeps a `segment` whose `peaks` it cannot use, with
+        /// [`Peaks::Unusable`].
+        peaks: Peaks,
     },
     /// Each stem's file holds `frames` of the song's `len` frames;
     /// `stems` are the stem names in the worker's order.
@@ -812,13 +845,14 @@ pub enum Reply {
         /// new whole column of [`PEAK_COLUMN_FRAMES`] frames, from the
         /// 16-bit values of the stem files.  The last
         /// `stored` of a song also has, as its last pair, the column of the
-        /// frames after the last whole column, if there are any.  Empty:
-        /// the reply has no peaks.  Else it has one list for each stem,
-        /// each of the same length.  The decoder refuses each other shape.
+        /// frames after the last whole column, if there are any.  The
+        /// columns have one list for each stem, each of the same length.
+        /// The decoder gives [`Peaks::Unusable`] for a missing field and
+        /// for each other shape, and keeps the reply.
         /// The page draws the waveform of each stem from the lists, when
         /// the job has a sink.  A sink is the link of a growing song, or
         /// the preview of a separation of the open song.
-        peaks: Vec<Vec<(f32, f32)>>,
+        peaks: Peaks,
     },
     /// Browser storage failed: it could not hold the stems, or could not
     /// give the stored mix.  The separation stopped.
@@ -1031,8 +1065,7 @@ impl Reply {
                         right: channel(2)?,
                     });
                 }
-                let peaks =
-                    read_peaks(&get(msg, field::PEAKS), stems.len()).map_err(|text| bad(&text))?;
+                let peaks = read_peaks(&get(msg, field::PEAKS), stems.len());
                 Self::Segment {
                     start: start as usize,
                     len: len as usize,
@@ -1051,8 +1084,7 @@ impl Reply {
                     .map(|n| n.as_string().ok_or_else(|| bad("a stem name is not text")))
                     .collect::<Result<_, _>>()?;
                 let stems: Vec<String> = stems;
-                let peaks =
-                    read_peaks(&get(msg, field::PEAKS), stems.len()).map_err(|text| bad(&text))?;
+                let peaks = read_peaks(&get(msg, field::PEAKS), stems.len());
                 Self::Stored {
                     frames: frames as usize,
                     len: len as usize,
@@ -1118,14 +1150,14 @@ fn number(o: &JsValue, k: &str) -> Option<f64> {
     get(o, k).as_f64()
 }
 
-/// Writes the `peaks` field of a `segment` or a `stored` reply.  A reply
-/// with no peaks gets no field.  Else each stem gets one new
-/// `Float32Array` of `low, high` pairs, whose buffer goes in `transfer`
-/// (MEM-2).
-fn put_peaks(o: &Object, transfer: &Array, peaks: &[Vec<(f32, f32)>]) {
-    if peaks.is_empty() {
+/// Writes the `peaks` field of a `segment` or a `stored` reply.  Each stem
+/// of the columns gets one new `Float32Array` of `low, high` pairs, whose
+/// buffer goes in `transfer` (MEM-2).  The columns of a reply of no stems
+/// give an empty array.  Unusable peaks get no field.
+fn put_peaks(o: &Object, transfer: &Array, peaks: &Peaks) {
+    let Peaks::Columns(peaks) = peaks else {
         return;
-    }
+    };
     let list = Array::new();
     for stem in peaks {
         let flat: Vec<f32> = stem.iter().flat_map(|&(low, high)| [low, high]).collect();
@@ -1138,13 +1170,23 @@ fn put_peaks(o: &Object, transfer: &Array, peaks: &[Vec<(f32, f32)>]) {
 }
 
 /// The peaks of a `segment` or a `stored` reply of `stems` stems, from its
-/// `peaks` field.  A missing field gives no peaks: a reply of an older
-/// worker has none (TD-16).  Else the field is one `Float32Array` for each
-/// stem, each of the same even length.
-fn read_peaks(field: &JsValue, stems: usize) -> Result<Vec<Vec<(f32, f32)>>, String> {
+/// `peaks` field.  It never fails: a field that it cannot read gives
+/// unusable peaks with the cause, and the reply keeps each other part.  A
+/// missing field gives the cause [`Peaks::NO_FIELD`]: a reply of an older
+/// worker has none (TD-16).
+fn read_peaks(field: &JsValue, stems: usize) -> Peaks {
     if field.is_undefined() {
-        return Ok(Vec::new());
+        return Peaks::Unusable(Peaks::NO_FIELD.into());
     }
+    match read_columns(field, stems) {
+        Ok(columns) => Peaks::Columns(columns),
+        Err(cause) => Peaks::Unusable(cause),
+    }
+}
+
+/// The columns of a `peaks` field: one `Float32Array` for each of the
+/// `stems` stems, each of the same even length.  Else the cause.
+fn read_columns(field: &JsValue, stems: usize) -> Result<Vec<Vec<(f32, f32)>>, String> {
     let list: &Array = field.dyn_ref().ok_or("peaks is not an array")?;
     if list.length() as usize != stems {
         return Err(format!(
@@ -1394,13 +1436,13 @@ mod tests {
                 start: 0,
                 len: 4,
                 stems: Vec::new(),
-                peaks: Vec::new(),
+                peaks: Peaks::Columns(Vec::new()),
             },
             Reply::Stored {
                 frames: 4,
                 len: 4,
                 stems: vec!["bass".to_string()],
-                peaks: vec![vec![(-0.5, 0.5)]],
+                peaks: Peaks::Columns(vec![vec![(-0.5, 0.5)]]),
             },
             Reply::Unstored { text: text() },
             Reply::Done { secs: 1.0 },

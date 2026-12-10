@@ -15,7 +15,8 @@ use stem_protocol::decode::{
 };
 use stem_protocol::write::{Body, Outcome, WriteReply, WriteRequest};
 use stem_protocol::{
-    Encode, Encoded, Malformed, Mix, ModelSource, Reply, Request, SegmentStem, Settings, ToWorker,
+    Encode, Encoded, Malformed, Mix, ModelSource, Peaks, Reply, Request, SegmentStem, Settings,
+    ToWorker,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
@@ -322,7 +323,7 @@ fn stored_and_unstored_replies_arrive_intact() {
         frames: 44_100,
         len: 88_200,
         stems: vec!["bass".into(), "drums".into()],
-        peaks: Vec::new(),
+        peaks: no_field(),
     };
     let (_, transfer) = r.to_js();
     assert_eq!(transfer.length(), 0, "no samples cross");
@@ -335,7 +336,7 @@ fn stored_and_unstored_replies_arrive_intact() {
         } => {
             assert_eq!((frames, len), (44_100, 88_200));
             assert_eq!(stems, ["bass", "drums"]);
-            assert!(peaks.is_empty(), "no peaks: {peaks:?}");
+            assert_eq!(peaks, no_field(), "no peaks field");
         }
         other => panic!("{other:?}"),
     }
@@ -347,9 +348,18 @@ fn stored_and_unstored_replies_arrive_intact() {
     }
 }
 
-/// The bits of each pair, so -0.0 and a NaN compare as they are.
-fn peak_bits(peaks: &[Vec<(f32, f32)>]) -> Vec<Vec<(u32, u32)>> {
+/// The unusable peaks that the decoder gives for a reply with no `peaks`
+/// field.
+fn no_field() -> Peaks {
+    Peaks::Unusable(Peaks::NO_FIELD.into())
+}
+
+/// The bits of each pair, so -0.0 and a NaN compare as they are.  It
+/// panics on unusable peaks.
+fn peak_bits(peaks: &Peaks) -> Vec<Vec<(u32, u32)>> {
     peaks
+        .columns()
+        .expect("the columns")
         .iter()
         .map(|stem| {
             stem.iter()
@@ -391,7 +401,7 @@ fn a_stored_reply_keeps_its_peaks_and_transfers_them() {
         frames: 512,
         len: 1_000,
         stems: vec!["bass".into(), "drums".into(), "other".into()],
-        peaks: sent.clone(),
+        peaks: Peaks::Columns(sent.clone()),
     };
     let (msg, transfer) = r.to_js();
     let arrays = peaks_on_the_wire(&msg);
@@ -418,7 +428,7 @@ fn a_stored_reply_keeps_its_peaks_and_transfers_them() {
         } => {
             assert_eq!((frames, len), (512, 1_000));
             assert_eq!(stems, ["bass", "drums", "other"]);
-            assert_eq!(peak_bits(&peaks), peak_bits(&sent));
+            assert_eq!(peak_bits(&peaks), peak_bits(&Peaks::Columns(sent.clone())));
         }
         other => panic!("{other:?}"),
     }
@@ -426,9 +436,10 @@ fn a_stored_reply_keeps_its_peaks_and_transfers_them() {
     assert_eq!(left, [0, 0, 0], "each array is detached");
 }
 
-/// Test 2: a `stored` with no peaks has no `peaks` field, as a reply of an
-/// older worker (TD-16).  A `stored` with no new column keeps its empty
-/// lists.
+/// Test 2: a `stored` with no `peaks` field, as a reply of an older worker
+/// (TD-16), decodes with unusable peaks, and the cause "no peaks field".
+/// A reply of unusable peaks writes no field, and its cause does not
+/// cross.  A `stored` with no new column keeps its empty lists.
 #[wasm_bindgen_test]
 fn a_stored_reply_with_no_peaks_has_no_peaks_field() {
     let peaks_of = |msg: &JsValue| match Reply::from_js(msg) {
@@ -442,29 +453,33 @@ fn a_stored_reply_with_no_peaks_has_no_peaks_field() {
     );
     assert_eq!(
         peaks_of(&one),
-        Ok(vec![vec![(-0.5, 0.25)]]),
+        Ok(Peaks::Columns(vec![vec![(-0.5, 0.25)]])),
         "a hand-written stored with peaks"
     );
     let none = stored_with_peaks(&names(&["bass"]), &JsValue::UNDEFINED);
     assert!(!own_property(&none, "peaks"));
-    assert_eq!(peaks_of(&none), Ok(Vec::new()), "a hand-written stored");
+    assert_eq!(peaks_of(&none), Ok(no_field()), "a hand-written stored");
 
     let r = Reply::Stored {
         frames: 100,
         len: 1_000,
         stems: vec!["bass".into(), "drums".into()],
-        peaks: Vec::new(),
+        peaks: Peaks::Unusable("a cause of the page".into()),
     };
     let (msg, transfer) = r.to_js();
     assert!(!own_property(&msg, "peaks"), "no peaks field");
     assert_eq!(transfer.length(), 0, "nothing to transfer");
-    assert_eq!(peaks_of(&post(&msg, &transfer)), Ok(Vec::new()));
+    assert_eq!(
+        peaks_of(&post(&msg, &transfer)),
+        Ok(no_field()),
+        "the cause does not cross"
+    );
 
     let r = Reply::Stored {
         frames: 100,
         len: 1_000,
         stems: vec!["bass".into(), "drums".into()],
-        peaks: vec![Vec::new(), Vec::new()],
+        peaks: Peaks::Columns(vec![Vec::new(), Vec::new()]),
     };
     let (msg, transfer) = r.to_js();
     let lengths: Vec<u32> = peaks_on_the_wire(&msg)
@@ -474,62 +489,155 @@ fn a_stored_reply_with_no_peaks_has_no_peaks_field() {
     assert_eq!(lengths, [0, 0], "two arrays of length 0");
     assert_eq!(
         peaks_of(&post(&msg, &transfer)),
-        Ok(vec![Vec::new(), Vec::new()]),
+        Ok(Peaks::Columns(vec![Vec::new(), Vec::new()])),
         "two empty lists"
     );
 }
 
-/// Test 3: each wrong `peaks` field is refused, with a text that names
-/// `peaks`.
+/// Test 1 of `plans/active/graphs-while-live-peaks-fallback.md`: a `stored`
+/// with each wrong `peaks` field decodes.  Its peaks are unusable, with the
+/// cause of the fault.  Its frames, its length and its stem names are those
+/// of the message.
 #[wasm_bindgen_test]
-fn a_stored_reply_with_wrong_peaks_is_refused() {
-    for (stems, peaks, why) in wrong_peaks() {
+fn a_stored_reply_with_wrong_peaks_keeps_its_frames() {
+    for (stems, peaks, why, cause) in wrong_peaks() {
         let got = Reply::from_js(&stored_with_peaks(&names(stems), &peaks));
-        assert!(
-            matches!(&got, Err(e) if e.kind == "stored" && e.text.contains("peaks")),
-            "{why}: {got:?}"
-        );
+        match got {
+            Ok(Reply::Stored {
+                frames,
+                len,
+                stems: got_stems,
+                peaks,
+            }) => {
+                assert_eq!((frames, len), (512, 600), "{why}");
+                assert_eq!(got_stems, stems, "{why}");
+                assert_eq!(peaks, Peaks::Unusable(cause.into()), "{why}");
+            }
+            other => panic!("{why}: {other:?}"),
+        }
     }
 }
 
-/// Each wrong `peaks` field of a reply with the stems named, and why it
-/// is wrong.  The 5 refusals: a field that is not an array, a count that
-/// differs from the stems, an entry that is not a `Float32Array`, an odd
-/// length, and arrays of different lengths.
-fn wrong_peaks() -> [(&'static [&'static str], JsValue, &'static str); 9] {
+/// Each wrong `peaks` field of a reply with the stems named, why it is
+/// wrong, and the cause that the decoder gives.  The 5 faults: a field
+/// that is not an array, a count that differs from the stems, an entry
+/// that is not a `Float32Array`, an odd length, and arrays of different
+/// lengths.
+fn wrong_peaks() -> [(&'static [&'static str], JsValue, &'static str, &'static str); 9] {
     let pair = || JsValue::from(f32s(&numbers(&[-0.5, 0.25])));
     let list = |entries: &[JsValue]| -> JsValue { entries.iter().collect::<Array>().into() };
     [
-        (&["bass"], JsValue::NULL, "null"),
-        (&["bass"], JsValue::from(3), "a number"),
+        (&["bass"], JsValue::NULL, "null", "peaks is not an array"),
+        (
+            &["bass"],
+            JsValue::from(3),
+            "a number",
+            "peaks is not an array",
+        ),
         (
             &["bass", "drums"],
             list(&[pair()]),
             "fewer arrays than stems",
+            "peaks has 1 arrays for 2 stems",
         ),
-        (&["bass"], list(&[pair(), pair()]), "more arrays than stems"),
-        (&["bass"], list(&[]), "an empty array with 1 stem"),
+        (
+            &["bass"],
+            list(&[pair(), pair()]),
+            "more arrays than stems",
+            "peaks has 2 arrays for 1 stems",
+        ),
+        (
+            &["bass"],
+            list(&[]),
+            "an empty array with 1 stem",
+            "peaks has 0 arrays for 1 stems",
+        ),
         (
             &["bass"],
             list(&[numbers(&[-0.5, 0.25]).into()]),
             "an entry that is a plain array",
+            "an entry of peaks is not a Float32Array",
         ),
         (
             &["bass"],
             list(&[f32s(&numbers(&[-0.5, 0.25, 0.5])).into()]),
             "an odd length",
+            "an array of peaks has the odd length 3",
         ),
         (
             &["bass", "drums"],
             list(&[pair(), f32s(&numbers(&[-0.5, 0.25, -0.5, 0.25])).into()]),
             "arrays of different lengths",
+            "the arrays of peaks differ in length",
         ),
         (
             &["bass", "drums"],
             list(&[f32s(&numbers(&[])).into(), pair()]),
             "an empty array and a pair",
+            "the arrays of peaks differ in length",
         ),
     ]
+}
+
+/// `msg` with the field `name` set to `value`.
+fn with_field(msg: JsValue, name: &str, value: &JsValue) -> JsValue {
+    Reflect::set(&msg, &name.into(), value).expect("set");
+    msg
+}
+
+/// `msg` with no field `name`.
+fn without_field(msg: JsValue, name: &str) -> JsValue {
+    Reflect::delete_property(msg.unchecked_ref::<Object>(), &name.into()).expect("delete");
+    msg
+}
+
+/// Test 3: unusable peaks do not hide another fault of the message.  A
+/// `stored` and a `segment` with a wrong `peaks` and one other fault are
+/// refused, with the text of the other fault.  The control: with only the
+/// wrong `peaks`, each decodes.
+#[wasm_bindgen_test]
+fn each_other_fault_is_refused_beside_wrong_peaks() {
+    let bass = || names(&["bass"]);
+    let stored = || stored_with_peaks(&bass(), &JsValue::NULL);
+    let segment = || segment_with_peaks(&bass(), &JsValue::NULL);
+    assert!(Reply::from_js(&stored()).is_ok(), "the control of stored");
+    assert!(Reply::from_js(&segment()).is_ok(), "the control of segment");
+    let plain_side: JsValue = numbers(&[0.25, -0.25]).into();
+    let bad_stem: JsValue =
+        Array::of1(&Array::of3(&"bass".into(), &plain_side, &plain_side)).into();
+    let not_text: JsValue = Array::of1(&JsValue::from(1)).into();
+    let cases = [
+        (without_field(stored(), "frames"), "stored", "no frames"),
+        (without_field(stored(), "len"), "stored", "no len"),
+        (without_field(stored(), "stems"), "stored", "no stems"),
+        (
+            with_field(stored(), "stems", &not_text),
+            "stored",
+            "a stem name is not text",
+        ),
+        (without_field(segment(), "start"), "segment", "no start"),
+        (without_field(segment(), "len"), "segment", "no len"),
+        (without_field(segment(), "stems"), "segment", "no stems"),
+        (
+            with_field(segment(), "stems", &bad_stem),
+            "segment",
+            "malformed stem",
+        ),
+        (
+            with_field(segment(), "stems", &not_text),
+            "segment",
+            "malformed stem",
+        ),
+    ];
+    for (msg, kind, fault) in cases {
+        match Reply::from_js(&msg) {
+            Err(e) => {
+                assert_eq!(e.kind, kind, "{fault}");
+                assert_eq!(e.text, format!("{kind} message: {fault}"));
+            }
+            Ok(reply) => panic!("{kind}, {fault}: {reply:?}"),
+        }
+    }
 }
 
 /// A stem of a `segment` with 2 frames.
@@ -560,7 +668,7 @@ fn a_segment_reply_keeps_its_peaks_and_transfers_them() {
         start: 512,
         len: 1_000,
         stems,
-        peaks: sent.clone(),
+        peaks: Peaks::Columns(sent.clone()),
     };
     let (msg, transfer) = r.to_js();
     let arrays = peaks_on_the_wire(&msg);
@@ -594,7 +702,7 @@ fn a_segment_reply_keeps_its_peaks_and_transfers_them() {
             assert_eq!((start, len), (512, 1_000));
             assert_eq!(stems[1].name, "drums");
             assert_eq!(stems[1].right.to_vec(), [0.25, -0.25]);
-            assert_eq!(peak_bits(&peaks), peak_bits(&sent));
+            assert_eq!(peak_bits(&peaks), peak_bits(&Peaks::Columns(sent.clone())));
         }
         other => panic!("{other:?}"),
     }
@@ -606,9 +714,10 @@ fn a_segment_reply_keeps_its_peaks_and_transfers_them() {
     assert_eq!(left, [0; 6], "each array is detached");
 }
 
-/// Test 2: a `segment` with no peaks has no `peaks` field, as a reply of
-/// an older worker (TD-16).  A `segment` with no new column keeps its
-/// empty lists.
+/// Test 2: a `segment` with no `peaks` field, as a reply of an older
+/// worker (TD-16), decodes with unusable peaks, and the cause "no peaks
+/// field".  A reply of unusable peaks writes no field, and its cause does
+/// not cross.  A `segment` with no new column keeps its empty lists.
 #[wasm_bindgen_test]
 fn a_segment_reply_with_no_peaks_has_no_peaks_field() {
     let peaks_of = |msg: &JsValue| match Reply::from_js(msg) {
@@ -622,29 +731,33 @@ fn a_segment_reply_with_no_peaks_has_no_peaks_field() {
     );
     assert_eq!(
         peaks_of(&one),
-        Ok(vec![vec![(-0.5, 0.25)]]),
+        Ok(Peaks::Columns(vec![vec![(-0.5, 0.25)]])),
         "a hand-written segment with peaks"
     );
     let none = segment_with_peaks(&names(&["bass"]), &JsValue::UNDEFINED);
     assert!(!own_property(&none, "peaks"));
-    assert_eq!(peaks_of(&none), Ok(Vec::new()), "a hand-written segment");
+    assert_eq!(peaks_of(&none), Ok(no_field()), "a hand-written segment");
 
     let r = Reply::Segment {
         start: 0,
         len: 1_000,
         stems: vec![segment_stem("bass"), segment_stem("drums")],
-        peaks: Vec::new(),
+        peaks: Peaks::Unusable("a cause of the page".into()),
     };
     let (msg, transfer) = r.to_js();
     assert!(!own_property(&msg, "peaks"), "no peaks field");
     assert_eq!(transfer.length(), 4, "only the sides to transfer");
-    assert_eq!(peaks_of(&post(&msg, &transfer)), Ok(Vec::new()));
+    assert_eq!(
+        peaks_of(&post(&msg, &transfer)),
+        Ok(no_field()),
+        "the cause does not cross"
+    );
 
     let r = Reply::Segment {
         start: 0,
         len: 1_000,
         stems: vec![segment_stem("bass"), segment_stem("drums")],
-        peaks: vec![Vec::new(), Vec::new()],
+        peaks: Peaks::Columns(vec![Vec::new(), Vec::new()]),
     };
     let (msg, transfer) = r.to_js();
     let lengths: Vec<u32> = peaks_on_the_wire(&msg)
@@ -654,22 +767,53 @@ fn a_segment_reply_with_no_peaks_has_no_peaks_field() {
     assert_eq!(lengths, [0, 0], "two arrays of length 0");
     assert_eq!(
         peaks_of(&post(&msg, &transfer)),
-        Ok(vec![Vec::new(), Vec::new()]),
+        Ok(Peaks::Columns(vec![Vec::new(), Vec::new()])),
         "two empty lists"
+    );
+
+    // The columns of a reply of no stems: an empty array, not a missing
+    // field.
+    let r = Reply::Segment {
+        start: 0,
+        len: 1_000,
+        stems: Vec::new(),
+        peaks: Peaks::Columns(Vec::new()),
+    };
+    let (msg, transfer) = r.to_js();
+    assert!(own_property(&msg, "peaks"), "a field for no stems");
+    assert_eq!(
+        peaks_of(&post(&msg, &transfer)),
+        Ok(Peaks::Columns(Vec::new())),
+        "no list for no stems"
     );
 }
 
-/// Test 3: each wrong `peaks` field of a `segment` is refused, with a text
-/// that names `peaks`.  The kind of the error is `segment`, so the page
-/// fails the separation.
+/// Test 1 of `plans/active/graphs-while-live-peaks-fallback.md`: a
+/// `segment` with each wrong `peaks` field decodes.  Its peaks are
+/// unusable, with the cause of the fault.  Its start, its length, its stem
+/// names and its samples are those of the message.
 #[wasm_bindgen_test]
-fn a_segment_reply_with_wrong_peaks_is_refused() {
-    for (stems, peaks, why) in wrong_peaks() {
+fn a_segment_reply_with_wrong_peaks_keeps_its_samples() {
+    for (stems, peaks, why, cause) in wrong_peaks() {
         let got = Reply::from_js(&segment_with_peaks(&names(stems), &peaks));
-        assert!(
-            matches!(&got, Err(e) if e.kind == "segment" && e.text.contains("peaks")),
-            "{why}: {got:?}"
-        );
+        match got {
+            Ok(Reply::Segment {
+                start,
+                len,
+                stems: got_stems,
+                peaks,
+            }) => {
+                assert_eq!((start, len), (0, 600), "{why}");
+                let got_names: Vec<&str> = got_stems.iter().map(|s| s.name.as_str()).collect();
+                assert_eq!(got_names, stems, "{why}");
+                for stem in &got_stems {
+                    assert_eq!(stem.left.to_vec(), [0.25, -0.25], "{why}");
+                    assert_eq!(stem.right.to_vec(), [0.25, -0.25], "{why}");
+                }
+                assert_eq!(peaks, Peaks::Unusable(cause.into()), "{why}");
+            }
+            other => panic!("{why}: {other:?}"),
+        }
     }
 }
 
@@ -1180,7 +1324,7 @@ fn a_segment_keeps_its_stems_in_order_and_transfers_them() {
                 right: samples(&[-3.0, -4.0]),
             },
         ],
-        peaks: Vec::new(),
+        peaks: no_field(),
     };
     match reply_trip(&r) {
         Reply::Segment {

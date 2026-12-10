@@ -9969,7 +9969,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             frames: FRAMES,
             len: FRAMES,
             stems: NAMES.iter().map(|n| n.to_string()).collect(),
-            peaks: Vec::new(),
+            peaks: stem_protocol::Peaks::Unusable(stem_protocol::Peaks::NO_FIELD.into()),
         }
         .to_js();
         deliver(sep.worker(), &stored);
@@ -10472,7 +10472,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             frames,
             len: FRAMES,
             stems: NAMES.iter().map(|n| n.to_string()).collect(),
-            peaks,
+            peaks: stem_protocol::Peaks::Columns(peaks),
         }
         .to_js();
         deliver(sep.worker(), &stored);
@@ -10770,7 +10770,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 left: js_sys::Float32Array::from(&side[..1_000]),
                 right: js_sys::Float32Array::from(&side[..1_000]),
             }],
-            peaks: vec![bass_peaks()],
+            peaks: stem_protocol::Peaks::Columns(vec![bass_peaks()]),
         }
         .to_js();
         deliver(
@@ -10828,7 +10828,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 left: js_sys::Float32Array::from(&side[..1_000]),
                 right: js_sys::Float32Array::from(&side[..1_000]),
             }],
-            peaks: vec![bass_peaks()],
+            peaks: stem_protocol::Peaks::Columns(vec![bass_peaks()]),
         }
         .to_js();
         deliver(
