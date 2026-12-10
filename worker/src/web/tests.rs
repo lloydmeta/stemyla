@@ -2951,23 +2951,161 @@ fn stored_seen() -> Vec<StoredSeen> {
         .iter()
         .map(|m| {
             let number = |k: &str| field(m, k).as_f64().unwrap_or(f64::NAN) as usize;
-            let list: js_sys::Array = field(m, "peaks").dyn_into().unwrap_or_default();
-            let peaks = list
-                .iter()
-                .map(|array| {
-                    let flat = array.unchecked_into::<Float32Array>().to_vec();
-                    assert!(flat.len().is_multiple_of(2), "whole pairs");
-                    flat.chunks_exact(2).map(|p| (p[0], p[1])).collect()
-                })
-                .collect();
             StoredSeen {
                 frames: number("frames"),
                 len: number("len"),
                 names: js_sys::Array::from(&field(m, "stems")).length() as usize,
-                peaks,
+                peaks: peaks_seen(m),
             }
         })
         .collect()
+}
+
+/// The `peaks` field of the reply `m`: the pairs of each array.  A reply
+/// with no field gives no list.
+fn peaks_seen(m: &JsValue) -> Vec<Vec<(f32, f32)>> {
+    let list: js_sys::Array = field(m, "peaks").dyn_into().unwrap_or_default();
+    list.iter()
+        .map(|array| {
+            let flat = array.unchecked_into::<Float32Array>().to_vec();
+            assert!(flat.len().is_multiple_of(2), "whole pairs");
+            flat.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+        })
+        .collect()
+}
+
+/// What a `segment` reply holds: its start, the song's length, the two
+/// sides of each stem, and its peaks.
+struct SegmentSeen {
+    start: usize,
+    len: usize,
+    stems: Vec<Stereo>,
+    peaks: Vec<Vec<(f32, f32)>>,
+}
+
+/// Each `segment` reply since the last [`fresh`].  The tests' `send` keeps
+/// each message and posts none, so no array is detached.
+fn segments_seen() -> Vec<SegmentSeen> {
+    sent("segment")
+        .iter()
+        .map(|m| {
+            let number = |k: &str| field(m, k).as_f64().unwrap_or(f64::NAN) as usize;
+            let stems = js_sys::Array::from(&field(m, "stems"))
+                .iter()
+                .map(|stem| {
+                    let stem = js_sys::Array::from(&stem);
+                    let side = |i: u32| stem.get(i).unchecked_into::<Float32Array>().to_vec();
+                    [side(1), side(2)]
+                })
+                .collect();
+            SegmentSeen {
+                start: number("start"),
+                len: number("len"),
+                stems,
+                peaks: peaks_seen(m),
+            }
+        })
+        .collect()
+}
+
+/// The asserts of tests 4 and 5 of
+/// `plans/active/graphs-while-live-segment-peaks.md`, on each `segment`
+/// since the last [`fresh`].  Each `segment` has one list of peaks for
+/// each stem.  Before the last `segment`, each stem has only whole columns
+/// so far.  The last one adds the open column.  The joined pairs of each
+/// stem are those of `PeakColumns` over the whole stem, as the page
+/// assembles it from the segments, with the open column last.  Gives the
+/// count of the segments.
+fn assert_the_peaks_of_the_segments(when: &str) -> usize {
+    let segments = segments_seen();
+    assert!(!segments.is_empty(), "{when}: a segment reply");
+    let len = segments[0].len;
+    let mut whole: Vec<Stereo> = vec![[vec![0.0; len], vec![0.0; len]]; STEMS.len()];
+    let mut joined: Vec<Vec<(f32, f32)>> = vec![Vec::new(); STEMS.len()];
+    for (i, reply) in segments.iter().enumerate() {
+        assert_eq!(reply.stems.len(), STEMS.len(), "{when}: segment {i}");
+        assert_eq!(
+            reply.peaks.len(),
+            STEMS.len(),
+            "{when}: segment {i}: one list of peaks for each stem"
+        );
+        let end = reply.start + reply.stems[0][0].len();
+        let last = i + 1 == segments.len();
+        let want = if last { len.div_ceil(256) } else { end / 256 };
+        for (stem, [left, right]) in reply.stems.iter().enumerate() {
+            whole[stem][0][reply.start..end].copy_from_slice(left);
+            whole[stem][1][reply.start..end].copy_from_slice(right);
+            joined[stem].extend(&reply.peaks[stem]);
+            assert_eq!(
+                joined[stem].len(),
+                want,
+                "{when}: segment {i} of {}, to frame {end} of {len}: the pairs so far of stem {stem}",
+                segments.len()
+            );
+        }
+        assert_eq!(
+            last,
+            end == len,
+            "{when}: only the last segment ends the song"
+        );
+    }
+    let references: Vec<Vec<(f32, f32)>> = whole
+        .iter()
+        .map(|[left, right]| {
+            let mut columns = stem_protocol::PeakColumns::new();
+            let mut pairs: Vec<(f32, f32)> = left
+                .iter()
+                .zip(right)
+                .filter_map(|(l, r)| columns.push(*l, *r))
+                .collect();
+            pairs.extend(columns.open());
+            pairs
+        })
+        .collect();
+    assert_ne!(
+        pair_bits(&references[0]),
+        pair_bits(&references[1]),
+        "{when}: two stems differ, so the order of the stems is in the test"
+    );
+    for (stem, (got, want)) in joined.iter().zip(&references).enumerate() {
+        assert!(
+            pair_bits(got) == pair_bits(want),
+            "{when}: stem {stem}: the joined peaks are those of the samples"
+        );
+    }
+    segments.len()
+}
+
+/// Tests 4 and 5: a job of the memory path sends the peaks of its stems
+/// with its segments, from the `f32` samples.  The song ends inside a
+/// column, so the last `segment` has the open column.  A second job, with
+/// other samples and another length, starts its peaks at frame 0.
+#[wasm_bindgen_test]
+async fn a_memory_separation_sends_the_peaks_of_its_stems() {
+    assert_ne!(FAKE_FRAMES % 256, 0, "the song ends inside a column");
+    fresh().await;
+    let mut net = FakeNetwork { fail_at: None };
+    separate_song(&mut net, fake_demixer(), None, now_s())
+        .await
+        .expect("separated");
+    let segments = assert_the_peaks_of_the_segments("the first job");
+    assert!(segments > 1, "several segments");
+
+    SENT.with_borrow_mut(Vec::clear);
+    let other_frames = 7_000;
+    assert_ne!(
+        other_frames % 256,
+        0,
+        "the second song ends inside a column"
+    );
+    let [left, right] = mix_of(other_frames);
+    let other = Demixer::new([right, left], FAKE_CHUNK, 2, STEMS.len());
+    separate_song(&mut net, other, None, now_s())
+        .await
+        .expect("separated again");
+    let segments = assert_the_peaks_of_the_segments("the second job");
+    assert!(segments > 1, "several segments of the second job");
+    fresh().await;
 }
 
 /// The peak columns of a stem file, by hand: the 16-bit values after the
@@ -3116,7 +3254,8 @@ async fn a_song_of_whole_columns_has_no_open_column() {
     let frame = |stem: usize, _: usize| (0.125 * (stem + 1) as f32, -0.0625);
     let first = w.put(&made_segment(0, 256, frame)).await;
     let second = w.put(&made_segment(256, 512, frame)).await;
-    let open = w.open_peaks();
+    let mut open = vec![Vec::new(); 6];
+    w.peaks().add_open(&mut open);
     // Before any assert: a held handle fails the tests after this one.
     w.abandon().await;
     let counts = |put: Result<Vec<Vec<(f32, f32)>>, StemError>| -> Vec<usize> {
@@ -3124,11 +3263,11 @@ async fn a_song_of_whole_columns_has_no_open_column() {
     };
     assert_eq!(counts(first), [1; 6], "256 frames: one column");
     assert_eq!(counts(second), [2; 6], "512 frames: two columns");
-    assert_eq!(open, vec![None; 6], "no frame is open");
+    assert_eq!(open, vec![Vec::new(); 6], "no frame is open");
 }
 
 /// Test 7: `put` gives a column only when it is whole, also across
-/// segments, and `open_peaks` gives the rest.  Each value is by hand.  The
+/// segments, and `StemPeaks::add_open` gives the rest.  Each value is by hand.  The
 /// peaks are of the 16-bit values divided by 32,768.
 #[wasm_bindgen_test]
 async fn put_gives_only_whole_columns_until_the_end() {
@@ -3155,7 +3294,8 @@ async fn put_gives_only_whole_columns_until_the_end() {
     let first = w.put(&made_segment(0, 100, frame)).await;
     let second = w.put(&made_segment(100, 300, frame)).await;
     let third = w.put(&made_segment(400, 200, frame)).await;
-    let open = w.open_peaks();
+    let mut open = vec![Vec::new(); 6];
+    w.peaks().add_open(&mut open);
     w.abandon().await;
     let bits = |put: Result<Vec<Vec<(f32, f32)>>, StemError>| -> Vec<Vec<(u32, u32)>> {
         put.expect("written")
@@ -3174,10 +3314,7 @@ async fn put_gives_only_whole_columns_until_the_end() {
         vec![pair_bits(&[(-1.0, 0.25)]); 6],
         "the column of frames 256 to 511"
     );
-    let open: Vec<Vec<(u32, u32)>> = open
-        .iter()
-        .map(|column| pair_bits(&column.iter().copied().collect::<Vec<_>>()))
-        .collect();
+    let open: Vec<Vec<(u32, u32)>> = open.iter().map(|column| pair_bits(column)).collect();
     let want: Vec<Vec<(u32, u32)>> = (0..6)
         .map(|stem| pair_bits(&[(-1.0, 0.0625 * (stem + 1) as f32)]))
         .collect();
@@ -3186,8 +3323,22 @@ async fn put_gives_only_whole_columns_until_the_end() {
 
 /// Test 8: `emit` adds the open column only to the `stored` that ends at
 /// the final length of a song that ended, and only when it has frames.
+/// The same rule holds for the `segment` replies of the memory path
+/// (test 6 of `plans/active/graphs-while-live-segment-peaks.md`).  Each
+/// sample of the test is a whole 16-bit value, so the two paths give the
+/// same pairs.
 #[wasm_bindgen_test]
 async fn emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended() {
+    for memory in [false, true] {
+        emit_ends_a_song(memory).await;
+    }
+    fresh().await;
+}
+
+/// The cases of the test of `emit`, on the memory path or the storage
+/// path.
+async fn emit_ends_a_song(memory: bool) {
+    let path = if memory { "memory" } else { "storage" };
     // Frames 0 to 255 give the column (-0.5, 0.25), and each later frame
     // gives (-0.25, 0.125).
     let frame = |_: usize, i: usize| {
@@ -3202,20 +3353,35 @@ async fn emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended() {
     type Emits<'a> = &'a [((usize, usize), usize, bool)];
     let run = async |emits: Emits<'_>| -> Vec<Vec<Vec<(u32, u32)>>> {
         fresh().await;
-        plant_folder(SESSION).await;
-        let mut w = StemWriter::open(SESSION, &STEMS, 1_000)
-            .await
-            .expect("opened");
         let mut sent_ok = Vec::new();
-        for &((start, frames), song_len, ended) in emits {
-            let seg = made_segment(start, frames, frame);
-            sent_ok.push(emit(seg, song_len, ended, Some(&mut w)).await.is_ok());
-        }
-        w.abandon().await;
-        assert!(sent_ok.iter().all(|ok| *ok), "each emit: {sent_ok:?}");
-        stored_seen()
+        let peaks: Vec<Vec<Vec<(f32, f32)>>> = if memory {
+            let mut peaks = StemPeaks::new(STEMS.len());
+            for &((start, frames), song_len, ended) in emits {
+                let seg = made_segment(start, frames, frame);
+                let mut stems = Stems::Memory(&mut peaks);
+                sent_ok.push(emit(seg, song_len, ended, &mut stems).await.is_ok());
+            }
+            segments_seen().into_iter().map(|s| s.peaks).collect()
+        } else {
+            plant_folder(SESSION).await;
+            let mut w = StemWriter::open(SESSION, &STEMS, 1_000)
+                .await
+                .expect("opened");
+            for &((start, frames), song_len, ended) in emits {
+                let seg = made_segment(start, frames, frame);
+                let mut stems = Stems::Stored(&mut w);
+                sent_ok.push(emit(seg, song_len, ended, &mut stems).await.is_ok());
+            }
+            w.abandon().await;
+            stored_seen().into_iter().map(|s| s.peaks).collect()
+        };
+        assert!(
+            sent_ok.iter().all(|ok| *ok),
+            "{path}: each emit: {sent_ok:?}"
+        );
+        peaks
             .iter()
-            .map(|reply| reply.peaks.iter().map(|stem| pair_bits(stem)).collect())
+            .map(|reply| reply.iter().map(|stem| pair_bits(stem)).collect())
             .collect()
     };
     let whole = pair_bits(&[(-0.5, 0.25)]);
@@ -3224,30 +3390,33 @@ async fn emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended() {
 
     // a) and b): the song did not end at the second segment.
     let growing = run(&[((0, 100), 1_000, true), ((100, 200), 300, false)]).await;
-    assert_eq!(growing.len(), 2, "two stored replies");
-    assert_eq!(growing[0], vec![none.clone(); 6], "a) 100 of 1,000 frames");
+    assert_eq!(growing.len(), 2, "{path}: two replies");
+    assert_eq!(
+        growing[0],
+        vec![none.clone(); 6],
+        "{path}: a) 100 of 1,000 frames"
+    );
     assert_eq!(
         growing[1],
         vec![whole.clone(); 6],
-        "b) 300 of 300 frames, not ended: no open column"
+        "{path}: b) 300 of 300 frames, not ended: no open column"
     );
     // c) the same segments of a song of 300 frames that ended.
     let ended = run(&[((0, 100), 300, true), ((100, 200), 300, true)]).await;
-    assert_eq!(ended.len(), 2, "two stored replies");
-    assert_eq!(ended[0], vec![none; 6], "c) 100 of 300 frames");
+    assert_eq!(ended.len(), 2, "{path}: two replies");
+    assert_eq!(ended[0], vec![none; 6], "{path}: c) 100 of 300 frames");
     assert_eq!(
         ended[1],
         vec![two_pairs.clone(); 6],
-        "c) 300 of 300 frames, ended: the open column of 44 frames"
+        "{path}: c) 300 of 300 frames, ended: the open column of 44 frames"
     );
     // d) a song of two whole columns has no open column.
     let columns = run(&[((0, 512), 512, true)]).await;
     assert_eq!(
         columns,
         vec![vec![two_pairs; 6]],
-        "d) 512 of 512 frames: exactly two pairs"
+        "{path}: d) 512 of 512 frames: exactly two pairs"
     );
-    fresh().await;
 }
 
 #[wasm_bindgen_test]

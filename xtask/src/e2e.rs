@@ -104,6 +104,8 @@
 //!   file there (`--weights`).  Each stem file equals the memory path's stem as
 //!   a 16-bit WAV, byte for byte.  Each `stored` reply has the peaks of its
 //!   stems, and the joined peaks equal those of the stem files, bit for
+//!   bit.  Each `segment` reply of the memory path has the peaks of its
+//!   stems, and the joined peaks equal those of the `f32` samples, bit for
 //!   bit.  It prints the SHA-256 of each stem, and
 //!   checks them against `--hashes`.  It runs `mm=s64` at a chunk of 16,384
 //!   samples, with `attn=split` unless `--query` sets `attn`.  It fails
@@ -2941,18 +2943,39 @@ fn stem_file_peaks(wav: &[u8]) -> Vec<(f32, f32)> {
 /// stem file in `files` ([`stem_file_peaks`]), bit for bit.  It reads only
 /// `peaks` of each reply.
 fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String>> {
-    let names = roformer::STEMS;
-    let mut joined: Vec<Vec<(f32, f32)>> = vec![Vec::new(); names.len()];
-    for (i, reply) in stored.iter().enumerate() {
-        let Some(arrays) = reply["peaks"].as_array() else {
-            return Ok(Some(format!("stored {i} has no peaks")));
+    let peaks: Vec<&Value> = stored.iter().map(|reply| &reply["peaks"]).collect();
+    let joined = match joined_peaks(&peaks, "stored") {
+        Ok(joined) => joined,
+        Err(problem) => return Ok(Some(problem)),
+    };
+    for (name, got) in roformer::STEMS.iter().zip(&joined) {
+        let Some(file) = files[name].as_str() else {
+            return Ok(Some(format!("no stem file of {name}")));
         };
-        if arrays.len() != names.len() {
-            return Ok(Some(format!(
-                "stored {i} has {} arrays of peaks, not {}",
-                arrays.len(),
-                names.len()
-            )));
+        let want = stem_file_peaks(&crate::webdriver::base64_decode(file)?);
+        if let Some(problem) = peaks_difference(name, got, &want, "the file") {
+            return Ok(Some(problem));
+        }
+    }
+    Ok(None)
+}
+
+/// The joined pairs of each of the 6 stems, from the `peaks` fields
+/// `peaks` of the replies of the type `kind`, in their order.  Each field
+/// must have one array of whole pairs of numbers for each stem.  Else it
+/// gives what is wrong.
+fn joined_peaks(peaks: &[&Value], kind: &str) -> Result<Vec<Vec<(f32, f32)>>, String> {
+    let stems = roformer::STEMS.len();
+    let mut joined: Vec<Vec<(f32, f32)>> = vec![Vec::new(); stems];
+    for (i, field) in peaks.iter().enumerate() {
+        let Some(arrays) = field.as_array() else {
+            return Err(format!("{kind} {i} has no peaks"));
+        };
+        if arrays.len() != stems {
+            return Err(format!(
+                "{kind} {i} has {} arrays of peaks, not {stems}",
+                arrays.len()
+            ));
         }
         for (all, array) in joined.iter_mut().zip(arrays) {
             let values: Option<Vec<f32>> = array.as_array().and_then(|values| {
@@ -2962,32 +2985,78 @@ fn stored_peaks_problem(stored: &[Value], files: &Value) -> Result<Option<String
                     .collect()
             });
             let Some(values) = values.filter(|values| values.len().is_multiple_of(2)) else {
-                return Ok(Some(format!(
-                    "stored {i} has an array of peaks that is not whole pairs of numbers"
-                )));
+                return Err(format!(
+                    "{kind} {i} has an array of peaks that is not whole pairs of numbers"
+                ));
             };
             all.extend(values.chunks_exact(2).map(|pair| (pair[0], pair[1])));
         }
     }
+    Ok(joined)
+}
+
+/// What differs between the pairs `got` of the replies and the pairs
+/// `want` of `source`, for the stem `name`, bit for bit, or `None`.
+fn peaks_difference(
+    name: &str,
+    got: &[(f32, f32)],
+    want: &[(f32, f32)],
+    source: &str,
+) -> Option<String> {
     let bits = |pairs: &[(f32, f32)]| -> Vec<(u32, u32)> {
         pairs
             .iter()
             .map(|(low, high)| (low.to_bits(), high.to_bits()))
             .collect()
     };
-    for (name, got) in names.iter().zip(&joined) {
-        let Some(file) = files[name].as_str() else {
-            return Ok(Some(format!("no stem file of {name}")));
+    let (got, want) = (bits(got), bits(want));
+    (got != want).then(|| {
+        let first = got.iter().zip(&want).position(|(a, b)| a != b);
+        format!(
+            "{name}: {} pairs in the replies and {} in {source}, first difference at {first:?}",
+            got.len(),
+            want.len()
+        )
+    })
+}
+
+/// What is wrong with the peaks of the `segment` replies of the memory
+/// path of `stored-stems`, or `None`.  `segment_peaks` has the `peaks` of
+/// each such reply, in order.  Each must have one array of whole pairs for
+/// each of the 6 stems.  The joined pairs of each stem must equal
+/// `stem_protocol::PeakColumns` over that stem's `f32` samples in
+/// `memory`, with the open column last, bit for bit.  The worker uses the
+/// same `PeakColumns`.  So the scenario checks the worker's use of it and
+/// the wire, not the columns themselves.
+fn stored_stems_segment_peaks_problem(
+    segment_peaks: &Value,
+    memory: &Value,
+) -> Result<Option<String>> {
+    let peaks: Vec<&Value> = segment_peaks
+        .as_array()
+        .map(|peaks| peaks.iter().collect())
+        .unwrap_or_default();
+    let joined = match joined_peaks(&peaks, "segment") {
+        Ok(joined) => joined,
+        Err(problem) => return Ok(Some(problem)),
+    };
+    for (name, got) in roformer::STEMS.iter().zip(&joined) {
+        let side = |c: usize| -> Result<Vec<f32>> {
+            let text = memory[name][c]
+                .as_str()
+                .with_context(|| format!("no stem {name}"))?;
+            floats_from_base64(text)
         };
-        let want = stem_file_peaks(&crate::webdriver::base64_decode(file)?);
-        let (got, want) = (bits(got), bits(&want));
-        if got != want {
-            let first = got.iter().zip(&want).position(|(a, b)| a != b);
-            return Ok(Some(format!(
-                "{name}: {} pairs in the replies and {} in the file, first difference at {first:?}",
-                got.len(),
-                want.len()
-            )));
+        let (left, right) = (side(0)?, side(1)?);
+        let mut columns = stem_protocol::PeakColumns::new();
+        let mut want: Vec<(f32, f32)> = left
+            .iter()
+            .zip(&right)
+            .filter_map(|(l, r)| columns.push(*l, *r))
+            .collect();
+        want.extend(columns.open());
+        if let Some(problem) = peaks_difference(name, got, &want, "the samples") {
+            return Ok(Some(problem));
         }
     }
     Ok(None)
@@ -3081,6 +3150,14 @@ fn stored_stems_checks(
             problem.unwrap_or_else(|| "equal".into())
         ),
     ));
+    let problem = stored_stems_segment_peaks_problem(&r["segment_peaks"], &r["memory"])?;
+    checks.push((
+        problem.is_none(),
+        format!(
+            "each segment reply of the memory path has the peaks of its stems, and the joined peaks equal those of the samples ({})",
+            problem.unwrap_or_else(|| "equal".into())
+        ),
+    ));
     let got = stem_hashes(&r["memory"], &roformer::STEMS)?;
     if let Some(want) = hashes {
         let want: Vec<&str> = want.split(',').map(str::trim).collect();
@@ -3104,8 +3181,11 @@ fn stored_stems_checks(
 /// storage path must send no `segment` reply, and its last `stored` reply must
 /// cover the song.  Each `stored` reply must have the peaks of its stems, and
 /// the joined peaks must equal those of the stem files, bit for bit
-/// ([`stored_peaks_problem`]).  It prints the SHA-256 of each memory-path stem as a 16-bit
-/// WAV, and checks them against `--hashes`.
+/// ([`stored_peaks_problem`]).  Each `segment` reply of the memory path
+/// must have the peaks of its stems, and the joined peaks must equal those
+/// of the stem's `f32` samples, bit for bit
+/// ([`stored_stems_segment_peaks_problem`]).  It prints the SHA-256 of each
+/// memory-path stem as a 16-bit WAV, and checks them against `--hashes`.
 fn stored_stems(o: &Opts) -> Result<()> {
     let attn = stored_stems_attn(o.query.as_deref());
     let (clip_dir, frames) = stored_stems_clip(&o.out)?;
@@ -3123,22 +3203,26 @@ fn stored_stems(o: &Opts) -> Result<()> {
         const opts = { mm: 's64', attn, chunk: 16384, overlap: 2, step_limit: 600 };
         const stems = {};
         // Each separation starts with a progress reply of 0 chunks done.
-        const out = { segments: 0, storage_segments: 0, len: 0, stored: [], separations: 0 };
+        const out = { segments: 0, storage_segments: 0, len: 0, stored: [], separations: 0,
+          segment_peaks: [] };
         const started = (d) => { if (d.done === 0) out.separations++; };
+        // A `Float32Array` does not pass through JSON: each array of peaks
+        // goes as a plain array of numbers.
+        const plain = (peaks) => peaks && Array.from(peaks, (a) => Array.from(a));
         const place = (d) => {
           if (out.separations > 1) { out.storage_segments++; return; }
           out.segments++;
           out.len = d.len;
+          // A `segment` with no `peaks` gives `null`.
+          out.segment_peaks.push(plain(d.peaks) ?? null);
           for (const [name, l, r] of d.stems) {
             stems[name] ??= [new Float32Array(d.len), new Float32Array(d.len)];
             stems[name][0].set(l, d.start);
             stems[name][1].set(r, d.start);
           }
         };
-        // A `Float32Array` does not pass through JSON: each array of peaks
-        // goes as a plain array of numbers.
         const stored = (d) => out.stored.push({ frames: d.frames, len: d.len, stems: d.stems,
-          peaks: d.peaks && Array.from(d.peaks, (a) => Array.from(a)) });
+          peaks: plain(d.peaks) });
         // The mix file: interleaved 32-bit little-endian floats.
         const mix = new DataView(new ArrayBuffer(8 * n));
         for (let i = 0; i < n; i++) {
@@ -3468,6 +3552,20 @@ mod tests {
         json!(peaks)
     }
 
+    /// The peaks of the memory path's stems in the sample result, by hand:
+    /// one open column for each stem.  The loudest frame of stem `k` is
+    /// frame 3, `0.1 * (k + 3)` on the left and minus that on the right.
+    /// A peak is the `f32` sample.
+    fn whole_clip_f32_peaks() -> Value {
+        let peaks: Vec<[f32; 2]> = (0..6)
+            .map(|k| {
+                let high = 0.1 * (k + 3) as f32;
+                [-high, high]
+            })
+            .collect();
+        json!(peaks)
+    }
+
     /// The peaks of a `stored` with no new column: an empty array for each
     /// stem.
     fn no_new_column() -> Value {
@@ -3505,6 +3603,7 @@ mod tests {
             "segments": 2,
             "storage_segments": 0,
             "stored": [stored(2), stored(4)],
+            "segment_peaks": [no_new_column(), whole_clip_f32_peaks()],
             "memory": memory,
             "files": files,
         })
@@ -3524,7 +3623,7 @@ mod tests {
     fn the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones() {
         let good = stored_stems_reply();
         let (checks, hashes) = stored_stems_checks(&good, 4, None, "split").unwrap();
-        assert_eq!(checks.len(), 17, "eleven checks, and one for each stem");
+        assert_eq!(checks.len(), 18, "twelve checks, and one for each stem");
         let mut fused = good.clone();
         fused["replies"][0]["text"] =
             json!("model loaded (matmul s64; attention fused, fused attention checked OK)");
@@ -3545,7 +3644,9 @@ mod tests {
             ["the memory path's stems equal the hashes given"]
         );
         const PEAKS: &str = "each stored reply has the peaks of its stems";
-        let cases: [(&str, Value, &str); 16] = [
+        const SEGMENT_PEAKS: &str =
+            "each segment reply of the memory path has the peaks of its stems";
+        let cases: [(&str, Value, &str); 22] = [
             ("/replies/0/ok", json!(false), "the worker loads the model"),
             (
                 "/replies/0/text",
@@ -3603,6 +3704,22 @@ mod tests {
             ),
             // An array that is not whole pairs.
             ("/stored/1/peaks/2", json!([0.25]), PEAKS),
+            // A `segment` of a worker with no peaks.
+            ("/segment_peaks/0", Value::Null, SEGMENT_PEAKS),
+            // The script kept the peaks of no `segment`.
+            ("/segment_peaks", json!([]), SEGMENT_PEAKS),
+            // A wrong pair: the low of drums.
+            ("/segment_peaks/1/1/0", json!(-0.5), SEGMENT_PEAKS),
+            // The open column is missing.
+            ("/segment_peaks/1", no_new_column(), SEGMENT_PEAKS),
+            // Five arrays for six stems.
+            (
+                "/segment_peaks/1",
+                json!(whole_clip_f32_peaks().as_array().unwrap()[..5]),
+                SEGMENT_PEAKS,
+            ),
+            // An array that is not whole pairs.
+            ("/segment_peaks/0/4", json!([0.25]), SEGMENT_PEAKS),
         ];
         for (at, value, check) in cases {
             let mut r = good.clone();
@@ -3629,6 +3746,27 @@ mod tests {
         assert!(
             said.ends_with("(stored 1 has an array of peaks that is not whole pairs of numbers)"),
             "half a pair: {said}"
+        );
+        // Each guard of the check of the `segment` peaks gives its own text.
+        let said = problem_of("/segment_peaks/0", Value::Null);
+        assert!(said.ends_with("(segment 0 has no peaks)"), "none: {said}");
+        let five = json!(whole_clip_f32_peaks().as_array().unwrap()[..5]);
+        let said = problem_of("/segment_peaks/1", five);
+        assert!(
+            said.ends_with("(segment 1 has 5 arrays of peaks, not 6)"),
+            "five arrays: {said}"
+        );
+        let said = problem_of("/segment_peaks/0/4", json!([0.25]));
+        assert!(
+            said.ends_with("(segment 0 has an array of peaks that is not whole pairs of numbers)"),
+            "half a pair: {said}"
+        );
+        let said = problem_of("/segment_peaks/1/1/0", json!(-0.5));
+        assert!(
+            said.ends_with(
+                "(drums: 1 pairs in the replies and 1 in the samples, first difference at Some(0))"
+            ),
+            "a wrong pair: {said}"
         );
         let mut r = good.clone();
         // The peaks of this file are those of the piano: frame 3 is the same.

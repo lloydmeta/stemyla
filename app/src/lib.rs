@@ -10764,6 +10764,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 left: js_sys::Float32Array::from(&side[..1_000]),
                 right: js_sys::Float32Array::from(&side[..1_000]),
             }],
+            peaks: Vec::new(),
         }
         .to_js();
         deliver(
@@ -10824,6 +10825,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                 left: js_sys::Float32Array::from(&side[..1_000]),
                 right: js_sys::Float32Array::from(&side[..1_000]),
             }],
+            peaks: Vec::new(),
         }
         .to_js();
         deliver(

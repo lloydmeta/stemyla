@@ -148,7 +148,16 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
 ## Progress
 
 * [x] Step 1: the timing line and its figures before the change.  Done 2026-12-10, in the commit "Log the time of the page's work for each segment with a preview".  The test `the_page_logs_its_time_for_each_segment_with_a_preview` failed first on its assert of the line, against a line that named 0 frames: "separator: a segment of 0 frames took 39.690 ms in the page, 36.210 ms of them for the peaks".  The figures are in "Surprises and discoveries".
-* [ ] Step 2: the wire, the worker and the check of `e2e stored-stems`.
+* [x] Step 2: the wire, the worker and the check of `e2e stored-stems`.  Done 2026-12-10, in the commit "The stem worker sends the peaks of each stem with each segment".  The failed assert of each test, before its code:
+  * Test 1, `a_segment_reply_keeps_its_peaks_and_transfers_them`, against an encoder that wrote no `peaks`: "one array for each stem", left 0, right 2.
+  * Test 2, `a_segment_reply_with_no_peaks_has_no_peaks_field`, against a decoder that read no `peaks`: "a hand-written segment with peaks", left `Ok([])`, right `Ok([[(-0.5, 0.25)]])`.  It did not pass at once, so it has no mutant.
+  * Test 3, `a_segment_reply_with_wrong_peaks_is_refused`, against the same decoder: "null: Ok(Segment { .. peaks: [] })".
+  * Tests 4 and 5, `a_memory_separation_sends_the_peaks_of_its_stems`, against a `post_segment` that sent empty peaks: "the first job: segment 0: one list of peaks for each stem", left 0, right 6.  The mutant of test 5 kept the `StemPeaks` in a thread-local cell from one job to the next, in 3 lines: "the second job: stem 0: the joined peaks are those of the samples".
+  * Tests 5b and 13, `a_segment_with_malformed_peaks_fails_its_separation`, before the decoder read the field: "one error of the separation: []", left 0, right 1.
+  * Test 6, `emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended`, against the same `post_segment`: "memory: a) 100 of 1,000 frames", left `[]`, right 6 empty lists.
+  * Test 7: the two tests of the storage path's peaks pass with no change of an assert.
+  * Test 8, `the_stored_stems_checks_pass_a_good_reply_and_fail_wrong_ones`, against a `stored_stems_checks` that did not run the new check: "twelve checks, and one for each stem", left 17, right 18.
+  * Test 9, on this Mac's GPU in Chrome 158, with `third_party/models/bs_roformer_sw.f16.safetensors`: `e2e stored-stems` 18 ok, 0 failed, with the new check; `e2e worker-check` 2 ok, 0 failed; `e2e weights` 16 ok, 1 failed, the known local failure "part 1: the f32 stems have M3's six hashes".
 * [ ] Step 3: the page takes the peaks, the scan leaves, and the figures after the change.
 * [ ] Step 4: the timing line's future.
 * [ ] The runs of "Validation and acceptance".
@@ -179,6 +188,12 @@ The figures of Step 1, before the change, on the M2 Pro, 2026-12-10.  Each is fr
 * 2026-12-10, agent (the team leader), after the plan review: the wire field, the worker's sender and the reader of `e2e stored-stems` are one commit (PROTO-1), and each step holds its doc fixes (DOC-1).
 * 2026-12-10, agent (the implementer): the timing line prints each time with 3 decimals, and `place_stems` returns the time of the peaks.  The page reads the clock one time for each message of the worker, before the decode.  Reason: the page knows that a message is a `segment` only after the decode, and one read of the clock costs less than the clock's step.
 * 2026-12-10, agent (the implementer): the timing test reads the step of the test page's settings, and asserts that it is 294,400 frames.  Reason: the figures are for the default segment, so a change of the default fails the test.
+* 2026-12-10, agent (the implementer): a `segment` with good samples and malformed peaks ends its job in the page.  Reason: `segment` and `stored` have one decoder of `peaks` with one rule, and a refused `segment` fails its separation as each other malformed `segment` does.  This is the cost that the plan names.
+* 2026-12-10, agent (the implementer): the shared functions of the wire are `put_peaks` and `read_peaks` in `protocol/src/lib.rs`.  The enum of `emit` is `Stems`, with `Stems::Stored` and `Stems::Memory`.  `StemWriter::open_peaks` left: `StemWriter::peaks` gives the `StemPeaks`, and `StemPeaks::add_open` adds the open columns for the two paths.
+* 2026-12-10, agent (the implementer): the test of `emit` runs each of its 4 cases on the two paths, not only the 2 cases that the plan names.  Reason: one table of cases, and each sample of the test is a whole 16-bit value, so the two paths give the same pairs.
+* 2026-12-10, agent (the implementer): the test of the refusals of a `segment` shares its 9 wrong fields with the test of `stored` (`wrong_peaks` in `protocol/tests/web.rs`).  The asserts of the test of `stored` did not change.
+* 2026-12-10, agent (the implementer): the page script of `stored-stems` gives `null` for a `segment` with no `peaks`.  `stored_stems_segment_peaks_problem` shares `joined_peaks` and `peaks_difference` with `stored_peaks_problem`.  The texts of the problems of `stored` did not change.
+* 2026-12-10, agent (the implementer): `.claude/rules/protocol.md` needs no change.  No sentence of it became wrong.
 
 ## Outcomes and retrospective
 

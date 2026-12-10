@@ -452,7 +452,9 @@ impl Separator {
                         behind,
                     })
                 }
-                Reply::Segment { start, len, stems } => {
+                Reply::Segment {
+                    start, len, stems, ..
+                } => {
                     let preview = match posted.borrow().front() {
                         Some(Posted::Memory(sink)) => sink.preview(),
                         _ => None,
@@ -1634,6 +1636,7 @@ export function spy_on_post(worker) {
                     right: Float32Array::from(*right),
                 })
                 .collect(),
+            peaks: Vec::new(),
         }
         .to_js()
         .0
@@ -1810,10 +1813,42 @@ export function spy_on_post(worker) {
                 left: Float32Array::from(samples.as_slice()),
                 right: Float32Array::from(samples.as_slice()),
             }],
+            peaks: Vec::new(),
         }
         .to_js()
         .0
         .into()
+    }
+
+    /// Tests 5b and 13 of `plans/active/graphs-while-live-segment-peaks.md`:
+    /// a `segment` with good samples and malformed peaks, an array of an
+    /// odd length, fails its separation.  It adds no column to the preview,
+    /// and does not move its stored frames.
+    #[wasm_bindgen_test]
+    fn a_segment_with_malformed_peaks_fails_its_separation() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        let message = segment(0, 300, 600);
+        let odd = Float32Array::from(&[-0.5_f32, 0.25, 0.5][..]);
+        Reflect::set(&message, &"peaks".into(), &js_sys::Array::of1(&odd)).expect("set");
+        deliver(&sep.worker, &message);
+        let errors: Vec<(String, String)> = sep
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Error { of, text } => Some((of, text)),
+                _ => None,
+            })
+            .collect();
+        let (columns, stored) = (columns_of(&preview), stored_of(&preview));
+        sep.stop();
+        assert_eq!(errors.len(), 1, "one error of the separation: {errors:?}");
+        assert_eq!(errors[0].0, kind::SEPARATE);
+        assert!(errors[0].1.contains("peaks"), "{}", errors[0].1);
+        assert_eq!(columns, vec![vec![]; 6], "no column");
+        assert_eq!(stored, 0, "no stored frame");
     }
 
     /// Finding 1-14 of review round 1 of M2: a hidden tab runs no egui

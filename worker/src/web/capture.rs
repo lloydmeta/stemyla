@@ -28,7 +28,7 @@ use wasm_bindgen::prelude::*;
 
 use super::mix::{CaptureMix, Growing};
 use super::stems::{MAX_WAV_FRAMES, StemError, StemWriter};
-use super::{Network, STEMS, Stop, emit, log, now_s, send, wasm_mb};
+use super::{Network, STEMS, Stems, Stop, emit, log, now_s, send, wasm_mb};
 
 /// The error of a capture's separation that the page cancelled: the
 /// capture kept nothing, its session is gone, or the write worker wrote a
@@ -354,7 +354,7 @@ async fn capture_chunks<S: Growing>(
             // the known frames, so no run of this loop can tell it from
             // `true`.  The test of `emit` pins it:
             // `emit_sends_the_open_column_only_at_the_end_of_a_song_that_ended`.
-            emit(seg, len, !growing, Some(&mut *writer)).await?;
+            emit(seg, len, !growing, &mut Stems::Stored(&mut *writer)).await?;
         }
         let secs = now_s() - tc;
         let done = d.chunk_index().min(total as usize) as u32;
