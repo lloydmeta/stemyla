@@ -3267,8 +3267,8 @@ async fn a_song_of_whole_columns_has_no_open_column() {
 }
 
 /// Test 7: `put` gives a column only when it is whole, also across
-/// segments, and `StemPeaks::add_open` gives the rest.  Each value is by hand.  The
-/// peaks are of the 16-bit values divided by 32,768.
+/// segments, and `StemPeaks::add_open` gives the rest.  Each value is by
+/// hand.  The peaks are of the 16-bit values divided by 32,768.
 #[wasm_bindgen_test]
 async fn put_gives_only_whole_columns_until_the_end() {
     fresh().await;

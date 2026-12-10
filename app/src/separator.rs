@@ -1823,7 +1823,10 @@ export function spy_on_post(worker) {
     /// Tests 5b and 13 of `plans/active/graphs-while-live-segment-peaks.md`:
     /// a `segment` with good samples and malformed peaks, an array of an
     /// odd length, fails its separation.  It adds no column to the preview,
-    /// and does not move its stored frames.
+    /// and does not move its stored frames.  The decoder refuses the
+    /// message before the arm runs, so these two asserts cannot fail alone
+    /// today.  They guard a later decoder that keeps the samples of such a
+    /// message.
     #[wasm_bindgen_test]
     fn a_segment_with_malformed_peaks_fails_its_separation() {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
@@ -1849,6 +1852,54 @@ export function spy_on_post(worker) {
         assert!(errors[0].1.contains("peaks"), "{}", errors[0].1);
         assert_eq!(columns, vec![vec![]; 6], "no column");
         assert_eq!(stored, 0, "no stored frame");
+    }
+
+    /// Finding 1-1 of review round 1 of the segment peaks follow-up: the
+    /// peaks of a `segment` go to the preview of the front job only.  Two
+    /// jobs of the memory path wait, each with its own preview.  A
+    /// `segment` fills only the first preview.  After the `done` of the
+    /// first job, a `segment` fills only the second.
+    #[wasm_bindgen_test]
+    fn the_peaks_of_a_segment_reach_only_the_preview_of_the_front_job() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let (first, second) = (new_preview(600), new_preview(600));
+        let sent = sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&first))
+            && sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&second));
+        let column = |k: usize| peaks_of_stems(1, k, k + 1);
+        deliver(&sep.worker, &segment_with(0, 600, 600, column(0)));
+        let at_front = (
+            columns_of(&first),
+            stored_of(&first),
+            columns_of(&second),
+            stored_of(&second),
+        );
+        deliver(&sep.worker, &done());
+        deliver(&sep.worker, &segment_with(0, 600, 600, column(1)));
+        let behind = (
+            columns_of(&first),
+            stored_of(&first),
+            columns_of(&second),
+            stored_of(&second),
+        );
+        sep.stop();
+        let lanes = |k: usize| -> Vec<Vec<(f32, f32)>> {
+            let mut lanes = vec![Vec::new(); 6];
+            lanes[0] = column(k).remove(0);
+            lanes
+        };
+        let none = vec![Vec::new(); 6];
+        assert!(sent, "the two jobs are posted");
+        assert_eq!(
+            at_front,
+            (lanes(0), 600, none, 0),
+            "the first segment fills only the first preview"
+        );
+        assert_eq!(
+            behind,
+            (lanes(0), 600, lanes(1), 600),
+            "after done, a segment fills only the second preview"
+        );
     }
 
     /// Finding 1-14 of review round 1 of M2: a hidden tab runs no egui

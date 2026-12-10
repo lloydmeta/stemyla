@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A follow-up of `docs/plans/completed/graphs-while-live.md`, in the same PR.  A separation on the memory path shows a preview lane for each stem while it runs.  Today the page makes the peaks of those lanes itself: it reads each sample of each `segment` on its main thread.  After this plan, the stem worker sends the peaks with each `segment`, as it does with each `stored`.  The page reads no sample for a waveform on either path, and the two paths use one mechanism.  The maintainer chose this on 2026-12-10 ("do 2", Decision log of the parent plan).  The PR shows the time of the page's peak work for one `segment`, before and after, from a browser.
+A follow-up of `docs/plans/completed/graphs-while-live.md`, in the same PR.  A separation on the memory path shows a preview lane for each stem while it runs.  Today the page makes the peaks of those lanes itself: it reads each sample of each `segment` on its main thread.  After this plan, the stem worker sends the peaks with each `segment`, as it does with each `stored`.  The page reads no sample for a preview lane on either path, and the two paths use one mechanism.  The maintainer chose this on 2026-12-10 ("do 2", Decision log of the parent plan).  The PR shows the time of the page's peak work for one `segment`, before and after, from a browser.
 
 The section "How the work runs" of the parent plan governs this follow-up: the same branch, the same PR and the same review rule.  One team does it.
 
@@ -178,6 +178,9 @@ Each step is one signed commit on `graphs/while-live`.  A session that resumes r
   * `e2e capture-separate`, Chrome 158: 18 ok, 0 failed.
   * `STEMYLA_PERF_WEIGHTS=third_party/models/<file> cargo run -p xtask -- check --tier push`: 15 lines passed.  The perf gate: Chrome 158.0.8127.108, chunk lower quartile 3.44 s (bound 3.77 s); Safari 27.2, 5.29 s (bound 5.91 s).
   * `cargo build -p xtask`: passed.
+* [x] Review round 1, 2026-12-10: 8 findings fixed in the commit "review round 1 fixes".  The failed asserts:
+  * 1-1, `the_peaks_of_a_segment_reach_only_the_preview_of_the_front_job`, against a mutant by hand that took the preview of the back job (`.back()`): "the first segment fills only the first preview", left no column and 0 frames for the first preview, and 1 column and 600 frames for the second.
+  * 1-7, `the_segment_peaks_check_reads_minus_zero_as_zero`, before the change of the compare: "a column of -0.0", left "bass: 1 pairs in the replies and 1 in the samples, first difference at Some(0)", right `None`.
 * [ ] The review rounds (decision 0024), and the log `docs/reviews/graphs-while-live-segment-peaks.md`.
 
 ## Surprises and discoveries
@@ -192,7 +195,7 @@ The figures of Step 1, before the change, on the M2 Pro, 2026-12-10.  Each is fr
 * Safari 27.2, before.  The values show a clock step of 0.020 ms.
   * W: 11.160, 9.960, 9.280, 9.020, 9.000, 9.120, 8.880, 9.060, 9.140, 9.640, 9.020, 8.760, 8.760, 8.640, 8.660, 8.620, 8.620, 8.700, 8.680, 8.760.  Median 8.940, sum 181.480.
   * P: 9.040, 8.600, 8.460, 8.380, 8.320, 8.420, 8.200, 8.320, 8.460, 8.660, 8.420, 8.160, 8.260, 8.200, 8.220, 8.200, 8.200, 8.220, 8.240, 8.160.  Median 8.290, sum 167.140.
-* The scan is 93 % of the page's work for one `segment` in each browser.  The rest, about 0.5 ms, is the decode and the 12 copies.
+* The scan is about 93 % of the page's work for one `segment` in each browser.  The rest, about 0.5 ms, is the decode and the 12 copies.
 
 The figures of Step 3, after the change, with the same command, the same build settings and the same 20 segments.  Each `segment` has peaks of 1,150 pairs for each stem.  W now holds the decode of the `peaks` field.  P is the call of `StemPreview::stored`.  No value is below the clock's step.
 
@@ -232,6 +235,9 @@ The figures of Step 3, after the change, with the same command, the same build s
 * 2026-12-10, agent (the implementer): the test of no scan is two tests, one for the columns of the wire and one for a `segment` with no peaks.  The four tests of the scan in `app/src/listen.rs` left with the scan: `a_lane_overview_takes_two_sides`, `a_lane_overview_refuses_sides_of_different_lengths`, `the_stem_overviews_give_two_sides_to_the_stem_of_their_name` and `a_preview_takes_the_sides_of_each_segment_in_order`.
 * 2026-12-10, agent (the implementer): `README.md` needs no change.  It does not say where the peaks of a preview come from.
 * 2026-12-10, agent (the implementer): the timing line of Step 1 and its test leave, with the read of the clock for each message.  Reason: the work that the line measured is gone, and a line for each `segment` adds noise to the log.  The two sets of figures, as medians of 20 segments of 294,400 frames in ms: Chrome 158, W 7.890 before and 0.575 after, P 7.390 before and 0.0425 after; Safari 27.2, W 8.940 before and 0.820 after, P 8.290 before and 0.040 after.  "Surprises and discoveries" has each value and the command.  To measure again, check out `282f706`, which has the line and the test.
+* 2026-12-10, agent (the implementer), review round 1, finding 1-3: a second `segment` from frame 0 inside one job starts `Assembly` again, and the preview takes its peaks a second time.  No code defends it, as the plan decided: the worker sends none.  The doc of `StemPreview::stored` says so.
+* 2026-12-10, agent (the implementer), review round 1, finding 1-7: the check of the `segment` peaks in `e2e stored-stems` reads -0.0 as 0.0 on the two sides.  Reason: the peaks cross to `xtask` as JSON, which drops the sign of -0.0, and the samples cross as bytes.  A column of digital silence that starts with -0.0 gave a false difference.  The compare of the `stored` peaks did not change: a 16-bit value divided by 32,768 is never -0.0.  The test of the rule is a small test of its own, on `stored_stems_segment_peaks_problem`.
+* 2026-12-10, agent (the implementer), review round 1, finding 1-4: the page reads no sample for a preview lane.  At `done` on the memory path, the page makes the waveform of the final lane from the samples, as before.
 
 ## Outcomes and retrospective
 

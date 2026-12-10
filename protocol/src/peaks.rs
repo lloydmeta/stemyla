@@ -1,7 +1,8 @@
 //! Peak columns: the lowest and the highest sample of both channels in
 //! each [`PEAK_COLUMN_FRAMES`] frames of a lane.  The stem worker sends
-//! them with each `stored` reply and each `segment` reply, and the page
-//! makes the waveform of a growing lane from them.  So the two sides use one code (LAYER-1).  This
+//! them with each `stored` reply and each `segment` reply.  The page
+//! makes the waveform of a growing lane from them, and that of a preview
+//! lane of a separation.  So the two sides use one code (LAYER-1).  This
 //! module is pure Rust, with no JS type (decision 0036).  A test of this
 //! file checks the usual routes to a JS type.
 

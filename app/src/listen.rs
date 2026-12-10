@@ -1471,10 +1471,10 @@ impl StemOverviews {
     /// each stem its name, its columns and its loudest magnitude.  The
     /// magnitude is 0 for a lane with no column.  The frames of a column
     /// are those of the first stem: each reply of a job gives each stem
-    /// the same count of columns.  The line has no prefix.  The link of a growing song
-    /// logs it after "listen: ", and `e2e capture-separate` reads it.  The
-    /// separator logs the line of a preview after "separator: ", and
-    /// `e2e separate` reads it.
+    /// the same count of columns.  The line has no prefix.  The link of a
+    /// growing song logs it after "listen: ", and `e2e capture-separate`
+    /// reads it.  The separator logs the line of a preview after
+    /// "separator: ", and `e2e separate` reads it.
     pub fn line(&self, frames: usize) -> String {
         let lanes: Vec<String> = stem_protocol::STEMS
             .iter()
@@ -1516,6 +1516,11 @@ impl StemPreview {
     /// at `frames`: `frames` frames are stored.  `peaks` holds the new
     /// peak columns of each stem of `stems`, or nothing.  The stored
     /// frames never go down, and never pass the song's frames.
+    ///
+    /// It has no guard against peaks that come twice.  A second `segment`
+    /// from frame 0 inside one job would add its columns again.  The
+    /// worker sends none, as it sends no second `stored` of the same
+    /// frames.
     pub fn stored(
         &mut self,
         frames: usize,

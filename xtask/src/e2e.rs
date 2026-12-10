@@ -106,7 +106,7 @@
 //!   stems, and the joined peaks equal those of the stem files, bit for
 //!   bit.  Each `segment` reply of the memory path has the peaks of its
 //!   stems, and the joined peaks equal those of the `f32` samples, bit for
-//!   bit.  It prints the SHA-256 of each stem, and
+//!   bit but for the sign of a zero.  It prints the SHA-256 of each stem, and
 //!   checks them against `--hashes`.  It runs `mm=s64` at a chunk of 16,384
 //!   samples, with `attn=split` unless `--query` sets `attn`.  It fails
 //!   when the worker does not run the asked `attn` (`auto` asks for none).
@@ -3025,9 +3025,12 @@ fn peaks_difference(
 /// each such reply, in order.  Each must have one array of whole pairs for
 /// each of the 6 stems.  The joined pairs of each stem must equal
 /// `stem_protocol::PeakColumns` over that stem's `f32` samples in
-/// `memory`, with the open column last, bit for bit.  The worker uses the
-/// same `PeakColumns`.  So the scenario checks the worker's use of it and
-/// the wire, not the columns themselves.
+/// `memory`, with the open column last, bit for bit but for the sign of a
+/// zero.  The peaks cross to `xtask` as JSON, which drops the sign of
+/// -0.0, and the samples cross as bytes, which keep it.  So the check
+/// reads -0.0 as 0.0 on the two sides.  The worker uses the same
+/// `PeakColumns`.  So the scenario checks the worker's use of it and the
+/// wire, not the columns themselves.
 fn stored_stems_segment_peaks_problem(
     segment_peaks: &Value,
     memory: &Value,
@@ -3039,6 +3042,13 @@ fn stored_stems_segment_peaks_problem(
     let joined = match joined_peaks(&peaks, "segment") {
         Ok(joined) => joined,
         Err(problem) => return Ok(Some(problem)),
+    };
+    let unsigned_zero = |v: f32| if v == 0.0 { 0.0 } else { v };
+    let unsigned_zeros = |pairs: &[(f32, f32)]| -> Vec<(f32, f32)> {
+        pairs
+            .iter()
+            .map(|&(low, high)| (unsigned_zero(low), unsigned_zero(high)))
+            .collect()
     };
     for (name, got) in roformer::STEMS.iter().zip(&joined) {
         let side = |c: usize| -> Result<Vec<f32>> {
@@ -3055,7 +3065,8 @@ fn stored_stems_segment_peaks_problem(
             .filter_map(|(l, r)| columns.push(*l, *r))
             .collect();
         want.extend(columns.open());
-        if let Some(problem) = peaks_difference(name, got, &want, "the samples") {
+        let (got, want) = (unsigned_zeros(got), unsigned_zeros(&want));
+        if let Some(problem) = peaks_difference(name, &got, &want, "the samples") {
             return Ok(Some(problem));
         }
     }
@@ -3183,7 +3194,7 @@ fn stored_stems_checks(
 /// the joined peaks must equal those of the stem files, bit for bit
 /// ([`stored_peaks_problem`]).  Each `segment` reply of the memory path
 /// must have the peaks of its stems, and the joined peaks must equal those
-/// of the stem's `f32` samples, bit for bit
+/// of the stem's `f32` samples, bit for bit but for the sign of a zero
 /// ([`stored_stems_segment_peaks_problem`]).  It prints the SHA-256 of each
 /// memory-path stem as a 16-bit WAV, and checks them against `--hashes`.
 fn stored_stems(o: &Opts) -> Result<()> {
@@ -3822,6 +3833,42 @@ mod tests {
         assert_eq!(
             stored_peaks_problem(&short, &files).unwrap().as_deref(),
             Some("bass: 1 pairs in the replies and 2 in the file, first difference at None")
+        );
+    }
+
+    /// Finding 1-7 of review round 1 of the segment peaks follow-up: JSON
+    /// drops the sign of -0.0, and the samples keep it.  So the check of
+    /// the `segment` peaks reads -0.0 as 0.0.  A column of -0.0 samples
+    /// passes, and a pair that differs still fails.
+    #[test]
+    fn the_segment_peaks_check_reads_minus_zero_as_zero() {
+        let silence = floats(&[-0.0; 4]);
+        let mut memory = serde_json::Map::new();
+        for name in roformer::STEMS {
+            memory.insert(name.to_string(), json!([silence, silence]));
+        }
+        let memory = Value::Object(memory);
+        // What the page script gives for a column of (-0.0, -0.0).
+        let zeros = json!([[
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0]
+        ]]);
+        assert_eq!(
+            stored_stems_segment_peaks_problem(&zeros, &memory).unwrap(),
+            None,
+            "a column of -0.0"
+        );
+        let mut wrong = zeros.clone();
+        wrong[0][2][1] = json!(0.25);
+        assert_eq!(
+            stored_stems_segment_peaks_problem(&wrong, &memory)
+                .unwrap()
+                .as_deref(),
+            Some("other: 1 pairs in the replies and 1 in the samples, first difference at Some(0)")
         );
     }
 
