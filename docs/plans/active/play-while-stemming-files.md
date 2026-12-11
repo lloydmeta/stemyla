@@ -47,6 +47,14 @@ The plan takes a), by decision 1.
 
 Each new test fails first, on an assert.  Each milestone ends with `cargo run -p xtask -- check --tier push`.  A change of a doc that a step makes wrong lands in that step's commit (DOC-1).
 
+The code is DRY and clean, by the maintainer's rule of 2026-12-12.  Each milestone keeps these rules, and each review round checks them:
+
+* One code for one behaviour.  A capture and a file that separates share the core of M1, one painter, one reader, one move of the stems at `done` and one swap of the lanes on the same player.
+* No copy of a function with a small change.  Make the function general, or move the shared part to the layer that the two callers share.
+* No test ties two copies of one code.  No flag chooses between two near-equal paths where one path with a parameter does.
+* Code that a milestone replaces leaves in that milestone.  No dead path and no unused state stays.
+* A name says what the thing is for each of its users.  A type that serves a capture and a file does not name a capture.
+
 ### M1: one core for each growing song
 
 * `Link` keeps the parts of a capture.  The parts that each growing song needs move to one type in `app/src/listen/growing.rs` (the team names it): the `SharedParams`, the `Growth`, the `StemOverviews`, the failed flag, and `stored`, `done`, `fail`, `stem_wave` and `stems_suspended`.  `Link` holds one, and passes its calls on.
@@ -175,6 +183,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 
 * 2026-12-12, agent (the orchestrator): the plan has 4 milestones, so the task is big, and the maintainer asked for orchestrated mode.  The orchestrator asks the 3 open choices once, before the work.
 * 2026-12-12, the maintainer: the answers to decisions 1 to 3 ("Decisions for the maintainer"): one edge for the song, the live lanes start at the first `stored`, and the memory path is out of scope with a TD.
+* 2026-12-12, the maintainer: the implementation is DRY and clean.  "Plan of work" holds the rules, each team brief names them, and they are part of the criteria of each review round.
 
 ## Outcomes and retrospective
 
