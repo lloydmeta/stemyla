@@ -70,9 +70,8 @@ pub const LANES: [&str; 7] = {
 /// [`LANES`]: each stem's `.part` file, then the capture file.
 pub fn lane_paths(id: &str) -> Vec<String> {
     let folder = crate::store::session_folder(id);
-    STEMS
-        .iter()
-        .map(|name| format!("{folder}/stems/{}.part", stem_protocol::stem_file(name)))
+    crate::store_meta::stem_part_paths(&folder)
+        .into_iter()
         .chain(std::iter::once(stem_protocol::capture_path(&folder)))
         .collect()
 }

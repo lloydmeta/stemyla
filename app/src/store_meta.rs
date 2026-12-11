@@ -1306,6 +1306,21 @@ pub fn mix_lane_file(folder: &str, frames: usize) -> LaneFile {
     LaneFile::f32(format!("{folder}/mix.f32"), frames)
 }
 
+/// The path of the `.part` file of the stem `stem` of a session in
+/// `folder`: the file that the worker writes while a separation runs.
+pub fn stem_part_path(folder: &str, stem: &str) -> String {
+    format!("{folder}/stems/{}.part", stem_protocol::stem_file(stem))
+}
+
+/// The `.part` path of each stem of a session in `folder`, in the order of
+/// `stem_protocol::STEMS`.
+pub fn stem_part_paths(folder: &str) -> Vec<String> {
+    stem_protocol::STEMS
+        .iter()
+        .map(|stem| stem_part_path(folder, stem))
+        .collect()
+}
+
 /// Where the samples of a WAV file are, from its first bytes `head`: the
 /// offset of its data and its frames.  Only 16-bit stereo PCM at 44.1 kHz
 /// is taken; any other format, or a header past `head`, gives `None`.
@@ -1447,6 +1462,29 @@ mod lane_tests {
         );
         // A `.part` file is never a lane file.
         assert!(stem_lane_file(&format!("{path}.part"), &head, 44 + 4 * 1_000, 1_000).is_none());
+    }
+
+    #[test]
+    fn the_part_path_of_a_stem_is_in_the_stems_folder_of_its_session() {
+        assert_eq!(
+            stem_part_path("sessions/7", "vocals"),
+            "sessions/7/stems/vocals.wav.part"
+        );
+    }
+
+    #[test]
+    fn the_part_paths_of_a_session_follow_the_order_of_the_stems() {
+        assert_eq!(
+            stem_part_paths("sessions/7"),
+            [
+                "sessions/7/stems/bass.wav.part",
+                "sessions/7/stems/drums.wav.part",
+                "sessions/7/stems/other.wav.part",
+                "sessions/7/stems/vocals.wav.part",
+                "sessions/7/stems/guitar.wav.part",
+                "sessions/7/stems/piano.wav.part",
+            ]
+        );
     }
 
     #[test]

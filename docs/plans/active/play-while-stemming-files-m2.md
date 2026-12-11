@@ -139,7 +139,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Progress
 
-* [ ] Step 1: the `.part` paths.
+* [x] Step 1: the `.part` paths.  Done 2026-12-12.  The two tests of `store_meta::lane_tests` failed first, with bodies that gave an empty value:
+  * `the_part_path_of_a_stem_is_in_the_stems_folder_of_its_session`: `left: ""`, `right: "sessions/7/stems/vocals.wav.part"`.
+  * `the_part_paths_of_a_session_follow_the_order_of_the_stems`: `left: []`, `right: ["sessions/7/stems/bass.wav.part", ...]`.
+  * The four places call the functions: `growing::lane_paths`, and `unread`, `part` and the push of `keep_stored_now` in `app/src/store.rs`.
 * [ ] Step 2: the builder, and the names of a capture.
 * [ ] Step 3: the shown song of a file.
 * [ ] Step 4: the controls.
