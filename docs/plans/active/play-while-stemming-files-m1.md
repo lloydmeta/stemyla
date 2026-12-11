@@ -126,6 +126,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 ## Progress
 
 * [ ] Step 1: the core `growing::StemGrowth`, and `Link` holds one.
+  * 2026-12-12: the pin `a_stored_after_a_failure_leaves_the_times_of_the_capture` (`app/src/listen/web/tests/growing.rs`) passes in Chrome before the move.
 * [ ] Step 2: the sink `growing::JobSink`.
 * [ ] Step 3: the open takes the core.
 * [ ] Step 4: the docs.

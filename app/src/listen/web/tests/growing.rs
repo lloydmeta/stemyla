@@ -677,6 +677,28 @@ fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
     }
 }
 
+/// A pin of a capture for M1 of
+/// `plans/active/play-while-stemming-files.md`: after a failure, a `stored`
+/// changes no part of a capture.  The time of the last `stored` and the
+/// time of the automatic start stay unset.
+#[wasm_bindgen_test]
+fn a_stored_after_a_failure_leaves_the_times_of_the_capture() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    link.fail();
+    link.stored(
+        300_000,
+        usize::MAX,
+        &stem_names(),
+        &Peaks::Columns(Vec::new()),
+    );
+    assert!(link.failed(), "the control: failed");
+    assert_eq!(link.last_stored_ms(), None, "the time of the last stored");
+    assert_eq!(link.growth.start_at(), None, "the time of the start");
+    assert_eq!(link.params.ready(), 0, "the ready count");
+}
+
 #[wasm_bindgen_test]
 fn a_cancelled_pick_shows_the_earlier_song_again_or_none() {
     let (mut app, _posts) = ready_app();
