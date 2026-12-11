@@ -100,6 +100,7 @@ pub(super) fn deliver_stored_and_done(app: &StemApp, frames: usize) {
             frames,
             len: frames,
             stems: STEMS.iter().map(|n| n.to_string()).collect(),
+            peaks: stem_protocol::Peaks::Unusable(stem_protocol::Peaks::NO_FIELD.into()),
         },
     );
     deliver(app, Reply::Done { secs: 2.0 });

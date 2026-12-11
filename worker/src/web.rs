@@ -14,7 +14,8 @@ use roformer_gpu::{
     Gpu, STEPS_IN_FLIGHT, Signal, StepClock, Steps, WeightFormat, Window, step_check,
 };
 use stem_protocol::{
-    self as protocol, Mix, ModelSource, Reply, Request, SegmentStem, Settings, ToWorker, kind,
+    self as protocol, Mix, ModelSource, Peaks, Reply, Request, SegmentStem, Settings, ToWorker,
+    kind,
 };
 use wasm_bindgen::prelude::*;
 use web_sys::{Blob, DedicatedWorkerGlobalScope, MessageEvent};
@@ -27,7 +28,7 @@ mod stems;
 
 use encode::{Codec, encode};
 use mix::StoredMix;
-use stems::{StemError, StemWriter};
+use stems::{StemError, StemPeaks, StemWriter};
 
 const CACHE_NAME: &str = "bs_roformer_sw.safetensors";
 
@@ -1530,7 +1531,13 @@ async fn separate_song<S: MixSource<Error: Display> + MixCheck>(
             Err(StemError::Refused(text)) => return Err(text),
         },
     };
-    let separated = match separate_chunks(net, &mut d, writer.as_mut(), t0).await {
+    // Each job of the memory path starts its peaks at frame 0.
+    let mut memory = StemPeaks::new(STEMS.len());
+    let mut stems = match writer.as_mut() {
+        Some(w) => Stems::Stored(w),
+        None => Stems::Memory(&mut memory),
+    };
+    let separated = match separate_chunks(net, &mut d, &mut stems, t0).await {
         Ok(()) => d.source().unchanged().await.map_err(Stop::Storage),
         failed => failed,
     };
@@ -1567,7 +1574,7 @@ async fn separate_song<S: MixSource<Error: Display> + MixCheck>(
 async fn separate_chunks<S: MixSource<Error: Display>>(
     net: &mut impl Network,
     d: &mut Demixer<S>,
-    mut writer: Option<&mut StemWriter>,
+    stems: &mut Stems<'_>,
     t0: f64,
 ) -> Result<(), Stop> {
     let song_len = d.output_len();
@@ -1586,7 +1593,7 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
             .map_err(Stop::Failed)?;
         d.end_chunk();
         if let Some(seg) = d.take_ready() {
-            emit(seg, song_len, writer.as_deref_mut()).await?;
+            emit(seg, song_len, /* ended= */ true, stems).await?;
         }
         let done = d.chunk_index().min(total) as u32;
         log(&format!(
@@ -1602,24 +1609,66 @@ async fn separate_chunks<S: MixSource<Error: Display>>(
         });
     }
     if let Some(seg) = d.take_ready() {
-        emit(seg, song_len, writer).await?;
+        emit(seg, song_len, /* ended= */ true, stems).await?;
     }
     Ok(())
 }
 
+/// Where the stems of one job go.
+enum Stems<'a> {
+    /// To the stem files of the session (the storage path).
+    Stored(&'a mut StemWriter),
+    /// To the page, in `segment` replies (the memory path), with the peak
+    /// columns of the job.
+    Memory(&'a mut StemPeaks),
+}
+
+impl Stems<'_> {
+    /// The peak columns of the job.
+    fn peaks(&self) -> &StemPeaks {
+        match self {
+            Stems::Stored(writer) => writer.peaks(),
+            Stems::Memory(peaks) => peaks,
+        }
+    }
+}
+
 /// Sends a segment to the page (memory path), or writes it to the stem
-/// files and says how much they hold (storage path).
-async fn emit(seg: Segment, song_len: usize, writer: Option<&mut StemWriter>) -> Result<(), Stop> {
-    let Some(w) = writer else {
-        post_segment(seg, song_len);
-        return Ok(());
+/// files and says how much they hold (storage path).  The `segment` or
+/// the `stored` has the peaks of the new whole columns of each stem.  The
+/// peaks of a `segment` come from the `f32` samples, and those of a
+/// `stored` from the 16-bit values of the files.  `ended` says that
+/// `song_len` is the final length of the song.  Then the reply whose
+/// frames reach `song_len` also has the open column of each stem, if the
+/// column has frames.
+async fn emit(
+    seg: Segment,
+    song_len: usize,
+    ended: bool,
+    stems: &mut Stems<'_>,
+) -> Result<(), Stop> {
+    let (mut peaks, frames) = match stems {
+        Stems::Stored(writer) => {
+            let peaks = writer.put(&seg).await?;
+            (peaks, writer.frames())
+        }
+        Stems::Memory(peaks) => {
+            let frames = seg.stems.first().map_or(0, |[left, _]| left.len());
+            (peaks.put(&seg), seg.start + frames)
+        }
     };
-    w.put(&seg).await?;
-    send(Reply::Stored {
-        frames: w.frames(),
-        len: song_len,
-        stems: STEMS.iter().map(|n| n.to_string()).collect(),
-    });
+    if ended && frames == song_len {
+        stems.peaks().add_open(&mut peaks);
+    }
+    match stems {
+        Stems::Stored(_) => send(Reply::Stored {
+            frames,
+            len: song_len,
+            stems: STEMS.iter().map(|n| n.to_string()).collect(),
+            peaks: Peaks::Columns(peaks),
+        }),
+        Stems::Memory(_) => post_segment(seg, song_len, peaks),
+    }
     Ok(())
 }
 
@@ -1635,8 +1684,9 @@ fn reply_to(kind: &str, result: Result<(), String>) {
 
 /// Sends finished samples of every stem to the page, which assembles the
 /// song-length stems; the worker keeps at most a chunk of running sums
-/// instead of six whole songs (see `Demixer::take_ready`).
-fn post_segment(seg: Segment, song_len: usize) {
+/// instead of six whole songs (see `Demixer::take_ready`).  `peaks` are
+/// the peaks of the new columns of each stem, which cross with the samples.
+fn post_segment(seg: Segment, song_len: usize, peaks: Vec<Vec<(f32, f32)>>) {
     let stems = STEMS
         .iter()
         .zip(&seg.stems)
@@ -1650,6 +1700,7 @@ fn post_segment(seg: Segment, song_len: usize) {
         start: seg.start,
         len: song_len,
         stems,
+        peaks: Peaks::Columns(peaks),
     });
 }
 

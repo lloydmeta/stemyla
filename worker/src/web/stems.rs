@@ -13,10 +13,15 @@
 //! Each file is written through a `FileSystemSyncAccessHandle`, which only
 //! a dedicated worker has.  Each write gets a whole new `Uint8Array`, never
 //! a view (MEM-5).
+//!
+//! [`StemPeaks`] makes the peak columns of the stems of one job, for each
+//! path.  The writer gives it the 16-bit values that it writes.  A job of
+//! the memory path gives it the `f32` samples of each segment.
 
 use js_sys::{Array, Uint8Array};
 use roformer::SAMPLE_RATE;
 use roformer::demix::Segment;
+use stem_protocol::{PEAK_COLUMN_FRAMES, PeakColumns};
 use wasm_bindgen::prelude::*;
 
 use super::{js_text, pcm16};
@@ -113,6 +118,56 @@ pub(super) enum StemError {
     Refused(String),
 }
 
+/// The peak columns of each stem of one job, as its frames come.
+pub(super) struct StemPeaks {
+    /// For each stem, the open column: the frames after its last whole
+    /// column.
+    columns: Vec<PeakColumns>,
+}
+
+impl StemPeaks {
+    /// For a job of `stems` stems, at frame 0.
+    pub(super) fn new(stems: usize) -> Self {
+        Self {
+            columns: (0..stems).map(|_| PeakColumns::new()).collect(),
+        }
+    }
+
+    /// The next frame of the stem `stem`.  Gives its column when the
+    /// frame makes the column whole.
+    pub(super) fn push(&mut self, stem: usize, left: f32, right: f32) -> Option<(f32, f32)> {
+        self.columns[stem].push(left, right)
+    }
+
+    /// The next segment of the job.  Gives the peaks of each new whole
+    /// column of [`PEAK_COLUMN_FRAMES`] frames of each stem, from the
+    /// `f32` samples: one list for each stem, also when the list is empty.
+    /// It borrows the samples, and copies none (MEM-1).
+    pub(super) fn put(&mut self, seg: &Segment) -> Vec<Vec<(f32, f32)>> {
+        seg.stems
+            .iter()
+            .enumerate()
+            .map(|(stem, [left, right])| {
+                // Room for the open column, which `emit` adds at the end.
+                let mut columns = Vec::with_capacity(left.len() / PEAK_COLUMN_FRAMES + 2);
+                for (l, r) in left.iter().zip(right) {
+                    columns.extend(self.push(stem, *l, *r));
+                }
+                columns
+            })
+            .collect()
+    }
+
+    /// Adds the open column of each stem to its list in `peaks`: the
+    /// peaks of the frames after its last whole column.  A stem with no
+    /// such frame gets nothing.  It changes no column.
+    pub(super) fn add_open(&self, peaks: &mut [Vec<(f32, f32)>]) {
+        for (stem, columns) in peaks.iter_mut().zip(&self.columns) {
+            stem.extend(columns.open());
+        }
+    }
+}
+
 /// One sync access handle for each stem file of one separation.
 pub(super) struct StemWriter {
     js: JsValue,
@@ -122,6 +177,8 @@ pub(super) struct StemWriter {
     limit: usize,
     /// Frames of each stem in its file so far.
     frames: usize,
+    /// The peak columns of the frames in each file.
+    peaks: StemPeaks,
 }
 
 /// The header of a 16-bit stereo WAV of `frames` frames, as
@@ -178,12 +235,19 @@ impl StemWriter {
             stems: names.len(),
             limit,
             frames: 0,
+            peaks: StemPeaks::new(names.len()),
         })
     }
 
     /// Writes each stem's samples of `seg`, which must follow on from the
-    /// last segment, as interleaved 16-bit samples.
-    pub(super) async fn put(&mut self, seg: &Segment) -> Result<(), StemError> {
+    /// last segment, as interleaved 16-bit samples.  Gives the peaks of
+    /// each new whole column of [`PEAK_COLUMN_FRAMES`] frames of each
+    /// stem: one list for each stem, in the order of the stems, also when
+    /// the list is empty.  A peak is of the 16-bit values divided by
+    /// 32,768, which is the sample that the page reads from the file.  It
+    /// copies no segment (MEM-1): a list has at most one pair for each
+    /// column of the segment, and one more.
+    pub(super) async fn put(&mut self, seg: &Segment) -> Result<Vec<Vec<(f32, f32)>>, StemError> {
         let refused = |text: String| Err(StemError::Refused(text));
         if seg.stems.len() != self.stems {
             return refused(format!(
@@ -211,11 +275,21 @@ impl StemWriter {
         }
         let at = (HEADER_BYTES + FRAME_BYTES * seg.start) as f64;
         let mut bytes = vec![0u8; FRAME_BYTES * n];
+        let mut peaks = Vec::with_capacity(self.stems);
         for (i, [left, right]) in seg.stems.iter().enumerate() {
+            // Room for the open column, which `emit` adds at the end.
+            let mut columns = Vec::with_capacity(n / PEAK_COLUMN_FRAMES + 2);
             for ((frame, l), r) in bytes.chunks_exact_mut(FRAME_BYTES).zip(left).zip(right) {
-                frame[..2].copy_from_slice(&(pcm16(*l) as i16).to_le_bytes());
-                frame[2..].copy_from_slice(&(pcm16(*r) as i16).to_le_bytes());
+                let (l, r) = (pcm16(*l) as i16, pcm16(*r) as i16);
+                frame[..2].copy_from_slice(&l.to_le_bytes());
+                frame[2..].copy_from_slice(&r.to_le_bytes());
+                // The division is exact: the sample that the page reads.
+                columns.extend(
+                    self.peaks
+                        .push(i, f32::from(l) / 32768.0, f32::from(r) / 32768.0),
+                );
             }
+            peaks.push(columns);
             // A new array of its own, never a view of WebAssembly memory.
             let whole = Uint8Array::from(bytes.as_slice());
             stems_write(&self.js, i as u32, &whole, at)
@@ -223,7 +297,12 @@ impl StemWriter {
                 .map_err(storage)?;
         }
         self.frames += n;
-        Ok(())
+        Ok(peaks)
+    }
+
+    /// The peak columns of the frames in each file.
+    pub(super) fn peaks(&self) -> &StemPeaks {
+        &self.peaks
     }
 
     /// Frames of each stem in its file so far.

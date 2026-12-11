@@ -91,7 +91,6 @@ Check `main` before treating any of these as a regression:
 * Safari keeps audio suspended while macOS reports the user idle (`references/browser-quirks.md`), so `e2e smoke` and `audio-resume` fail on any commit then.  The `caffeinate -u` of `web-test` and `e2e` is to stop this, but nobody saw it with an idle user (TD-96).
 * In `e2e storage`, the `?model_url=` download case sometimes timed out in Safari 27.0.  It passed in each of 7 runs in Safari 27.2 on 2026-11-11.
 * On 2026-11-11, before step 11 of M2, `e2e save` failed its check of the page's WebAssembly memory in Safari in 1 of 6 runs, with a bound of 1 MiB.  The bound is 3 MiB since then, from the spread measured in step 11 of M2.
-* On the M2 Pro, `e2e weights --weights <the f16 model>` fails one check, in Chrome and in Safari.  The check is "part 1: the f32 stems have M3's six hashes" (runs c2 and s3 of M5.1 of `plans/completed/gpu-speed.md`, 2026-11-14).  Each other check of the scenario passes.  Of the six 16-bit WAV hashes of part 1, vocals (`f1b79d87...`) and piano (`3166e0de...`) equal `M3_HASHES` in `xtask/src/e2e/weights.rs`.  Bass (`55b981ea...`), drums (`7f0b47d6...`), other (`6f97ecca...`) and guitar (`87fc0cc2...`) differ.  The probable cause: `M3_HASHES` come from the f32 model file, and this Mac has only the f16 file.  Part 1 loads that file as f32, so its weights are the f16 values, and the stems differ.  Run c2 was at `71e0e5b`, whose diff from `8b16df7` changes only docs and `xtask/src/{drivers,web_test,webdriver}.rs`.  So the check also fails at `8b16df7`.  To pass it, give the f32 model file.
 * In a Safari `web-test`, each audio context of the test page stays suspended, so 5 tests skip: the 3 busy-page tests of `app/tests/web_output.rs`, and 2 tests of `app/src/streamtest.rs`.  They skip alone too, so no earlier test causes it.  `wasm-bindgen-test-runner` gives `safaridriver` no capabilities, so Safari's autoplay rule holds the audio back (TD-96).  Before each skip, the test checks that a new audio context of the page stays suspended too.  To see the skip lines, run the command with `-- --nocapture` that TD-96 gives.  It keeps the time limit of `web-test`.  Chrome runs these tests.
 
 ## Downloads in tests
@@ -104,7 +103,22 @@ A test that clicks a download link saves the file in `~/Downloads`: headless Chr
 
 ## The model
 
-`e2e selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play` and `weights` need the model weights (`--weights <path>`), which are never in the repo (ASSET-1).  The PyTorch reference fixtures from `tools/roformer_export.py` are not on either Mac, so the reference tests skip, and `STEMYLA_REQUIRE=fixtures` makes them fail (TD-8).
+`e2e selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play` and `weights` need the model weights (`--weights <path>`), which are never in the repo (ASSET-1).  The PyTorch reference fixtures from `tools/roformer_export.py` are on the M2 Pro only, in the git-ignored `third_party/roformer/` (TD-8).  Without them the reference tests skip, and `STEMYLA_REQUIRE=fixtures` makes them fail.
+The clip for `tools/roformer_export.py` must have sound in each band.  Use real music, or the demo song with a noise floor.  The network normalises each band, so a band that is almost silent makes the PyTorch output itself unstable.  On 2026-12-10, a change of the input at -135 dB moved PyTorch's own output for the plain demo song by -36 dB to -59 dB against the mix.  With noise at -60 dB below the clip's RMS, the same change moved it by less than -100 dB.  With the plain demo song, `forward_matches_pytorch` failed for "bass our STFT" at 54.5 dB against its bound of 70 dB.  The STFT was not the cause: it matched `torch.stft` at 135 dB on the same clip.
+
+The reference runs of 2026-12-10 on the M2 Pro, at `50ad0d4`, with fixtures from the demo song plus that noise floor:
+
+* `STEMYLA_REQUIRE=fixtures cargo test -p roformer --release`: 42 unit tests and the 5 reference tests passed.  The worst stem with the crate's own STFT was 116.2 dB against the mix.
+* `STEMYLA_REQUIRE=gpu,fixtures cargo test -p roformer-gpu --release`: no test failed.  Each mask of the GPU network matched PyTorch at 123.5 dB or more.
+* `e2e worker-check --browser chrome --reference third_party/roformer/web`, with the f16 model file: passed.  The worst stem was 114.6 dB against the mix; the bound is 30 dB.
+
+The check "part 1: the f32 stems have the six hashes of a known GPU" of `e2e weights` takes one set of hashes for each known GPU (`HASH_SETS` in `xtask/src/e2e/weights.rs`).  Its text names the set that matched: "Radeon Pro 5500M" or "Apple M2 Pro".  With no match, the check fails, and its text has the six hashes of the run.
+
+* The sets differ by the GPU.  The Radeon set comes from the Radeon Pro 5500M of the other Mac (`plans/completed/stream-from-storage-m3.md`, Progress, 2026-10-25).  The M2 Pro set comes from runs of 2026-12-10, at `ef8f096`.  Two runs in Chrome 158 and one run in Safari 27.2 gave the same six hashes.
+* Of the six 16-bit WAV hashes of part 1, vocals (`f1b79d87...`) and piano (`3166e0de...`) are equal in the two sets.  Bass, drums, other and guitar differ: on the M2 Pro they are `55b981ea...`, `7f0b47d6...`, `6f97ecca...` and `87fc0cc2...`.
+* Before 2026-12-10, the check had only the Radeon set.  It failed on the M2 Pro in Chrome and in Safari (runs c2 and s3 of M5.1 of `plans/completed/gpu-speed.md`, 2026-11-14).
+* The model file is not the cause of the difference.  On 2026-12-10, at `50ad0d4`, part 1 with the f32 file of `tools/roformer_export.py` gave the same six hashes as with the f16 file.
+* The scenario needs the f16 file: with an f32 file, 6 more checks fail, since they read the f16 lines of the log.
 
 Keep the model file in `third_party/models/`.  Give its absolute path to `--weights` and `STEMYLA_PERF_WEIGHTS`, because a review worktree has no ignored files.
 

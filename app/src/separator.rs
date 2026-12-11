@@ -34,7 +34,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use eframe::egui;
 use stem_protocol::{
@@ -44,6 +44,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::assemble::Assembly;
+use crate::listen::StemPreview;
 use crate::listen::growing::Link;
 
 /// Written by Trunk's loader shim (`data-loader-shim`, file hashing off).
@@ -201,22 +202,65 @@ fn url_settings() -> Settings {
 /// each stem's file, the song's frames and the stem names.
 type StoredSoFar = Option<(usize, usize, Vec<String>)>;
 
-/// A separation posted to the worker.
+/// Where the separator gives the peaks of one posted job (M5 of
+/// graphs-while-live): those of each `stored`, or of each `segment`.
+/// Unusable peaks suspend the lanes of the sink until the job ends
+/// (`listen::StemOverviews::take`).
+enum Sink {
+    /// The job draws no waveform while it runs.
+    None,
+    /// The link of a growing song (M3 of listen-along), which also takes
+    /// the progress, `done` and each failure of its job.
+    Link(Rc<Link>),
+    /// The preview of a separation of the open song.  The job of the app
+    /// owns it.  After the app drops it, the peaks of the job go nowhere.
+    Preview(Weak<RefCell<StemPreview>>),
+}
+
+impl Sink {
+    fn of(preview: Option<&Rc<RefCell<StemPreview>>>) -> Sink {
+        preview.map_or(Sink::None, |preview| Sink::Preview(Rc::downgrade(preview)))
+    }
+
+    fn link(&self) -> Option<&Rc<Link>> {
+        match self {
+            Sink::Link(link) => Some(link),
+            _ => None,
+        }
+    }
+
+    /// The preview, if the app still owns it.
+    fn preview(&self) -> Option<Rc<RefCell<StemPreview>>> {
+        match self {
+            Sink::Preview(preview) => preview.upgrade(),
+            _ => None,
+        }
+    }
+}
+
+/// A separation posted to the worker, with the sink of its peaks.  Each
+/// reply belongs to the oldest posted job, so only that job's sink gets
+/// peaks.
 enum Posted {
-    /// The stems come back in `segment` replies, into `Assembly`.
-    Memory,
-    /// The worker writes the stems, with the last `stored` reply so far,
-    /// and the link of a growing song (M3 of listen-along).
-    Storage(StoredSoFar, Option<Rc<Link>>),
+    /// The stems come back in `segment` replies, into `Assembly`.  The
+    /// peaks of each `segment` that `Assembly` takes go to the sink.  A
+    /// job of the memory path never has a link: a capture's job is on the
+    /// storage path.
+    Memory(Sink),
+    /// The worker writes the stems, with the last `stored` reply so far.
+    Storage(StoredSoFar, Sink),
 }
 
 impl Posted {
+    fn sink(&self) -> &Sink {
+        match self {
+            Posted::Memory(sink) | Posted::Storage(_, sink) => sink,
+        }
+    }
+
     /// The link of a growing song's job.
     fn link(&self) -> Option<&Rc<Link>> {
-        match self {
-            Posted::Storage(_, link) => link.as_ref(),
-            Posted::Memory => None,
-        }
+        self.sink().link()
     }
 }
 
@@ -260,12 +304,14 @@ pub fn page_wasm_mb() -> f64 {
 
 /// Copies one segment (every stem's next samples, as transferred
 /// `Float32Array`s) into the song-length stems (see [`Assembly::segment`]).
+/// It gives the end of the segment in frames.  It reads no sample for a
+/// waveform: the peaks of a preview come with the `segment`.
 fn place_stems(
     asm: &mut Assembly,
     start: usize,
     len: usize,
     stems: &[SegmentStem],
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let mut end = None;
     for (
         i,
@@ -295,7 +341,9 @@ fn place_stems(
             n,
         )?;
     }
-    asm.advance(stems.len(), end.unwrap_or(start))
+    let end = end.unwrap_or(start);
+    asm.advance(stems.len(), end)?;
+    Ok(end)
 }
 
 impl Separator {
@@ -323,7 +371,8 @@ impl Separator {
             let reply = match Reply::from_js(&e.data()) {
                 Ok(reply) => reply,
                 // A segment that cannot be read fails its separation, as one
-                // that does not fit does.
+                // that does not fit does.  Unusable peaks do not make a
+                // segment unreadable: the decoder keeps its samples.
                 Err(bad) if bad.kind == kind::SEGMENT => {
                     let failed = asm.borrow_mut().segment(true, |_| Err(bad.text));
                     if let Err(text) = failed {
@@ -375,20 +424,64 @@ impl Separator {
                         behind,
                     })
                 }
-                Reply::Segment { start, len, stems } => {
-                    let placed = asm
-                        .borrow_mut()
-                        .segment(start == 0, |asm| place_stems(asm, start, len, &stems));
+                Reply::Segment {
+                    start,
+                    len,
+                    stems,
+                    peaks,
+                } => {
+                    let preview = match posted.borrow().front() {
+                        Some(Posted::Memory(sink)) => sink.preview(),
+                        _ => None,
+                    };
+                    // The preview takes the peaks inside the closure, so only
+                    // for a segment that `Assembly` takes.  Unusable peaks
+                    // suspend its lanes, and do not end the job.
+                    let placed = asm.borrow_mut().segment(start == 0, |asm| {
+                        let end = place_stems(asm, start, len, &stems)?;
+                        if let Some(preview) = &preview {
+                            let names = stems.iter().map(|stem| stem.name.as_str());
+                            let line = preview.borrow_mut().stored(end, len, names, &peaks);
+                            if let Some(line) = line {
+                                log::info!("separator: {line}");
+                            }
+                        }
+                        Ok(())
+                    });
+                    if preview.is_some() {
+                        // A good `segment` gives no event, so it asks for
+                        // the frame that draws the preview lanes.
+                        ctx.request_repaint();
+                    }
                     placed.err().map(|text| Event::Error {
                         of: kind::SEPARATE.into(),
                         text,
                     })
                 }
-                Reply::Stored { frames, len, stems } => {
-                    if let Some(Posted::Storage(last, link)) = posted.borrow_mut().front_mut() {
-                        // At once: a hidden tab runs no egui frame (M3).
-                        if let Some(link) = link {
-                            link.stored(frames);
+                Reply::Stored {
+                    frames,
+                    len,
+                    stems,
+                    peaks,
+                } => {
+                    if let Some(Posted::Storage(last, sink)) = posted.borrow_mut().front_mut() {
+                        // At once: a hidden tab runs no egui frame (M3), and
+                        // keeps the peaks of each stem.  Unusable peaks
+                        // suspend the lanes of the sink, and do not end the
+                        // job.
+                        if let Some(link) = sink.link() {
+                            link.stored(frames, len, &stems, &peaks);
+                        }
+                        if let Some(preview) = sink.preview() {
+                            let line = preview.borrow_mut().stored(frames, len, &stems, &peaks);
+                            if let Some(line) = line {
+                                // `e2e separate` reads the line of the stem
+                                // lanes.
+                                log::info!("separator: {line}");
+                            }
+                            // A `stored` gives no event, so it asks for the
+                            // frame that draws the preview lanes.
+                            ctx.request_repaint();
                         }
                         *last = Some((frames, len, stems));
                     }
@@ -396,8 +489,8 @@ impl Separator {
                 }
                 Reply::Done { secs } => {
                     let ended = posted.borrow_mut().pop_front();
-                    if let Some(Posted::Storage(last, link)) = ended {
-                        if let Some(link) = link {
+                    if let Some(Posted::Storage(last, sink)) = ended {
+                        if let Some(link) = sink.link() {
                             link.done(last.as_ref().map(|(frames, len, _)| (*frames, *len)));
                         }
                         Some(stored_at_done(last, secs))
@@ -648,7 +741,17 @@ impl Separator {
     /// Starts separating a 44.1 kHz stereo `mix`: into the files of
     /// `session` (`"sessions/<id>"`, the storage path), or back to the page
     /// (`None`, the memory path).  False if it could not be sent.
-    pub fn separate(&mut self, mix: Mix, session: Option<&str>) -> bool {
+    ///
+    /// `preview` is the sink of the job's peaks (M5 of graphs-while-live).
+    /// `onmessage` gives it the peaks of each `stored` (the storage path),
+    /// or of each `segment` (the memory path), while the caller owns it.
+    /// The separator holds a `Weak` only.
+    pub fn separate(
+        &mut self,
+        mix: Mix,
+        session: Option<&str>,
+        preview: Option<&Rc<RefCell<StemPreview>>>,
+    ) -> bool {
         let request = Request::Separate {
             mix,
             session: session.map(String::from),
@@ -657,9 +760,10 @@ impl Separator {
         if sent {
             // Behind any separation that the worker has not ended: its
             // replies come first.  `Assembly` stays as it is for that one.
+            let sink = Sink::of(preview);
             self.separations.borrow_mut().push_back(match session {
-                Some(_) => Posted::Storage(None, None),
-                None => Posted::Memory,
+                Some(_) => Posted::Storage(None, sink),
+                None => Posted::Memory(sink),
             });
             self.running = true;
             self.progress = (0, 0, 0.0);
@@ -708,7 +812,7 @@ impl Separator {
         }
         self.separations
             .borrow_mut()
-            .push_back(Posted::Storage(None, link));
+            .push_back(Posted::Storage(None, link.map_or(Sink::None, Sink::Link)));
         self.running = true;
         self.progress = (0, 0, 0.0);
         self.stems.clear();
@@ -808,6 +912,7 @@ impl Separator {
 mod tests {
     use super::*;
     use js_sys::{Float32Array, Object, Reflect, Uint8Array};
+    use stem_protocol::Peaks;
     use wasm_bindgen_test::*;
 
     #[wasm_bindgen(inline_js = r#"
@@ -1115,8 +1220,8 @@ export function spy_on_post(worker) {
             path: "sessions/1792640000000/mix.f32".into(),
             frames: 88_200,
         };
-        assert!(sep.separate(stored, Some("sessions/1792640000000")));
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), None));
+        assert!(sep.separate(stored, Some("sessions/1792640000000"), None));
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), None, None));
         sep.stop();
         let sent = posted(&posts);
         assert_eq!(sent.len(), 2, "two messages");
@@ -1147,13 +1252,20 @@ export function spy_on_post(worker) {
         }
     }
 
-    /// A `stored` reply of `frames` of a song of `len`.
+    /// The peaks of a reply that gets no `peaks` field.
+    fn no_peaks_field() -> Peaks {
+        Peaks::Unusable(Peaks::NO_FIELD.into())
+    }
+
+    /// A `stored` reply of `frames` of a song of `len`, with no `peaks`
+    /// field.
     fn stored(frames: usize, len: usize) -> JsValue {
         let names = ["bass", "drums", "other", "vocals", "guitar", "piano"];
         Reply::Stored {
             frames,
             len,
             stems: names.iter().map(|n| n.to_string()).collect(),
+            peaks: no_peaks_field(),
         }
         .to_js()
         .0
@@ -1172,7 +1284,11 @@ export function spy_on_post(worker) {
         let len = 10_584_000;
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some("sessions/1792640000000")));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some("sessions/1792640000000"),
+            None
+        ));
         let before = page_wasm_mb();
         for frames in [0, len / 3, 2 * len / 3, len] {
             deliver(&sep.worker, &stored(frames, len));
@@ -1191,7 +1307,11 @@ export function spy_on_post(worker) {
             _ => None,
         });
         // A second separation whose stems end short of the song.
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some("sessions/1792640000000")));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some("sessions/1792640000000"),
+            None
+        ));
         deliver(&sep.worker, &stored(len - 1, len));
         deliver(&sep.worker, &done());
         let short = sep.take_events().into_iter().find_map(|e| match e {
@@ -1213,9 +1333,530 @@ export function spy_on_post(worker) {
         assert!(text.contains(&format!("{} of {len}", len - 1)), "{text}");
     }
 
+    /// A `stored` reply with the peaks `peaks`: one list for each stem.
+    fn stored_with(frames: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>) -> JsValue {
+        Reply::Stored {
+            frames,
+            len,
+            stems: stem_names(),
+            peaks: Peaks::Columns(peaks),
+        }
+        .to_js()
+        .0
+        .into()
+    }
+
+    fn stem_names() -> Vec<String> {
+        stem_protocol::STEMS.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// For each stem of `STEMS`, columns `from..to` of its own values.
+    fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
+        (0..6)
+            .map(|stem| {
+                (from..to)
+                    .map(|column| {
+                        let size = (stem * 100 + column + 1) as f32 / 1_000.0;
+                        (-size, size / 2.0)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn new_preview(frames: u64) -> Rc<RefCell<StemPreview>> {
+        Rc::new(RefCell::new(StemPreview::new(frames)))
+    }
+
+    /// The columns of each stem of `STEMS` in `preview`.
+    fn columns_of(preview: &Rc<RefCell<StemPreview>>) -> Vec<Vec<(f32, f32)>> {
+        let preview = preview.borrow();
+        stem_protocol::STEMS
+            .iter()
+            .map(|name| {
+                let wave = preview.wave_of(name).expect("a stem");
+                Vec::from(wave.columns)
+            })
+            .collect()
+    }
+
+    /// The stored frames of `preview`.
+    fn stored_of(preview: &Rc<RefCell<StemPreview>>) -> u64 {
+        preview.borrow().span().filled
+    }
+
+    /// The lines of the stem lanes that the page logged since `start_log`.
+    fn stem_lines() -> Vec<String> {
+        crate::decode_tests::logged("the stem lanes")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
+    /// The line that the separator logs for a preview with the columns
+    /// `peaks` at `frames` stored frames.
+    fn line_of(frames: usize, peaks: &[Vec<(f32, f32)>]) -> String {
+        let mut stems = crate::listen::StemOverviews::new();
+        let took = stems.take(
+            stem_names(),
+            frames,
+            frames,
+            &Peaks::Columns(Vec::from(peaks)),
+        );
+        assert_eq!(took, crate::listen::Took::Columns, "the columns fit");
+        format!("separator: {}", stems.line(frames))
+    }
+
+    /// The cause, if the lanes of `preview` are suspended.
+    fn suspended_of(preview: &Rc<RefCell<StemPreview>>) -> Option<String> {
+        preview.borrow().suspended().map(str::to_string)
+    }
+
+    /// The lines of the suspended state that the page logged since
+    /// `start_log`.
+    fn suspended_lines() -> Vec<String> {
+        crate::decode_tests::logged("the stem graphs are suspended")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
+    /// The line that the separator logs when the lanes of a preview become
+    /// suspended for `cause`.
+    fn suspended_line(cause: &str) -> String {
+        format!("separator: the stem graphs are suspended until this job ends: {cause}")
+    }
+
+    const SESSION: &str = "sessions/1792640000000";
+
+    /// A context that counts its requests for a repaint.
+    struct Repaints {
+        ctx: egui::Context,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Repaints {
+        fn new() -> Repaints {
+            let ctx = egui::Context::default();
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = std::sync::Arc::clone(&count);
+            ctx.set_request_repaint_callback(move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            Repaints { ctx, count }
+        }
+
+        /// The requests for a repaint that `act` makes: 0 or 1.  The
+        /// context calls its callback for the first request after a pass
+        /// only.  So empty passes of the context run first, until no
+        /// request waits.  They are no frame of the app.
+        fn of(&self, act: impl FnOnce()) -> usize {
+            use std::sync::atomic::Ordering::Relaxed;
+            for _ in 0..10 {
+                if !self.ctx.has_requested_repaint() {
+                    break;
+                }
+                let mut output = self.ctx.run_ui(egui::RawInput::default(), |_| {});
+                // A test keeps no texture.
+                output.textures_delta.clear();
+            }
+            assert!(!self.ctx.has_requested_repaint(), "no request waits");
+            self.count.store(0, Relaxed);
+            act();
+            self.count.load(Relaxed)
+        }
+    }
+
+    /// Test 16 of M5 of graphs-while-live: on the storage path, the
+    /// separator's `onmessage` gives the peaks of each `stored` to the
+    /// preview of the job, and logs its line.  No frame of the app runs, as
+    /// in a hidden tab.  Each `stored` requests a repaint, since it gives
+    /// no event (finding 1-1 of review round 1).
+    #[wasm_bindgen_test]
+    fn the_peaks_of_each_stored_reach_the_preview_of_the_job() {
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        crate::decode_tests::start_log();
+        let asked_1 =
+            repaints.of(|| deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1))));
+        let first = (columns_of(&preview), stored_of(&preview), stem_lines());
+        let asked_2 =
+            repaints.of(|| deliver(&sep.worker, &stored_with(600, 2_000, stem_peaks(1, 2))));
+        let second = (columns_of(&preview), stored_of(&preview), stem_lines());
+        sep.stop();
+        assert_eq!((asked_1, asked_2), (1, 1), "a repaint for each stored");
+        assert_eq!(first.0, stem_peaks(0, 1), "the first stored");
+        assert_eq!(first.1, 300);
+        assert_eq!(first.2, [line_of(300, &stem_peaks(0, 1))]);
+        assert_eq!(second.0, stem_peaks(0, 2), "the joined columns");
+        assert_eq!(second.1, 600);
+        assert_eq!(
+            second.2,
+            [
+                line_of(300, &stem_peaks(0, 1)),
+                line_of(600, &stem_peaks(0, 2))
+            ],
+            "one line for each stored"
+        );
+        assert!(
+            second.2[1].starts_with("separator: the stem lanes at 600 stored"),
+            "{}",
+            second.2[1]
+        );
+    }
+
+    /// The link of a growing song with no player.
+    fn link() -> Rc<Link> {
+        Rc::new(Link::new(
+            std::sync::Arc::new(engine::SharedParams::new(7)),
+            crate::playback::Growth::new(),
+            None,
+            None,
+            None,
+            16_384,
+            (crate::listen::Source::Tab, true),
+        ))
+    }
+
+    /// The columns of each stem of `STEMS` in `link`.
+    fn link_columns(link: &Link) -> Vec<Vec<(f32, f32)>> {
+        stem_protocol::STEMS
+            .iter()
+            .map(|name| {
+                link.stem_wave(name, u64::MAX, |wave| {
+                    Vec::from(wave.expect("a stem").columns)
+                })
+            })
+            .collect()
+    }
+
+    /// Test 17: each reply belongs to the front job.  A capture's job with
+    /// a link is at the front, and a job with a preview waits behind it.  A
+    /// `stored` reaches only the link.  After the `done` of the first job,
+    /// a `stored` reaches only the preview.
+    #[wasm_bindgen_test]
+    fn the_peaks_reach_only_the_sink_of_the_front_job() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let link = link();
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(Rc::clone(&link)));
+        let preview = new_preview(2_000);
+        let sent = sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview));
+        deliver(&sep.worker, &stored_with(600, 600, stem_peaks(0, 2)));
+        let at_front = (
+            link_columns(&link),
+            columns_of(&preview),
+            stored_of(&preview),
+        );
+        deliver(&sep.worker, &done());
+        deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(2, 3)));
+        let behind = (
+            link_columns(&link),
+            columns_of(&preview),
+            stored_of(&preview),
+        );
+        drop(feed);
+        sep.stop();
+        assert!(sent, "the second job is posted");
+        assert_eq!(link.params.ready(), 600, "the link has its stored");
+        assert!(link.ended(), "the link has its done");
+        assert_eq!(at_front.0, stem_peaks(0, 2), "the link has its peaks");
+        assert_eq!(at_front.1, vec![vec![]; 6], "the preview waits");
+        assert_eq!(at_front.2, 0, "the preview waits");
+        assert_eq!(behind.0, stem_peaks(0, 2), "the link gets no more");
+        assert_eq!(behind.1, stem_peaks(2, 3), "the preview has its peaks");
+        assert_eq!(behind.2, 300);
+    }
+
+    /// Test 18: the app owns the preview.  After the owner drops it, a
+    /// `stored` with peaks of the job logs no line of the stem lanes, and
+    /// requests no repaint.  `done` still gives the stems.
+    #[wasm_bindgen_test]
+    fn the_peaks_of_a_dropped_preview_go_nowhere() {
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        crate::decode_tests::start_log();
+        deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1)));
+        let owned = stem_lines();
+        let owners = Rc::strong_count(&preview);
+        drop(preview);
+        let asked =
+            repaints.of(|| deliver(&sep.worker, &stored_with(2_000, 2_000, stem_peaks(1, 8))));
+        let dropped = stem_lines();
+        deliver(&sep.worker, &done());
+        let stored = sep.take_events().into_iter().find_map(|e| match e {
+            Event::StemsStored { frames, len, .. } => Some((frames, len)),
+            _ => None,
+        });
+        sep.stop();
+        assert_eq!(owned.len(), 1, "a line while the preview is owned");
+        assert_eq!(owners, 1, "the separator owns no preview");
+        assert_eq!(dropped, owned, "no line after the drop");
+        assert_eq!(asked, 0, "no repaint after the drop");
+        assert_eq!(stored, Some((2_000, 2_000)), "the stems at done");
+    }
+
+    /// Finding 2-7 of review round 2 of M5 of graphs-while-live: on the
+    /// memory path, a `segment` requests a repaint only while the app owns
+    /// the preview.  After the drop, `done` still gives the stems.
+    #[wasm_bindgen_test]
+    fn a_segment_of_a_dropped_preview_requests_no_repaint() {
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        let owned = repaints.of(|| deliver(&sep.worker, &segment(0, 300, 600)));
+        let stored = stored_of(&preview);
+        drop(preview);
+        let dropped = repaints.of(|| deliver(&sep.worker, &segment(300, 300, 600)));
+        deliver(&sep.worker, &done());
+        let stems: Vec<(String, usize)> = sep
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Stem { name, left, .. } => Some((name, left.len())),
+                _ => None,
+            })
+            .collect();
+        sep.stop();
+        assert_eq!(stored, 300, "the preview took the first segment");
+        assert_eq!(owned, 1, "a repaint while the preview is owned");
+        assert_eq!(dropped, 0, "no repaint after the drop");
+        assert_eq!(stems, [("bass".to_string(), 600)], "the stems at done");
+    }
+
+    /// A `segment` reply of `stems` (name, left, right) from `start`, of a
+    /// song of `len`, with the peaks `peaks`: one list for each stem.
+    fn segment_of(
+        start: usize,
+        len: usize,
+        stems: &[(&str, &[f32], &[f32])],
+        peaks: Vec<Vec<(f32, f32)>>,
+    ) -> JsValue {
+        Reply::Segment {
+            start,
+            len,
+            stems: stems
+                .iter()
+                .map(|(name, left, right)| SegmentStem {
+                    name: name.to_string(),
+                    left: Float32Array::from(*left),
+                    right: Float32Array::from(*right),
+                })
+                .collect(),
+            peaks: Peaks::Columns(peaks),
+        }
+        .to_js()
+        .0
+        .into()
+    }
+
+    /// Noise in -1 to 1, from a seed.
+    fn noise(seed: u32, len: usize) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / 8_388_608.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// The first `stems` lists of [`stem_peaks`], for a `segment` of that
+    /// many stems.
+    fn peaks_of_stems(stems: usize, from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
+        stem_peaks(from, to).into_iter().take(stems).collect()
+    }
+
+    /// Test 10 of `plans/completed/graphs-while-live-segment-peaks.md`: on the
+    /// memory path, the preview of the job takes the peaks of each
+    /// `segment`, in order.  The samples are noise, so the columns of the
+    /// preview are those of the wire, and not those of the samples.  `done`
+    /// gives the same samples as with no preview.  Each `segment` requests
+    /// a repaint, since a good one gives no event.
+    #[wasm_bindgen_test]
+    fn the_peaks_of_each_segment_reach_the_preview_of_the_job() {
+        // Each side has its own values.
+        let len = 1_500;
+        let (bl, br, dl, dr) = (noise(1, len), noise(2, len), noise(3, len), noise(4, len));
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(len as u64);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        crate::decode_tests::start_log();
+        let part = |range: std::ops::Range<usize>, columns: std::ops::Range<usize>| {
+            segment_of(
+                range.start,
+                len,
+                &[
+                    ("bass", &bl[range.clone()], &br[range.clone()]),
+                    ("drums", &dl[range.clone()], &dr[range.clone()]),
+                ],
+                peaks_of_stems(2, columns.start, columns.end),
+            )
+        };
+        // The second segment ends the song: it has the open column.
+        let asked_1 = repaints.of(|| deliver(&sep.worker, &part(0..700, 0..2)));
+        let first = (columns_of(&preview), stored_of(&preview));
+        let asked_2 = repaints.of(|| deliver(&sep.worker, &part(700..len, 2..6)));
+        let (columns, second, lines) = (columns_of(&preview), stored_of(&preview), stem_lines());
+        deliver(&sep.worker, &done());
+        let stems: Vec<(String, Vec<f32>, Vec<f32>)> = sep
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Stem { name, left, right } => Some((name, left, right)),
+                _ => None,
+            })
+            .collect();
+        sep.stop();
+        // The lists of bass and drums, and no column for each other stem.
+        let want = |from: usize, to: usize| -> Vec<Vec<(f32, f32)>> {
+            let mut want = vec![Vec::new(); 6];
+            want[..2].clone_from_slice(&peaks_of_stems(2, from, to));
+            want
+        };
+        assert_ne!(want(0, 6)[0], want(0, 6)[1], "each stem has its own values");
+        assert_eq!((asked_1, asked_2), (1, 1), "a repaint for each segment");
+        assert_eq!(first.0, want(0, 2), "the columns of the first segment");
+        assert_eq!(first.1, 700, "the end of the first segment");
+        assert_eq!(second, 1_500, "the end of the second segment");
+        assert_eq!(columns, want(0, 6), "the joined columns of the wire");
+        assert_eq!(
+            lines,
+            [line_of(700, &want(0, 2)), line_of(1_500, &want(0, 6))],
+            "one line for each segment"
+        );
+        assert!(
+            lines[1].starts_with("separator: the stem lanes at 1500 stored frames")
+                && lines[1].contains("bass 6 (peak 0.006)")
+                && lines[1].contains("other 0 (peak 0.000)"),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(
+            stems,
+            [("bass".to_string(), bl, br), ("drums".to_string(), dl, dr)],
+            "the stems at done"
+        );
+    }
+
+    /// Test 11: the page reads no sample for a preview lane.  A `segment`
+    /// whose samples are 0.25 and whose peaks are small gives the columns
+    /// of the wire, not those of the samples.
+    #[wasm_bindgen_test]
+    fn a_segment_gives_the_columns_of_the_wire_not_of_its_samples() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        let small = vec![(-0.015_625_f32, 0.031_25_f32), (-0.046_875, 0.062_5)];
+        deliver(&sep.worker, &segment_with(0, 600, 600, vec![small.clone()]));
+        let (columns, stored) = (columns_of(&preview), stored_of(&preview));
+        sep.stop();
+        let mut want = vec![Vec::new(); 6];
+        want[0] = small;
+        assert_eq!(columns, want, "the columns of the wire");
+        assert_eq!(stored, 600);
+    }
+
+    /// Test 11: a `segment` with no peaks sets the stored frames of the
+    /// preview, adds no column, and logs no line of the stem lanes.  Test
+    /// 10 of `plans/completed/graphs-while-live-peaks-fallback.md`: it suspends
+    /// the lanes of the preview, and the separator logs the line of that
+    /// state.
+    #[wasm_bindgen_test]
+    fn a_segment_with_no_peaks_sets_the_stored_frames_of_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        crate::decode_tests::start_log();
+        deliver(&sep.worker, &segment(0, 300, 600));
+        let lines = stem_lines();
+        let suspended = suspended_lines();
+        sep.stop();
+        assert_eq!(stored_of(&preview), 300);
+        assert_eq!(columns_of(&preview), vec![vec![]; 6]);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(suspended_of(&preview).as_deref(), Some("no peaks field"));
+        assert_eq!(suspended, [suspended_line("no peaks field")]);
+    }
+
+    /// Test 12: a `segment` with a gap before its start fails the job.  It
+    /// and a later `segment` add no column, and do not move the stored
+    /// frames of the preview.
+    #[wasm_bindgen_test]
+    fn a_segment_after_a_gap_gives_no_peaks_to_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        let column = |k: usize| peaks_of_stems(1, k, k + 1);
+        deliver(&sep.worker, &segment_with(0, 300, 2_000, column(0)));
+        let good = (columns_of(&preview), stored_of(&preview));
+        deliver(&sep.worker, &segment_with(600, 300, 2_000, column(1)));
+        let errors = sep
+            .take_events()
+            .iter()
+            .filter(|e| matches!(e, Event::Error { .. }))
+            .count();
+        deliver(&sep.worker, &segment_with(300, 300, 2_000, column(2)));
+        let after = (columns_of(&preview), stored_of(&preview));
+        let later = sep.take_events().len();
+        sep.stop();
+        let mut want = vec![Vec::new(); 6];
+        want[0] = column(0).remove(0);
+        assert_eq!(good, (want.clone(), 300), "the segment before the gap");
+        assert_eq!(errors, 1, "the gap fails the job");
+        assert_eq!(after, (want, 300), "no column and no frame after the gap");
+        assert_eq!(later, 0, "the later segment gives no event");
+    }
+
+    /// Test 20: a `stored` with no peaks sets the stored frames of the
+    /// preview, adds no column, and logs no line of the stem lanes.  Test
+    /// 10 of `plans/completed/graphs-while-live-peaks-fallback.md`: it suspends
+    /// the lanes of the preview, and the separator logs the line of that
+    /// state.
+    #[wasm_bindgen_test]
+    fn a_stored_with_no_peaks_sets_the_stored_frames_of_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        crate::decode_tests::start_log();
+        deliver(&sep.worker, &stored(600, 2_000));
+        let lines = stem_lines();
+        let suspended = suspended_lines();
+        sep.stop();
+        assert_eq!(stored_of(&preview), 600);
+        assert_eq!(columns_of(&preview), vec![vec![]; 6]);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(suspended_of(&preview).as_deref(), Some("no peaks field"));
+        assert_eq!(suspended, [suspended_line("no peaks field")]);
+    }
+
     /// A `segment` reply of one stem, `n` frames from `start`, of a song
-    /// of `len`.
+    /// of `len`, with no `peaks` field.
     fn segment(start: usize, n: usize, len: usize) -> JsValue {
+        segment_of_peaks(start, n, len, no_peaks_field())
+    }
+
+    /// A `segment` reply of one stem, `n` frames of 0.25 from `start`, of
+    /// a song of `len`, with the columns `peaks`.
+    fn segment_with(start: usize, n: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>) -> JsValue {
+        segment_of_peaks(start, n, len, Peaks::Columns(peaks))
+    }
+
+    fn segment_of_peaks(start: usize, n: usize, len: usize, peaks: Peaks) -> JsValue {
         let samples = vec![0.25_f32; n];
         Reply::Segment {
             start,
@@ -1225,10 +1866,374 @@ export function spy_on_post(worker) {
                 left: Float32Array::from(samples.as_slice()),
                 right: Float32Array::from(samples.as_slice()),
             }],
+            peaks,
         }
         .to_js()
         .0
         .into()
+    }
+
+    /// An array of peaks of an odd length for each stem, as the `peaks`
+    /// field of a reply of `stems` stems.
+    fn odd_peaks(stems: usize) -> JsValue {
+        (0..stems)
+            .map(|_| JsValue::from(Float32Array::from(&[-0.5_f32, 0.25, 0.5][..])))
+            .collect::<js_sys::Array>()
+            .into()
+    }
+
+    /// The cause that the decoder gives for [`odd_peaks`].
+    const ODD: &str = "an array of peaks has the odd length 3";
+
+    /// `message` with the `peaks` field `peaks`.
+    fn with_peaks_field(message: JsValue, peaks: &JsValue) -> JsValue {
+        Reflect::set(&message, &"peaks".into(), peaks).expect("set");
+        message
+    }
+
+    /// The errors of the events `events`, as (of, text).
+    fn errors_of(events: &[Event]) -> Vec<(String, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Error { of, text } => Some((of.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Test 5 of `plans/completed/graphs-while-live-peaks-fallback.md`: a
+    /// `segment` with good samples and malformed peaks, an array of an odd
+    /// length, does not fail its separation.  No error event comes, the
+    /// samples reach `Assembly`, and `done` gives the stems.  The preview
+    /// has no column.
+    #[wasm_bindgen_test]
+    fn a_segment_with_malformed_peaks_does_not_fail_its_separation() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        deliver(
+            &sep.worker,
+            &with_peaks_field(segment(0, 600, 600), &odd_peaks(1)),
+        );
+        let at_segment = errors_of(&sep.take_events());
+        let columns = columns_of(&preview);
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let stems: Vec<(String, Vec<f32>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Stem { name, left, .. } => Some((name.clone(), left.clone())),
+                _ => None,
+            })
+            .collect();
+        sep.stop();
+        assert_eq!(at_segment, [], "no error of the separation");
+        assert_eq!(errors_of(&events), [], "no error at done");
+        assert_eq!(
+            stems,
+            [("bass".to_string(), vec![0.25; 600])],
+            "the stems at done"
+        );
+        assert_eq!(columns, vec![vec![]; 6], "no column");
+    }
+
+    /// Test 5, on the storage path: the last `stored` of a job has
+    /// malformed peaks.  The page keeps its frames, so `done` gives
+    /// `Event::StemsStored`.  The preview has no column.
+    #[wasm_bindgen_test]
+    fn a_stored_with_malformed_peaks_does_not_fail_its_separation() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        deliver(
+            &sep.worker,
+            &with_peaks_field(stored(600, 600), &odd_peaks(6)),
+        );
+        let columns = columns_of(&preview);
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let stored: Vec<(usize, usize)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::StemsStored { frames, len, .. } => Some((*frames, *len)),
+                _ => None,
+            })
+            .collect();
+        sep.stop();
+        assert_eq!(errors_of(&events), [], "no error at done");
+        assert_eq!(stored, [(600, 600)], "the stems at done");
+        assert_eq!(columns, vec![vec![]; 6], "no column");
+    }
+
+    /// The stems of the events `events`, as (name, left).
+    fn stems_of(events: &[Event]) -> Vec<(String, Vec<f32>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Stem { name, left, .. } => Some((name.clone(), left.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Tests 7 and 12 of `plans/completed/graphs-while-live-peaks-fallback.md`,
+    /// the memory path: a `segment` with an odd array of peaks, then a good
+    /// `segment`, then `done`.  The job gives its stems and no error.  The
+    /// preview is suspended: no stem has a column, also after the good
+    /// `segment`, and the stored frames are those of the second segment.
+    /// The log has one line of the suspended state, with the cause, and no
+    /// line of the stem lanes.  The next job has a new preview, which
+    /// draws.
+    #[wasm_bindgen_test]
+    fn a_segment_with_malformed_peaks_suspends_the_preview_of_its_job() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        crate::decode_tests::start_log();
+        deliver(
+            &sep.worker,
+            &with_peaks_field(segment(0, 300, 600), &odd_peaks(1)),
+        );
+        let at_odd = (suspended_of(&preview), stored_of(&preview));
+        // With no suspended state, these 2 columns fit the 600 frames.
+        let good = peaks_of_stems(1, 0, 2);
+        deliver(&sep.worker, &segment_with(300, 300, 600, good.clone()));
+        let after = (
+            suspended_of(&preview),
+            columns_of(&preview),
+            stored_of(&preview),
+        );
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let (suspended, lanes) = (suspended_lines(), stem_lines());
+
+        let next = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&next)));
+        deliver(&sep.worker, &segment_with(0, 600, 600, good.clone()));
+        let of_next = (suspended_of(&next), columns_of(&next));
+        sep.stop();
+
+        assert_eq!(errors_of(&events), [], "no error of the separation");
+        assert_eq!(
+            stems_of(&events),
+            [("bass".to_string(), vec![0.25; 600])],
+            "the stems at done"
+        );
+        assert_eq!(at_odd, (Some(ODD.to_string()), 300), "at the odd array");
+        assert_eq!(
+            after,
+            (Some(ODD.to_string()), vec![vec![]; 6], 600),
+            "after the good segment: no column, and its stored frames"
+        );
+        assert_eq!(suspended, [suspended_line(ODD)], "one line for the job");
+        assert!(lanes.is_empty(), "no line of the stem lanes: {lanes:?}");
+        let mut drawn = vec![Vec::new(); 6];
+        drawn[0] = good[0].clone();
+        assert_eq!(of_next, (None, drawn), "the next job draws");
+    }
+
+    /// Test 8, the storage path with a preview: a `stored` with odd arrays
+    /// of peaks, then a good `stored`, then `done`.  `done` gives
+    /// `Event::StemsStored`, which is a control.  The preview is suspended,
+    /// no stem has a column, and the log has one line of the suspended
+    /// state and no line of the stem lanes.
+    #[wasm_bindgen_test]
+    fn a_stored_with_malformed_peaks_suspends_the_preview_of_its_job() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        crate::decode_tests::start_log();
+        deliver(
+            &sep.worker,
+            &with_peaks_field(stored(300, 600), &odd_peaks(6)),
+        );
+        let at_odd = (suspended_of(&preview), stored_of(&preview));
+        // With no suspended state, these 2 columns fit the 600 frames.
+        deliver(&sep.worker, &stored_with(600, 600, stem_peaks(0, 2)));
+        let after = (
+            suspended_of(&preview),
+            columns_of(&preview),
+            stored_of(&preview),
+        );
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let (suspended, lanes) = (suspended_lines(), stem_lines());
+        sep.stop();
+        let stored: Vec<(usize, usize)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::StemsStored { frames, len, .. } => Some((*frames, *len)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored, [(600, 600)], "the control: the stems at done");
+        assert_eq!(errors_of(&events), [], "no error");
+        assert_eq!(at_odd, (Some(ODD.to_string()), 300), "at the odd arrays");
+        assert_eq!(
+            after,
+            (Some(ODD.to_string()), vec![vec![]; 6], 600),
+            "after the good stored: no column, and its stored frames"
+        );
+        assert_eq!(suspended, [suspended_line(ODD)], "one line for the job");
+        assert!(lanes.is_empty(), "no line of the stem lanes: {lanes:?}");
+    }
+
+    /// Test 11: a second `segment` from frame 0 inside one job, with
+    /// columns, suspends the preview: its columns do not fit.  `Assembly`
+    /// starts again at such a `segment`, so the stems at `done` are those of
+    /// the second song.
+    #[wasm_bindgen_test]
+    fn a_second_segment_from_frame_0_suspends_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(600);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        crate::decode_tests::start_log();
+        deliver(
+            &sep.worker,
+            &segment_with(0, 600, 600, peaks_of_stems(1, 0, 2)),
+        );
+        let first = (suspended_of(&preview), columns_of(&preview)[0].len());
+        let second = [0.5_f32; 600];
+        deliver(
+            &sep.worker,
+            &segment_of(
+                0,
+                600,
+                &[("bass", &second, &second)],
+                peaks_of_stems(1, 2, 4),
+            ),
+        );
+        let after = (suspended_of(&preview), columns_of(&preview));
+        deliver(&sep.worker, &done());
+        let events = sep.take_events();
+        let suspended = suspended_lines();
+        sep.stop();
+        let cause = "the peaks have 4 columns at 600 of 600 frames, where 2 or 3 fit";
+        assert_eq!(first, (None, 2), "the first segment draws");
+        assert_eq!(
+            after,
+            (Some(cause.to_string()), vec![vec![]; 6]),
+            "the second segment from frame 0"
+        );
+        assert_eq!(suspended, [suspended_line(cause)]);
+        assert_eq!(errors_of(&events), [], "no error of the separation");
+        assert_eq!(
+            stems_of(&events),
+            [("bass".to_string(), vec![0.5; 600])],
+            "the stems of the second song"
+        );
+    }
+
+    /// The cause of 4 columns at 868 of 2,000 frames: one column too many.
+    /// With 868 as the song's frames, the 4 columns fit.
+    const ONE_TOO_MANY: &str = "the peaks have 4 columns at 868 of 2000 frames, where 3 fit";
+
+    /// Finding 3-1 of review round 3 of the peaks fallback follow-up: the
+    /// `segment` arm gives the song's frames of the reply to the fit rule
+    /// of the preview, and not the end of the segment.
+    #[wasm_bindgen_test]
+    fn a_segment_gives_the_songs_frames_to_the_fit_rule_of_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        deliver(
+            &sep.worker,
+            &segment_with(0, 868, 2_000, peaks_of_stems(1, 0, 4)),
+        );
+        let suspended = suspended_of(&preview);
+        sep.stop();
+        assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
+    /// Finding 3-1: the `stored` arm gives the song's frames of the reply
+    /// to the fit rule of the preview, and not its stored frames.
+    #[wasm_bindgen_test]
+    fn a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_preview() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let preview = new_preview(2_000);
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
+        let suspended = suspended_of(&preview);
+        sep.stop();
+        assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
+    /// Finding 3-1: the `stored` arm gives the song's frames of the reply
+    /// to the link of a growing song, and the link gives them to its fit
+    /// rule.
+    #[wasm_bindgen_test]
+    fn a_stored_gives_the_songs_frames_to_the_fit_rule_of_the_link() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let link = link();
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(Rc::clone(&link)));
+        deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
+        let suspended = link.stems_suspended();
+        drop(feed);
+        sep.stop();
+        assert_eq!(
+            link.params.ready(),
+            868,
+            "the control: the link has its stored"
+        );
+        assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
+    /// Finding 1-1 of review round 1 of the segment peaks follow-up: the
+    /// peaks of a `segment` go to the preview of the front job only.  Two
+    /// jobs of the memory path wait, each with its own preview.  A
+    /// `segment` fills only the first preview.  After the `done` of the
+    /// first job, a `segment` fills only the second.
+    #[wasm_bindgen_test]
+    fn the_peaks_of_a_segment_reach_only_the_preview_of_the_front_job() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let (first, second) = (new_preview(600), new_preview(600));
+        let sent = sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&first))
+            && sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&second));
+        // Each segment is a whole song of 600 frames: 2 whole columns.
+        let column = |k: usize| peaks_of_stems(1, 2 * k, 2 * k + 2);
+        deliver(&sep.worker, &segment_with(0, 600, 600, column(0)));
+        let at_front = (
+            columns_of(&first),
+            stored_of(&first),
+            columns_of(&second),
+            stored_of(&second),
+        );
+        deliver(&sep.worker, &done());
+        deliver(&sep.worker, &segment_with(0, 600, 600, column(1)));
+        let behind = (
+            columns_of(&first),
+            stored_of(&first),
+            columns_of(&second),
+            stored_of(&second),
+        );
+        sep.stop();
+        let lanes = |k: usize| -> Vec<Vec<(f32, f32)>> {
+            let mut lanes = vec![Vec::new(); 6];
+            lanes[0] = column(k).remove(0);
+            lanes
+        };
+        let none = vec![Vec::new(); 6];
+        assert!(sent, "the two jobs are posted");
+        assert_eq!(
+            at_front,
+            (lanes(0), 600, none, 0),
+            "the first segment fills only the first preview"
+        );
+        assert_eq!(
+            behind,
+            (lanes(0), 600, lanes(1), 600),
+            "after done, a segment fills only the second preview"
+        );
     }
 
     /// Finding 1-14 of review round 1 of M2: a hidden tab runs no egui
@@ -1288,14 +2293,15 @@ export function spy_on_post(worker) {
         let len = 8;
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None));
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, None));
         deliver(&sep.worker, &segment(0, 2, len));
         // A gap: it cannot be placed, so the page fails the separation.
         deliver(&sep.worker, &segment(5, 1, len));
         let first = sep.take_events();
         assert!(sep.separate(
             arrays(&[0.5; 8], &[0.25; 8]),
-            Some("sessions/1792640000000")
+            Some("sessions/1792640000000"),
+            None
         ));
         if trailing {
             deliver(&sep.worker, &segment(6, 2, len));
@@ -1345,14 +2351,15 @@ export function spy_on_post(worker) {
         let _posts = spy_on_post(&sep.worker);
         assert!(sep.separate(
             arrays(&[0.5; 4], &[0.25; 4]),
-            Some("sessions/1792640000000")
+            Some("sessions/1792640000000"),
+            None
         ));
         let (reply, _) = Reply::Unstored {
             text: "QuotaExceededError: the disk is full".into(),
         }
         .to_js();
         deliver(&sep.worker, &reply);
-        assert!(sep.separate(arrays(&[0.5; 4], &[0.25; 4]), None));
+        assert!(sep.separate(arrays(&[0.5; 4], &[0.25; 4]), None, None));
         deliver(&sep.worker, &segment(0, 4, 4));
         deliver(&sep.worker, &done());
         let events = sep.take_events();
@@ -1380,7 +2387,11 @@ export function spy_on_post(worker) {
     fn unstored_ends_the_separation_with_its_reason() {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some("sessions/1792640000000")));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some("sessions/1792640000000"),
+            None
+        ));
         let (reply, _) = Reply::Unstored {
             text: "QuotaExceededError: the disk is full".into(),
         }

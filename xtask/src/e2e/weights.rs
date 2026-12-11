@@ -5,7 +5,9 @@
 //! * Part 1, the pinned kernels: the model loads as f32 with its bytes and
 //!   separates the 3-second clip of `stored-stems`, then loads from browser
 //!   storage as f16 and separates it again, both with M3's settings.  The
-//!   f32 stems must have M3's hashes.
+//!   f32 stems must have the six hashes of a known GPU ([`HASH_SETS`]).
+//!   The check names the set that matched.  With no match, it fails, and
+//!   its text has the six hashes of the run.
 //! * Part 2, this GPU's kernels at the default chunk: an f32 load chooses
 //!   the kernels, and an f16 load takes that choice from the URL settings.
 //! * Part 3, the speed, as a measure only: one worker separates about 60 s
@@ -26,17 +28,69 @@ use super::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-/// The six SHA-256s of `stored-stems` with M3's settings and f32 weights
-/// (`plans/completed/stream-from-storage-m3.md`, Progress), in the worker's
-/// stem order.
-pub const M3_HASHES: [&str; 6] = [
-    "e41500168c92024ecc32778654fa77e22a630f31200e99965274f6cdd931b028",
-    "9e916ca00e639c59f9eb31e2b6b11d4bdb04c43ebe9a38f7e71564ba79f3a024",
-    "619875b264b286dba4c222bbe8e73d9b63909283905522a7c906f718e1d67f69",
-    "f1b79d872435cdb931306a0c33228905c2d6b3ddfd33e9f1cb55720f52d0b624",
-    "7e5eb334e7dead42ef2f7902c1590b2561347aa7b7f17b817aced81c295127bb",
-    "3166e0de310c930f2b40f75c2631e4524b7115c64f90d4ef540102af6da68f90",
+/// The six SHA-256s of `stored-stems` with M3's settings and f32 weights,
+/// for each known GPU: the name of the set, then the hashes in the worker's
+/// stem order.  The sets differ by the floating-point results of each GPU.
+/// On one GPU, the hashes are the same in each run.
+///
+/// * "Radeon Pro 5500M": the Radeon Pro 5500M of the Intel Mac, in
+///   Chrome, on 2026-10-25, at `a705989`.  Two runs gave the same six
+///   hashes (`plans/completed/stream-from-storage-m3.md`, Progress).
+/// * "Apple M2 Pro": the M2 Pro, in Chrome 158 and in Safari 27.2, on
+///   2026-12-10, at `ef8f096`.  Two runs in Chrome gave the same six
+///   hashes.
+pub const HASH_SETS: [(&str, [&str; 6]); 2] = [
+    (
+        "Radeon Pro 5500M",
+        [
+            "e41500168c92024ecc32778654fa77e22a630f31200e99965274f6cdd931b028",
+            "9e916ca00e639c59f9eb31e2b6b11d4bdb04c43ebe9a38f7e71564ba79f3a024",
+            "619875b264b286dba4c222bbe8e73d9b63909283905522a7c906f718e1d67f69",
+            "f1b79d872435cdb931306a0c33228905c2d6b3ddfd33e9f1cb55720f52d0b624",
+            "7e5eb334e7dead42ef2f7902c1590b2561347aa7b7f17b817aced81c295127bb",
+            "3166e0de310c930f2b40f75c2631e4524b7115c64f90d4ef540102af6da68f90",
+        ],
+    ),
+    (
+        "Apple M2 Pro",
+        [
+            "55b981ea1ae82ddae4b0e6c5b5479de3447cf6bea51095f1ac07415cdf7a7348",
+            "7f0b47d66796b8346b2e07012e1c65abec4a0c622a365a5f772312ea728f687d",
+            "6f97eccacdd66503a20256282a82b6a5e014b70fff60818abe023a8636b1bf28",
+            "f1b79d872435cdb931306a0c33228905c2d6b3ddfd33e9f1cb55720f52d0b624",
+            "87fc0cc23bdefac194dfe5f0268a1684a78928f74c630f3d8d664cdb78189d8a",
+            "3166e0de310c930f2b40f75c2631e4524b7115c64f90d4ef540102af6da68f90",
+        ],
+    ),
 ];
+
+/// The name of the set of [`HASH_SETS`] that equals `hashes`, the hashes
+/// of one run in the worker's stem order.  A set matches only when each of
+/// its six values is equal, in that order.
+pub fn known_gpu(hashes: &[String]) -> Option<&'static str> {
+    HASH_SETS
+        .iter()
+        .find(|(_, set)| hashes == set.as_slice())
+        .map(|(name, _)| *name)
+}
+
+/// The check of part 1's hashes: whether `hashes` are those of a known GPU,
+/// and the text of the check.  A pass names the set.  A failure has each
+/// hash of the run with its stem name.
+pub fn known_gpu_check(hashes: &[String]) -> (bool, String) {
+    let what = "part 1: the f32 stems have the six hashes of a known GPU";
+    match known_gpu(hashes) {
+        Some(name) => (true, format!("{what}: {name}")),
+        None => {
+            let run: Vec<String> = hashes
+                .iter()
+                .enumerate()
+                .map(|(i, hash)| format!("{} {hash}", roformer::STEMS.get(i).unwrap_or(&"?")))
+                .collect();
+            (false, format!("{what}: none ({})", run.join(", ")))
+        }
+    }
+}
 
 /// Seconds of the synthetic mix that part 3 separates: more than 4 chunks
 /// of the default 588,800 samples.
@@ -448,10 +502,8 @@ pub fn run(o: &Opts) -> Result<()> {
         f16_lines.is_empty(),
         &format!("part 1, f16: the start-up line and f16 weights ({f16_lines:?})"),
     );
-    p.check(
-        hashes == M3_HASHES,
-        "part 1: the f32 stems have M3's six hashes",
-    );
+    let (ok, what) = known_gpu_check(&hashes);
+    p.check(ok, &what);
     compare(&mut p, "part 1", &r[0], &r[1])?;
     let (ok, what) = memory_checks(&logs(&r[0]), "f32 weights", F32_MB);
     p.check(ok, &format!("part 1, f32: {what}"));
@@ -512,6 +564,80 @@ pub fn run(o: &Opts) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hashes of the set `set` of [`HASH_SETS`], as a run gives them.
+    fn run_of(set: usize) -> Vec<String> {
+        HASH_SETS[set].1.iter().map(|h| h.to_string()).collect()
+    }
+
+    /// Test 15 of `plans/completed/graphs-while-live-peaks-fallback.md`: each
+    /// set gives its name.  A run with one value of another set, a set in
+    /// another stem order, and fewer or more than six hashes give nothing.
+    #[test]
+    fn a_run_matches_only_the_set_with_its_six_hashes_in_order() {
+        assert_eq!(known_gpu(&run_of(0)), Some("Radeon Pro 5500M"));
+        assert_eq!(known_gpu(&run_of(1)), Some("Apple M2 Pro"));
+        // The bass of the M2 Pro with each other stem of the Radeon.
+        let mut mixed = run_of(0);
+        mixed[0] = run_of(1)[0].clone();
+        assert_eq!(known_gpu(&mixed), None, "one value of another set");
+        let mut swapped = run_of(1);
+        swapped.swap(0, 1);
+        assert_eq!(known_gpu(&swapped), None, "another stem order");
+        assert_eq!(known_gpu(&run_of(1)[..5]), None, "fewer than six");
+        let mut seven = run_of(1);
+        seven.push(run_of(1)[0].clone());
+        assert_eq!(known_gpu(&seven), None, "more than six");
+        assert_eq!(known_gpu(&[]), None, "no hash");
+    }
+
+    /// Test 16: each set has six values of 64 lower-case hex digits, each
+    /// set has its own name, and no two sets are equal.
+    #[test]
+    fn each_set_has_six_hashes_and_no_two_sets_are_equal() {
+        for (name, set) in HASH_SETS {
+            for hash in set {
+                let hex = hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                assert!(hash.len() == 64 && hex, "{name}: {hash}");
+            }
+        }
+        for (i, (name, set)) in HASH_SETS.iter().enumerate() {
+            for (other_name, other) in &HASH_SETS[i + 1..] {
+                assert_ne!(name, other_name, "each set has its own name");
+                assert_ne!(set, other, "{name} and {other_name}");
+            }
+        }
+    }
+
+    /// Tests 15 and 17: the check passes with the name of the set.  With
+    /// no match, it fails, and its text has each hash of the run with its
+    /// stem name.
+    #[test]
+    fn the_hashes_check_names_the_set_or_gives_the_six_hashes() {
+        assert_eq!(
+            known_gpu_check(&run_of(1)),
+            (
+                true,
+                "part 1: the f32 stems have the six hashes of a known GPU: Apple M2 Pro"
+                    .to_string()
+            )
+        );
+        let (ok, what) = known_gpu_check(&run_of(0));
+        assert!(ok && what.ends_with(": Radeon Pro 5500M"), "{what}");
+        let mut mixed = run_of(0);
+        mixed[0] = run_of(1)[0].clone();
+        let (ok, what) = known_gpu_check(&mixed);
+        assert!(!ok, "{what}");
+        assert!(
+            what.starts_with("part 1: the f32 stems have the six hashes of a known GPU: none ("),
+            "{what}"
+        );
+        for (name, hash) in roformer::STEMS.iter().zip(&mixed) {
+            assert!(what.contains(&format!("{name} {hash}")), "{name}: {what}");
+        }
+    }
 
     #[test]
     fn the_bar_is_two_percent_or_the_spread_up_to_five() {

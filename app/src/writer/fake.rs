@@ -114,6 +114,11 @@ export async function fake_end(within, rel, size) {
     return (e && e.name) || "Error";
   }
 }
+// Aborts each open write stream.  An open stream keeps its folder: a
+// recursive removal of the folder then removes nothing.
+export async function fake_end_all() {
+  for (const key of [...streams.keys()]) await drop(key);
+}
 "#)]
 extern "C" {
     fn fake_new(
@@ -124,6 +129,17 @@ extern "C" {
     ) -> JsValue;
     async fn fake_block(within: &str, rel: &str, at: f64, bytes: &Uint8Array) -> JsValue;
     async fn fake_end(within: &str, rel: &str, size: &JsValue) -> JsValue;
+    #[cfg(test)]
+    async fn fake_end_all();
+}
+
+/// Aborts each write stream that the fake holds open.  A test that ends
+/// before the `write-end` of a file leaves its stream open, and an open
+/// stream keeps its folder from a removal (TD-127).  The clear of the
+/// tests calls it first.
+#[cfg(test)]
+pub(crate) async fn end_streams() {
+    fake_end_all().await;
 }
 
 /// A new fake port.

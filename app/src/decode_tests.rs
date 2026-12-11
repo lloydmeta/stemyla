@@ -766,7 +766,7 @@ impl log::Log for TestLog {
 static TEST_LOG: TestLog = TestLog;
 
 /// Starts to keep the log lines, from none.
-fn start_log() {
+pub(crate) fn start_log() {
     if log::set_logger(&TEST_LOG).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -774,7 +774,7 @@ fn start_log() {
 }
 
 /// The lines kept since [`start_log`] that hold `text`.
-fn logged(text: &str) -> Vec<(String, Option<String>)> {
+pub(crate) fn logged(text: &str) -> Vec<(String, Option<String>)> {
     LINES.with_borrow(|lines| {
         lines
             .iter()
@@ -1117,6 +1117,7 @@ fn the_page_names_the_session_of_its_separation_for_d7() {
         lanes: LANE_BUDGET,
         capture_session: None,
         behind: false,
+        preview: None,
     };
     let mut named = Vec::new();
     for stage in [

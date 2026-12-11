@@ -10,8 +10,9 @@ use app::listen::{
     Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT, SETUP_TITLE,
     SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION, VOICE_PROCESSING_TEXT,
     WAITING_TEXT, WINDOWS_NO_SINK_TEXT, WINDOWS_TEXT, dialog, lane_span, paint_growing_lane, setup,
-    status, unstored_text, view_frames,
+    status, unstored_text, view_frames, wave_pixels,
 };
+use app::listen::{LaneSpan, LaneWave};
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -148,12 +149,49 @@ const GROWING_LANES: [&str; 7] = [
     "bass", "drums", "other", "vocals", "guitar", "piano", "original",
 ];
 
+/// The waveform of a lane, with its columns, for a harness that keeps it.
+#[derive(Clone, Debug)]
+struct Wave {
+    columns: Vec<(f32, f32)>,
+    column_frames: u64,
+    scale: f32,
+    frames: u64,
+}
+
+impl Wave {
+    fn lane(&self) -> LaneWave<'_> {
+        LaneWave {
+            columns: &self.columns,
+            column_frames: self.column_frames,
+            scale: self.scale,
+            frames: self.frames,
+        }
+    }
+}
+
+/// The waves of the lanes of [`GROWING_LANES`], in their order.
+type Waves = [Option<Wave>; 7];
+
+/// No lane has a wave.
+fn no_wave() -> Waves {
+    Default::default()
+}
+
+/// The original lane alone has a wave.
+fn original_wave(wave: Wave) -> Waves {
+    let mut waves = no_wave();
+    waves[6] = Some(wave);
+    waves
+}
+
 /// The status row and the lanes of a growing song (M3 of listen-along),
-/// with the status row of the capture while it runs.  The state is the
+/// with the status row of the capture while it runs.  Each lane draws its
+/// wave of `waves` (M2 and M4 of graphs-while-live).  The state is the
 /// last press.
 fn growing_harness(
     listening: Option<Listening>,
     row: GrowingRow,
+    waves: Waves,
 ) -> Harness<'static, Option<Press>> {
     let mut h = Harness::builder()
         .with_size(SIZE)
@@ -167,7 +205,7 @@ fn growing_harness(
                     }
                     ui.add_space(8.0);
                     let view = view_frames(row.live);
-                    for name in GROWING_LANES {
+                    for (name, wave) in GROWING_LANES.into_iter().zip(&waves) {
                         ui.horizontal(|ui| {
                             ui.add_sized([200.0, 60.0], eframe::egui::Label::new(name));
                             let (resp, painter) = ui.allocate_painter(
@@ -184,7 +222,15 @@ fn growing_harness(
                             } else {
                                 eframe::egui::Color32::from_rgb(90, 160, 230)
                             };
-                            paint_growing_lane(&painter, resp.rect, view, &span, color);
+                            let wave = wave.as_ref().map(Wave::lane);
+                            paint_growing_lane(
+                                &painter,
+                                resp.rect,
+                                view,
+                                &span,
+                                wave.as_ref(),
+                                color,
+                            );
                         });
                     }
                 });
@@ -245,7 +291,7 @@ fn sound(frames: u64) -> Listening {
 #[test]
 fn a_growing_song_says_what_plays_and_go_live_gives_its_press() {
     let row = playing_row();
-    let mut h = growing_harness(Some(sound(row.live)), row.clone());
+    let mut h = growing_harness(Some(sound(row.live)), row.clone(), no_wave());
     assert!(h.query_by_label(&row.line()).is_some(), "{}", row.line());
     assert!(h.query_by_label(STOP_BUTTON).is_some());
     h.get_by_label(GO_LIVE_BUTTON).click();
@@ -256,7 +302,7 @@ fn a_growing_song_says_what_plays_and_go_live_gives_its_press() {
 #[test]
 fn go_live_is_off_before_the_stems_play_and_stays_after_the_stop() {
     let first = first_part_row();
-    let h = growing_harness(Some(sound(first.live)), first.clone());
+    let h = growing_harness(Some(sound(first.live)), first.clone(), no_wave());
     assert!(
         h.query_by_label(&first.line()).is_some(),
         "{}",
@@ -264,7 +310,7 @@ fn go_live_is_off_before_the_stems_play_and_stays_after_the_stop() {
     );
     assert!(h.query_by_label(GO_LIVE_BUTTON).is_none());
     let row = playing_row();
-    let stopped = growing_harness(None, row.clone());
+    let stopped = growing_harness(None, row.clone(), no_wave());
     assert!(stopped.query_by_label(&row.line()).is_some());
     assert!(
         stopped.query_by_label(STOP_BUTTON).is_none(),
@@ -278,7 +324,7 @@ fn go_live_is_off_before_the_stems_play_and_stays_after_the_stop() {
 #[test]
 fn with_no_live_stems_the_row_says_why_and_go_live_is_off() {
     let row = no_live_row();
-    let h = growing_harness(Some(sound(row.live)), row.clone());
+    let h = growing_harness(Some(sound(row.live)), row.clone(), no_wave());
     assert!(h.query_by_label(&row.line()).is_some(), "{}", row.line());
     assert!(row.line().ends_with(NO_SINK_TEXT), "{}", row.line());
     assert!(h.query_by_label(GO_LIVE_BUTTON).is_none());
@@ -290,14 +336,225 @@ fn growing_snapshots() {
     let _render = one_render_at_a_time();
     let mut results = SnapshotResults::new();
     let first = first_part_row();
-    let mut h = growing_harness(Some(sound(first.live)), first);
+    let mut h = growing_harness(Some(sound(first.live)), first, no_wave());
     results.add(h.try_snapshot("growing_first_part"));
     let row = playing_row();
-    let mut h = growing_harness(Some(sound(row.live)), row);
+    let mut h = growing_harness(Some(sound(row.live)), row, no_wave());
     results.add(h.try_snapshot("growing_playing"));
     let row = no_live_row();
-    let mut h = growing_harness(Some(sound(row.live)), row);
+    let mut h = growing_harness(Some(sound(row.live)), row, no_wave());
     results.add(h.try_snapshot("growing_no_live"));
+}
+
+/// The line segments that one lane of 860 by 60 points paints alone, in
+/// their order, with the lane's rectangle.
+fn lane_segments(
+    view: u64,
+    span: &LaneSpan,
+    wave: Option<&LaneWave>,
+) -> (eframe::egui::Rect, Vec<[eframe::egui::Pos2; 2]>) {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())),
+        ..Default::default()
+    };
+    let mut rect = egui::Rect::NOTHING;
+    let mut output = ctx.run_ui(input, |ui| {
+        let (resp, painter) = ui.allocate_painter(egui::vec2(860.0, 60.0), egui::Sense::hover());
+        rect = resp.rect;
+        let color = egui::Color32::from_gray(90);
+        paint_growing_lane(&painter, rect, view, span, wave, color);
+    });
+    output.textures_delta.clear();
+    let segments = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, .. } => Some(*points),
+            _ => None,
+        })
+        .collect();
+    (rect, segments)
+}
+
+/// A segment of the wave: the lines of the band slope.
+fn is_vertical([a, b]: &[eframe::egui::Pos2; 2]) -> bool {
+    a.x == b.x
+}
+
+/// Test 9 of M2 of graphs-while-live: a lane paints one vertical line for
+/// each pixel of its wave, up to the frames of the wave, with the scale of
+/// the wave, and before the lines of the band.
+fn assert_the_shapes_of_a_wave() {
+    let view = 860_000;
+    let columns: Vec<(f32, f32)> = (0..2_580)
+        .map(|i| 0.2 + 0.006 * (i % 100) as f32)
+        .map(|a| (-a, 0.5 * a))
+        .collect();
+    let wave = LaneWave {
+        columns: &columns,
+        column_frames: 250,
+        scale: 1.25,
+        frames: 645_000,
+    };
+    let pixels: Vec<(usize, f32, f32)> = wave_pixels(&wave, view, 860).collect();
+    assert_eq!(pixels.len(), 645, "the wave ends at 3/4 of the view");
+    let original = lane_span(true, view, 0);
+    let (rect, segments) = lane_segments(view, &original, Some(&wave));
+    assert_eq!(rect.width(), 860.0);
+    let vertical: Vec<_> = segments.iter().filter(|s| is_vertical(s)).collect();
+    assert_eq!(vertical.len(), 645, "one line for each pixel of the wave");
+    assert_eq!(segments.len(), 645, "the original lane has no band");
+    let end = rect.left() + 645.0;
+    assert!(
+        vertical
+            .iter()
+            .all(|[a, _]| a.x >= rect.left() && a.x < end),
+        "no line at or after the frames of the wave"
+    );
+    assert!(
+        vertical.iter().any(|[a, _]| a.x == end - 0.5),
+        "the last line is at the last pixel before the frames of the wave"
+    );
+    let (_, low, high) = pixels[0];
+    let (mid, half) = (rect.center().y, 60.0 * 0.45 * 1.25);
+    let left = rect.left() + 0.5;
+    assert_eq!(
+        *vertical[0],
+        [
+            eframe::egui::pos2(left, mid - high * half),
+            eframe::egui::pos2(left, mid - low * half - 0.5)
+        ],
+        "a line spans the high and the low of its pixel, with the scale"
+    );
+    let (_, none) = lane_segments(view, &original, None);
+    assert_eq!(none.len(), 0, "no wave, no line");
+    let empty = LaneWave {
+        columns: &[],
+        ..wave
+    };
+    let (_, none) = lane_segments(view, &original, Some(&empty));
+    assert_eq!(none.len(), 0, "no column, no line");
+    // A lane with a band, as a stem of M4: the band stays on top.
+    let stem = lane_span(false, view, view / 2);
+    let (_, segments) = lane_segments(view, &stem, Some(&wave));
+    let first_sloped = segments.iter().position(|s| !is_vertical(s));
+    let last_vertical = segments.iter().rposition(is_vertical);
+    assert_eq!(last_vertical, Some(644), "the wave of a lane with a band");
+    assert_eq!(first_sloped, Some(645), "each line comes before the band");
+}
+
+/// A wave whose columns end at 3/4 of `live`: a triangle of 200 columns.
+fn three_quarter_wave(live: u64) -> Wave {
+    let column_frames = 2_048;
+    let count = live * 3 / 4 / column_frames;
+    let columns = (0..count)
+        .map(|i| (i % 200) as f32 / 200.0)
+        .map(|t| 0.1 + 0.8 * (1.0 - (2.0 * t - 1.0).abs()))
+        .map(|a| (-a, 0.75 * a))
+        .collect();
+    Wave {
+        columns,
+        column_frames,
+        scale: 1.0 / 0.9,
+        frames: count * column_frames,
+    }
+}
+
+/// Tests 8 and 9 of M2 of graphs-while-live: the original lane of a
+/// growing song draws its waveform, to the frames of its wave.
+#[test]
+fn growing_original_wave() {
+    assert_the_shapes_of_a_wave();
+    let _render = one_render_at_a_time();
+    let row = playing_row();
+    let wave = three_quarter_wave(row.live);
+    let mut h = growing_harness(Some(sound(row.live)), row, original_wave(wave));
+    h.snapshot("growing_original_wave");
+}
+
+/// The shapes of a stem lane of M4 of graphs-while-live, and test 7 of
+/// M5: the wave ends at the playable edge, where the band starts.  The
+/// band stays on top.
+fn assert_the_shapes_of_a_stem_wave() {
+    let (view, edge) = (860_000, 400_000);
+    let columns: Vec<(f32, f32)> = (0..2_580)
+        .map(|i| 0.2 + 0.006 * (i % 100) as f32)
+        .map(|a| (-a, 0.5 * a))
+        .collect();
+    let wave = LaneWave {
+        columns: &columns,
+        column_frames: 250,
+        scale: 1.25,
+        frames: edge,
+    };
+    let span = lane_span(false, view, edge);
+    assert_eq!(span.band, Some(edge..view));
+    let (rect, segments) = lane_segments(view, &span, Some(&wave));
+    let x_of = |frames: u64| rect.left() + frames as f32 / 1_000.0;
+    let vertical: Vec<_> = segments.iter().filter(|s| is_vertical(s)).collect();
+    assert_eq!(wave_pixels(&wave, view, 860).count(), 400);
+    assert_eq!(vertical.len(), 400, "one line for each pixel of the wave");
+    assert!(
+        vertical
+            .iter()
+            .all(|[a, _]| a.x >= rect.left() && a.x < x_of(edge)),
+        "no line at or after the playable edge"
+    );
+    assert!(
+        vertical.iter().any(|[a, _]| a.x == x_of(edge) - 0.5),
+        "the last line is at the last pixel before the playable edge"
+    );
+    let sloped: Vec<_> = segments.iter().filter(|s| !is_vertical(s)).collect();
+    assert!(
+        sloped.len() > 10,
+        "the band has its lines: {}",
+        sloped.len()
+    );
+    assert!(
+        sloped.iter().all(|[a, _]| a.x >= x_of(edge) - 60.0),
+        "the band starts at the playable edge, less one lane height for the slope"
+    );
+    let first_sloped = segments.iter().position(|s| !is_vertical(s));
+    let last_vertical = segments.iter().rposition(is_vertical);
+    assert_eq!(last_vertical, Some(399));
+    assert_eq!(first_sloped, Some(400), "each line comes before the band");
+}
+
+/// The wave of stem `stem` to the frame `ready`: a triangle whose period
+/// and height are the stem's own.
+fn stem_wave(stem: usize, ready: u64) -> Wave {
+    let column_frames = 2_048;
+    let period = 120 + 40 * stem as u64;
+    let height = 0.3 + 0.1 * stem as f32;
+    let columns = (0..ready.div_ceil(column_frames))
+        .map(|i| (i % period) as f32 / period as f32)
+        .map(|t| height * (0.1 + 0.9 * (1.0 - (2.0 * t - 1.0).abs())))
+        .map(|a| (-a, 0.75 * a))
+        .collect();
+    Wave {
+        columns,
+        column_frames,
+        scale: 1.0 / height,
+        frames: ready,
+    }
+}
+
+/// Test 15 of M4 of graphs-while-live, and test 7 of M5: each stem lane
+/// of a growing song draws its waveform to the playable edge, where its
+/// fill ends and the band starts, as `Link::stem_wave` gives it.
+#[test]
+fn growing_stem_waves() {
+    assert_the_shapes_of_a_stem_wave();
+    let _render = one_render_at_a_time();
+    let row = playing_row();
+    let mut waves = original_wave(three_quarter_wave(row.live));
+    for (stem, wave) in waves.iter_mut().take(6).enumerate() {
+        *wave = Some(stem_wave(stem, row.edge));
+    }
+    let mut h = growing_harness(Some(sound(row.live)), row, waves);
+    h.snapshot("growing_stem_waves");
 }
 
 #[test]

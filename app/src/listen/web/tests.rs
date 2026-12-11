@@ -1142,7 +1142,7 @@ async fn a_gone_session_ends_the_writes() {
     store::test_wipe().await;
     let (_guard, seen) = scripted(Script::GoneAt(1), Rc::new(Cell::new(true)));
     let (left, right) = tone(RATE as usize, 0.25);
-    let Some((running, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await
+    let Some((_running, done)) = play_through(&left, &right, options(usize::MAX, usize::MAX)).await
     else {
         return;
     };
@@ -1157,17 +1157,9 @@ async fn a_gone_session_ends_the_writes() {
     );
     assert!(seen.iter().all(|s| matches!(s, Seen::Block { .. })));
     assert_eq!(store::test_writes(), 0);
-    // The fake writer keeps the stream of the lost file open: end it, so a
-    // wipe can remove the folder.
-    drop(_guard);
-    if let Some(id) = running.session() {
-        let end = WriteRequest::End {
-            within: store::session_folder(&id),
-            rel: store::CAPTURE_FILE.into(),
-            size: None,
-        };
-        let _ = crate::writer::client().write(&end).await;
-    }
+    // The fake writer keeps the stream of the lost file open.  The clear
+    // ends it, here and in the next test when this test ends early
+    // (TD-127).
     store::test_wipe().await;
 }
 

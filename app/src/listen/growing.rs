@@ -6,6 +6,12 @@
 //! that the capture glue, the separator's `onmessage` and `StemApp` share.
 //! Each of them runs outside egui frames too, so a hidden tab keeps the
 //! ready count and the reader going.
+//!
+//! The link also holds the waveform of the original lane (M2 of
+//! graphs-while-live).  The capture glue gives it
+//! the kept samples of each block that the backlog accepts.  It holds the
+//! waveform of each stem too (M4).  The separator's `onmessage` gives it
+//! the peaks of each `stored`.
 
 use crate::lane_store::LaneStore;
 use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
@@ -63,7 +69,8 @@ pub fn lane_paths(id: &str) -> Vec<String> {
 }
 
 /// The shown song of a growing capture, at the click: 7 stored lanes of
-/// [`super::LIMIT_FRAMES`] frames with no waveform.  The reader takes each
+/// [`super::LIMIT_FRAMES`] frames with empty overviews.  The link holds
+/// the waveform of each lane while the song grows.  The reader takes each
 /// lane's path from the link.
 pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     let frames = super::LIMIT_FRAMES;
@@ -156,6 +163,14 @@ pub struct Link {
     ending: Cell<bool>,
     /// The token of the end's open, so a failed open ends the growth.
     end_token: Cell<Option<u64>>,
+    /// The waveform of the original lane: the columns of the samples that
+    /// the capture accepted, in the order of the file (M2 of
+    /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
+    original: RefCell<super::LaneOverview>,
+    /// The waveform of each stem: the peaks of each `stored` of the job
+    /// (M4 of graphs-while-live).  A failure of the stems removes them.
+    /// Unusable peaks suspend them until the job ends.
+    stems: RefCell<super::StemOverviews>,
 }
 
 impl Link {
@@ -203,6 +218,8 @@ impl Link {
             kept: Cell::new(false),
             ending: Cell::new(false),
             end_token: Cell::new(None),
+            original: RefCell::new(super::LaneOverview::new()),
+            stems: RefCell::new(super::StemOverviews::new()),
         }
     }
 
@@ -231,6 +248,59 @@ impl Link {
         self.live.set(frames as u64);
     }
 
+    /// The capture accepted the samples `kept` of a block, interleaved
+    /// stereo: the waveform of the original lane takes them.  It borrows
+    /// the block (MEM-1).
+    pub fn put_original(&self, kept: &[f32]) {
+        self.original.borrow_mut().put(kept);
+    }
+
+    /// Gives `f` the waveform of the original lane: its whole columns, its
+    /// scale, and the frames to draw to: the frames of the columns, and at
+    /// most the limit of the trim.  After the trim,
+    /// the waveform ends at the last kept frame, or at the last whole
+    /// column before it.  Its last line reads the whole column that holds
+    /// the last frame of the waveform.  So that line can hold samples of
+    /// less than one column after the kept song.
+    pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
+        let limit = self.limit.get().unwrap_or(u64::MAX);
+        f(&self.original.borrow().wave(limit))
+    }
+
+    /// Gives `f` the waveform of the stem with the name `name`: its whole
+    /// columns, its scale, and the frames to draw to.  They are the frames
+    /// of the columns, and at most `edge`.  The lanes view gives the
+    /// playable edge, so one value ends the fill of the lane, starts its
+    /// band and ends its waveform.  While the song grows, the playable edge is a block
+    /// boundary at or before the ready count.  After `done`, it is the
+    /// ready count.  The ready count is at most the limit of the trim, and
+    /// is 0 after a failure.  `f` gets `None` for a name that `STEMS`
+    /// lacks.
+    pub fn stem_wave<R>(
+        &self,
+        name: &str,
+        edge: u64,
+        f: impl FnOnce(Option<&super::LaneWave>) -> R,
+    ) -> R {
+        f(self.stems.borrow().wave_of(name, edge).as_ref())
+    }
+
+    /// The cause, while the stem lanes are suspended
+    /// ([`super::StemOverviews::suspended`]).
+    pub fn stems_suspended(&self) -> Option<String> {
+        self.stems.borrow().suspended().map(str::to_string)
+    }
+
+    /// The log line of the waveform of the original lane
+    /// ([`super::original_wave_line`]), with the frames that the lane draws
+    /// to.  After the trim, they are the frames of [`Link::original_wave`]:
+    /// the last line of the lane can read samples after them.
+    pub fn original_wave_line(&self) -> String {
+        self.original_wave(|wave| {
+            super::original_wave_line(wave.columns.len(), wave.column_frames, wave.frames)
+        })
+    }
+
     /// The live edge: the frames that the capture accepted.
     pub fn live(&self) -> u64 {
         self.live.get()
@@ -244,9 +314,13 @@ impl Link {
     /// The stop trimmed the zeros at the end of the capture: the kept song
     /// has `frames` frames (M4).  It lowers the ready count to them, and
     /// each later `stored` and `done` keeps it there.  The capture glue
-    /// calls it before the end of the job, outside egui frames.
+    /// calls it before the end of the job, outside egui frames.  From now,
+    /// the waveform of the original lane ends at the limit, or at the last
+    /// whole column before it.  Its last line reads its whole column.  The
+    /// link logs its line once, which `e2e capture-separate` reads.
     pub fn trim(&self, frames: usize) {
         self.limit.set(Some(frames as u64));
+        log::info!("{}", self.original_wave_line());
         if !self.failed.get() {
             self.params
                 .set_ready(self.params.ready().min(frames as u64));
@@ -297,12 +371,38 @@ impl Link {
         Some(super::first_part_estimate(c, since_t1, delay))
     }
 
-    /// A `stored` of the capture's job: the stems hold `frames` frames.
-    /// The first sets the time of the automatic start: now, plus the start
-    /// delay of chunk 0's time (M4).
-    pub fn stored(&self, frames: usize) {
+    /// A `stored` of the capture's job: the stems hold `frames` frames of
+    /// the `len` known frames of the song.  `peaks` holds the new peak
+    /// columns of each stem of `stems`, or is unusable.  The waveform of
+    /// each stem takes its list, by its name.
+    /// The first `stored` sets the time of the automatic start: now, plus
+    /// the start delay of chunk 0's time (M4).  After a failure, a
+    /// `stored` changes nothing.  A `stored` with columns logs the line of
+    /// the stem lanes ([`super::StemOverviews::line`]) after "listen: ".
+    ///
+    /// Peaks never end the job.  Unusable peaks, and columns that do not
+    /// fit `frames`, suspend the stem lanes until the job ends
+    /// ([`super::StemOverviews::take`]).  The link then logs
+    /// [`super::suspended_line`] one time after "listen: ", and no more
+    /// line of the stem lanes.  The ready count rises as with good peaks.
+    pub fn stored(
+        &self,
+        frames: usize,
+        len: usize,
+        stems: &[String],
+        peaks: &stem_protocol::Peaks,
+    ) {
         if self.failed.get() {
             return;
+        }
+        let line = {
+            let mut overviews = self.stems.borrow_mut();
+            let took = overviews.take(stems, frames, len, peaks);
+            overviews.line_after(&took, frames)
+        };
+        if let Some(line) = line {
+            // `e2e capture-separate` reads the line of the stem lanes.
+            log::info!("listen: {line}");
         }
         self.params.set_ready(self.ready_of(frames));
         let now = lg_now();
@@ -339,13 +439,15 @@ impl Link {
         }
     }
 
-    /// A failure of the stems: the player pauses and reads no more.  The
-    /// user hears a tab capture again.  The monitor of an input capture
+    /// A failure of the stems: the player pauses and reads no more, and the
+    /// stems lose their waveforms.  The original lane keeps its waveform.
+    /// The user hears a tab capture again.  The monitor of an input capture
     /// stays at 0, since the output can be the loopback device (M4).
     pub fn fail(&self) {
         self.failed.set(true);
         self.params.playing.store(false, Relaxed);
         self.params.set_ready(0);
+        self.stems.borrow_mut().clear();
         if self.source == super::Source::Tab {
             lg_set_gain(&self.gain.borrow(), 1.0);
         }

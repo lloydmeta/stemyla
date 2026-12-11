@@ -191,6 +191,140 @@ pub(super) fn stopped_frames(line: &str) -> Option<f64> {
     number_after(line, "): ")
 }
 
+/// The columns, the frames of a column and the frames of a `listen: the
+/// original lane has C columns of F frames, N frames` line.
+pub(super) fn original_wave_of(line: &str) -> Option<(f64, f64, f64)> {
+    Some((
+        number_after(line, "the original lane has ")?,
+        number_after(line, " columns of ")?,
+        number_after(line, " frames, ")?,
+    ))
+}
+
+/// Whether `line`, the page's line of the wave of the original lane at
+/// the stop, is the waveform of a kept song of `kept_frames` frames.  The
+/// wave has 1 to 4,096 columns of 256 frames times a power of two.  It
+/// ends in its columns, and at most at the kept frames.  It lacks less
+/// than one column of the kept song.
+pub(super) fn original_wave_ok(
+    line: Option<&str>,
+    kept_frames: f64,
+) -> std::result::Result<(), String> {
+    let line = line.ok_or("the page logged no line of the original lane")?;
+    let (columns, column_frames, frames) =
+        original_wave_of(line).ok_or_else(|| format!("the line lacks a number: {line}"))?;
+    let doublings = column_frames / stem_protocol::PEAK_COLUMN_FRAMES as f64;
+    let rules = [
+        ((1.0..=4_096.0).contains(&columns), "1 to 4,096 columns"),
+        (
+            doublings >= 1.0 && doublings.log2().fract() == 0.0,
+            "columns of 256 frames times a power of two",
+        ),
+        (frames <= columns * column_frames, "frames in the columns"),
+        (frames <= kept_frames, "at most the kept frames"),
+        (
+            kept_frames - frames < column_frames,
+            "less than one column of the kept song lacks",
+        ),
+    ];
+    match rules.iter().find(|(holds, _)| !holds) {
+        Some((_, rule)) => Err(format!(
+            "not {rule}: {columns} columns of {column_frames} frames, {frames} frames, \
+             {kept_frames} kept frames"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The numbers of a `the stem lanes at N stored frames have columns of F
+/// frames: bass C (peak P), ...` line.  The link of a growing song logs it
+/// after "listen: ", and the separator logs the line of a normal
+/// separation after "separator: " (M5 of graphs-while-live).
+#[derive(Debug, PartialEq)]
+pub(super) struct StemLanes {
+    stored: f64,
+    column_frames: f64,
+    /// The columns and the peak of each stem of `STEMS`.
+    stems: Vec<(f64, f64)>,
+}
+
+/// The numbers of the page's line of the stem lanes, after any prefix.
+/// `None` for a line that lacks a number, or a stem of `STEMS` in its
+/// place.
+pub(super) fn stem_waves_of(line: &str) -> Option<StemLanes> {
+    let key = "the stem lanes at ";
+    let line = &line[line.find(key)?..];
+    let stored = number_after(line, key)?;
+    let column_frames = number_after(line, " stored frames have columns of ")?;
+    let (_, lanes) = line.split_once(" frames: ")?;
+    let lanes: Vec<&str> = lanes.split(", ").collect();
+    if lanes.len() != stem_protocol::STEMS.len() {
+        return None;
+    }
+    let stems = stem_protocol::STEMS
+        .iter()
+        .zip(lanes)
+        .map(|(name, lane)| {
+            let key = format!("{name} ");
+            let numbers = lane.strip_prefix(&key)?;
+            Some((number_after(lane, &key)?, number_after(numbers, " (peak ")?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(StemLanes {
+        stored,
+        column_frames,
+        stems,
+    })
+}
+
+/// Whether `line`, the page's line of the stem lanes after a `stored`, is
+/// the waveforms of the stored frames.  It reads one line, so the order
+/// of the page's lines does not matter.  Each stem has the same count of
+/// columns, 1 to 4,096, of 256 frames times a power of two.  The columns
+/// pass the stored frames by less than 256 frames: the short last column.
+/// They lack less than one column of the stored frames.  Each peak is
+/// from 0 to 1, and at least one is above 0.  No peak passes 1: the
+/// worker makes the peaks from the 16-bit values of the stem files.
+pub(super) fn stem_waves_ok(line: &str) -> std::result::Result<(), String> {
+    let StemLanes {
+        stored,
+        column_frames,
+        stems,
+    } = stem_waves_of(line).ok_or_else(|| format!("the line lacks a stem or a number: {line}"))?;
+    let (columns, _) = stems[0];
+    let held = columns * column_frames;
+    let first = stem_protocol::PEAK_COLUMN_FRAMES as f64;
+    let doublings = column_frames / first;
+    let rules = [
+        (
+            doublings >= 1.0 && doublings.log2().fract() == 0.0,
+            "columns of 256 frames times a power of two",
+        ),
+        (
+            stems.iter().all(|(count, _)| *count == columns),
+            "the same count of columns in each stem",
+        ),
+        ((1.0..=4_096.0).contains(&columns), "1 to 4,096 columns"),
+        (
+            held < stored + first,
+            "columns that pass the stored frames by less than 256 frames",
+        ),
+        (
+            stored - held < column_frames,
+            "less than one column of the stored frames lacks",
+        ),
+        (
+            stems.iter().all(|(_, peak)| (0.0..=1.0).contains(peak)),
+            "each peak from 0 to 1",
+        ),
+        (stems.iter().any(|(_, peak)| *peak > 0.0), "a peak above 0"),
+    ];
+    match rules.iter().find(|(holds, _)| !holds) {
+        Some((_, rule)) => Err(format!("not {rule}: {line}")),
+        None => Ok(()),
+    }
+}
+
 /// The session of a `listen:` line that names one.
 pub(super) fn session_of(line: &str) -> Option<String> {
     let rest = &line[line.find("session ")? + "session ".len()..];
@@ -884,7 +1018,11 @@ fn stems_kept(p: &mut Page, session: &str, after: f64, secs: u64) -> Result<Valu
 
 /// `e2e capture-separate` (M2 of `plans/completed/listen-along.md`): with the
 /// model loaded, a capture on the fake route separates while it grows.
-/// While the app's tab is hidden, a `.part` file grows.  After the stop,
+/// While the app's tab is hidden, a `.part` file grows.  At the stop, the
+/// page's line of the original lane is the waveform of the kept song
+/// ([`original_wave_ok`], M2 of graphs-while-live).  The first line of the
+/// stem lanes after the click has columns for its stored frames in each
+/// stem, and they are not all zero ([`stem_waves_ok`], M4).  After the stop,
 /// the capture opens with its stems.  Then "Separate 6 stems" separates
 /// the opened capture again, from the `mix.f32` that the open decoded from
 /// the stopped capture file.  Each new stem file has the SHA-256 of the
@@ -987,6 +1125,39 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         l.contains("listen: capture stopped (User)")
     })?;
     p.check(stopped.is_some(), "the capture stops");
+    // The link logs the line at the trim, before the line of the stop.
+    let wave = p.log[from..]
+        .iter()
+        .find(|l| l.contains("listen: the original lane has "))
+        .cloned();
+    let kept_frames = stopped.as_deref().and_then(stopped_frames).unwrap_or(0.0);
+    let wave_ok = original_wave_ok(wave.as_deref(), kept_frames);
+    p.check(
+        wave_ok.is_ok(),
+        &format!(
+            "the original lane has the waveform of the kept song: {wave:?} with {kept_frames} kept frames{}",
+            wave_ok.err().map(|e| format!(" ({e})")).unwrap_or_default()
+        ),
+    );
+    // A `.part` file grew before the stop, so a `stored` came before it.
+    let stems = p.log[started..]
+        .iter()
+        .find(|l| l.contains("listen: the stem lanes at "))
+        .cloned();
+    let stems_ok = stems
+        .as_deref()
+        .ok_or_else(|| "the page logged no line of the stem lanes".to_string())
+        .and_then(stem_waves_ok);
+    p.check(
+        stems_ok.is_ok(),
+        &format!(
+            "each stem lane has columns after a stored, and they are not all zero: {stems:?}{}",
+            stems_ok
+                .err()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        ),
+    );
     let ended = p.wait_for(
         from,
         MODEL_RUN_SECS_OF_A_CAPTURE,
@@ -1052,6 +1223,10 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
         same_stems(&first, &second),
         &format!("each stem file of the growing separation equals the separation of the stopped capture: {first:?} and {second:?}"),
     );
+    // The two separations: the growing song's, and that of the opened
+    // capture.
+    let (ok, what) = super::no_suspended_graphs_check(&p.log[started..]);
+    p.check(ok, &what);
     let errors = p.errors();
     p.check(
         errors.is_empty(),
@@ -1714,6 +1889,228 @@ mod tests {
             kept_line("17958"),
             "song kept in browser storage as session 17958"
         );
+    }
+
+    /// Test 18 of M2 of graphs-while-live: the line of the wave of the
+    /// original lane passes only as the waveform of the kept song.
+    #[test]
+    fn the_line_of_the_original_wave_is_checked_against_the_kept_frames() {
+        let line = |columns: u32, column_frames: u32, frames: u32| {
+            format!(
+                "[9.0s] console.info: [app::listen::growing] app/src/listen/growing.rs:275: \
+                 listen: the original lane has {columns} columns of {column_frames} frames, \
+                 {frames} frames"
+            )
+        };
+        let good = line(1_378, 256, 352_768);
+        assert_eq!(
+            original_wave_of(&good),
+            Some((1_378.0, 256.0, 352_768.0)),
+            "the three numbers"
+        );
+        assert_eq!(original_wave_ok(Some(&good), 352_800.0), Ok(()));
+        assert_eq!(
+            original_wave_ok(Some(&line(1_378, 256, 352_000)), 352_000.0),
+            Ok(()),
+            "a trimmed song: the wave ends at the kept frames"
+        );
+        assert_eq!(
+            original_wave_ok(Some(&line(4_096, 512, 2_097_152)), 2_097_663.0),
+            Ok(()),
+            "the most columns, of 512 frames, and a gap of 511 frames"
+        );
+        assert_eq!(original_wave_ok(Some(&line(1, 256, 256)), 256.0), Ok(()));
+        let bad = [
+            (None, 352_800.0, "no line"),
+            (
+                Some("listen: the original lane has 3 columns of 256 frames".to_string()),
+                768.0,
+                "a line with two numbers",
+            ),
+            (Some(line(0, 256, 0)), 100.0, "0 columns"),
+            (
+                Some(line(4_097, 256, 1_048_832)),
+                1_048_832.0,
+                "4,097 columns",
+            ),
+            (
+                Some(line(1_176, 300, 352_800)),
+                352_800.0,
+                "columns of 300 frames",
+            ),
+            (
+                Some(line(2_756, 128, 352_768)),
+                352_800.0,
+                "columns of 128 frames",
+            ),
+            (
+                Some(line(459, 768, 352_512)),
+                352_800.0,
+                "columns of 3 times 256 frames",
+            ),
+            (
+                Some(line(1_378, 256, 352_769)),
+                352_800.0,
+                "frames past the columns",
+            ),
+            (
+                Some(line(1_378, 256, 352_768)),
+                352_767.0,
+                "frames past the kept frames",
+            ),
+            (
+                Some(line(1_378, 256, 352_768)),
+                353_024.0,
+                "a gap of one column",
+            ),
+            (
+                Some(line(1_000, 256, 256_000)),
+                352_800.0,
+                "a gap of more columns",
+            ),
+        ];
+        for (line, kept, why) in bad {
+            assert!(original_wave_ok(line.as_deref(), kept).is_err(), "{why}");
+        }
+    }
+
+    /// Test 18 of M4 of graphs-while-live: the line of the stem lanes
+    /// passes only as the waveforms of its stored frames.  Test 15 of M5:
+    /// each rule reads the line of the link ("listen: ") and the line of
+    /// the separator ("separator: ") the same.
+    #[test]
+    fn the_line_of_the_stem_lanes_is_checked_against_its_stored_frames() {
+        let line_of = |stored: u32, column_frames: u32, lanes: [(u32, &str); 6]| {
+            let lanes: Vec<String> = stem_protocol::STEMS
+                .iter()
+                .zip(lanes)
+                .map(|(name, (columns, peak))| format!("{name} {columns} (peak {peak})"))
+                .collect();
+            format!(
+                "[9.0s] console.info: [app::listen::growing] app/src/listen/growing.rs:380: \
+                 listen: the stem lanes at {stored} stored frames have columns of \
+                 {column_frames} frames: {}",
+                lanes.join(", ")
+            )
+        };
+        let peaks = ["0.412", "0.731", "0.000", "0.500", "1.000", "0.001"];
+        let line = |stored: u32, column_frames: u32, columns: u32| {
+            line_of(stored, column_frames, peaks.map(|peak| (columns, peak)))
+        };
+        let good = line(20_000, 256, 78);
+        assert_eq!(
+            stem_waves_of(&good),
+            Some(StemLanes {
+                stored: 20_000.0,
+                column_frames: 256.0,
+                stems: vec![
+                    (78.0, 0.412),
+                    (78.0, 0.731),
+                    (78.0, 0.0),
+                    (78.0, 0.5),
+                    (78.0, 1.0),
+                    (78.0, 0.001)
+                ]
+            }),
+            "the numbers of the line"
+        );
+        // The form that test 16 of `app/src/listen.rs` pins, after the
+        // prefix of the link: change the two together.  This test does not
+        // read the code of the app.
+        assert_eq!(
+            good.split_once("growing.rs:380: listen: ")
+                .map(|(_, line)| line),
+            Some(
+                "the stem lanes at 20000 stored frames have columns of 256 frames: \
+                 bass 78 (peak 0.412), drums 78 (peak 0.731), other 78 (peak 0.000), \
+                 vocals 78 (peak 0.500), guitar 78 (peak 1.000), piano 78 (peak 0.001)"
+            )
+        );
+        assert_eq!(stem_waves_ok(&good), Ok(()));
+        // The line of a normal separation, as the separator logs it.
+        let of_separator = |line: &str| {
+            let separated = line.replace(
+                "[app::listen::growing] app/src/listen/growing.rs:380: listen: ",
+                "[app::separator] app/src/separator.rs:420: separator: ",
+            );
+            assert_ne!(separated, line, "the line has the prefix of the link");
+            separated
+        };
+        let separated = of_separator(&good);
+        assert!(
+            separated.contains("separator: the stem lanes at 20000 stored frames")
+                && !separated.contains("listen"),
+            "{separated}"
+        );
+        assert_eq!(stem_waves_of(&separated), stem_waves_of(&good));
+        assert_eq!(stem_waves_ok(&separated), Ok(()));
+        assert_eq!(stem_waves_ok(&line(256, 256, 1)), Ok(()), "one column");
+        assert_eq!(
+            stem_waves_ok(&line(868, 256, 4)),
+            Ok(()),
+            "the last stored: a short last column"
+        );
+        assert_eq!(
+            stem_waves_ok(&line(1_048_932, 512, 2_049)),
+            Ok(()),
+            "after a join, the short last column completes a joined column"
+        );
+        assert_eq!(
+            stem_waves_ok(&line(1_049_087, 512, 2_048)),
+            Ok(()),
+            "after a join, less than one joined column lacks"
+        );
+        assert_eq!(
+            stem_waves_ok(&line(2_097_152, 512, 4_096)),
+            Ok(()),
+            "the most columns"
+        );
+        let mut unequal = peaks.map(|peak| (78, peak));
+        unequal[3].0 = 77;
+        let peaks_of =
+            |peaks: [&'static str; 6]| line_of(20_000, 256, peaks.map(|peak| (78, peak)));
+        let bad = [
+            (
+                good.split(" have columns")
+                    .next()
+                    .unwrap_or_default()
+                    .into(),
+                "a line with no column size",
+            ),
+            (good.replace("guitar", "kazoo"), "a stem of STEMS lacks"),
+            (good.replace(" (peak 0.500)", ""), "a stem with no peak"),
+            (line(20_000, 300, 66), "columns of 300 frames"),
+            (line(20_000, 128, 156), "columns of 128 frames"),
+            (line(20_000, 768, 26), "columns of 3 times 256 frames"),
+            (line_of(20_000, 256, unequal), "a stem with fewer columns"),
+            (line(100, 256, 0), "no column"),
+            (line(1_048_832, 256, 4_097), "4,097 columns"),
+            (line(20_000, 256, 80), "columns past the stored frames"),
+            (
+                line(19_712, 256, 78),
+                "columns one first column past the stored frames",
+            ),
+            (line(20_224, 256, 78), "a gap of one column"),
+            (line(1_049_088, 512, 2_048), "a gap of one joined column"),
+            (peaks_of(["0.000"; 6]), "each stem is silent"),
+            (
+                peaks_of(["0.412", "0.731", "0.000", "1.001", "1.000", "0.001"]),
+                "a peak above 1",
+            ),
+            (
+                peaks_of(["0.412", "-0.731", "0.000", "0.500", "1.000", "0.001"]),
+                "a peak below 0",
+            ),
+            (
+                peaks_of(["0.412", "NaN", "0.000", "0.500", "1.000", "0.001"]),
+                "a peak that is no number",
+            ),
+        ];
+        for (line, why) in bad {
+            assert!(stem_waves_ok(&line).is_err(), "{why}: {line}");
+            let separated = of_separator(&line);
+            assert!(stem_waves_ok(&separated).is_err(), "{why}: {separated}");
+        }
     }
 
     /// The checks of `capture-separate` on what its page scripts return.

@@ -16,7 +16,7 @@ This file is the map.  Claude Code loads it into every session.  It gives what i
 * `worker/`: the Web Worker that runs separations (package `stem-worker`).
 * `decoder/`: the page-side Web Worker that decodes a song in blocks into browser storage, and makes stem overviews and classic drums (package `decode-worker`, decision 0019).
 * `writer/`: the page-side Web Worker that writes the page's song-sized files into browser storage through sync access handles (package `write-worker`, TD-103).
-* `protocol/`: the messages between the page and its three workers (package `stem-protocol`).
+* `protocol/`: the messages between the page and its three workers, and the peak columns that the two sides share (package `stem-protocol`).
 * `test-support/`: `skip`, which fails a test that cannot run when `STEMYLA_REQUIRE` asks for evidence; a dev-dependency only.
 * `xtask/`: the static server, the browser test runners (`web-test`, `e2e`), `docs-check`, `publish` and other tools.
 

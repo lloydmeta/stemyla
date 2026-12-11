@@ -17,6 +17,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 synth = { version = "0.1.0", path = "../synth", features = ["files"] }
 roformer = { version = "0.1.0", path = "../roformer" }
+# The column size and the peak columns that `e2e` checks.  Tests also tie
+# the page's default chunk, overlap and stem order to `roformer`'s.
+stem-protocol = { version = "0.1.0", path = "../protocol" }
 # Default features give burn-ndarray rayon threads for the roformer command.
 burn = { version = "0.20.1", features = ["ndarray"] }
 # Reads PyTorch checkpoints (zip + pickle) in Rust, for `roformer-convert`.
@@ -40,8 +43,6 @@ syn = { version = "2.0.119", default-features = false, features = ["full", "visi
 rusty_mp3 = "=1.0.0"
 # A test checks that `e2e capture` knows the words of `STEMYLA_REQUIRE`.
 test-support = { path = "../test-support" }
-# Tests tie the page's default chunk, overlap and stem order to `roformer`'s.
-stem-protocol = { path = "../protocol" }
 
 [lints]
 workspace = true

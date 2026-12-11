@@ -710,7 +710,10 @@ fn commit_choices(paths: &[String], graph: &Graph) -> Vec<Choice> {
 /// in the family, such as `dsp`.  `m4a` is in the closure too, since
 /// `engine` takes it for its tests.  From M3 of `plans/completed/m4a.md`, its
 /// dependent `stem-worker` is outside the family, so a change of `m4a` runs
-/// `engine` alone.  The test
+/// `engine` alone.  `stem-protocol` is in the closure too, since `engine`
+/// takes its peak columns.  Its dependents `stem-worker` and
+/// `write-worker` are outside the family, so a change of `stem-protocol`
+/// also runs `engine` alone.  The test
 /// `the_symphonia_features_of_the_tests_of_m4a_are_engines` and tier
 /// `push` also cover the features of the tests of `m4a`.  A dependent of
 /// `engine` can also turn on features of `engine`: `app` turns on
@@ -1246,7 +1249,7 @@ mod tests {
                 &["dsp", "engine", "m4a", "stem-protocol"],
             ),
             ("dsp", "dsp", &[]),
-            ("engine", "engine", &["dsp", "m4a"]),
+            ("engine", "engine", &["dsp", "m4a", "stem-protocol"]),
             ("m4a", "m4a", &[]),
             ("protocol", "stem-protocol", &[]),
             ("roformer", "roformer", &["test-support"]),
@@ -1672,6 +1675,35 @@ mod tests {
             skip(GPU_DOC),
         ];
         let plan = commit(&["m4a/src/lib.rs"]);
+        assert_eq!(decisions(&plan), with_tail(head, commit_tail()));
+    }
+
+    /// `engine` takes `stem-protocol`, whose dependents `stem-worker` and
+    /// `write-worker` are outside the family of `engine`.  So the crate
+    /// tests of a change of `stem-protocol` can merge features into
+    /// `engine`, and the check also runs `cargo test -p engine` alone.  The
+    /// path is not a strict path of the member.
+    #[test]
+    fn crate_tests_of_stem_protocol_run_engine_alone() {
+        let head = vec![
+            run(FMT),
+            run(DOCS),
+            run(CLIPPY),
+            skip(SYNTH),
+            run(APP),
+            run(APP_ALL),
+            run(WASM),
+            skip(XTASK_REPO),
+            run(
+                "cargo test -p app -p decode-worker -p engine -p stem-protocol -p stem-worker -p write-worker -p xtask",
+            ),
+            skip(TESTS),
+            run(ENGINE),
+            skip(GPU_LIB),
+            skip(GPU_DOC),
+        ];
+        let plan = commit(&["protocol/tests/web.rs"]);
+        assert_eq!(plan.tier, Tier::Commit);
         assert_eq!(decisions(&plan), with_tail(head, commit_tail()));
     }
 

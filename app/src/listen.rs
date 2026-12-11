@@ -10,6 +10,7 @@
 //! and the glue of the devices in `listen/devices.rs`.
 
 use eframe::egui;
+use engine::overview::GrowingOverview;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -1322,18 +1323,384 @@ pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
     }
 }
 
-/// Paints one lane of a growing song: no waveform, a fill and the band.
+/// The waveform of one lane of a growing song.
+#[derive(Clone, Copy, Debug)]
+pub struct LaneWave<'a> {
+    /// Whole columns, each of `column_frames` frames, from frame 0.
+    pub columns: &'a [(f32, f32)],
+    pub column_frames: u64,
+    /// The scale of the lane: `GrowingOverview::scale()`.
+    pub scale: f32,
+    /// The lane draws its wave only before this frame.
+    pub frames: u64,
+}
+
+/// For each pixel of a lane of `pixels` pixels that spans `view` frames:
+/// the pixel, and the lowest low and the highest high of its columns.  The
+/// wave ends at the smallest of `wave.frames`, `view` and the frames of the
+/// columns.  A pixel gives a line only if its first frame is before that
+/// end, and its low and its high are finite.  The last pixel reads the
+/// whole column that holds the last frame before the end.  So when the end
+/// is inside a column, its line can hold samples of less than one column
+/// after the end.  When the end is on a column boundary, its line holds
+/// none.  Each product is in `u64`, since
+/// `x * view` passes 32 bits in the page.  It does not apply the scale.
+pub fn wave_pixels<'a>(
+    wave: &LaneWave<'a>,
+    view: u64,
+    pixels: usize,
+) -> impl Iterator<Item = (usize, f32, f32)> + 'a {
+    let LaneWave {
+        columns,
+        column_frames,
+        frames,
+        ..
+    } = *wave;
+    let held = (columns.len() as u64).saturating_mul(column_frames);
+    let end = frames.min(view).min(held);
+    let first_frame = move |x: usize| x as u64 * view / pixels as u64;
+    (0..pixels)
+        .filter(move |&x| first_frame(x) < end)
+        .filter_map(move |x| {
+            let a = first_frame(x) / column_frames;
+            let b = first_frame(x + 1)
+                .min(end)
+                .div_ceil(column_frames)
+                .max(a + 1);
+            let (low, high) = columns[a as usize..b as usize]
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), column| {
+                    (low.min(column.0), high.max(column.1))
+                });
+            (low.is_finite() && high.is_finite()).then_some((x, low, high))
+        })
+}
+
+/// The overview of one lane of unknown length: of a growing song, or of
+/// a separation that runs.  It needs no `Link` and no JS type.  It holds at
+/// most 4,096 columns, 32 kB.
+#[derive(Default)]
+pub struct LaneOverview {
+    overview: GrowingOverview,
+}
+
+impl LaneOverview {
+    pub fn new() -> LaneOverview {
+        LaneOverview::default()
+    }
+
+    /// Takes samples, interleaved stereo, each frame in its order.  It
+    /// borrows them, and copies none (MEM-1).  Panics on an odd length, as
+    /// [`Capture::push`] does.
+    pub fn put(&mut self, kept: &[f32]) {
+        assert!(
+            kept.len().is_multiple_of(2),
+            "a stereo block has whole frames"
+        );
+        for pair in kept.chunks_exact(2) {
+            self.overview.put_frame(pair[0], pair[1]);
+        }
+    }
+
+    /// Takes peak columns of `stem_protocol::PEAK_COLUMN_FRAMES` frames, in
+    /// their order.  It counts each one as a whole column.  So after the
+    /// short last column of a lane, the frames of the columns can pass the
+    /// frames of the lane by at most 255.
+    pub fn put_columns(&mut self, columns: &[(f32, f32)]) {
+        self.overview.put_columns(columns);
+    }
+
+    /// The wave of the lane, which draws only before `frames`: the whole
+    /// columns, their scale now, and the smaller of `frames` and the frames
+    /// of the columns.  A caller with no limit gives `u64::MAX`.
+    pub fn wave(&self, frames: u64) -> LaneWave<'_> {
+        LaneWave {
+            columns: self.overview.columns(),
+            column_frames: self.overview.column_frames() as u64,
+            scale: self.overview.scale(),
+            frames: frames.min(self.overview.frames() as u64),
+        }
+    }
+
+    /// The largest magnitude of the columns, and 0 for no column.
+    pub fn loudest(&self) -> f32 {
+        self.overview.loudest()
+    }
+}
+
+/// What one reply did to the [`StemOverviews`] of its job.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Took {
+    /// The columns of the reply are in the lanes.
+    Columns,
+    /// The reply changed nothing.  The lanes were suspended before it, or
+    /// it has the columns of no stem, and they fit its frames.
+    Nothing,
+    /// The lanes became suspended with this reply, for this cause.
+    Suspended(String),
+}
+
+/// The log line of a job whose stem lanes became suspended for `cause`.  It
+/// has no prefix.  The separator logs it after "separator: " for a preview,
+/// and the link of a growing song after "listen: ".
+pub fn suspended_line(cause: &str) -> String {
+    format!("the stem graphs are suspended until this job ends: {cause}")
+}
+
+/// Why `columns` wire columns of a stem do not fit `frames` frames so far
+/// of a song of `len`, or `None` if they fit.  The worker gives each whole
+/// column of `stem_protocol::PEAK_COLUMN_FRAMES` frames.  It gives the open
+/// column only with the reply that ends the song, where `frames` is `len`.
+/// So the columns fit when they are the whole columns of `frames`.  When
+/// `frames` is `len`, they also fit with one more column for the frames
+/// after the last whole column.  The cause names each count that fits.
+fn misfit(columns: usize, frames: usize, len: usize) -> Option<String> {
+    let whole = frames / stem_protocol::PEAK_COLUMN_FRAMES;
+    let with_open = frames.div_ceil(stem_protocol::PEAK_COLUMN_FRAMES);
+    let fits = columns == whole || (frames == len && columns == with_open);
+    (!fits).then(|| {
+        let counts = if frames == len && with_open != whole {
+            format!("{whole} or {with_open}")
+        } else {
+            whole.to_string()
+        };
+        format!("the peaks have {columns} columns at {frames} of {len} frames, where {counts} fit")
+    })
+}
+
+/// The overviews of the 6 stems of one job, in the order of
+/// `stem_protocol::STEMS`.  They hold about 200 kB (MEM-4).
+///
+/// Peaks never end a separation.  After a reply with peaks that the lanes
+/// cannot use, the overviews are suspended until their job ends: they have
+/// no column and take none, so each lane draws no waveform.  The three
+/// causes are a reply with no `peaks` field, a `peaks` field that the
+/// decoder cannot read, and columns that do not fit the frames of their
+/// reply.  A new job starts with new overviews.
+#[derive(Default)]
+pub struct StemOverviews {
+    lanes: [LaneOverview; stem_protocol::STEMS.len()],
+    /// The columns of the wire that each list of the job gave so far.
+    /// Each list of one reply has the same length, so one count serves
+    /// each stem.  A lane can hold fewer columns: it joins them.
+    columns: usize,
+    /// The cause, from the reply that suspended the lanes.
+    suspended: Option<String>,
+}
+
+impl StemOverviews {
+    pub fn new() -> StemOverviews {
+        StemOverviews::default()
+    }
+
+    /// One `stored` or one `segment` of the job, with `frames` frames so
+    /// far of a song of `len`: list `k` of `peaks` is of the stem with name
+    /// `k` of `stems`.  A name that `STEMS` lacks gives no column.  It
+    /// borrows the names and the lists (MEM-1).
+    ///
+    /// Unusable peaks, and columns that do not fit `frames`, suspend the
+    /// lanes: each column leaves, and it gives the cause one time.  A reply
+    /// after that changes nothing, so no column goes to a wrong place.
+    pub fn take(
+        &mut self,
+        stems: impl IntoIterator<Item = impl AsRef<str>>,
+        frames: usize,
+        len: usize,
+        peaks: &stem_protocol::Peaks,
+    ) -> Took {
+        if self.suspended.is_some() {
+            return Took::Nothing;
+        }
+        let lists = match peaks {
+            stem_protocol::Peaks::Columns(lists) => lists,
+            stem_protocol::Peaks::Unusable(cause) => return self.suspend(cause.clone()),
+        };
+        let columns = self.columns + lists.first().map_or(0, Vec::len);
+        if let Some(cause) = misfit(columns, frames, len) {
+            return self.suspend(cause);
+        }
+        for (name, columns) in stems.into_iter().zip(lists) {
+            if let Some(stem) = stem_index(name.as_ref()) {
+                self.lanes[stem].put_columns(columns);
+            }
+        }
+        self.columns = columns;
+        if lists.is_empty() {
+            Took::Nothing
+        } else {
+            Took::Columns
+        }
+    }
+
+    fn suspend(&mut self, cause: String) -> Took {
+        *self = StemOverviews {
+            suspended: Some(cause.clone()),
+            ..StemOverviews::new()
+        };
+        Took::Suspended(cause)
+    }
+
+    /// The cause, while the lanes are suspended.
+    pub fn suspended(&self) -> Option<&str> {
+        self.suspended.as_deref()
+    }
+
+    /// The line to log after a reply at `frames` frames that did `took`:
+    /// the line of the stem lanes ([`StemOverviews::line`]) after new
+    /// columns, and [`suspended_line`] one time for a job.  Else none.
+    pub fn line_after(&self, took: &Took, frames: usize) -> Option<String> {
+        match took {
+            Took::Columns => Some(self.line(frames)),
+            Took::Suspended(cause) => Some(suspended_line(cause)),
+            Took::Nothing => None,
+        }
+    }
+
+    /// The wave of the stem with the name `name`, which draws only before
+    /// `frames`.  `None` for a name that `STEMS` lacks.
+    pub fn wave_of(&self, name: &str, frames: u64) -> Option<LaneWave<'_>> {
+        stem_index(name).map(|stem| self.lanes[stem].wave(frames))
+    }
+
+    /// Removes each column, for a job that failed.  It ends a suspended
+    /// state too: the owner gives no more reply to cleared overviews.
+    pub fn clear(&mut self) {
+        *self = StemOverviews::new();
+    }
+
+    /// The log line of the stem lanes after a `stored` or a `segment` at
+    /// `frames` frames: the stored frames, the frames of a column, and for
+    /// each stem its name, its columns and its loudest magnitude.  The
+    /// magnitude is 0 for a lane with no column.  The frames of a column
+    /// are those of the first stem: each reply of a job gives each stem
+    /// the same count of columns.  The line has no prefix.  The link of a
+    /// growing song logs it after "listen: ", and `e2e capture-separate`
+    /// reads it.  The separator logs the line of a preview after
+    /// "separator: ", and `e2e separate` reads it.
+    pub fn line(&self, frames: usize) -> String {
+        let lanes: Vec<String> = stem_protocol::STEMS
+            .iter()
+            .zip(&self.lanes)
+            .map(|(name, lane)| {
+                let columns = lane.wave(u64::MAX).columns.len();
+                format!("{name} {columns} (peak {:.3})", lane.loudest())
+            })
+            .collect();
+        let column_frames = self.lanes[0].wave(u64::MAX).column_frames;
+        format!(
+            "the stem lanes at {frames} stored frames have columns of {column_frames} frames: {}",
+            lanes.join(", ")
+        )
+    }
+}
+
+/// The waveforms of the stems of one separation of the open song, while
+/// it runs.  It holds no audio: 6 overviews, about 200 kB (MEM-4).
+pub struct StemPreview {
+    stems: StemOverviews,
+    /// The frames of the stems that came: at most `frames`.
+    stored: u64,
+    /// The frames of the song.
+    frames: u64,
+}
+
+impl StemPreview {
+    /// For a song of `frames` frames.
+    pub fn new(frames: u64) -> StemPreview {
+        StemPreview {
+            stems: StemOverviews::new(),
+            stored: 0,
+            frames,
+        }
+    }
+
+    /// A `stored` of the job, or a `segment` of the memory path that ends
+    /// at `frames`, of a song of `len`: `frames` frames are stored.
+    /// `peaks` holds the new peak columns of each stem of `stems`, or is
+    /// unusable.  The stored frames never go down, and never pass the
+    /// song's frames.  They rise also when the peaks suspend the lanes, so
+    /// the fill goes on.
+    ///
+    /// It gives the line to log, with no prefix
+    /// ([`StemOverviews::line_after`]).  A second `segment` from frame 0
+    /// inside one job has columns that do not fit, so it suspends the
+    /// lanes ([`StemOverviews::take`]).
+    pub fn stored(
+        &mut self,
+        frames: usize,
+        len: usize,
+        stems: impl IntoIterator<Item = impl AsRef<str>>,
+        peaks: &stem_protocol::Peaks,
+    ) -> Option<String> {
+        let took = self.stems.take(stems, frames, len, peaks);
+        self.stored = self.stored.max(frames as u64).min(self.frames);
+        self.stems.line_after(&took, self.stored as usize)
+    }
+
+    /// The cause, while the lanes of the preview are suspended.
+    pub fn suspended(&self) -> Option<&str> {
+        self.stems.suspended()
+    }
+
+    /// The picker: the wave of the lane with the name `name`, to the
+    /// stored frames.  `None` for a name that is not a stem.
+    pub fn wave_of(&self, name: &str) -> Option<LaneWave<'_>> {
+        self.stems.wave_of(name, self.stored)
+    }
+
+    /// The fill to the stored frames, and the band from there to the
+    /// song's end.  No band when all frames are stored.
+    pub fn span(&self) -> LaneSpan {
+        lane_span(false, self.frames, self.stored)
+    }
+
+    /// The song's frames: the view of each preview lane.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// The log line, as [`StemOverviews::line`] gives it, for the stored
+    /// frames.
+    pub fn line(&self) -> String {
+        self.stems.line(self.stored as usize)
+    }
+}
+
+/// The index in `stem_protocol::STEMS` of the stem with the name `name`.
+fn stem_index(name: &str) -> Option<usize> {
+    stem_protocol::STEMS.iter().position(|stem| *stem == name)
+}
+
+/// Paints one lane of a growing song: a fill, the waveform of `wave` over
+/// it, and the band.  The band and its label stay on top.  With no `wave`,
+/// the lane has no waveform.
 #[cfg_attr(mutants, mutants::skip)]
 pub fn paint_growing_lane(
     painter: &egui::Painter,
     rect: egui::Rect,
     view: u64,
     span: &LaneSpan,
+    wave: Option<&LaneWave>,
     color: egui::Color32,
 ) {
     let x_of = |f: u64| rect.left() + (f as f64 / view as f64) as f32 * rect.width();
     let filled = egui::Rect::from_x_y_ranges(rect.left()..=x_of(span.filled), rect.y_range());
     painter.rect_filled(filled, 2.0, color.gamma_multiply(0.55));
+    if let Some(wave) = wave {
+        let mid = rect.center().y;
+        let half = rect.height() * 0.45 * wave.scale;
+        let stroke = egui::Stroke::new(1.0, color);
+        for (x, low, high) in wave_pixels(wave, view, rect.width().max(1.0) as usize) {
+            let xf = rect.left() + x as f32 + 0.5;
+            painter.line_segment(
+                [
+                    egui::pos2(xf, mid - high * half),
+                    egui::pos2(xf, mid - low * half - 0.5),
+                ],
+                stroke,
+            );
+        }
+    }
     let Some(band) = &span.band else {
         return;
     };
@@ -1574,6 +1941,15 @@ pub fn stored_line(frames: usize, after_first_sound_ms: Option<f64>) -> String {
         ),
         None => format!("listen: stored {frames} frames before the first sound"),
     }
+}
+
+/// The log line of the wave of the original lane of a growing song at the
+/// stop: its columns, the frames of a column, and the frames that the lane
+/// draws to.  `e2e capture-separate` reads it.
+pub fn original_wave_line(columns: usize, column_frames: u64, frames: u64) -> String {
+    format!(
+        "listen: the original lane has {columns} columns of {column_frames} frames, {frames} frames"
+    )
 }
 
 /// The start of the log line of one lane of one block that the reader of
@@ -2698,6 +3074,16 @@ mod tests {
         );
     }
 
+    /// Test 17 of M2 of graphs-while-live: `e2e capture-separate` reads
+    /// the three numbers of the line.
+    #[test]
+    fn the_log_line_of_the_original_wave() {
+        assert_eq!(
+            original_wave_line(1_378, 256, 352_768),
+            "listen: the original lane has 1378 columns of 256 frames, 352768 frames"
+        );
+    }
+
     #[test]
     fn the_growing_texts() {
         assert_eq!(GO_LIVE_BUTTON, "Go live");
@@ -3296,5 +3682,872 @@ mod tests {
         assert_eq!(no_sink.sink(), None);
         assert!(!NO_SINK_TEXT.to_lowercase().contains("safari"));
         assert!(!NO_SINK_CAPTURE_TEXT.to_lowercase().contains("safari"));
+    }
+
+    /// A wave of `columns`, each of `column_frames` frames, with the scale 1.
+    fn wave(columns: &[(f32, f32)], column_frames: u64, frames: u64) -> LaneWave<'_> {
+        LaneWave {
+            columns,
+            column_frames,
+            scale: 1.0,
+            frames,
+        }
+    }
+
+    fn pixels_of(wave: &LaneWave, view: u64, pixels: usize) -> Vec<(usize, f32, f32)> {
+        wave_pixels(wave, view, pixels).collect()
+    }
+
+    /// The low of column `i` of [`distinct`]: a later column is lower.
+    fn low(i: usize) -> f32 {
+        -((i + 1) as f32) / 100.0
+    }
+
+    /// The high of column `i` of [`distinct`]: an earlier column is higher.
+    fn high(i: usize) -> f32 {
+        1.0 - i as f32 / 100.0
+    }
+
+    /// `n` columns.  The low of columns `a..b` is `low(b - 1)`, and their
+    /// high is `high(a)`, so a pixel shows its first and its last column.
+    fn distinct(n: usize) -> Vec<(f32, f32)> {
+        (0..n).map(|i| (low(i), high(i))).collect()
+    }
+
+    /// Pixels `0..n`, each with column `x` only.
+    fn one_column_each(n: usize) -> Vec<(usize, f32, f32)> {
+        (0..n).map(|x| (x, low(x), high(x))).collect()
+    }
+
+    /// Test 1 of M2 of graphs-while-live: a pixel gives a line only if its
+    /// first frame is before `frames`, and has no column after `frames`.
+    #[test]
+    fn a_wave_ends_at_its_frames() {
+        let columns = distinct(8);
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 450), 1_000, 10),
+            one_column_each(5),
+            "pixel 4 spans the frames 400 to 500, and has column 4 only"
+        );
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 400), 1_000, 10),
+            one_column_each(4),
+            "pixel 4 starts at frame 400, which is not before the end"
+        );
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 401), 1_000, 10),
+            one_column_each(5)
+        );
+    }
+
+    /// Test 1b: `frames` in a pixel.  The pixel has no column that starts
+    /// at or after `frames`, so the loudest column of the lane does not show.
+    #[test]
+    fn a_pixel_has_no_column_after_the_frames_of_the_wave() {
+        let columns: Vec<(f32, f32)> = (0..8)
+            .map(|i| {
+                if i == 3 {
+                    (-0.9, 1.5)
+                } else {
+                    (low(i), high(i))
+                }
+            })
+            .collect();
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 250), 800, 4),
+            vec![(0, low(1), high(0)), (1, low(2), high(2))],
+            "pixel 1 spans the frames 200 to 400, and has column 2 only"
+        );
+    }
+
+    /// Test 2: a wave whose `frames` pass its columns ends at its columns.
+    #[test]
+    fn a_wave_ends_at_its_columns() {
+        let columns = distinct(8);
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 10_000), 1_000, 10),
+            one_column_each(8)
+        );
+    }
+
+    /// Test 3: a pixel of some columns has their lowest low and their
+    /// highest high.  A pixel narrower than a column has the column of its
+    /// first frame.
+    #[test]
+    fn a_pixel_has_the_lowest_low_and_the_highest_high_of_its_columns() {
+        let columns = [
+            (-0.1, 0.8),
+            (-0.5, 0.2),
+            (-0.7, 0.1),
+            (-0.2, 0.6),
+            (-0.3, 0.4),
+            (-0.4, 0.3),
+            (-0.6, 0.5),
+            (-0.6, 0.5),
+        ];
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 800), 800, 4),
+            vec![
+                (0, -0.5, 0.8),
+                (1, -0.7, 0.6),
+                (2, -0.4, 0.4),
+                (3, -0.6, 0.5)
+            ],
+            "more columns than pixels"
+        );
+        let two = [(-0.1, 0.8), (-0.5, 0.2)];
+        let wide: Vec<(usize, f32, f32)> =
+            (0..8).map(|x| (x, two[x / 4].0, two[x / 4].1)).collect();
+        assert_eq!(
+            pixels_of(&wave(&two, 100, 200), 200, 8),
+            wide,
+            "more pixels than columns"
+        );
+    }
+
+    /// Test 3b: more pixels than frames, as the first block of a capture
+    /// in a wide lane.  A pixel of no whole frame has one column.
+    #[test]
+    fn a_pixel_of_no_whole_frame_has_the_column_of_its_first_frame() {
+        let two = [(-0.1, 0.8), (-0.5, 0.2)];
+        let wide: Vec<(usize, f32, f32)> =
+            (0..8).map(|x| (x, two[x / 4].0, two[x / 4].1)).collect();
+        assert_eq!(pixels_of(&wave(&two, 2, 4), 4, 8), wide);
+    }
+
+    /// Test 4: a pixel whose frames are not a whole count of columns has
+    /// each column that it touches.
+    #[test]
+    fn a_pixel_has_each_column_that_it_touches() {
+        let columns = distinct(3);
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 300), 300, 2),
+            vec![(0, low(1), high(0)), (1, low(2), high(1))],
+            "pixel 0 has the frames 0 to 150, and pixel 1 the frames 150 to 300"
+        );
+    }
+
+    /// Test 5: a NaN column beside a column with values is ignored, in each
+    /// order.  A pixel of NaN columns only gives no line.  A pixel whose low
+    /// or high is not finite gives no line.
+    #[test]
+    fn a_nan_column_is_ignored_and_a_pixel_of_nan_gives_no_line() {
+        let nan = (f32::NAN, f32::NAN);
+        let columns = [nan, (-0.2, 0.3), nan, nan, (-0.4, 0.1), nan];
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 600), 600, 3),
+            vec![(0, -0.2, 0.3), (2, -0.4, 0.1)]
+        );
+        // Review round 1: one bound that is not finite is enough.
+        let one_bound = [
+            (f32::NAN, 0.3),
+            (-0.2, f32::NAN),
+            (f32::NEG_INFINITY, 0.3),
+            (-0.2, f32::INFINITY),
+            (-0.4, 0.1),
+        ];
+        assert_eq!(
+            pixels_of(&wave(&one_bound, 100, 500), 500, 5),
+            vec![(4, -0.4, 0.1)],
+            "a pixel with one bound that is not finite gives no line"
+        );
+    }
+
+    /// Test 6: a lane with nothing to draw gives no pixel, and no value
+    /// makes a panic.
+    #[test]
+    fn a_wave_with_nothing_to_draw_gives_no_pixel() {
+        let columns = distinct(2);
+        assert_eq!(
+            pixels_of(&wave(&columns, u64::MAX, 1_000), 1_000, 4),
+            (0..4).map(|x| (x, low(0), high(0))).collect::<Vec<_>>(),
+            "the frames of the columns saturate"
+        );
+        assert_eq!(pixels_of(&wave(&columns, 100, 200), 0, 4), vec![], "view 0");
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 200), 200, 0),
+            vec![],
+            "no pixel"
+        );
+        assert_eq!(
+            pixels_of(&wave(&columns, 0, 200), 200, 4),
+            vec![],
+            "columns of 0 frames"
+        );
+        assert_eq!(pixels_of(&wave(&[], 100, 200), 200, 4), vec![], "no column");
+        assert_eq!(
+            pixels_of(&wave(&columns, 100, 0), 200, 4),
+            vec![],
+            "no frames"
+        );
+    }
+
+    /// Noise in -1 to 1, from a seed: a block with its own values.
+    pub(crate) fn noise(seed: u32, len: usize) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / 8_388_608.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// The overview of the interleaved stereo samples `kept`, from
+    /// `GrowingOverview::put` of their two sides: the reference of
+    /// [`LaneOverview::put`].
+    pub(crate) fn reference(kept: &[f32]) -> GrowingOverview {
+        let left: Vec<f32> = kept.iter().copied().step_by(2).collect();
+        let right: Vec<f32> = kept.iter().copied().skip(1).step_by(2).collect();
+        let mut overview = GrowingOverview::new();
+        overview.put(&left, &right);
+        overview
+    }
+
+    /// Test 1 of M4 of graphs-while-live (test 10a of M2): the samples of
+    /// 3 blocks go to the overview in their order.  A column spans two
+    /// blocks, and each side counts.
+    #[test]
+    fn a_lane_overview_takes_each_frame_in_its_order() {
+        let signal = noise(7, 2 * 1_528);
+        let mut lane = LaneOverview::new();
+        for slice in [&signal[..600], &signal[600..1_502], &signal[1_502..]] {
+            lane.put(slice);
+        }
+        let reference = reference(&signal);
+        assert_eq!(reference.columns().len(), 5, "1,528 frames");
+        assert_eq!(lane.wave(u64::MAX).columns, reference.columns());
+        assert_eq!(lane.wave(u64::MAX).frames, 5 * 256);
+        // The right side alone holds the loudest sample of a column.
+        let mut lane = LaneOverview::new();
+        let quiet_left: Vec<f32> = (0..512)
+            .map(|i| if i % 2 == 0 { 0.1 } else { -0.7 })
+            .collect();
+        lane.put(&quiet_left);
+        assert_eq!(lane.wave(u64::MAX).columns, [(-0.7, 0.1)]);
+    }
+
+    /// Test 2 (test 14 of M2): a block of an odd length has a frame of one
+    /// sample.
+    #[test]
+    #[should_panic(expected = "a stereo block has whole frames")]
+    fn a_lane_overview_refuses_an_odd_length() {
+        LaneOverview::new().put(&[0.25; 3]);
+    }
+
+    /// `n` peak columns of whole frames, each with its own values, from
+    /// `seed`: at most 4,096, so no join comes.  The largest magnitude is
+    /// below 1.
+    fn peaks_of(seed: u32, n: usize) -> Vec<(f32, f32)> {
+        let signal = noise(seed, 2 * 256 * n);
+        let half: Vec<f32> = signal.iter().map(|sample| sample * 0.5).collect();
+        let columns = Vec::from(reference(&half).columns());
+        assert_eq!(columns.len(), n);
+        columns
+    }
+
+    /// Test 3: the peaks of a signal, in two calls, give the columns, the
+    /// column frames and the scale of the signal's overview.  A new lane
+    /// has no column.
+    #[test]
+    fn a_lane_overview_takes_peak_columns() {
+        let new = LaneOverview::new();
+        let wave = new.wave(u64::MAX);
+        assert_eq!(wave.columns, []);
+        assert_eq!((wave.scale, wave.frames), (1.0, 0), "a new lane");
+        let signal = noise(11, 2 * 256 * 9);
+        let reference = reference(&signal);
+        assert_eq!(reference.columns().len(), 9);
+        let mut lane = LaneOverview::new();
+        lane.put_columns(&reference.columns()[..4]);
+        lane.put_columns(&reference.columns()[4..]);
+        let wave = lane.wave(u64::MAX);
+        assert_eq!(wave.columns, reference.columns());
+        assert_eq!(wave.column_frames, 256);
+        assert_eq!(wave.scale, reference.scale());
+        assert_ne!(wave.scale, 1.0, "the signal has a scale of its own");
+        assert_eq!(wave.frames, 9 * 256);
+    }
+
+    /// Test 4 (test 12a of M2): the wave ends at the smaller of the
+    /// caller's frames and the frames of the columns.
+    #[test]
+    fn the_wave_of_a_lane_overview_ends_at_the_smaller_of_two_frames() {
+        let mut lane = LaneOverview::new();
+        lane.put_columns(&peaks_of(3, 8));
+        assert_eq!(lane.wave(1_000).frames, 1_000);
+        assert_eq!(lane.wave(3_000).frames, 2_048);
+        assert_eq!(lane.wave(u64::MAX).frames, 2_048);
+    }
+
+    /// Test 5: the last `stored` gives a column of fewer than 256 frames.
+    /// The lane takes it as a whole column, and the caller's frames end
+    /// the wave: 3 whole columns and 100 frames.
+    #[test]
+    fn the_short_last_column_draws_to_the_stored_frames() {
+        let columns = distinct(4);
+        let mut lane = LaneOverview::new();
+        lane.put_columns(&columns[..3]);
+        lane.put_columns(&columns[3..]);
+        let wave = lane.wave(868);
+        assert_eq!(wave.columns.len(), 4);
+        assert_eq!(wave.frames, 868);
+        let pixels = pixels_of(&wave, 868, 868);
+        assert_eq!(pixels.len(), 868);
+        assert_eq!(pixels[867], (867, low(3), high(3)));
+        assert_eq!(pixels[767], (767, low(2), high(2)), "the last whole column");
+    }
+
+    /// Test 6: the scale follows the loudest column, at each call.
+    #[test]
+    fn the_scale_of_a_lane_overview_follows_the_loudest_column() {
+        let mut lane = LaneOverview::new();
+        lane.put_columns(&[(-0.5, 0.25), (-0.125, 0.5)]);
+        assert_eq!(lane.wave(u64::MAX).scale, 2.0);
+        lane.put_columns(&[(-1.0, 0.5)]);
+        assert_eq!(lane.wave(u64::MAX).scale, 1.0);
+    }
+
+    /// Test 6b: after a join.  4,097 whole columns, then one short column
+    /// of 100 frames, are 1,048,932 stored frames.  The short column
+    /// completes a joined column.
+    #[test]
+    fn the_short_last_column_after_a_join_completes_a_joined_column() {
+        let stored = 4_097 * 256 + 100;
+        assert_eq!(stored, 1_048_932);
+        let mut lane = LaneOverview::new();
+        let whole: Vec<(f32, f32)> = (0..4_097)
+            .map(|i| (-((i % 7 + 1) as f32) / 100.0, (i % 5 + 1) as f32 / 100.0))
+            .collect();
+        lane.put_columns(&whole);
+        assert_eq!(lane.wave(u64::MAX).columns.len(), 2_048, "one waits");
+        lane.put_columns(&[(-0.25, 0.75)]);
+        let wave = lane.wave(stored);
+        assert_eq!(wave.columns.len(), 2_049);
+        assert_eq!(wave.column_frames, 512);
+        assert_eq!(wave.frames, stored);
+        assert_eq!(wave.columns[2_048].1, 0.75, "the short column is in it");
+        let pixels = pixels_of(&wave, stored, 1_000);
+        assert_eq!(pixels.len(), 1_000);
+        assert_eq!(pixels[999].2, 0.75);
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn stem_names() -> Vec<String> {
+        names(&stem_protocol::STEMS)
+    }
+
+    /// For each stem of `STEMS`, `n` columns of its own values, from `seed`.
+    fn stem_peaks(seed: u32, n: usize) -> Vec<Vec<(f32, f32)>> {
+        (0..6).map(|stem| peaks_of(seed + stem, n)).collect()
+    }
+
+    /// The columns `lists` as the peaks of a reply.
+    fn columns(lists: &[Vec<(f32, f32)>]) -> stem_protocol::Peaks {
+        stem_protocol::Peaks::Columns(Vec::from(lists))
+    }
+
+    /// The peaks of a reply with no `peaks` field.
+    fn no_field() -> stem_protocol::Peaks {
+        stem_protocol::Peaks::Unusable(stem_protocol::Peaks::NO_FIELD.into())
+    }
+
+    /// Gives `stems` the lists `lists` of the stems `names`, as a reply in
+    /// the middle of a song whose frames the columns fit.
+    fn put(
+        stems: &mut StemOverviews,
+        names: impl IntoIterator<Item = impl AsRef<str>>,
+        lists: &[Vec<(f32, f32)>],
+    ) {
+        let frames = (stems.columns + lists.first().map_or(0, Vec::len)) * 256;
+        let took = stems.take(names, frames, usize::MAX, &columns(lists));
+        assert!(!matches!(took, Took::Suspended(_)), "{took:?}");
+    }
+
+    fn columns_of(stems: &StemOverviews) -> Vec<Vec<(f32, f32)>> {
+        stem_protocol::STEMS
+            .iter()
+            .map(|name| {
+                let wave = stems.wave_of(name, u64::MAX);
+                wave.map_or(Vec::new(), |wave| Vec::from(wave.columns))
+            })
+            .collect()
+    }
+
+    /// Test 6c: each stem takes the lists of its own name, in each order
+    /// of the names.  A name that `STEMS` lacks, and empty peaks, change
+    /// no lane.
+    #[test]
+    fn the_stem_overviews_give_each_list_to_the_stem_of_its_name() {
+        let (first, second) = (stem_peaks(20, 3), stem_peaks(40, 2));
+        let joined: Vec<Vec<(f32, f32)>> = first
+            .iter()
+            .zip(&second)
+            .map(|(a, b)| a.iter().chain(b).copied().collect())
+            .collect();
+        assert_ne!(joined[0], joined[1], "each stem has its own values");
+        let mut stems = StemOverviews::new();
+        put(&mut stems, stem_names(), &first);
+        assert_eq!(columns_of(&stems), first);
+        put(&mut stems, stem_names(), &second);
+        assert_eq!(columns_of(&stems), joined);
+
+        // The names in the reverse order: list `k` is of the stem `5 - k`.
+        let reversed = |lists: &[Vec<(f32, f32)>]| lists.iter().rev().cloned().collect::<Vec<_>>();
+        let back: Vec<String> = stem_names().into_iter().rev().collect();
+        let mut stems = StemOverviews::new();
+        put(&mut stems, &back, &reversed(&first));
+        put(&mut stems, &back, &reversed(&second));
+        assert_eq!(columns_of(&stems), joined, "by the name, not by the place");
+
+        let mut odd = stem_names();
+        odd[2] = "kazoo".into();
+        put(&mut stems, &odd, &stem_peaks(60, 1));
+        let other = columns_of(&stems)[2].clone();
+        assert_eq!(other, joined[2], "a name that STEMS lacks");
+        assert_eq!(
+            columns_of(&stems)[1].len(),
+            6,
+            "each other stem has its list"
+        );
+
+        let before = columns_of(&stems);
+        put(&mut stems, stem_names(), &[]);
+        assert_eq!(columns_of(&stems), before, "empty peaks");
+    }
+
+    /// Test 6d of M4, and test 2 of M5: the wave of a stem, by its name,
+    /// has the columns of that stem.  It ends at the smaller of the
+    /// caller's frames and the frames of the columns.  A name that `STEMS`
+    /// lacks has no wave.
+    #[test]
+    fn the_wave_of_a_name_is_the_wave_of_its_stem() {
+        let mut stems = StemOverviews::new();
+        let peaks = stem_peaks(70, 2);
+        put(&mut stems, stem_names(), &peaks);
+        assert_ne!(peaks[0], peaks[1], "each stem has its own values");
+        let frames_of = |name: &str, frames: u64| stems.wave_of(name, frames).map(|w| w.frames);
+        for (stem, name) in stem_protocol::STEMS.iter().enumerate() {
+            let columns = stems.wave_of(name, u64::MAX).map(|wave| wave.columns);
+            assert_eq!(columns, Some(&peaks[stem][..]), "{name}");
+            assert_eq!(frames_of(name, 600), Some(512), "{name}");
+            assert_eq!(frames_of(name, 300), Some(300), "{name}");
+        }
+        for name in ["mix", "original", "", "Drums", "drums "] {
+            assert_eq!(frames_of(name, 600), None, "{name:?} is no stem");
+        }
+    }
+
+    /// Test 6e: after `clear`, no stem has a column.
+    #[test]
+    fn a_clear_removes_each_column_of_the_stems() {
+        let mut stems = StemOverviews::new();
+        put(&mut stems, stem_names(), &stem_peaks(80, 3));
+        stems.clear();
+        for name in stem_protocol::STEMS {
+            for limit in [0, 600, u64::MAX] {
+                let wave = stems.wave_of(name, limit).expect("a stem");
+                assert_eq!(wave.columns, [], "{name}");
+                assert_eq!((wave.scale, wave.frames), (1.0, 0), "{name}");
+            }
+        }
+    }
+
+    /// The columns and the frames of the wave of each stem of a preview.
+    /// A stem with no wave has no entry.
+    fn preview_waves(preview: &StemPreview) -> Vec<(Vec<(f32, f32)>, u64)> {
+        stem_protocol::STEMS
+            .iter()
+            .filter_map(|name| preview.wave_of(name))
+            .map(|wave| (Vec::from(wave.columns), wave.frames))
+            .collect()
+    }
+
+    /// `columns` with `frames` for each stem.
+    fn waves_to(columns: &[Vec<(f32, f32)>], frames: u64) -> Vec<(Vec<(f32, f32)>, u64)> {
+        columns.iter().map(|c| (c.clone(), frames)).collect()
+    }
+
+    /// Test 10: each `stored` gives each stem its own columns, and the
+    /// stored frames.  The stored frames never go down, and never pass the
+    /// song's frames.
+    #[test]
+    fn a_preview_takes_the_peaks_and_the_frames_of_each_stored() {
+        let (first, second) = (stem_peaks(100, 1), stem_peaks(120, 1));
+        let joined: Vec<Vec<(f32, f32)>> = first
+            .iter()
+            .zip(&second)
+            .map(|(a, b)| a.iter().chain(b).copied().collect())
+            .collect();
+        assert_ne!(joined[0], joined[1], "each stem has its own values");
+        let mut preview = StemPreview::new(2_000);
+        assert_eq!(preview.frames(), 2_000);
+        let none = vec![Vec::new(); 6];
+        preview.stored(300, 2_000, stem_names(), &columns(&first));
+        assert_eq!(preview_waves(&preview), waves_to(&first, 256));
+        assert_eq!(preview.span().filled, 300);
+        preview.stored(600, 2_000, stem_names(), &columns(&second));
+        assert_eq!(preview_waves(&preview), waves_to(&joined, 512));
+        assert_eq!(preview.span().filled, 600);
+        preview.stored(520, 2_000, stem_names(), &columns(&none));
+        assert_eq!(preview.span().filled, 600, "a stored of fewer frames");
+        assert_eq!(preview_waves(&preview), waves_to(&joined, 512));
+        assert_eq!(preview.suspended(), None, "each reply fits so far");
+        // No column for 5,000 frames does not fit, so this reply also
+        // suspends the lanes.  The stored frames rise.
+        preview.stored(5_000, 5_000, stem_names(), &columns(&none));
+        assert_eq!(preview.span().filled, 2_000, "at most the song's frames");
+        assert!(preview.suspended().is_some());
+        assert!(
+            preview.line().starts_with("the stem lanes at 2000 stored"),
+            "the stored frames of the line: {}",
+            preview.line()
+        );
+    }
+
+    /// Test 11: the picker gives each stem its own wave, by its name, to
+    /// the stored frames.  A name that is not a stem has none.  The short
+    /// last column draws to the song's end only.
+    #[test]
+    fn the_picker_of_a_preview_gives_the_wave_of_each_stem_by_its_name() {
+        let peaks = stem_peaks(140, 4);
+        let mut preview = StemPreview::new(868);
+        preview.stored(868, 868, stem_names(), &columns(&peaks));
+        for (stem, name) in stem_protocol::STEMS.iter().enumerate() {
+            let wave = preview.wave_of(name);
+            assert_eq!(
+                wave.map(|wave| wave.columns),
+                Some(&peaks[stem][..]),
+                "{name}"
+            );
+            assert_eq!(wave.map(|wave| wave.frames), Some(868), "{name}");
+            assert_eq!(wave.map(|wave| wave.column_frames), Some(256), "{name}");
+        }
+        for name in ["mix", "original", ""] {
+            assert!(preview.wave_of(name).is_none(), "{name:?} is no stem");
+        }
+        // Before the end, a lane has only whole columns, so its wave ends
+        // at the frames of its columns.
+        let first: Vec<Vec<(f32, f32)>> = peaks.iter().map(|list| Vec::from(&list[..1])).collect();
+        let early = {
+            let mut preview = StemPreview::new(868);
+            preview.stored(300, 868, stem_names(), &columns(&first));
+            preview_waves(&preview)
+        };
+        assert_eq!(early, waves_to(&first, 256), "the frames of the columns");
+    }
+
+    /// Test 12: the fill ends at the stored frames, and the band goes from
+    /// there to the song's end.
+    #[test]
+    fn the_span_of_a_preview_fills_to_the_stored_frames() {
+        let mut preview = StemPreview::new(2_000);
+        let span = |filled: u64, band: Option<Range<u64>>| LaneSpan { filled, band };
+        assert_eq!(preview.span(), span(0, Some(0..2_000)), "a new preview");
+        preview.stored(600, 2_000, stem_names(), &no_field());
+        assert_eq!(preview.span(), span(600, Some(600..2_000)));
+        preview.stored(2_000, 2_000, stem_names(), &no_field());
+        assert_eq!(preview.span(), span(2_000, None), "all frames are stored");
+    }
+
+    /// Test 14: the line of a preview is the line of its stems at its
+    /// stored frames, with no prefix.
+    #[test]
+    fn the_log_line_of_a_preview_is_the_line_of_its_stems() {
+        let peaks = stem_peaks(180, 2);
+        let mut preview = StemPreview::new(2_000);
+        let logged = preview.stored(600, 2_000, stem_names(), &columns(&peaks));
+        assert_eq!(logged, Some(preview.line()), "the line to log");
+        let mut stems = StemOverviews::new();
+        put(&mut stems, stem_names(), &peaks);
+        assert_eq!(preview.line(), stems.line(600));
+        assert!(
+            preview.line().starts_with("the stem lanes at 600 stored"),
+            "{}",
+            preview.line()
+        );
+    }
+
+    /// Test 6 of `plans/completed/graphs-while-live-peaks-fallback.md`: good
+    /// replies in order add their columns.  Unusable peaks suspend the
+    /// lanes: each column leaves, and the cause comes one time.  A later
+    /// good reply adds nothing, and gives no cause.
+    #[test]
+    fn unusable_peaks_suspend_the_stem_overviews_for_the_rest_of_the_job() {
+        let (first, second) = (stem_peaks(200, 2), stem_peaks(220, 2));
+        let mut stems = StemOverviews::new();
+        let took = stems.take(stem_names(), 600, 2_000, &columns(&first));
+        assert_eq!(took, Took::Columns);
+        assert_eq!(stems.line_after(&took, 600), Some(stems.line(600)));
+        assert_eq!(columns_of(&stems), first, "the columns of a good reply");
+        assert_eq!(stems.suspended(), None);
+
+        let odd = stem_protocol::Peaks::Unusable("an array of peaks has the odd length 3".into());
+        let took = stems.take(stem_names(), 900, 2_000, &odd);
+        assert_eq!(
+            took,
+            Took::Suspended("an array of peaks has the odd length 3".into()),
+            "the cause, one time"
+        );
+        assert_eq!(
+            stems.line_after(&took, 900).as_deref(),
+            Some(
+                "the stem graphs are suspended until this job ends: \
+                 an array of peaks has the odd length 3"
+            )
+        );
+        assert_eq!(columns_of(&stems), vec![vec![]; 6], "each column leaves");
+        assert_eq!(
+            stems.suspended(),
+            Some("an array of peaks has the odd length 3")
+        );
+
+        // The columns of this reply fit 1,100 frames after the first reply.
+        let took = stems.take(stem_names(), 1_100, 2_000, &columns(&second));
+        assert_eq!(took, Took::Nothing, "a later good reply gives no cause");
+        assert_eq!(stems.line_after(&took, 1_100), None, "and no line");
+        assert_eq!(columns_of(&stems), vec![vec![]; 6], "and adds no column");
+        let took = stems.take(stem_names(), 1_200, 2_000, &no_field());
+        assert_eq!(took, Took::Nothing, "later unusable peaks give no cause");
+        assert_eq!(
+            stems.suspended(),
+            Some("an array of peaks has the odd length 3"),
+            "the first cause stays"
+        );
+        for name in stem_protocol::STEMS {
+            assert!(stems.wave_of(name, u64::MAX).is_some(), "{name} is a stem");
+        }
+    }
+
+    /// Finding 1-3 of review round 1 of the peaks fallback follow-up: a
+    /// reply at frame 0 with the columns of no stem changes nothing, and
+    /// gives no line to log.  The control: a reply with one empty list for each stem
+    /// gives the line of the stem lanes.
+    #[test]
+    fn the_columns_of_no_stem_give_no_line() {
+        let mut stems = StemOverviews::new();
+        let none: [&str; 0] = [];
+        let took = stems.take(none, 0, 2_000, &columns(&[]));
+        assert_eq!(took, Took::Nothing, "the columns of no stem");
+        assert_eq!(stems.line_after(&took, 0), None, "no line to log");
+        assert_eq!(stems.suspended(), None);
+        let took = stems.take(stem_names(), 0, 2_000, &columns(&vec![Vec::new(); 6]));
+        assert_eq!(took, Took::Columns, "one empty list for each stem");
+        assert_eq!(stems.line_after(&took, 0), Some(stems.line(0)));
+    }
+
+    /// Test 6: the stored frames of a preview rise with good and with
+    /// unusable peaks.  The preview gives the line of the suspended state
+    /// one time, and no line of the stem lanes after it.
+    #[test]
+    fn a_suspended_preview_keeps_its_stored_frames_and_draws_no_column() {
+        let peaks = stem_peaks(240, 1);
+        let mut preview = StemPreview::new(2_000);
+        let line = preview.stored(300, 2_000, stem_names(), &columns(&peaks));
+        assert_eq!(line, Some(preview.line()), "the line of the stem lanes");
+        assert_eq!(preview.suspended(), None);
+        let line = preview.stored(600, 2_000, stem_names(), &no_field());
+        assert_eq!(
+            line.as_deref(),
+            Some("the stem graphs are suspended until this job ends: no peaks field")
+        );
+        assert_eq!(preview.suspended(), Some("no peaks field"));
+        assert_eq!(preview.span().filled, 600, "the stored frames rise");
+        let none: Vec<(Vec<(f32, f32)>, u64)> = vec![(Vec::new(), 0); 6];
+        assert_eq!(preview_waves(&preview), none, "no column");
+        let line = preview.stored(900, 2_000, stem_names(), &columns(&stem_peaks(260, 2)));
+        assert_eq!(line, None, "no line after the suspended line");
+        assert_eq!(preview.span().filled, 900, "the stored frames still rise");
+        assert_eq!(preview_waves(&preview), none, "no column of a later reply");
+
+        // Test 12: the next job has a new preview, which draws.
+        let mut next = StemPreview::new(2_000);
+        let line = next.stored(300, 2_000, stem_names(), &columns(&peaks));
+        assert_eq!(line, Some(next.line()));
+        assert_eq!(next.suspended(), None);
+        assert_eq!(preview_waves(&next), waves_to(&peaks, 256));
+    }
+
+    /// Finding 3-1 of review round 3 of the peaks fallback follow-up: the
+    /// preview gives the song's frames of the reply to the fit rule, and not
+    /// its frames so far.  4 columns at 868 of 2,000 frames are one too
+    /// many.  With 868 as the song's frames, they fit.
+    #[test]
+    fn a_preview_gives_the_songs_frames_of_a_reply_to_the_fit_rule() {
+        let cause = "the peaks have 4 columns at 868 of 2000 frames, where 3 fit";
+        let mut preview = StemPreview::new(2_000);
+        let line = preview.stored(868, 2_000, stem_names(), &columns(&stem_peaks(320, 4)));
+        assert_eq!(preview.suspended(), Some(cause));
+        assert_eq!(line, Some(suspended_line(cause)));
+    }
+
+    /// Test 6, the fit rule.  Each case is the replies of one job, as
+    /// (frames so far, frames of the song, new columns), and the reply that
+    /// suspends the lanes, if one does.
+    #[test]
+    fn the_columns_of_each_reply_must_fit_its_frames() {
+        type Reply = (usize, usize, usize);
+        let cases: [(&str, &[Reply], Option<usize>); 12] = [
+            (
+                "whole columns in the middle of a song",
+                &[(600, 2_000, 2), (1_100, 2_000, 2), (1_279, 2_000, 0)],
+                None,
+            ),
+            ("the open column at the end", &[(868, 868, 4)], None),
+            (
+                "a song of whole columns has no open column",
+                &[(768, 768, 3)],
+                None,
+            ),
+            (
+                "a capture that grows has no open column at its known frames",
+                &[(868, 868, 3), (1_100, 1_100, 1)],
+                None,
+            ),
+            ("too few columns", &[(600, 2_000, 1)], Some(0)),
+            ("too many columns", &[(600, 2_000, 3)], Some(0)),
+            ("too many columns at the end", &[(868, 868, 5)], Some(0)),
+            ("an open column before the end", &[(868, 2_000, 4)], Some(0)),
+            (
+                "a second segment from frame 0 with columns",
+                &[(600, 2_000, 2), (600, 2_000, 2)],
+                Some(1),
+            ),
+            (
+                "repeated replies of 0 frames and 0 columns",
+                &[(0, 2_000, 0), (0, 2_000, 0), (600, 2_000, 2)],
+                None,
+            ),
+            (
+                "an open column too soon in a capture: the next reply before the known frames does not fit",
+                &[(868, 868, 4), (1_100, 1_200, 1)],
+                Some(1),
+            ),
+            (
+                "an open column too soon in a capture: the rule does not see it at the known frames",
+                &[(868, 868, 4), (1_100, 1_100, 1)],
+                None,
+            ),
+        ];
+        for (what, replies, suspends_at) in cases {
+            let mut stems = StemOverviews::new();
+            let mut suspended_at = None;
+            for (i, &(frames, len, new)) in replies.iter().enumerate() {
+                let took = stems.take(stem_names(), frames, len, &columns(&stem_peaks(300, new)));
+                if matches!(took, Took::Suspended(_)) {
+                    suspended_at = Some(i);
+                }
+            }
+            assert_eq!(suspended_at, suspends_at, "{what}");
+            assert_eq!(stems.suspended().is_some(), suspends_at.is_some(), "{what}");
+        }
+        // The cause names the counts.
+        let mut stems = StemOverviews::new();
+        let took = stems.take(stem_names(), 600, 2_000, &columns(&stem_peaks(300, 1)));
+        assert_eq!(
+            took,
+            Took::Suspended("the peaks have 1 columns at 600 of 2000 frames, where 2 fit".into())
+        );
+        // At the song's frames, the cause names the two counts that fit.
+        let mut stems = StemOverviews::new();
+        let took = stems.take(stem_names(), 868, 868, &columns(&stem_peaks(300, 5)));
+        assert_eq!(
+            took,
+            Took::Suspended(
+                "the peaks have 5 columns at 868 of 868 frames, where 3 or 4 fit".into()
+            )
+        );
+        // A song of whole columns has one count that fits.
+        let mut stems = StemOverviews::new();
+        let took = stems.take(stem_names(), 768, 768, &columns(&stem_peaks(300, 4)));
+        assert_eq!(
+            took,
+            Took::Suspended("the peaks have 4 columns at 768 of 768 frames, where 3 fit".into())
+        );
+        // One count serves a reply of fewer stems than 6.
+        let mut stems = StemOverviews::new();
+        let two = &stem_peaks(300, 2)[..2];
+        assert_eq!(
+            stems.take(["bass", "drums"], 600, 2_000, &columns(two)),
+            Took::Columns
+        );
+        assert_eq!(
+            stems.take(["bass", "drums"], 600, 2_000, &columns(two)),
+            Took::Suspended("the peaks have 4 columns at 600 of 2000 frames, where 2 fit".into())
+        );
+    }
+
+    /// Test 16: the log line of the stem lanes has the stored frames, the
+    /// frames of a column, and the columns and the loudest magnitude of
+    /// each stem.  A silent stem and a stem with no column have the peak 0.
+    /// The line has no prefix (M5).  Test 18 of `xtask/src/e2e/capture.rs`
+    /// reads a line of this form: change the two together.
+    #[test]
+    fn the_log_line_of_the_stem_lanes() {
+        assert_eq!(
+            StemOverviews::new().line(0),
+            "the stem lanes at 0 stored frames have columns of 256 frames: \
+             bass 0 (peak 0.000), drums 0 (peak 0.000), other 0 (peak 0.000), \
+             vocals 0 (peak 0.000), guitar 0 (peak 0.000), piano 0 (peak 0.000)"
+        );
+        let peaks = vec![
+            vec![(-0.412, 0.2), (-0.1, 0.3)],
+            vec![(-0.5, 0.25), (-0.125, 0.731)],
+            vec![(0.0, 0.0), (0.0, 0.0)],
+            vec![(-0.25, 0.125), (-0.0625, 0.5)],
+            vec![(-1.0, 0.5), (-0.5, 0.75)],
+            vec![(-0.001, 0.0004), (0.0002, 0.0005)],
+        ];
+        let mut stems = StemOverviews::new();
+        put(&mut stems, stem_names(), &peaks);
+        assert_eq!(
+            stems.line(600),
+            "the stem lanes at 600 stored frames have columns of 256 frames: \
+             bass 2 (peak 0.412), drums 2 (peak 0.731), other 2 (peak 0.000), \
+             vocals 2 (peak 0.500), guitar 2 (peak 1.000), piano 2 (peak 0.001)"
+        );
+        // A name that `STEMS` lacks: its stem keeps its count.
+        let mut odd = stem_names();
+        odd[5] = "kazoo".into();
+        put(&mut stems, &odd, &peaks);
+        assert_eq!(
+            stems.line(1_024),
+            "the stem lanes at 1024 stored frames have columns of 256 frames: \
+             bass 4 (peak 0.412), drums 4 (peak 0.731), other 4 (peak 0.000), \
+             vocals 4 (peak 0.500), guitar 4 (peak 1.000), piano 2 (peak 0.001)"
+        );
+        // After a join, the line has the frames of a joined column.
+        let long = vec![vec![(-0.25, 0.125); 4_097]; 6];
+        let mut joined = StemOverviews::new();
+        put(&mut joined, stem_names(), &long);
+        assert_eq!(
+            joined.line(1_048_832),
+            "the stem lanes at 1048832 stored frames have columns of 512 frames: \
+             bass 2048 (peak 0.250), drums 2048 (peak 0.250), other 2048 (peak 0.250), \
+             vocals 2048 (peak 0.250), guitar 2048 (peak 0.250), piano 2048 (peak 0.250)"
+        );
+    }
+
+    /// Test 7: the largest lane, 4,096 columns of 32,768 frames in 4,096
+    /// pixels.  Pixel `x` has column `x`.  The page runs it too, where a
+    /// `usize` has 32 bits.
+    pub(crate) fn assert_the_largest_lane_gives_each_pixel_its_column() {
+        let column = |x: usize| (-((x + 1) as f32) / 4_096.0, (x + 1) as f32 / 8_192.0);
+        let columns: Vec<(f32, f32)> = (0..4_096).map(column).collect();
+        let frames = 1_u64 << 27;
+        let pixels = pixels_of(&wave(&columns, 32_768, frames), frames, 4_096);
+        assert_eq!(pixels.len(), 4_096);
+        for (x, pixel) in pixels.into_iter().enumerate() {
+            let (low, high) = column(x);
+            assert_eq!(pixel, (x, low, high), "pixel {x}");
+        }
+    }
+
+    #[test]
+    fn the_largest_lane_gives_each_pixel_its_column() {
+        assert_the_largest_lane_gives_each_pixel_its_column();
     }
 }
