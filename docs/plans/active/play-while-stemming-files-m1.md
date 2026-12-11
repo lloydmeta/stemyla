@@ -60,24 +60,24 @@ The names are in `app/src/listen/growing.rs`.
   * `fail()`: it sets the failed flag, pauses the player (`params.playing`), sets the ready count to 0 and clears the overviews.
   * `limit_ready(frames)`: it sets the ready limit.  With no failure, it lowers the ready count to it.  `ready_limit()` gives it.
   * `failed()`, `stem_wave(name, edge, f)` and `stems_suspended()`, with the code that `Link` has today.
-  * The ready limit is a field of the core, so one function clamps the ready count (`ready_of` of today), for `stored`, `done` and `limit_ready`.  The name does not name a capture: it is the most frames that can become ready.  The other way, a `limit` parameter of `stored` and `done`, gives two signatures for each (the core's and the sink's) and a direct write of the ready count in `Link::trim`.
+  * The ready limit is a field of the core, so one function clamps the ready count (`ready_of` of today), for `stored`, `done` and `limit_ready`.  The name does not name a capture: it is the most frames that can become ready.  The other way is a `limit` parameter of `stored` and `done`.  It gives two signatures for each: the core's and the sink's.  `Link::trim` then writes the ready count directly.
 * D2, `Link`: it holds one `StemGrowth`, and keeps only the parts of a capture.
   * `Link::new(core: Rc<StemGrowth>, earlier, earlier_session, earlier_name, step, (source, live_stems))`.  The fields `params`, `growth`, `failed`, `stems` and `limit` leave `Link`.  `Link::new` does not set the ready count or `growing`: the core did.  It keeps the `cancel_start` with no live stems.
-  * `Link` implements `Deref<Target = StemGrowth>`.  So `link.params`, `link.growth`, `link.failed()`, `link.stem_wave(..)` and `link.stems_suspended()` are the core's, with no pass-on function and no second field.
+  * `Link` has the public field `core: Rc<StemGrowth>`, and no `Deref`.  A reader of the core through a link writes `link.core.params`, `link.core.growth`, `link.core.failed()`, `link.core.stem_wave(..)` and `link.core.stems_suspended()`.  `Link` has no pass-on function and no second field.
   * `Link::stored`, `Link::done` and `Link::fail` keep their names and their signatures:
     * `Link::stored` returns at once after a failure, as today.  Else it calls the core's `stored`, logs its line after `listen: `, and does the parts of a capture: the start delay with its log line, the time of the last `stored`, and `stored_line`.  The log lines keep their text and their order.
     * `Link::done` calls the core's `done`.  On true, it sets `ended`.  On false, it does the capture part of a failure.
     * `Link::fail` calls the core's `fail`, then does the capture part of a failure.
     * The capture part of a failure is one private function: the monitor's gain of a tab capture goes to 1.
-  * `Link::trim` sets the limit with `limit_ready`, after its log line.  `Link::limit()` and `original_wave` read `ready_limit()`.
-  * The reason for `Deref`: about 33 places of the tests read `link.params` or `link.growth`, and no existing assert changes.  A pass-on function cannot give a field.  A clone of each handle in `Link` is a second field for one thing.
-  * The costs of `Deref`.  It is not usual Rust style on a type that is not a pointer.  `Link` shadows `stored`, `done` and `fail` of the core: if `Link::fail` is removed, `link.fail()` still compiles, and skips the gain.  The test `each_failure_of_the_stems_pauses_and_unmutes_the_monitor` pins the gain for each failure.
+  * `Link::trim` sets the limit with `limit_ready`, then logs its line, since the line reads the limit.  `Link::limit()` and `original_wave` read `ready_limit()`.
+  * Steps 1 to 3 gave the core through `Deref<Target = StemGrowth>`, so that no existing assert changed its text.  Review round 1 found that `Deref` is not the clean form (finding 1-1).  `Link` is not a pointer.  It hid `stored`, `done` and `fail` of the core behind functions of the same names with other effects.  It also gave each holder of a link `limit_ready`, which skips the log line of `Link::trim`.
+  * The cost of the field: the receiver text changes in the tests that read the core through a link.  At `be8e31d`, 14 places of the tests read `link.params` or `link.growth`, and 16 call `failed`, `stem_wave` or `stems_suspended`.  No expected value changes.  That edit is the one exception to "no existing assert changes", in the commit of the round 1 fixes.
 * D3, the sink: the trait `growing::JobSink`, which is what `onmessage` and `onerror` of the separator call for the job of a growing song.
   * `stored(&self, frames, len, stems, peaks)`, `done(&self, last) -> bool` and `fail(&self)` are required.
   * `progress(&self, done: u32, at: f64)` does nothing by default.  `unstored(&self, reason: &str)` calls `fail` by default.
   * `Link` implements it with its functions of today.  `StemGrowth` implements it, and logs the line of the stem lanes after `separator: `, as the preview arm does for a separation of the open song.
   * `Sink::Link(Rc<Link>)` becomes `Sink::Growing(Rc<dyn JobSink>)`.  `Sink::link` and `Posted::link` become `growing`.  `separate_capture` takes `Option<Rc<dyn JobSink>>`.  The separator imports no `Link`.
-  * In M1, production code makes a `JobSink` only from a `Link`.  The implementation for `StemGrowth` is not dead code: decision 2 of the parent needs a core that takes `stored` in `onmessage` with no capture, and the parent's M1 asks for one arm for a capture and a file.  The other way, a `Sink` variant for each, is two arms.
+  * In M1, production code makes a `JobSink` only from a `Link`.  The implementation for `StemGrowth` is not dead code.  Decision 2 of the parent needs a core that takes `stored` in `onmessage` with no capture.  The parent's M1 asks for one arm for a capture and a file.  The other way, a `Sink` variant for each, is two arms.
 * D4, the open: `type Growing = Rc<listen::growing::StemGrowth>` on wasm32.  `Infallible` stays on native.
   * `load_song_with(song, growing: Option<Growing>)` takes the `SharedParams` of the core, when one is given.  It does not set `growing` or the ready count: the core did.  It sets the tempo and the muted lanes as today, on one path.  `lane_sources` gives the core's `Growth` to `Playback::start`.
   * One small function with a `cfg` for each target gives the `SharedParams` of a `Growing`.  On native, it has no value to give.  So the rest of `load_song_with` has no `cfg` copy.
@@ -102,13 +102,16 @@ Each step is one signed commit, or more.  Each leaves `cargo test -p app` and th
    A test-only way to post a storage job with a sink is allowed, if `separate_capture` does not serve.  Then change `Sink`, `Posted` and `separate_capture`.
 3. The open (D4).  Write the new test first: a core that has a `stored` before the open keeps its ready count through `load_song_with`, `growing` stays set, and `app.params` is the core's `SharedParams` (`Arc::ptr_eq`).  Then change `Growing`, `load_song_with`, `lane_sources` and `begin_capture_separation`.
 4. The docs (DOC-1), in the step that makes them wrong, or here: `docs/ARCHITECTURE.md` ("A growing song") names the core and the link's parts; the module doc of `growing.rs`; each comment that names the link where the core now does the work.
-5. The checks: `cargo run -p xtask -- check --tier push`; `cargo run -p xtask -- web-test` in Chrome and in Safari (`docs/references/local-browser-testing.md`); `cargo run -p xtask -- e2e capture-separate` and `capture-play` in Chrome with `--weights third_party/models/bs_roformer_sw.f16.safetensors`, if that doc says that an agent can run them on this Mac.  Record each result in Progress.  A scenario that cannot run is recorded with its reason.
+5. The checks.  Record each result in Progress.  A scenario that cannot run is recorded with its reason.
+   * `cargo run -p xtask -- check --tier push`.
+   * `cargo run -p xtask -- web-test` in Chrome and in Safari (`docs/references/local-browser-testing.md`).
+   * `cargo run -p xtask -- e2e capture-separate` and `capture-play` in Chrome with `--weights third_party/models/bs_roformer_sw.f16.safetensors`, if that doc says that an agent can run them on this Mac.
 
 ### Acceptance
 
 * `cargo test -p app` passes.
 * `cargo run -p xtask -- web-test` passes in Chrome and in Safari, with the new tests of steps 1 to 3 in the run.
-* No existing assert changes: `git diff be8e31d -- app xtask | grep -E '^-[^-].*assert'` finds nothing.  If it finds a line, Progress says why that line is not an assert of before, such as a line of a test helper.
+* No existing assert changes: `git diff be8e31d -- app xtask | grep -E '^-[^-].*assert'` finds nothing.  If it finds a line, Progress says why that line is not an assert of before, such as a line of a test helper.  After review round 1, the command finds the lines whose receiver changed from `link` to `link.core` (D2): each such line has the same expected value.
 * No message changes: `git diff be8e31d --stat -- protocol worker decoder writer xtask/e2e` is empty.
 * Each new test failed first on an assert.  Progress names the failure text of each.  The pin of step 1 is the one exception: it passes before and after.
 * `grep -nE "Sink::Link|growing::Link" app/src/separator.rs` finds a line only in the test module.
@@ -160,6 +163,12 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `grep -nE "Sink::Link|growing::Link" app/src/separator.rs` finds nothing.  The test module imports `Link` in a group.
     * `grep -nE "^\s+(pub )?(params|growth|failed|stems|limit):" app/src/listen/growing.rs` finds only fields of `StemGrowth`, and lines of functions.  `struct Link` has none.
 * [ ] The review rounds.
+  * 2026-12-12, round 1 at `59cc06a`: 13 findings.  2 confirmed should-fix (1-1 `Deref`, 1-2 the count in D2), 10 nits, and 1 missed mutant, refuted (wasm32-only code).  Mutants: full, tested 8, caught 5, missed 1, unviable 2.
+  * 2026-12-12, the fixes of round 1, by the implementer:
+    * 1-1: `impl Deref for Link` left.  `Link` has the public field `core`.  The receiver text changed from `link` to `link.core` in 32 places of the tests and 7 of `app/src/lib.rs`.  2 calls of a test helper give `&link.core`.  No expected value and no message changed.  `git diff 59cc06a -- app | grep -cE '^-[^-].*assert'` gives 25: lines with the new receiver, lines that `rustfmt` wrapped, and lines of M1's own tests with the new name of the helper.
+    * 1-3: `stem_names` of `tests/growing.rs` is `pub(super)`, and `stem_growth.rs` uses it.  `growing::stem_columns` (`#[cfg(test)]`) replaces `columns` of `stem_growth.rs` and `growth_columns` of `app/src/separator.rs`.
+    * 1-8, 1-9, 1-10, 1-12 and 1-7: the texts of `growing.rs`, `listen.rs`, `lib.rs` and `docs/ARCHITECTURE.md`.
+    * The checks after the fixes: `check --tier commit` 12 lines passed; the wasm32 clippy line and `docs-check` passed; `cargo test -p app` 365 passed, 0 failed, 1 ignored; `web-test --browser chrome` 673 passed, 0 failed, 0 ignored.
 
 ## Surprises and discoveries
 
@@ -175,13 +184,22 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 * 2026-12-12, agent (the team leader): the core is `growing::StemGrowth`, and the sink is the trait `growing::JobSink` (D1, D3).  Reason: the parent lets the team name the type.  The name says the state, not a song (`engine::Song` and `Shown` are songs), and names no capture.
 * 2026-12-12, agent (the team leader): the core makes its `SharedParams` and `Growth`, and `load_song_with` takes them (D4).  Reason: decision 2 of the parent; one path for a capture and a file.
-* 2026-12-12, agent (the team leader): `Link` gives the core through `Deref` (D2).  Reason: no existing assert changes, with no pass-on function and no second field.  D2 lists the costs.
+* 2026-12-12, agent (the team leader): `Link` gives the core through `Deref` (D2).  Reason: no existing assert changes, with no pass-on function and no second field.  D2 lists the costs.  Review round 1 reversed it: see the line of the round below.
 * 2026-12-12, agent (the team leader): the ready limit is a field of the core, which `Link::trim` sets (D1).  Reason: one clamp and one signature.  The parent's list of the core's parts does not name it; it is the cap of the ready count, which the list names.
-* 2026-12-12, agent (the team leader): the plan review ran 1 round (a `Plan` agent): no blocker, 5 should-fix and 6 nits, each one fixed in this text.  The fixes: `Link::stored` returns first after a failure; `Link::done` does the capture part of a failure; the three parts that M2 and M3 handle; no runtime branch for a lane-count mismatch; the name of the core; the ready limit as a field; the `cfg` function; the acceptance commands.
+* 2026-12-12, agent (the team leader): the plan review ran 1 round (a `Plan` agent): no blocker, 5 should-fix and 6 nits, each one fixed in this text.  The fixes:
+  * `Link::stored` returns first after a failure, and `Link::done` does the capture part of a failure.
+  * The three parts that M2 and M3 handle.
+  * No runtime branch for a lane-count mismatch.
+  * The name of the core, and the ready limit as a field.
+  * The `cfg` function, and the acceptance commands.
 
 * 2026-12-12, agent (the implementer): `Link::trim` sets the ready limit before its log line.  Reason: the line reads the limit, and M1 changes no log text ("Surprises and discoveries").
 * 2026-12-12, agent (the implementer): step 1 has `StemGrowth::of(params, growth)` until step 3.  Reason: each step leaves the app green, and the open takes the core only in step 3.
 * 2026-12-12, agent (the implementer): `limit_ready` takes `u64` frames and `ready_limit` gives `Option<u64>`, as the ready count is `u64`.  `Link::trim` and `Link::limit` keep their `usize`.
+
+* 2026-12-12, agent (the team leader): after review round 1, `Link` has the public field `core` and no `Deref` (finding 1-1, from four reviewers, confirmed).  Reason: the DRY and clean rules of the parent, and the orchestrator asked the round to judge this point.  The cost: the tests that read the core through a link change their receiver text (`link.params` to `link.core.params`), with no change of an expected value.  This is the one exception to "no existing assert changes".
+* 2026-12-12, agent (the team leader): the comment of `protocol/src/lib.rs` that names the two sinks stays for M3 (finding 1-9).  Reason: M1 changes no file of `protocol`, and no production code makes a core with no capture in M1.
+* 2026-12-12, agent (the team leader): `StemGrowth::new` keeps its read of `?checkreads=1` (finding 1-5).  Reason: one place sets the flag (D1).  M3 can make it a parameter if it makes a core at more places.
 
 ## Outcomes and retrospective
 

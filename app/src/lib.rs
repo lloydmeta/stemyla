@@ -494,7 +494,8 @@ struct MemoryInput {
 #[cfg(target_arch = "wasm32")]
 type StemLanes = (Vec<ShownLane>, Option<std::rc::Rc<lanes::Overview>>);
 
-/// The core of a growing song (M3 of listen-along), with its controls and
+/// The core of a growing song (M1 of
+/// `docs/plans/active/play-while-stemming-files.md`), with its controls and
 /// the state of its reader.  Web only: a native build has no growing song.
 #[cfg(target_arch = "wasm32")]
 type Growing = std::rc::Rc<listen::growing::StemGrowth>;
@@ -3419,7 +3420,7 @@ impl StemApp {
             if name == "original" || name == "mix" {
                 return link.original_wave(|wave| f(Some(wave)));
             }
-            return link.stem_wave(name, edge, f);
+            return link.core.stem_wave(name, edge, f);
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (lane, edge);
@@ -4189,7 +4190,7 @@ impl StemApp {
                 // cancels it (M3 of listen-along).
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = &self.growing {
-                    link.growth.cancel_start();
+                    link.core.growth.cancel_start();
                 }
             }
             if ui.button("Rewind").clicked() {
@@ -4933,7 +4934,7 @@ impl StemApp {
         let frames = link.limit().map_or(len, |limit| limit.min(len));
         let cut = (frames < len).then_some(store::StemCut { frames, len });
         wasm_bindgen_futures::spawn_local(async move {
-            let stored = store::keep_stored_stems_paused(&id, &names, &link.growth, cut).await;
+            let stored = store::keep_stored_stems_paused(&id, &names, &link.core.growth, cut).await;
             let not_kept = stored
                 .kept
                 .err()
@@ -5183,9 +5184,9 @@ impl StemApp {
             music: link.music_frames(),
             edge: params.playable_edge(song.frames as u64),
             head: params.playhead(),
-            armed: link.growth.start() == playback::Start::Armed,
+            armed: link.core.growth.start() == playback::Start::Armed,
             playing: params.playing.load(Relaxed),
-            failed: link.failed(),
+            failed: link.core.failed(),
             growing: params.growing(),
             step: self.step_frames() as u64,
             first_part: link.first_part_secs().map(listen::starts_in_secs),
@@ -5266,7 +5267,7 @@ impl StemApp {
                         (Some(link), None) => self.show_earlier(&link),
                         // M3: the stop decodes, opens nothing, and the
                         // same player plays on.
-                        (Some(link), Some(id)) if !link.failed() => {
+                        (Some(link), Some(id)) if !link.core.failed() => {
                             link.stop();
                             self.decode_at_the_stop(&link, id, ctx);
                             return;
@@ -5655,7 +5656,7 @@ impl StemApp {
         if link.session() != self.session {
             return false;
         }
-        let same = !link.failed() && song.names() == listen::growing::LANES;
+        let same = !link.core.failed() && song.names() == listen::growing::LANES;
         self.growing = None;
         same
     }

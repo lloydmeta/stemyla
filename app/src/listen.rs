@@ -1441,8 +1441,9 @@ pub enum Took {
 }
 
 /// The log line of a job whose stem lanes became suspended for `cause`.  It
-/// has no prefix.  The separator logs it after "separator: " for a preview,
-/// and the link of a growing song after "listen: ".
+/// has no prefix.  The separator logs it after "separator: " for a preview.
+/// A core with no capture logs it after "separator: " too.  The link of a
+/// capture logs it after "listen: ".
 pub fn suspended_line(cause: &str) -> String {
     format!("the stem graphs are suspended until this job ends: {cause}")
 }
@@ -1574,9 +1575,10 @@ impl StemOverviews {
     /// magnitude is 0 for a lane with no column.  The frames of a column
     /// are those of the first stem: each reply of a job gives each stem
     /// the same count of columns.  The line has no prefix.  The link of a
-    /// growing song logs it after "listen: ", and `e2e capture-separate`
-    /// reads it.  The separator logs the line of a preview after
-    /// "separator: ", and `e2e separate` reads it.
+    /// capture logs it after "listen: ", and `e2e capture-separate` reads
+    /// it.  The separator logs the line of a preview after "separator: ",
+    /// and `e2e separate` reads it.  A core with no capture logs it after
+    /// "separator: " too.
     pub fn line(&self, frames: usize) -> String {
         let lanes: Vec<String> = stem_protocol::STEMS
             .iter()

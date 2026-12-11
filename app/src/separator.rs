@@ -914,7 +914,7 @@ impl Separator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::listen::growing::{Link, StemGrowth};
+    use crate::listen::growing::{Link, StemGrowth, stem_columns};
     use js_sys::{Float32Array, Object, Reflect, Uint8Array};
     use stem_protocol::Peaks;
     use wasm_bindgen_test::*;
@@ -1529,19 +1529,6 @@ export function spy_on_post(worker) {
         Rc::clone(sink) as Rc<dyn JobSink>
     }
 
-    /// The columns of each stem of `STEMS` in `core`: the core of a link,
-    /// or a core with no capture.
-    fn growth_columns(core: &StemGrowth) -> Vec<Vec<(f32, f32)>> {
-        stem_protocol::STEMS
-            .iter()
-            .map(|name| {
-                core.stem_wave(name, u64::MAX, |wave| {
-                    Vec::from(wave.expect("a stem").columns)
-                })
-            })
-            .collect()
-    }
-
     /// Test 17: each reply belongs to the front job.  A capture's job with
     /// a link is at the front, and a job with a preview waits behind it.  A
     /// `stored` reaches only the link.  After the `done` of the first job,
@@ -1556,21 +1543,21 @@ export function spy_on_post(worker) {
         let sent = sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview));
         deliver(&sep.worker, &stored_with(600, 600, stem_peaks(0, 2)));
         let at_front = (
-            growth_columns(&link),
+            stem_columns(&link.core),
             columns_of(&preview),
             stored_of(&preview),
         );
         deliver(&sep.worker, &done());
         deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(2, 3)));
         let behind = (
-            growth_columns(&link),
+            stem_columns(&link.core),
             columns_of(&preview),
             stored_of(&preview),
         );
         drop(feed);
         sep.stop();
         assert!(sent, "the second job is posted");
-        assert_eq!(link.params.ready(), 600, "the link has its stored");
+        assert_eq!(link.core.params.ready(), 600, "the link has its stored");
         assert!(link.ended(), "the link has its done");
         assert_eq!(at_front.0, stem_peaks(0, 2), "the link has its peaks");
         assert_eq!(at_front.1, vec![vec![]; 6], "the preview waits");
@@ -2185,11 +2172,11 @@ export function spy_on_post(worker) {
         let link = link();
         let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&link)));
         deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
-        let suspended = link.stems_suspended();
+        let suspended = link.core.stems_suspended();
         drop(feed);
         sep.stop();
         assert_eq!(
-            link.params.ready(),
+            link.core.params.ready(),
             868,
             "the control: the link has its stored"
         );
@@ -2211,7 +2198,7 @@ export function spy_on_post(worker) {
         deliver(&sep.worker, &stored_with(300, 600, stem_peaks(0, 1)));
         let first = (
             core.params.ready(),
-            growth_columns(&core),
+            stem_columns(&core),
             core.params.growing(),
         );
         deliver(&sep.worker, &stored_with(600, 600, stem_peaks(1, 2)));
@@ -2225,11 +2212,7 @@ export function spy_on_post(worker) {
         sep.stop();
         assert_eq!(first, (300, stem_peaks(0, 1), true), "the first stored");
         assert_eq!(core.params.ready(), 600, "the final frames");
-        assert_eq!(
-            growth_columns(&core),
-            stem_peaks(0, 2),
-            "the joined columns"
-        );
+        assert_eq!(stem_columns(&core), stem_peaks(0, 2), "the joined columns");
         assert!(!core.params.growing(), "done ends the growth");
         assert!(!core.failed(), "no failure");
         assert_eq!(
@@ -2281,7 +2264,7 @@ export function spy_on_post(worker) {
             core.params
                 .playing
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-            let before = (core.params.ready(), growth_columns(&core));
+            let before = (core.params.ready(), stem_columns(&core));
             fail(&sep);
             drop(feed);
             sep.stop();
@@ -2296,7 +2279,7 @@ export function spy_on_post(worker) {
                 "{cause}: the player pauses"
             );
             assert_eq!(
-                growth_columns(&core),
+                stem_columns(&core),
                 vec![vec![]; 6],
                 "{cause}: the overviews"
             );

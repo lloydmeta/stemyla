@@ -395,7 +395,7 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
         Some((None, 0, true)),
         "a part-written block cancels the separation: {all:?}"
     );
-    assert!(!link.failed(), "a failure before the worker's error");
+    assert!(!link.core.failed(), "a failure before the worker's error");
     deliver(
         &app,
         Reply::Error {
@@ -403,7 +403,7 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
             text: stem_protocol::CAPTURE_KEPT_NOTHING.into(),
         },
     );
-    assert!(link.failed(), "the worker's error fails the link");
+    assert!(link.core.failed(), "the worker's error fails the link");
     app.listen = ListenStage::Running(running);
     // Review round 11, finding 11-1: M2's path ends the growing song and
     // starts the open in the stop's frame.  M3's path decodes first.

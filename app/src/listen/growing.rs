@@ -14,8 +14,9 @@
 //! state that the capture glue, the separator's `onmessage` and `StemApp`
 //! share.  It holds one core, and keeps only the parts of a capture: the
 //! first sound, the live edge, the monitor, the start delay, the trim and
-//! the end.  Each of them runs outside egui frames too, so a hidden tab
-//! keeps the ready count and the reader going.
+//! the end.  The capture glue, the separator's `onmessage` and `StemApp`
+//! each run outside egui frames too, so a hidden tab keeps the ready count
+//! and the reader going.
 //!
 //! The link also holds the waveform of the original lane (M2 of
 //! graphs-while-live).  The capture glue gives it
@@ -301,6 +302,19 @@ pub trait JobSink {
     }
 }
 
+/// The columns of each stem of `STEMS` in `core`, for a test.
+#[cfg(test)]
+pub fn stem_columns(core: &StemGrowth) -> Vec<Vec<(f32, f32)>> {
+    STEMS
+        .iter()
+        .map(|name| {
+            core.stem_wave(name, u64::MAX, |wave| {
+                Vec::from(wave.expect("a stem").columns)
+            })
+        })
+        .collect()
+}
+
 /// The core is the sink of the job of a growing song with no capture.  It
 /// logs its line after "separator: ", as the separator does for a preview.
 impl JobSink for StemGrowth {
@@ -322,9 +336,10 @@ impl JobSink for StemGrowth {
 /// The link of one growing capture: its core, and the state of the
 /// capture.  See the module doc.
 pub struct Link {
-    /// The core of the growing song.  The link gives each part of the core
-    /// through `Deref`.
-    core: Rc<StemGrowth>,
+    /// The core of the growing song: its controls, the state of its
+    /// reader, the waveform of each stem, the failed flag and the ready
+    /// limit.
+    pub core: Rc<StemGrowth>,
     /// The song shown before the click, to show again if the capture keeps
     /// nothing.
     pub earlier: Option<Rc<Shown>>,
@@ -366,18 +381,6 @@ pub struct Link {
     /// the capture accepted, in the order of the file (M2 of
     /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
     original: RefCell<super::LaneOverview>,
-}
-
-/// The link gives the parts of its core: `params`, `growth`, `failed`,
-/// `stem_wave` and `stems_suspended`.  [`Link::stored`], [`Link::done`]
-/// and [`Link::fail`] hide those of the core, and add the parts of a
-/// capture.
-impl std::ops::Deref for Link {
-    type Target = StemGrowth;
-
-    fn deref(&self) -> &StemGrowth {
-        &self.core
-    }
 }
 
 impl Link {
@@ -438,8 +441,8 @@ impl Link {
         self.session.replace(Some(id.to_string()));
         let at = at.unwrap_or_else(lg_now);
         self.first_sound_ms.set(Some(at));
-        self.growth.set_first_sound(at);
-        self.growth.set_paths(lane_paths(id));
+        self.core.growth.set_first_sound(at);
+        self.core.growth.set_paths(lane_paths(id));
     }
 
     /// The capture accepted `frames` frames from the worklet, which it
@@ -457,13 +460,13 @@ impl Link {
 
     /// Gives `f` the waveform of the original lane: its whole columns, its
     /// scale, and the frames to draw to: the frames of the columns, and at
-    /// most the limit of the trim.  After the trim,
+    /// most the ready limit, which the trim sets.  After the trim,
     /// the waveform ends at the last kept frame, or at the last whole
     /// column before it.  Its last line reads the whole column that holds
     /// the last frame of the waveform.  So that line can hold samples of
     /// less than one column after the kept song.
     pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
-        let limit = self.ready_limit().unwrap_or(u64::MAX);
+        let limit = self.core.ready_limit().unwrap_or(u64::MAX);
         f(&self.original.borrow().wave(limit))
     }
 
@@ -496,13 +499,13 @@ impl Link {
     /// whole column before it.  Its last line reads its whole column.  The
     /// link logs its line once, which `e2e capture-separate` reads.
     pub fn trim(&self, frames: usize) {
-        self.limit_ready(frames as u64);
+        self.core.limit_ready(frames as u64);
         log::info!("{}", self.original_wave_line());
     }
 
     /// The frames of the kept song after the trim, from the stop on.
     pub fn limit(&self) -> Option<usize> {
-        self.ready_limit().map(|frames| frames as usize)
+        self.core.ready_limit().map(|frames| frames as usize)
     }
 
     /// A `progress` of the capture's job, with `done` chunks, at `at`
@@ -529,7 +532,7 @@ impl Link {
     /// before `done` 1: the status row then keeps M3's estimate.
     pub fn first_part_secs(&self) -> Option<f64> {
         let now = lg_now();
-        if let Some(at) = self.growth.start_at() {
+        if let Some(at) = self.core.growth.start_at() {
             return Some((at - now) / 1_000.0);
         }
         let c = self.chunk_secs()?;
@@ -553,7 +556,7 @@ impl Link {
         stems: &[String],
         peaks: &stem_protocol::Peaks,
     ) {
-        if self.failed() {
+        if self.core.failed() {
             return;
         }
         if let Some(line) = self.core.stored(frames, len, stems, peaks) {
@@ -561,12 +564,12 @@ impl Link {
             log::info!("listen: {line}");
         }
         let now = lg_now();
-        if self.growth.start_at().is_none() {
+        if self.core.growth.start_at().is_none() {
             let edge = engine::source::playable_edge(u64::MAX, frames as u64, true);
             let c = self.chunk_secs();
             let delay = super::start_delay(c, self.step, edge);
             log::info!("{}", super::start_delay_line(c, delay));
-            self.growth.set_start_at(now + 1_000.0 * delay);
+            self.core.growth.set_start_at(now + 1_000.0 * delay);
         }
         self.last_stored_ms.set(Some(now));
         // `e2e capture-play` reads it.
@@ -670,7 +673,7 @@ impl Link {
     pub fn end_due(&self) -> bool {
         let due = self.stopped.get()
             && self.decoded.get()
-            && (self.kept.get() || self.failed())
+            && (self.kept.get() || self.core.failed())
             && !self.ending.get();
         if due {
             self.ending.set(true);

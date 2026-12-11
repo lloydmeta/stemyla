@@ -289,7 +289,7 @@ fn a_failure_of_an_input_capture_keeps_the_monitor_at_0() {
         deliver(&app, stored(300_000, usize::MAX));
         params.playing.store(true, Relaxed);
         fail(&app);
-        assert!(link.failed(), "{cause}: failed");
+        assert!(link.core.failed(), "{cause}: failed");
         assert!(!params.playing.load(Relaxed), "{cause}: playing");
         assert_eq!(link.gain_value(), Some(0.0), "{cause}: the monitor's gain");
     }
@@ -445,7 +445,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         frame(&mut app);
         lt_sleep(20).await;
     }
-    let start = link(&app).growth.start();
+    let start = link(&app).core.growth.start();
     let play_before_the_stop = app.play_enabled();
     let off_text_before_the_stop = app.play_off_text();
     let playing_before_the_stop = params.playing.load(Relaxed);

@@ -2,32 +2,16 @@
 //! `plans/active/play-while-stemming-files.md`): `StemGrowth` with no
 //! capture, no player and no shown song.
 
-use super::growing::stem_peaks;
-use crate::listen::growing::StemGrowth;
+use super::growing::{stem_names, stem_peaks};
+use crate::listen::growing::{StemGrowth, stem_columns};
 use std::sync::atomic::Ordering::Relaxed;
-use stem_protocol::{Peaks, STEMS};
+use stem_protocol::Peaks;
 use wasm_bindgen_test::*;
-
-fn stem_names() -> Vec<String> {
-    STEMS.iter().map(|name| name.to_string()).collect()
-}
 
 /// A `stored` of `frames` frames with the columns `peaks`, of a song
 /// whose length is not known.  It gives the line of the core.
 fn store(core: &StemGrowth, frames: usize, peaks: Vec<Vec<(f32, f32)>>) -> Option<String> {
     core.stored(frames, usize::MAX, &stem_names(), &Peaks::Columns(peaks))
-}
-
-/// The columns of each stem of `STEMS` in `core`.
-fn columns(core: &StemGrowth) -> Vec<Vec<(f32, f32)>> {
-    STEMS
-        .iter()
-        .map(|name| {
-            core.stem_wave(name, u64::MAX, |wave| {
-                Vec::from(wave.expect("a stem").columns)
-            })
-        })
-        .collect()
 }
 
 #[wasm_bindgen_test]
@@ -38,7 +22,7 @@ fn a_new_core_grows_from_a_ready_count_of_zero() {
     assert_eq!(core.params.stems.len(), 7, "the lanes");
     assert!(!core.failed(), "no failure");
     assert_eq!(core.ready_limit(), None, "no ready limit");
-    assert_eq!(columns(&core), vec![vec![]; 6], "no column");
+    assert_eq!(stem_columns(&core), vec![vec![]; 6], "no column");
 }
 
 #[wasm_bindgen_test]
@@ -46,10 +30,10 @@ fn a_stored_sets_the_ready_count_and_takes_the_peaks() {
     let core = StemGrowth::new(7);
     let first = store(&core, 300, stem_peaks(0, 1));
     assert_eq!(core.params.ready(), 300, "the first stored");
-    assert_eq!(columns(&core), stem_peaks(0, 1), "the first columns");
+    assert_eq!(stem_columns(&core), stem_peaks(0, 1), "the first columns");
     let second = store(&core, 600, stem_peaks(1, 2));
     assert_eq!(core.params.ready(), 600, "the second stored");
-    assert_eq!(columns(&core), stem_peaks(0, 2), "the joined columns");
+    assert_eq!(stem_columns(&core), stem_peaks(0, 2), "the joined columns");
     assert!(core.params.growing(), "a stored does not end the growth");
     for (line, frames) in [(first, 300), (second, 600)] {
         let line = line.expect("a line of the stem lanes");
@@ -67,7 +51,7 @@ fn the_ready_limit_caps_the_ready_count() {
     assert_eq!(core.params.ready(), 40_000, "the limit lowers the count");
     store(&core, 80_000, stem_peaks(273, 312));
     assert_eq!(core.params.ready(), 40_000, "a later stored");
-    assert_eq!(columns(&core), stem_peaks(0, 312), "no column leaves");
+    assert_eq!(stem_columns(&core), stem_peaks(0, 312), "no column leaves");
     assert!(core.done(Some((80_000, 80_000))), "the stems are whole");
     assert_eq!(core.params.ready(), 40_000, "done");
     assert!(!core.params.growing(), "done ends the growth");
@@ -107,7 +91,7 @@ fn unusable_peaks_suspend_the_lanes_and_the_ready_count_rises() {
     );
     let later = store(&core, 80_000, stem_peaks(4, 312));
     assert_eq!(core.params.ready(), 80_000, "the ready count still rises");
-    assert_eq!(columns(&core), vec![vec![]; 6], "no column");
+    assert_eq!(stem_columns(&core), vec![vec![]; 6], "no column");
     assert_eq!(later, None, "one line for the job");
     assert!(!core.failed(), "the job goes on");
 }
@@ -121,12 +105,12 @@ fn a_failure_pauses_the_player_and_clears_the_core() {
     assert!(core.failed(), "failed");
     assert_eq!(core.params.ready(), 0, "the ready count");
     assert!(!core.params.playing.load(Relaxed), "the player pauses");
-    assert_eq!(columns(&core), vec![vec![]; 6], "the overviews");
+    assert_eq!(stem_columns(&core), vec![vec![]; 6], "the overviews");
     let later = store(&core, 2_048, stem_peaks(4, 8));
     assert_eq!(later, None, "no line after the failure");
     assert_eq!(core.params.ready(), 0, "a stored after the failure");
     assert_eq!(
-        columns(&core),
+        stem_columns(&core),
         vec![vec![]; 6],
         "no column after the failure"
     );

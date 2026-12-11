@@ -58,7 +58,7 @@ pub(super) fn stored_with(frames: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>
     }
 }
 
-fn stem_names() -> Vec<String> {
+pub(super) fn stem_names() -> Vec<String> {
     STEMS.iter().map(|n| n.to_string()).collect()
 }
 
@@ -140,7 +140,7 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     assert_eq!(params.ready(), 0);
     assert!(!params.playing.load(Relaxed), "paused");
     assert!(
-        Arc::ptr_eq(&params, &link(&app).params),
+        Arc::ptr_eq(&params, &link(&app).core.params),
         "the link's params"
     );
     match &app.output {
@@ -216,7 +216,10 @@ async fn the_first_sound_names_the_session_before_any_frame() {
         Some(id.as_str()),
         "before a frame"
     );
-    assert_eq!(link.growth.paths(), crate::listen::growing::lane_paths(&id));
+    assert_eq!(
+        link.core.growth.paths(),
+        crate::listen::growing::lane_paths(&id)
+    );
     assert_eq!(app.session, None, "no frame ran");
     frame(&mut app);
     assert_eq!(app.session.as_deref(), Some(id.as_str()));
@@ -246,7 +249,7 @@ fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
     assert_eq!(params.ready(), 500_000);
     assert!(!params.growing(), "done ends the growth");
     assert!(link(&app).ended());
-    assert!(!link(&app).failed());
+    assert!(!link(&app).core.failed());
 }
 
 /// M4: two `progress` replies with no egui frame between them, as in a
@@ -319,7 +322,7 @@ async fn the_link_sets_the_start_from_the_time_of_chunk_0() {
         delay_ms > 200.0,
         "a step of {step} frames gives a delay: {delay_ms} ms"
     );
-    let start_at = link(&app).growth.start_at().expect("the start time");
+    let start_at = link(&app).core.growth.start_at().expect("the start time");
     assert!(
         (before_stored + delay_ms - TOLERANCE_MS..=after_stored + delay_ms + TOLERANCE_MS)
             .contains(&start_at),
@@ -714,7 +717,7 @@ fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
         assert!(!params.playing.load(Relaxed), "{cause}: playing");
         assert_eq!(params.ready(), 0, "{cause}: ready");
         assert_eq!(link.gain_value(), Some(1.0), "{cause}: the monitor's gain");
-        assert!(link.failed(), "{cause}: failed");
+        assert!(link.core.failed(), "{cause}: failed");
     }
 }
 
@@ -734,10 +737,10 @@ fn a_stored_after_a_failure_leaves_the_times_of_the_capture() {
         &stem_names(),
         &Peaks::Columns(Vec::new()),
     );
-    assert!(link.failed(), "the control: failed");
+    assert!(link.core.failed(), "the control: failed");
     assert_eq!(link.last_stored_ms(), None, "the time of the last stored");
-    assert_eq!(link.growth.start_at(), None, "the time of the start");
-    assert_eq!(link.params.ready(), 0, "the ready count");
+    assert_eq!(link.core.growth.start_at(), None, "the time of the start");
+    assert_eq!(link.core.params.ready(), 0, "the ready count");
 }
 
 #[wasm_bindgen_test]
@@ -1754,7 +1757,8 @@ pub(super) fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
 /// The playable edge of the growing song of `link`, as the lanes view
 /// gives it to each lane.
 fn edge_of(link: &Link) -> u64 {
-    link.params
+    link.core
+        .params
         .playable_edge(crate::listen::LIMIT_FRAMES as u64)
 }
 
@@ -1771,7 +1775,10 @@ fn edge_in(app: &StemApp) -> u64 {
 fn stems_seen(link: &Link) -> Vec<WaveSeen> {
     STEMS
         .iter()
-        .map(|name| link.stem_wave(name, edge_of(link), |wave| seen_of(wave.expect("a stem"))))
+        .map(|name| {
+            link.core
+                .stem_wave(name, edge_of(link), |wave| seen_of(wave.expect("a stem")))
+        })
         .collect()
 }
 
@@ -1798,7 +1805,7 @@ fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
     let link = link(&app);
     for name in ["original", "mix", ""] {
         assert!(
-            link.stem_wave(name, u64::MAX, |wave| wave.is_none()),
+            link.core.stem_wave(name, u64::MAX, |wave| wave.is_none()),
             "{name:?}"
         );
     }
@@ -1829,14 +1836,14 @@ fn the_playable_edge_limits_the_wave_of_each_stem() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
-    let edge = || link.params.playable_edge(listen::LIMIT_FRAMES as u64);
+    let edge = || link.core.params.playable_edge(listen::LIMIT_FRAMES as u64);
     deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 78));
     assert_eq!(edge(), 0, "less than one block is ready");
     assert_eq!(frames_seen(&link), [0; 6], "78 columns hold 19,968 frames");
     deliver(&app, stored_with(40_000, usize::MAX, stem_peaks(78, 156)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 156));
-    assert_eq!(link.params.ready(), 40_000);
+    assert_eq!(link.core.params.ready(), 40_000);
     assert_eq!(edge(), 32_768, "one block");
     assert_eq!(
         frames_seen(&link),
@@ -1869,8 +1876,11 @@ fn a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count() {
     assert_eq!(columns_seen(&link), vec![vec![]; 6]);
     assert_eq!(frames_seen(&link), [0; 6]);
     assert_eq!(app.params.clone().expect("params").ready(), 294_400);
-    assert!(link.growth.start_at().is_some(), "the first stored");
-    assert_eq!(link.stems_suspended().as_deref(), Some("no peaks field"));
+    assert!(link.core.growth.start_at().is_some(), "the first stored");
+    assert_eq!(
+        link.core.stems_suspended().as_deref(),
+        Some("no peaks field")
+    );
     assert_eq!(
         suspended,
         ["listen: the stem graphs are suspended until this job ends: no peaks field"]
@@ -1891,10 +1901,10 @@ fn a_stored_with_unusable_peaks_suspends_the_stems_of_the_link() {
     link.put_original(&noise(8, 2 * 3_000));
     let original = wave_seen(&link);
     deliver(&app, stored_with(1_024, usize::MAX, stem_peaks(0, 4)));
-    let before = (columns_seen(&link), link.stems_suspended());
+    let before = (columns_seen(&link), link.core.stems_suspended());
     crate::decode_tests::start_log();
     deliver(&app, stored(40_000, usize::MAX));
-    let at_unusable = (link.params.ready(), link.stems_suspended());
+    let at_unusable = (link.core.params.ready(), link.core.stems_suspended());
     // With no suspended state, these columns fit the 80,000 frames.
     deliver(&app, stored_with(80_000, usize::MAX, stem_peaks(4, 312)));
     let lanes = crate::decode_tests::logged("the stem lanes");
@@ -1904,8 +1914,15 @@ fn a_stored_with_unusable_peaks_suspends_the_stems_of_the_link() {
         (40_000, Some("no peaks field".to_string())),
         "the ready count rises, and the lanes are suspended"
     );
-    assert_eq!(link.params.ready(), 80_000, "the ready count still rises");
-    assert_eq!(link.stems_suspended().as_deref(), Some("no peaks field"));
+    assert_eq!(
+        link.core.params.ready(),
+        80_000,
+        "the ready count still rises"
+    );
+    assert_eq!(
+        link.core.stems_suspended().as_deref(),
+        Some("no peaks field")
+    );
     assert_eq!(columns_seen(&link), vec![vec![]; 6], "no column");
     assert_eq!(
         suspended_lines(),
@@ -1915,7 +1932,7 @@ fn a_stored_with_unusable_peaks_suspends_the_stems_of_the_link() {
     assert!(lanes.is_empty(), "no line of the stem lanes: {lanes:?}");
     assert_eq!(wave_seen(&link), original, "the original lane");
     assert_eq!(original.columns.len(), 11, "3,000 frames");
-    assert!(!link.failed(), "the job goes on");
+    assert!(!link.core.failed(), "the job goes on");
 }
 
 /// Test 10: each failure of the stems removes the columns of each stem.
@@ -1933,7 +1950,7 @@ fn each_failure_of_the_stems_removes_their_waves() {
         deliver(&app, stored_with(1_024, usize::MAX, stem_peaks(0, 4)));
         assert_eq!(columns_seen(&link), stem_peaks(0, 4), "{cause}: before");
         fail(&app);
-        assert!(link.failed(), "{cause}: failed");
+        assert!(link.core.failed(), "{cause}: failed");
         assert_eq!(columns_seen(&link), vec![vec![]; 6], "{cause}: the stems");
         assert_eq!(wave_seen(&link), original, "{cause}: the original lane");
         assert_eq!(original.columns.len(), 11, "{cause}: 3,000 frames");
@@ -1962,7 +1979,7 @@ fn the_trim_limits_the_wave_of_each_stem() {
     deliver(&app, stored_with(70_000, usize::MAX, stem_peaks(0, 273)));
     assert_eq!(frames_seen(&link), [65_536; 6], "two blocks are ready");
     link.trim(40_000);
-    assert_eq!(link.params.ready(), 40_000, "the trim");
+    assert_eq!(link.core.params.ready(), 40_000, "the trim");
     assert_eq!(frames_seen(&link), [32_768; 6], "one block before the trim");
     deliver(&app, stored_with(80_000, usize::MAX, stem_peaks(273, 312)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 312), "no column leaves");
@@ -2203,7 +2220,10 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     let original = link.original_wave(count);
     let stems: Vec<usize> = STEMS
         .iter()
-        .map(|name| link.stem_wave(name, edge_of(&link), |wave| count(wave.expect("a stem"))))
+        .map(|name| {
+            link.core
+                .stem_wave(name, edge_of(&link), |wave| count(wave.expect("a stem")))
+        })
         .collect();
     assert!(
         original > 100 && original < pixels,
@@ -2213,7 +2233,7 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
         stems.iter().all(|&stem| stem > 100 && stem < original),
         "the playable edge is behind the live edge: {stems:?} of {original}"
     );
-    let edge = link.params.playable_edge(listen::LIMIT_FRAMES as u64);
+    let edge = link.core.params.playable_edge(listen::LIMIT_FRAMES as u64);
     assert_eq!(edge, 32_768, "one block of the 40,000 ready frames");
     let at_edge = (edge as usize * pixels).div_ceil(80_000);
     assert_eq!(stems, [at_edge; 6], "each wave ends at the playable edge");
