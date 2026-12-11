@@ -147,7 +147,18 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 2026-12-12: `StemGrowth::of` of step 1 left.  `growing_params` is the function with a `cfg` for each target.
 * [x] Step 4: the docs.
   * 2026-12-12: the module doc of `growing.rs` changed in step 1.  The sink in `docs/ARCHITECTURE.md` ("The waveforms of the stems while a separation runs") changed in step 2.  "A growing song" and the comments changed in step 3.
-* [ ] Step 5: the checks, with `web-test` in Chrome and in Safari.
+* [x] Step 5: the checks, with `web-test` in Chrome and in Safari.  Each ran on 2026-12-12, on the M2 Pro, at `726035c`.
+  * `cargo run -p xtask -- check --tier push`: 12 lines passed.  It skipped the GPU test line and the perf gate, since the paths change no code of theirs.
+  * `cargo test -p app`: 365 passed, 0 failed, 1 ignored.
+  * `cargo run -p xtask -- web-test --browser chrome` (Chrome 158): each of the 6 crates passed.  673 tests passed, 0 failed, 0 ignored: 428 in the lib of `app`, with each new test of steps 1 to 3.
+  * `cargo run -p xtask -- web-test --browser safari` (Safari 27.2, the screen unlocked): each of the 6 crates passed.  673 tests passed, 0 failed, 0 ignored.  The runner counts a test that skips as passed, and prints no skip line (TD-96).  So the count of skips in Safari is not known.
+  * `cargo run -p xtask -- e2e capture-separate --browser chrome --weights third_party/models/bs_roformer_sw.f16.safetensors`: passed, on the Apple GPU (fallback adapter no).
+  * `cargo run -p xtask -- e2e capture-play --browser chrome --weights third_party/models/bs_roformer_sw.f16.safetensors`: passed.  Each of its 25 playback lines has no underrun, no held frame and no failed lane.
+  * The acceptance commands:
+    * `git diff be8e31d -- app xtask | grep -E '^-[^-].*assert'` finds nothing.
+    * `git diff be8e31d --stat -- protocol worker decoder writer xtask/e2e` is empty.
+    * `grep -nE "Sink::Link|growing::Link" app/src/separator.rs` finds nothing.  The test module imports `Link` in a group.
+    * `grep -nE "^\s+(pub )?(params|growth|failed|stems|limit):" app/src/listen/growing.rs` finds only fields of `StemGrowth`, and lines of functions.  `struct Link` has none.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
@@ -156,6 +167,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 * 2026-12-12: `Link::trim` cannot set the limit after its log line, as D2 says.  The line gives the frames that the original lane draws to, and `Link::original_wave` reads them from the limit.  So `Link::trim` calls `limit_ready` first, then logs the line, as the code of before did.
 * 2026-12-12: step 1 cannot make `Link` hold a core of `StemGrowth::new` while `load_song_with` still makes the `SharedParams` (step 3).  So step 1 adds `StemGrowth::of(params, growth)`, which `StemGrowth::new` calls.  `begin_capture_separation` and no other caller uses it.  It leaves in step 3.
+
+* 2026-12-12: `Rc::clone(&link)` does not compile where the type `Rc<dyn JobSink>` is expected, since the expected type sets the type of `Rc::clone`.  So each caller of `separate_capture` writes the cast: `Rc::clone(&link) as Rc<dyn JobSink>`.  The tests of `app/src/separator.rs` have the helper `sink_of` for it.
+* 2026-12-12: the test helper `link_columns` of `app/src/separator.rs` now takes a core, so its name is `growth_columns`.  `Grown::start` of `app/src/playback_tests/growing.rs` calls the new `Grown::start_with`, which takes the `SharedParams` and the `Growth` of a core.  `stem_peaks` of `app/src/listen/web/tests/growing.rs` is `pub(super)`.  No assert changed.
 
 ## Decision log
 
