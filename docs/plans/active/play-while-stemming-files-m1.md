@@ -137,7 +137,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `done_with_a_short_last_stored_or_none_fails_the_core`: "short: failed".
     * `a_stored_of_the_core_starts_a_read_at_once`: "nothing is ready".  With the final code less the wake in `StemGrowth::stored`, it failed with "the block was not read within 2 s of the stored".
   * 2026-12-12: after the move, in Chrome: `web-test --browser chrome stem_growth` 7 passed; `a_stored_of_the_core` 1 passed; `growing` 63 passed in the app's lib, with the pin.
-* [ ] Step 2: the sink `growing::JobSink`.
+* [x] Step 2: the sink `growing::JobSink`.
+  * 2026-12-12: the new tests are in `app/src/separator.rs`.  `separate_capture` serves to post the job with a core as its sink, so no test-only post was added.  Each failed first in Chrome, against an `impl JobSink for StemGrowth` whose functions did nothing:
+    * `the_replies_of_a_job_reach_a_core_with_no_capture`: "assertion `left == right` failed: the first stored", left `(0, [[], [], [], [], [], []], true)`.  With `stored` done and `done` empty: "done ends the growth".
+    * `each_failure_of_a_job_fails_a_core_with_no_capture`: "assertion `left == right` failed: an error: the control".  With `stored` done and `fail` empty: "an error: failed".
+  * 2026-12-12: after the change, in Chrome: `web-test --browser chrome separator::` 37 passed.
 * [ ] Step 3: the open takes the core.
 * [ ] Step 4: the docs.
 * [ ] Step 5: the checks, with `web-test` in Chrome and in Safari.

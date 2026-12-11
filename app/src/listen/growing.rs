@@ -279,6 +279,50 @@ impl StemGrowth {
     }
 }
 
+/// The sink of the job of a growing song: what the separator's `onmessage`
+/// and `onerror` call for each reply of the job.  They call it at once,
+/// also in a hidden tab, which runs no egui frame.
+pub trait JobSink {
+    /// A `stored` of the job: the stems hold `frames` frames of the `len`
+    /// known frames of the song, with the peaks of each stem of `stems`.
+    fn stored(&self, frames: usize, len: usize, stems: &[String], peaks: &stem_protocol::Peaks);
+
+    /// `done` of the job, with its last `stored` as `(frames, len)`.
+    /// Gives whether the stems are whole.
+    fn done(&self, last: Option<(usize, usize)>) -> bool;
+
+    /// A failure of the stems: an error of the job, or the end of the
+    /// worker.
+    fn fail(&self);
+
+    /// A `progress` of the job, with `done` chunks, at `at`
+    /// (`performance.now()` in ms).
+    fn progress(&self, _done: u32, _at: f64) {}
+
+    /// `unstored` of the job, with its reason: a failure.
+    fn unstored(&self, _reason: &str) {
+        self.fail();
+    }
+}
+
+/// The core is the sink of the job of a growing song with no capture.  It
+/// logs its line after "separator: ", as the separator does for a preview.
+impl JobSink for StemGrowth {
+    fn stored(&self, frames: usize, len: usize, stems: &[String], peaks: &stem_protocol::Peaks) {
+        if let Some(line) = StemGrowth::stored(self, frames, len, stems, peaks) {
+            log::info!("separator: {line}");
+        }
+    }
+
+    fn done(&self, last: Option<(usize, usize)>) -> bool {
+        StemGrowth::done(self, last)
+    }
+
+    fn fail(&self) {
+        StemGrowth::fail(self);
+    }
+}
+
 /// The link of one growing capture: its core, and the state of the
 /// capture.  See the module doc.
 pub struct Link {
@@ -673,5 +717,28 @@ impl Link {
     /// The time of the last `stored`, `performance.now()` in ms.
     pub fn last_stored_ms(&self) -> Option<f64> {
         self.last_stored_ms.get()
+    }
+}
+
+/// The link is the sink of a capture's job, with the parts of a capture.
+impl JobSink for Link {
+    fn stored(&self, frames: usize, len: usize, stems: &[String], peaks: &stem_protocol::Peaks) {
+        Link::stored(self, frames, len, stems, peaks);
+    }
+
+    fn done(&self, last: Option<(usize, usize)>) -> bool {
+        Link::done(self, last)
+    }
+
+    fn fail(&self) {
+        Link::fail(self);
+    }
+
+    fn progress(&self, done: u32, at: f64) {
+        Link::progress(self, done, at);
+    }
+
+    fn unstored(&self, reason: &str) {
+        Link::unstored(self, reason);
     }
 }

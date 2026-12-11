@@ -45,7 +45,7 @@ use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::assemble::Assembly;
 use crate::listen::StemPreview;
-use crate::listen::growing::Link;
+use crate::listen::growing::JobSink;
 
 /// Written by Trunk's loader shim (`data-loader-shim`, file hashing off).
 /// The worker runs the network with the WGSL kernels of `roformer-gpu`.
@@ -209,9 +209,10 @@ type StoredSoFar = Option<(usize, usize, Vec<String>)>;
 enum Sink {
     /// The job draws no waveform while it runs.
     None,
-    /// The link of a growing song (M3 of listen-along), which also takes
-    /// the progress, `done` and each failure of its job.
-    Link(Rc<Link>),
+    /// The sink of a growing song's job (M3 of listen-along): the link of
+    /// a capture, or a core with no capture.  It also takes the progress,
+    /// `done` and each failure of its job.
+    Growing(Rc<dyn JobSink>),
     /// The preview of a separation of the open song.  The job of the app
     /// owns it.  After the app drops it, the peaks of the job go nowhere.
     Preview(Weak<RefCell<StemPreview>>),
@@ -222,9 +223,9 @@ impl Sink {
         preview.map_or(Sink::None, |preview| Sink::Preview(Rc::downgrade(preview)))
     }
 
-    fn link(&self) -> Option<&Rc<Link>> {
+    fn growing(&self) -> Option<&Rc<dyn JobSink>> {
         match self {
-            Sink::Link(link) => Some(link),
+            Sink::Growing(growing) => Some(growing),
             _ => None,
         }
     }
@@ -244,8 +245,8 @@ impl Sink {
 enum Posted {
     /// The stems come back in `segment` replies, into `Assembly`.  The
     /// peaks of each `segment` that `Assembly` takes go to the sink.  A
-    /// job of the memory path never has a link: a capture's job is on the
-    /// storage path.
+    /// job of the memory path never has the sink of a growing song: the
+    /// stems of a growing song are in browser storage.
     Memory(Sink),
     /// The worker writes the stems, with the last `stored` reply so far.
     Storage(StoredSoFar, Sink),
@@ -258,9 +259,9 @@ impl Posted {
         }
     }
 
-    /// The link of a growing song's job.
-    fn link(&self) -> Option<&Rc<Link>> {
-        self.sink().link()
+    /// The sink of a growing song's job.
+    fn growing(&self) -> Option<&Rc<dyn JobSink>> {
+        self.sink().growing()
     }
 }
 
@@ -414,8 +415,8 @@ impl Separator {
                 } => {
                     // At once, with its time: the queue keeps only the last
                     // `progress`, and a hidden tab runs no egui frame (M4).
-                    if let Some(link) = posted.borrow().front().and_then(Posted::link) {
-                        link.progress(done, crate::listen::growing::now_ms());
+                    if let Some(growing) = posted.borrow().front().and_then(Posted::growing) {
+                        growing.progress(done, crate::listen::growing::now_ms());
                     }
                     Some(Event::Progress {
                         done,
@@ -469,8 +470,8 @@ impl Separator {
                         // keeps the peaks of each stem.  Unusable peaks
                         // suspend the lanes of the sink, and do not end the
                         // job.
-                        if let Some(link) = sink.link() {
-                            link.stored(frames, len, &stems, &peaks);
+                        if let Some(growing) = sink.growing() {
+                            growing.stored(frames, len, &stems, &peaks);
                         }
                         if let Some(preview) = sink.preview() {
                             let line = preview.borrow_mut().stored(frames, len, &stems, &peaks);
@@ -490,8 +491,8 @@ impl Separator {
                 Reply::Done { secs } => {
                     let ended = posted.borrow_mut().pop_front();
                     if let Some(Posted::Storage(last, sink)) = ended {
-                        if let Some(link) = sink.link() {
-                            link.done(last.as_ref().map(|(frames, len, _)| (*frames, *len)));
+                        if let Some(growing) = sink.growing() {
+                            growing.done(last.as_ref().map(|(frames, len, _)| (*frames, *len)));
                         }
                         Some(stored_at_done(last, secs))
                     } else {
@@ -514,8 +515,8 @@ impl Separator {
                 }
                 Reply::Unstored { text } => {
                     let ended = posted.borrow_mut().pop_front();
-                    if let Some(link) = ended.as_ref().and_then(Posted::link) {
-                        link.unstored(&text);
+                    if let Some(growing) = ended.as_ref().and_then(Posted::growing) {
+                        growing.unstored(&text);
                     }
                     Some(Event::Unstored(text))
                 }
@@ -526,8 +527,8 @@ impl Separator {
                 }
                 Reply::Error { of, text } => {
                     let ended = posted.borrow_mut().pop_front();
-                    if let Some(link) = ended.as_ref().and_then(Posted::link) {
-                        link.fail();
+                    if let Some(growing) = ended.as_ref().and_then(Posted::growing) {
+                        growing.fail();
                     }
                     let first =
                         matches!(ended, Some(Posted::Storage(..))) || asm.borrow_mut().abandon();
@@ -576,8 +577,8 @@ impl Separator {
         let onerror = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             dead.terminate();
             asm.borrow_mut().clear();
-            for link in posted.borrow().iter().filter_map(Posted::link) {
-                link.fail();
+            for growing in posted.borrow().iter().filter_map(Posted::growing) {
+                growing.fail();
             }
             posted.borrow_mut().clear();
             let reason = e
@@ -794,12 +795,13 @@ impl Separator {
     /// sound.  The [`Feed`] posts the capture's growth and its end.  `None`
     /// if the request could not be sent.
     ///
-    /// With `link`, the capture is a growing song: `onmessage` gives it the
-    /// ready count, `done` and the failures (M3 of listen-along).
+    /// With `growing`, the capture is a growing song: `onmessage` gives
+    /// that sink the ready count, `done` and the failures (M3 of
+    /// listen-along).
     pub fn separate_capture(
         &mut self,
         session: Rc<RefCell<Option<String>>>,
-        link: Option<Rc<Link>>,
+        growing: Option<Rc<dyn JobSink>>,
     ) -> Option<Feed> {
         self.captures = self.captures.wrapping_add(1);
         let capture = self.captures;
@@ -810,9 +812,10 @@ impl Separator {
         if !post(&self.worker, &request, &self.settings) {
             return None;
         }
-        self.separations
-            .borrow_mut()
-            .push_back(Posted::Storage(None, link.map_or(Sink::None, Sink::Link)));
+        self.separations.borrow_mut().push_back(Posted::Storage(
+            None,
+            growing.map_or(Sink::None, Sink::Growing),
+        ));
         self.running = true;
         self.progress = (0, 0, 0.0);
         self.stems.clear();
@@ -911,6 +914,7 @@ impl Separator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listen::growing::{Link, StemGrowth};
     use js_sys::{Float32Array, Object, Reflect, Uint8Array};
     use stem_protocol::Peaks;
     use wasm_bindgen_test::*;
@@ -1520,12 +1524,18 @@ export function spy_on_post(worker) {
         ))
     }
 
-    /// The columns of each stem of `STEMS` in `link`.
-    fn link_columns(link: &Link) -> Vec<Vec<(f32, f32)>> {
+    /// The sink of a growing song's job that `sink` is.
+    fn sink_of<S: JobSink + 'static>(sink: &Rc<S>) -> Rc<dyn JobSink> {
+        Rc::clone(sink) as Rc<dyn JobSink>
+    }
+
+    /// The columns of each stem of `STEMS` in `core`: the core of a link,
+    /// or a core with no capture.
+    fn growth_columns(core: &StemGrowth) -> Vec<Vec<(f32, f32)>> {
         stem_protocol::STEMS
             .iter()
             .map(|name| {
-                link.stem_wave(name, u64::MAX, |wave| {
+                core.stem_wave(name, u64::MAX, |wave| {
                     Vec::from(wave.expect("a stem").columns)
                 })
             })
@@ -1541,19 +1551,19 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let link = link();
-        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(Rc::clone(&link)));
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&link)));
         let preview = new_preview(2_000);
         let sent = sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview));
         deliver(&sep.worker, &stored_with(600, 600, stem_peaks(0, 2)));
         let at_front = (
-            link_columns(&link),
+            growth_columns(&link),
             columns_of(&preview),
             stored_of(&preview),
         );
         deliver(&sep.worker, &done());
         deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(2, 3)));
         let behind = (
-            link_columns(&link),
+            growth_columns(&link),
             columns_of(&preview),
             stored_of(&preview),
         );
@@ -2173,7 +2183,7 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let link = link();
-        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(Rc::clone(&link)));
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&link)));
         deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
         let suspended = link.stems_suspended();
         drop(feed);
@@ -2184,6 +2194,113 @@ export function spy_on_post(worker) {
             "the control: the link has its stored"
         );
         assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
+    }
+
+    /// M1 of `plans/active/play-while-stemming-files.md`: a core with no
+    /// capture is the sink of a storage job.  `onmessage` gives it each
+    /// `stored` and `done` with no frame of the app.  It logs the line of
+    /// the stem lanes after "separator: ", as for a preview.
+    #[wasm_bindgen_test]
+    fn the_replies_of_a_job_reach_a_core_with_no_capture() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let core = StemGrowth::new(7);
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&core)));
+        crate::decode_tests::start_log();
+        deliver(&sep.worker, &progress(0));
+        deliver(&sep.worker, &stored_with(300, 600, stem_peaks(0, 1)));
+        let first = (
+            core.params.ready(),
+            growth_columns(&core),
+            core.params.growing(),
+        );
+        deliver(&sep.worker, &stored_with(600, 600, stem_peaks(1, 2)));
+        deliver(&sep.worker, &done());
+        let lines = stem_lines();
+        let stored = sep.take_events().into_iter().find_map(|e| match e {
+            Event::StemsStored { frames, len, .. } => Some((frames, len)),
+            _ => None,
+        });
+        drop(feed);
+        sep.stop();
+        assert_eq!(first, (300, stem_peaks(0, 1), true), "the first stored");
+        assert_eq!(core.params.ready(), 600, "the final frames");
+        assert_eq!(
+            growth_columns(&core),
+            stem_peaks(0, 2),
+            "the joined columns"
+        );
+        assert!(!core.params.growing(), "done ends the growth");
+        assert!(!core.failed(), "no failure");
+        assert_eq!(
+            lines,
+            [
+                line_of(300, &stem_peaks(0, 1)),
+                line_of(600, &stem_peaks(0, 2))
+            ],
+            "one line for each stored"
+        );
+        assert_eq!(stored, Some((600, 600)), "the stems at done");
+    }
+
+    /// M1 of `plans/active/play-while-stemming-files.md`: each failure of
+    /// a job fails its core with no capture.  The failures are an error of
+    /// the job, `unstored`, a short `done` and the worker's `onerror`.
+    #[wasm_bindgen_test]
+    fn each_failure_of_a_job_fails_a_core_with_no_capture() {
+        /// A failure of a job, by its name.
+        type Cause = (&'static str, fn(&Separator));
+        let failures: [Cause; 4] = [
+            ("an error", |sep| {
+                let (reply, _) = Reply::Error {
+                    of: kind::SEPARATE.into(),
+                    text: "the GPU is lost".into(),
+                }
+                .to_js();
+                deliver(&sep.worker, &reply);
+            }),
+            ("unstored", |sep| {
+                let (reply, _) = Reply::Unstored {
+                    text: "QuotaExceededError: the disk is full".into(),
+                }
+                .to_js();
+                deliver(&sep.worker, &reply);
+            }),
+            ("a short done", |sep| deliver(&sep.worker, &done())),
+            ("onerror", |sep| {
+                let event = web_sys::Event::new("error").expect("an event");
+                let _ = sep.onerror_for_test().call1(&JsValue::NULL, &event);
+            }),
+        ];
+        for (cause, fail) in failures {
+            let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+            let _posts = spy_on_post(&sep.worker);
+            let core = StemGrowth::new(7);
+            let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&core)));
+            deliver(&sep.worker, &stored_with(300, 600, stem_peaks(0, 1)));
+            core.params
+                .playing
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let before = (core.params.ready(), growth_columns(&core));
+            fail(&sep);
+            drop(feed);
+            sep.stop();
+            assert_eq!(before, (300, stem_peaks(0, 1)), "{cause}: the control");
+            assert!(core.failed(), "{cause}: failed");
+            assert_eq!(core.params.ready(), 0, "{cause}: the ready count");
+            assert!(
+                !core
+                    .params
+                    .playing
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "{cause}: the player pauses"
+            );
+            assert_eq!(
+                growth_columns(&core),
+                vec![vec![]; 6],
+                "{cause}: the overviews"
+            );
+        }
     }
 
     /// Finding 1-1 of review round 1 of the segment peaks follow-up: the

@@ -5562,10 +5562,10 @@ impl StemApp {
             ),
         ));
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let posted = self
-            .separator
-            .as_mut()
-            .and_then(|sep| sep.separate_capture(cell.clone(), Some(std::rc::Rc::clone(&link))));
+        let posted = self.separator.as_mut().and_then(|sep| {
+            let sink = std::rc::Rc::clone(&link) as std::rc::Rc<dyn listen::growing::JobSink>;
+            sep.separate_capture(cell.clone(), Some(sink))
+        });
         let Some(feed) = posted else {
             self.show_earlier(&link);
             return None;
