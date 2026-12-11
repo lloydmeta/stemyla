@@ -171,8 +171,14 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The song has 4 blocks, with a ready count of 2 blocks and 1,000 frames.  The player plays 62,464 frames, and holds 3 callbacks of 1,024 frames before the edge of 65,536.
   * A seek past the edge jumps at once (`take_seeks`), and the player holds there with silence.  After the growth ends, it plays the 32,768 frames from the seek to the song's end, and stops.
   * The proof that the pin can fail: with the term `(growing && to > edge) ||` out of `Player::at_edge` in the working tree, the pin failed with "the head 98304 is at the edge 65536".  The file was restored.
-* [ ] Step 7: the docs.
-* [ ] Step 8: the checks.
+* [x] Step 7: the docs.  Done 2026-12-12, in the commits of the steps that made them wrong.  `docs/ARCHITECTURE.md` ("A growing song") names the builder and the paths (step 2), `listen::Grows` and the controls (step 4), and `separating_shown`, `LiveSong` and the lanes view of a file (step 5).  The module doc of `app/src/listen/growing.rs` names `LiveSong` (step 5).
+* [x] Step 8: the checks.  Done 2026-12-12, on the M2 Pro, at `d8f7898`.
+  * `cargo run -p xtask -- check --tier push`: 12 passed in 521.9 s.  It skipped the GPU test line and the perf gate, since the paths change no code of `roformer/`, `roformer-gpu/` or `worker/`.
+  * `cargo run -p xtask -- web-test --browser chrome` (Chrome 158): each crate passed.  `app` had 431 tests, with the 3 tests of `separating_file`.
+  * `cargo run -p xtask -- web-test --browser safari` (Safari 27.2): each crate passed, with the same 431 tests of `app`.  The run had no `--nocapture`, so it printed no skip line.  The tests of "Known local failures" of `docs/references/local-browser-testing.md` that skip on a suspended audio context are not evidence in Safari.
+  * `cargo run -p xtask -- e2e capture-separate --browser chrome`, with the f16 model file: passed.
+  * `cargo run -p xtask -- e2e capture-play --browser chrome`, with the f16 model file: passed.
+  * The acceptance commands: the diff of `protocol`, `worker`, `decoder`, `writer`, `xtask/e2e` and `xtask/src/e2e` from `e490ed5` is empty.  The grep of the `.part` text finds only `store_meta.rs`.  The grep of the old names finds nothing.  `app/tests/snapshots` has one new PNG and no changed PNG.  The diff of `engine/src` is one hunk in the test module of `player.rs`.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
