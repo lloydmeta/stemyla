@@ -2012,16 +2012,18 @@ pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<Shown
 ///
 /// For a source of several lanes in memory, the "original" is a new mix of
 /// the song's length in memory (MEM-1).  Reason: it is the "original" of
-/// `with_original_files`, the same buffer that `show_separated` makes at
-/// the end of each separation of such a song.
+/// `with_original_files`, which makes a new mix at each call.
+/// `show_separated` makes an equal mix at the end of each separation of
+/// such a song.  The M3 section of
+/// `docs/plans/active/play-while-stemming-files.md` says which one stays.
 ///
 /// The mix of the song is the mix of `source`, so the song has the mix
 /// overview of `source`.  When `source` has none and the "original" lane is
 /// in memory, the mix overview is the columns of that lane's samples.  It
 /// reads the samples, and copies none (MEM-1).  The mix lane of `source`
-/// draws the same columns while no sample passes the range of -1 to 1: the
-/// mix of `source` goes through `dsp::mix`, which clamps.  With neither,
-/// the song has no mix overview.
+/// draws the same columns while no sample passes the range of -1 to 1.
+/// Reason: the mix of `source` goes through `dsp::mix`, which clamps.  With
+/// neither, the song has no mix overview.
 pub fn separating_shown(
     source: &Shown,
     mix: Option<LaneFile>,

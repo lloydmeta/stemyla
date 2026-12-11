@@ -118,13 +118,13 @@ fn the_song_of_a_file_that_separates_keeps_the_opens_and_has_no_mix_follower() {
     assert_eq!(app.allowed(), listen::allowed(listen::Grows::File));
     assert!(app.allowed().open, "the opens stay on");
     assert!(app.growing_now(), "the song grows");
-    assert_eq!(app.growing_live(), None, "a file has no live edge");
+    assert_eq!(app.capture_live(), None, "a file has no live edge");
     assert!(app.mix_follower.is_none(), "no MixFollower");
 }
 
 /// Finding 1-1 of review round 1 of M2: the hover text of "Separate 6
-/// stems" and of the save, while they are off, names the separation for the
-/// song of a file, and the capture for the song of a capture.
+/// stems" and of the save, while they are off.  For the song of a file, it
+/// names the separation.  For the song of a capture, it names the capture.
 #[wasm_bindgen_test]
 fn the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems() {
     let (file, _core) = separating_app();

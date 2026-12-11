@@ -630,12 +630,13 @@ It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 3-5 of
 * What guards it: `a_pageshow_while_an_input_is_open_keeps_play_and_record` checks the write with a stub `navigator.audioSession`.  `docs/references/browser-quirks.md` states the gap.
 * Fix: a by-hand Safari run that restarts the GPU process during a capture, and checks that the capture goes on.  Then keep the code, or write "auto" first.
 
-### TD-122: no check covers the call of the Play gate in `transport`
+### TD-122: no check covers the call of the Play gate in `transport`, or the calls of the off texts of a growing song
 
-It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 5-2 of review round 5).  `StemApp::transport` calls `play_enabled` to turn Play off for a growing song with no live stems.  No wasm test runs `transport` or `App::ui`.  On native, the gate is always on.  So no test fails if the call goes away.  The hover text of Play now comes from `StemApp::play_off_text`, which the browser tests read; only its call in `transport` stays untested.
+It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 5-2 of review round 5).  `StemApp::transport` calls `play_enabled` to turn Play off for a growing song with no live stems.  No wasm test runs `transport` or `App::ui`.  On native, the gate is always on.  So no test fails if the call goes away.  The hover text of Play now comes from `StemApp::play_off_text`, which the browser tests read; only its call in `transport` stays untested.  The same holds for the off texts of a growing song (finding 2-8 of review round 2 of M2 of `plans/active/play-while-stemming-files.md`).  The browser tests read `StemApp::separate_off_text` and `StemApp::save_off_text`, not the controls.  So no test fails if `separator_controls` or `save_menu` stops its call.  No test fails either if "Open song…" or "Demo song" in `transport` stops its call of `Grows::off_hover`.
 
 * What guards it: `with_no_set_sink_id_the_stems_wait_for_the_stop` and `with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing` read `StemApp::play_enabled` and `StemApp::play_off_text` in a browser.  The unit test `play_is_off_for_no_live_stems_and_for_an_input_with_no_set_sink_id` checks `listen::play_enabled`.
-* Fix: a wasm test that runs `transport` in an egui pass and reads the Play button.
+* What guards the off texts: `the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems` reads the two functions in a browser, and `a_separating_file_keeps_the_opens_and_turns_off_each_reader_of_its_stems` checks `Grows::off_hover`.
+* Fix: a wasm test that runs `transport` in an egui pass and reads the Play button.  For the off texts, it also reads "Open song…", "Demo song", "Separate 6 stems" and the save of a lane.
 
 ### TD-125: the app works around eframe 0.36.2's touch handling for the phone keyboard
 

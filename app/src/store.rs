@@ -839,14 +839,14 @@ async fn keep_stored_now(
     let _meta = lock_meta(id).await;
     let base = session_folder(id);
     let folder = format!("{base}/stems");
-    let unread = |name: &String| stem_part_path(&base, name);
+    let part_path = |name: &str| stem_part_path(&base, name);
     // Before the first move: if the page stops between the moves and the
     // last write of `meta`, a restore finds no stems, never a mix.
     let mut meta = match read(&format!("{base}/meta")).await {
         Some(bytes) => Meta::parse(&String::from_utf8_lossy(&bytes)),
         None => {
             return StoredStems {
-                paths: names.iter().map(unread).collect(),
+                paths: names.iter().map(|name| part_path(name)).collect(),
                 kept: Err(anyhow!("session {id} is gone")),
             };
         }
@@ -856,7 +856,7 @@ async fn keep_stored_now(
     meta.new_stems();
     if let Err(e) = write_bytes(&base, "meta", meta.to_text().as_bytes()).await {
         return StoredStems {
-            paths: names.iter().map(unread).collect(),
+            paths: names.iter().map(|name| part_path(name)).collect(),
             kept: Err(e),
         };
     }
@@ -871,7 +871,7 @@ async fn keep_stored_now(
         let file = stem_file(name);
         let part = format!("{file}.part");
         if !move_file(&folder, &part, &file).await {
-            paths.push(stem_part_path(&base, name));
+            paths.push(part_path(name));
             unmoved.push(part);
             continue;
         }
@@ -887,9 +887,10 @@ async fn keep_stored_now(
     if let Some((growth, _)) = growing {
         // A move that failed keeps its `.part` path.  The reader takes each
         // stem by its name, in its own lane order.
-        let part = |name: &str| stem_part_path(&base, name);
         let capture = stem_protocol::capture_path(&base);
-        growth.set_paths(crate::listen::kept_lane_paths(names, &paths, part, capture));
+        growth.set_paths(crate::listen::kept_lane_paths(
+            names, &paths, part_path, capture,
+        ));
         growth.resume_reads();
     }
     let kept = if !uncut.is_empty() {

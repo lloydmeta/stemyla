@@ -157,8 +157,8 @@ enum Lanes {
     /// the buffer in about 3 s of song.
     Stored,
     /// The stored lanes of [`Lanes::Stored`] for each stem but the last,
-    /// which plays from memory: as the stems of a file that separates
-    /// beside its "original" lane in memory.
+    /// which plays from memory.  The stems of a file that separates play
+    /// so, beside its "original" lane in memory.
     StoredWithMemory,
 }
 

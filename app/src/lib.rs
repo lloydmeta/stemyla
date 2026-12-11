@@ -3376,7 +3376,6 @@ impl StemApp {
         }
     }
 
-    /// True while a separation starts or runs, or its stems are read.
     /// Whether the shown song grows (M3 of listen-along).
     pub fn growing_now(&self) -> bool {
         self.grows() != listen::Grows::No
@@ -3384,7 +3383,7 @@ impl StemApp {
 
     /// The live edge of the growing song of a capture, if one shows (M3
     /// of listen-along): the lanes view spans it.
-    pub fn growing_live(&self) -> Option<u64> {
+    pub fn capture_live(&self) -> Option<u64> {
         #[cfg(target_arch = "wasm32")]
         {
             self.capture_link().map(|link| link.live())
@@ -3452,6 +3451,7 @@ impl StemApp {
         listen::allowed(self.grows())
     }
 
+    /// True while a separation starts or runs, or its stems are read.
     pub fn separation_running(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
@@ -4265,7 +4265,7 @@ impl StemApp {
                 let t = params.playhead() as f64 / rate;
                 // A growing song's length is the live edge (M3).
                 let length = self
-                    .growing_live()
+                    .capture_live()
                     .map_or(song.duration_s(), |live| live as f64 / rate);
                 ui.monospace(format!("{t:>5.1} s / {length:.1} s"));
             }
@@ -6955,7 +6955,7 @@ impl StemApp {
         };
         // The song of a capture spans its live edge (M3 of listen-along).
         // Each other song spans its frames.
-        let end = self.growing_live().unwrap_or(song.frames as u64);
+        let end = self.capture_live().unwrap_or(song.frames as u64);
         let frames = listen::view_frames(end) as f64;
         let grows = self.grows();
         let spectrograms = self.show_spectrograms && self.allowed().spectrograms;

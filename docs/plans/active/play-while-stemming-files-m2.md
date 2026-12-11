@@ -54,7 +54,7 @@ No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` 
 * D4, the shown song of a file's separation: `listen::separating_shown(source: &Shown, mix: Option<LaneFile>, store: &Rc<dyn LaneStore>) -> (Shown, Option<String>)`, for each target.
   * It is `with_original_files(source, growing_stem_lanes(source.frames, store), mix)`, with a mix overview in place of none.  It gives the note of `with_original_files` as it is.
   * The mix overview is that of `source`.  When `source` has none and the "original" lane of the result is in memory, it is the columns and the scale of that lane's samples (`lane_columns`).  That is what `make_lanes` draws as the mix lane of `source`, since the "original" is the one source, or the mix of the sources.  It reads the samples, and copies none (MEM-1).  With neither, the song has no mix overview.
-  * For a source of several lanes in memory, the "original" is a new mix of the song's length in memory (review round 1, finding 1-3).  It is the "original" of `with_original_files`: the same buffer that `show_separated` makes today at the end.  The mix overview is the columns of that lane.
+  * For a source of several lanes in memory, the "original" is a new mix of the song's length in memory (review round 1, finding 1-3).  It is the "original" of `with_original_files`, which makes a new mix at each call.  `show_separated` makes an equal mix today at the end.  The M3 section of the parent plan says which one stays.  The mix overview is the columns of that lane.
   * So the lane names equal those of the song that `show_separated` makes, by construction.
   * Its user is the open of M3 ("The page opens the song of M2 with `load_song_with` and the core").  In M2, the tests call it.
 * D5, the kind of growth: `listen::Grows`, an enum for each target with `No`, `Capture` and `File`.
@@ -76,7 +76,7 @@ No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` 
   * In M2, production code makes only `LiveSong::Capture`.  The tests make `LiveSong::File`.  No behaviour of a capture changes.
 * D7, the lanes view:
   * `listen::growing_lane_span(song: Grows, name: &str, end: u64, edge: u64) -> Option<LaneSpan>`, for each target.  For a capture, it gives `lane_span(name == "original", end, edge)` for each lane, as today.  For a file, it gives `lane_span(false, end, edge)` for a stem of `stem_protocol::STEMS`, and none for each other lane.  For `Grows::No`, it gives none.
-  * `end` is the frame where the view ends.  `StemApp::growing_live` keeps its name, and reads `capture()`.  With no live edge, `lanes_view` spans the song's frames, as today.  `lanes_view` gives the frames of its view as `end`.
+  * `end` is the frame where the view ends.  `StemApp::growing_live` reads `capture()`.  Review round 2 renames it `capture_live` (finding 2-9): it gives the live edge of a capture only, and none for the growing song of a file.  With no live edge, `lanes_view` spans the song's frames, as today.  `lanes_view` gives the frames of its view as `end`.
   * `lanes_view` paints a lane with a span with `paint_growing_lane` and `growing_wave_of`.  It paints a lane with no span as a kept song's lane.  While the spectrograms are not allowed, such a lane draws its waveform, not a spectrogram.
   * `growing_wave_of` gives a stem lane of a file the core's `stem_wave`.  The "original" lane and the mix lane of a file have no span, so they draw their whole waveforms with `draw_wave`, from the lanes of `make_lanes`.
   * The playhead crosses each lane of `lane_rects`, and a click on one seeks with `clamp_seek`.  The stem lanes of a file are lanes of the song, so no code changes for this; a test pins it.
@@ -193,6 +193,16 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 1-11: `StemApp::growing_now` gives `self.grows() != listen::Grows::No`.
   * 1-14: `separating_app` makes one `Samples`, and clones it for the second channel.
   * `StemApp::capture_link`, `separate_off_text` and `save_off_text` have `#[cfg_attr(mutants, mutants::skip)]`, as `.cargo/mutants.toml` asks for wasm32-only functions.
+  * 2026-12-12, round 2 at `2272686`: 12 findings.  They are 1 confirmed should-fix, 1 pre-existing should-fix, 7 nits, and 3 missed mutants of `growing_now`.  The mutants are refuted: the native value is constant, and each caller is wasm32 only.  Mutants: full, tested 7, caught 4, missed 3, unviable 0.
+  * 2-1: the confirmed should-fix is on the plan text of the parent's M3, and the orchestrator fixes it.  The M3 section counts only the read-ahead buffer for MEM-4.  It does not say that the live song of a source of several lanes in memory holds one new mix beside the song of before.  It does not say that the end and the restore must make no second mix.
+  * 2-2: `docs/ARCHITECTURE.md` names the four controls with a hover text: "Open song…", "Demo song", "Separate 6 stems" and the save.
+  * 2-3: `store::keep_stored_now` has one closure, `part_path`, for its three places of the `.part` path.
+  * 2-4: the line "True while a separation starts or runs, or its stems are read." is the doc of `StemApp::separation_running`.
+  * 2-5: the doc of `separating_shown` and D4 say that the mix of `show_separated` is an equal mix, not the same buffer.
+  * 2-6: RT-1 of `docs/invariants.md` has one sentence for the lane sets and one for the phases.
+  * 2-7: the three comment sentences of more than 25 words are split.
+  * 2-8: TD-122 of `docs/tech-debt.md` also covers the calls of the off texts of a growing song.
+  * 2-9: `StemApp::growing_live` is `capture_live`, with each user.  D7 says why.
 
 ## Surprises and discoveries
 

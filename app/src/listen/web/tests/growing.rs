@@ -374,7 +374,7 @@ fn the_status_row_of_a_growing_song_follows_its_edges() {
     assert_eq!(row.edge, 0);
     assert!(row.armed && row.growing && !row.playing && !row.failed);
     assert_eq!(row.step, 294_400, "the default chunk and overlap");
-    assert_eq!(app.growing_live(), Some(441_000), "the lanes view spans it");
+    assert_eq!(app.capture_live(), Some(441_000), "the lanes view spans it");
     deliver(&app, stored(300_000, usize::MAX));
     let row = app.growing_row().expect("a row");
     assert_eq!(row.edge, 294_912, "the ready count in whole blocks");
@@ -2150,7 +2150,7 @@ fn a_capture_that_starts_after_done_removes_the_preview_lanes() {
     app.placing_preview = Some(std::rc::Rc::clone(&preview));
     let held = app.stem_preview().is_some();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let growing = app.growing_live().is_some();
+    let growing = app.capture_live().is_some();
     let shown = app.stem_preview().is_some();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
