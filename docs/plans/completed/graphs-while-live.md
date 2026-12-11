@@ -284,6 +284,7 @@ Decision 0024, through the `review-rounds` skill.
 * 2026-12-10, agent (the orchestrator): `.claude/rules/protocol.md` got the exception of a missing `peaks` in commit `1024ef8`, before review round 1, not in the commit of the step.  Round 1 (finding 1-2) made the sentence narrower in `d587a85`: the page logs a missing `peaks` only for a job that draws stem graphs.
 * 2026-12-11, agent (the orchestrator): the follow-up of the peaks fallback had 4 review rounds on base `0e73083`: 21 agents, 1,323,793 tokens, 38.1 wall minutes, 1 intervention.  No blocker.  The log is `docs/reviews/graphs-while-live-peaks-fallback.md`.
 * 2026-12-11, agent (the orchestrator): the intent review of the peaks fallback follow-up had 1 round: no blocker, no should-fix, 3 nits, none fixed.  The skill asks for 3 rounds.  The nits: a peak value that is not finite gives a gap with no log line; the rule sentence of `.claude/rules/protocol.md` does not name the GPU scenarios that catch a renamed `peaks`; the look of a suspended lane is the maintainer's to judge, and is in the PR.
+* 2026-12-11, the maintainer: the checks by hand ran in Chrome, Safari and iOS Safari, and all looked good.
 
 ## Outcomes and retrospective
 
