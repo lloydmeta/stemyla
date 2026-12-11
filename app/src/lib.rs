@@ -3028,15 +3028,15 @@ impl StemApp {
         }
         // The mix lane shows every source stem at full volume, which is
         // what the new params play.  An empty mix lane shows no mix yet.
-        self.mix_follower = Some(if mix_shown {
-            MixFollower::new(MixRecipe::as_heard(&params))
-        } else {
-            MixFollower::unshown()
+        // A growing song has no follower: only its reader reads its lane
+        // files (M3).
+        self.mix_follower = growing.is_none().then(|| {
+            if mix_shown {
+                MixFollower::new(MixRecipe::as_heard(&params))
+            } else {
+                MixFollower::unshown()
+            }
         });
-        // A growing song's lane files are read only by its reader (M3).
-        if !listen::allowed(growing.is_some()).mix_follower {
-            self.mix_follower = None;
-        }
         // A save holds its song; it does not outlive the song's lanes.
         // `add_lane` keeps it, because the other lanes stay.
         #[cfg(target_arch = "wasm32")]
@@ -3427,10 +3427,18 @@ impl StemApp {
         f(None)
     }
 
-    /// The controls that the shown song turns on: each is off while it
-    /// grows.
+    /// Whether the shown song grows, and what makes its stems.
+    pub fn grows(&self) -> listen::Grows {
+        if self.growing_now() {
+            listen::Grows::Capture
+        } else {
+            listen::Grows::No
+        }
+    }
+
+    /// The controls that the shown song turns on ([`listen::allowed`]).
     pub fn allowed(&self) -> listen::Allowed {
-        listen::allowed(self.growing_now())
+        listen::allowed(self.grows())
     }
 
     pub fn separation_running(&self) -> bool {
@@ -4144,10 +4152,11 @@ impl StemApp {
     fn transport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             let open = self.allowed().open;
+            let off_hover = self.grows().off_hover();
             #[cfg(target_arch = "wasm32")]
             if ui
                 .add_enabled(open, egui::Button::new("Open song…"))
-                .on_disabled_hover_text(listen::GROWING_HOVER)
+                .on_disabled_hover_text(off_hover)
                 .on_hover_text(
                     "Choose an M4A, MP3, WAV, FLAC or AIFF file, or several stems of one song",
                 )
@@ -4158,7 +4167,7 @@ impl StemApp {
             }
             if ui
                 .add_enabled(open, egui::Button::new("Demo song"))
-                .on_disabled_hover_text(listen::GROWING_HOVER)
+                .on_disabled_hover_text(off_hover)
                 .clicked()
             {
                 self.load_demo();
@@ -4347,7 +4356,7 @@ impl StemApp {
             let why = if self.listening() {
                 listen::SEPARATE_LISTENING_HOVER
             } else if !self.allowed().separate {
-                listen::GROWING_HOVER
+                self.grows().off_hover()
             } else if self.classic_running() {
                 "Making classic drums…"
             } else if self.reading_stems {
@@ -6294,7 +6303,7 @@ impl StemApp {
     ) -> Option<export::Format> {
         let heard = MixRecipe::as_heard(params);
         let why_not = if !self.allowed().save {
-            Some(listen::GROWING_HOVER)
+            Some(self.grows().off_hover())
         } else if self.saving.is_some() {
             Some("Wait for the save in progress")
         } else if stem.is_none() && heard.is_silent() {

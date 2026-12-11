@@ -150,7 +150,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `a_separating_song_of_one_lane_in_memory_shares_it_and_draws_its_mix`.
   * `a_separating_song_of_one_stored_lane_keeps_its_file_and_its_mix_overview`.
   * `a_separating_song_of_several_stored_lanes_takes_the_mix_file_or_no_original`: with a mix file and a mix overview, then with no mix (no "original", and the note).
-* [ ] Step 4: the controls.
+* [x] Step 4: the controls.  Done 2026-12-12.  `listen::tests::a_separating_file_keeps_the_opens_and_turns_off_each_reader_of_its_stems` failed first, two times:
+  * With the rule of before for each kind: `left: Allowed { open: false, classic_drums: false, save: false, spectrograms: false, separate: false }`, `right: Allowed { open: true, ... }`.
+  * Then with an `off_hover` that gave an empty text: `left: ""`, `right: "Wait for the end of listening."`.
+  * `StemApp::grows` gives the kind of the shown song.  The hover texts of "Open song…", "Demo song", "Separate 6 stems" and the save read `grows().off_hover()`.  `Allowed::mix_follower` left; `load_song_with` makes no follower for a growing song.
 * [ ] Step 5: the state, the lanes view and the snapshot.
 * [ ] Step 6: the engine pin.
 * [ ] Step 7: the docs.
@@ -165,6 +168,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Decision log
 
+* 2026-12-12, agent (the implementer): `Grows::off_hover` gives an empty text for `Grows::No` (step 4).  Reason: D5 gives the function the type `&'static str`, and a song that does not grow turns no control off, so no control shows that text.
+* 2026-12-12, agent (the implementer): `StemApp::grows` is the one place that gives the kind of the shown song (step 4).  Reason: `StemApp::allowed` and the four hover texts need it, and step 5 makes it read `LiveSong::grows`.
 * 2026-12-12, agent (the implementer): `listen::growing_lane` makes one stored lane of a growing song, with an empty path and an empty overview (step 2).  Reason: the stem lanes and the lane of the capture file differ only in the name, the format and the offset, so one function holds the shared part.
 * 2026-12-12, agent (the team leader): M2 makes `growing::LiveSong`, the growing state of `StemApp` that the parent's M3 names (D6).  Reason: the lanes view and the controls of M2 need the kind and the core.  M3 adds the song of before to its `File` case.
 * 2026-12-12, agent (the team leader): the stem lanes of the builder keep an empty path (D2).  Reason: a capture has no session at the click, and the reader takes each path from the `Growth`.

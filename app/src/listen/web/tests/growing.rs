@@ -811,10 +811,10 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
 #[wasm_bindgen_test]
 fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
     let (mut app, _posts) = ready_app();
-    assert_eq!(app.allowed(), listen::allowed(false));
+    assert_eq!(app.allowed(), listen::allowed(listen::Grows::No));
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(app.growing_now());
-    assert_eq!(app.allowed(), listen::allowed(true));
+    assert_eq!(app.allowed(), listen::allowed(listen::Grows::Capture));
     assert!(app.mix_follower.is_none(), "no MixFollower");
     assert!(!crate::separate_enabled(
         app.separating.is_some(),
@@ -824,7 +824,7 @@ fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
     app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: z".into()));
     frame(&mut app);
     assert!(!app.growing_now());
-    assert_eq!(app.allowed(), listen::allowed(false));
+    assert_eq!(app.allowed(), listen::allowed(listen::Grows::No));
 }
 
 /// The order of the stop and `done` (Step 5 of the M3 plan).
@@ -1164,7 +1164,7 @@ async fn the_end_keeps_the_same_player_in_each_order() {
         assert_eq!(store::test_made_current().as_deref(), Some(id.as_str()));
         assert_eq!(
             app.allowed(),
-            listen::allowed(false),
+            listen::allowed(listen::Grows::No),
             "{order:?}: the controls"
         );
         assert_eq!(app.song.as_ref().map(|s| s.frames), Some(frames));

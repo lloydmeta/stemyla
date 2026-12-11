@@ -1077,9 +1077,34 @@ pub fn listen_waits(model_ready: bool, opening: bool, saving: bool) -> bool {
     model_ready && (opening || saving)
 }
 
+/// Whether the shown song grows, and what makes its stems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grows {
+    /// The song does not grow.
+    No,
+    /// The song of a capture, from the click to its end.
+    Capture,
+    /// The song of a file, while its separation runs.
+    File,
+}
+
+impl Grows {
+    /// The hover text of a control that the song turns off.  A song that
+    /// does not grow turns no control off, so it has no text.
+    pub fn off_hover(self) -> &'static str {
+        match self {
+            Grows::No => "",
+            Grows::Capture => GROWING_HOVER,
+            Grows::File => SEPARATING_HOVER,
+        }
+    }
+}
+
 /// The controls that a song turns on (M3 of listen-along).  A growing
-/// song turns each one off: an open would replace it while the capture
-/// goes on, and the others read the lane files up to the song's frames.
+/// song turns off each control that reads the lane files up to the song's
+/// frames.  The song of a capture also turns the opens off: an open would
+/// replace it while the capture goes on.  The mix lane's follower is not
+/// here: `load_song_with` makes none for a growing song.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allowed {
     /// A dropped file, the file picker, the Storage menu's "Open" and the
@@ -1089,29 +1114,31 @@ pub struct Allowed {
     /// The save and the export.
     pub save: bool,
     pub spectrograms: bool,
-    /// `MixFollower`, which draws the mix lane.
-    pub mix_follower: bool,
     /// "Separate 6 stems": the stems of the growing song are not yet
-    /// kept, and its lanes are of the capture's limit.
+    /// kept.
     pub separate: bool,
 }
 
-/// The controls that a song turns on: each is off while it grows, also
-/// after the job's `done` and the stop, until the end.
-pub fn allowed(growing: bool) -> Allowed {
-    let on = !growing;
+/// The controls that `song` turns on.  The opens are on unless the song is
+/// a capture's.  Each other control is on only for a song that does not
+/// grow: it is off while the song grows, also after the job's `done` and
+/// the stop, until the end.
+pub fn allowed(song: Grows) -> Allowed {
+    let on = song == Grows::No;
     Allowed {
-        open: on,
+        open: song != Grows::Capture,
         classic_drums: on,
         save: on,
         spectrograms: on,
-        mix_follower: on,
         separate: on,
     }
 }
 
-/// The hover text of a control that a growing song turns off.
+/// The hover text of a control that the song of a capture turns off.
 pub const GROWING_HOVER: &str = "Wait for the end of listening.";
+/// The hover text of a control that the song of a file turns off while its
+/// separation runs.
+pub const SEPARATING_HOVER: &str = "Wait for the end of the separation.";
 
 /// The sessions that the Storage menu lists: all but the one that a
 /// capture writes now.
@@ -2775,20 +2802,38 @@ mod tests {
             classic_drums: false,
             save: false,
             spectrograms: false,
-            mix_follower: false,
             separate: false,
         };
-        assert_eq!(allowed(true), off);
+        assert_eq!(allowed(Grows::Capture), off);
         let on = Allowed {
             open: true,
             classic_drums: true,
             save: true,
             spectrograms: true,
-            mix_follower: true,
             separate: true,
         };
-        assert_eq!(allowed(false), on);
+        assert_eq!(allowed(Grows::No), on);
         assert_eq!(GROWING_HOVER, "Wait for the end of listening.");
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: the song of a file
+    /// that separates keeps the opens, and turns off each reader of a stem
+    /// file.  Its hover text names the separation.
+    #[test]
+    fn a_separating_file_keeps_the_opens_and_turns_off_each_reader_of_its_stems() {
+        assert_eq!(
+            allowed(Grows::File),
+            Allowed {
+                open: true,
+                classic_drums: false,
+                save: false,
+                spectrograms: false,
+                separate: false,
+            }
+        );
+        assert_eq!(Grows::Capture.off_hover(), GROWING_HOVER);
+        assert_eq!(Grows::File.off_hover(), SEPARATING_HOVER);
+        assert_eq!(SEPARATING_HOVER, "Wait for the end of the separation.");
     }
 
     #[test]
