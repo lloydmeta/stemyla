@@ -169,7 +169,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 
 ## Progress
 
-* [ ] M1: one core for each growing song.
+* [x] M1: one core for each growing song.  Done 2026-12-12.  `listen::growing::StemGrowth` is the core: it makes its `SharedParams` and its `Growth`, and holds the stem overviews, the failed flag and the ready limit.  `listen::growing::JobSink` is the trait of the separator's one sink of a growing song.  `Link` holds the core in its field `core`, and keeps only the parts of a capture.  Review: 3 rounds, 14 agents, 868,826 tokens, 13.3 wall minutes, 0 interventions.  Round 1 fixed 2 confirmed should-fix, one significant (no `Deref` on `Link`), and 9 of 10 nits; round 2 fixed 1 should-fix in a comment and 5 nits; round 3 fixed 1 nit of the plan's text.  No late round.  Debt: none.  The log is `docs/reviews/play-while-stemming-files-m1.md`.
 * [ ] M2: a growing song of a known length.
 * [ ] M3: the stems of an open song play while its separation runs.
 * [ ] M4: the end on the same player, the browser check and the docs.
@@ -185,6 +185,8 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 * 2026-12-12, agent (the orchestrator): the plan has 4 milestones, so the task is big, and the maintainer asked for orchestrated mode.  The orchestrator asks the 3 open choices once, before the work.
 * 2026-12-12, the maintainer: the answers to decisions 1 to 3 ("Decisions for the maintainer"): one edge for the song, the live lanes start at the first `stored`, and the memory path is out of scope with a TD.
 * 2026-12-12, the maintainer: the implementation is DRY and clean.  "Plan of work" holds the rules, each team brief names them, and they are part of the criteria of each review round.
+* 2026-12-12, agent (M1's team leader), review finding 1-1: `Link` has no `Deref`; it has the public field `core`.  So the receiver text of 32 test places changed, with no expected value changed.  This is the one exception to "no existing assert changes" of M1.
+* 2026-12-12, agent (M1's team leader), review nit 2-6: `StemGrowth::limit_ready` has no guard on the failed flag.  Round 3 proved that no `stored`, `done` or trim raises the ready count after a failure.  M3 adds no other call of `set_ready`.
 
 ## Outcomes and retrospective
 
