@@ -12,14 +12,14 @@ The state at the start, on 2026-12-12, at commit `e490ed5` on the branch `play-w
 
 * `app/src/listen/growing.rs` compiles for wasm32 only.  `app/src/listen.rs`, `app/src/lanes.rs`, `app/src/store_meta.rs` and `with_original_files` of `app/src/lib.rs` also compile for the native target, so `cargo test -p app` runs their tests.
 * `growing::LANES` is the 7 lane names of a capture's growing song.  `growing::lane_paths(id)` gives the 6 `.part` paths, then the capture file.  `growing::shown(store)` makes the 7 stored lanes of `listen::LIMIT_FRAMES` frames, with empty paths: the reader takes each path from the `Growth` of the core.  The three names are general, and the three parts are a capture's.
-* The page makes the session path of a stem's `.part` file at four places: `growing::lane_paths`, and three places of `store::keep_stored_stems_paused` (`app/src/store.rs`): the closures `unread` and `part`, and the push of the path of a move that failed.
+* The page makes the session path of a stem's `.part` file at four places.  One is `growing::lane_paths`.  Three are in `store::keep_stored_now` (`app/src/store.rs`): the closures `unread` and `part`, and the push of the path of a move that failed.
 * `with_original_files(source, stems, mix)` gives the stem lanes, then the "original" lane when it can make one, and a note when it cannot.  Its song has no mix overview.
 * `StemApp::growing` (wasm32 only) is `Option<Rc<growing::Link>>`.  `growing_now`, `growing_live`, `growing_wave_of`, `allowed` and `play_off_text` read it.
 * `StemApp::lanes_view` (`app/src/lib.rs`):
   * The view spans `growing_live()` when a song grows, else the song's frames.
   * With a live edge, each lane draws with `listen::paint_growing_lane` and the span of `listen::lane_span`.  Else a lane draws its spectrogram, or its waveform with `draw_wave`.
   * The seek of a click and the loop of a drag clamp with `listen::clamp_seek` and `listen::clamp_loop`, from `params.growing()` and `params.playable_edge(song.frames)`.  So they clamp for each song whose `SharedParams` grows, with no change.
-* `listen::allowed(growing: bool)` turns each control off for a growing song.  `Allowed::mix_follower` has one reader, `load_song_with`.  `listen::GROWING_HOVER` is "Wait for the end of listening.".  The off states of "Open song…", "Demo song", "Separate 6 stems" and the save give it.
+* `listen::allowed(growing: bool)` turns each control off for a growing song.  `Allowed::mix_follower` has one reader, `load_song_with`.  `listen::GROWING_HOVER` is "Wait for the end of listening."; review round 1 renames it `LISTENING_HOVER`.  The off states of "Open song…", "Demo song", "Separate 6 stems" and the save give it.
 * `make_lanes` draws the mix lane from the sources in memory, when each source is in memory, else from the song's mix overview.  The stem lanes of a growing song are stored.  So for such a song, `make_lanes` draws only the song's mix overview, and an empty lane with none.  A song in memory has no mix overview.
 * The UI snapshots of a growing song are in `app/tests/listen.rs`.  Its harness paints each lane with the public functions of `listen`.  A native `StemApp` cannot hold a growing song (`Growing` is `Infallible` there).
 * `engine::Player::at_edge` (`engine/src/player.rs`) holds at the playable edge while the song grows.  The tests of the hold are in `engine/tests/realtime.rs` (the phase "growing") and `engine/src/readahead/tests/growing.rs`.  The test module of `engine/src/player.rs` has the helpers `song()` and `player()`, with sources in memory, and no test of a song that grows.
@@ -43,7 +43,7 @@ No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` 
 * D1, the `.part` paths: two functions in `app/src/store_meta.rs`, which each target compiles.
   * `stem_part_path(folder: &str, stem: &str) -> String` gives `<folder>/stems/<stem file>.part`, with `stem_protocol::stem_file`.  `folder` is the session's folder.
   * `stem_part_paths(folder: &str) -> Vec<String>` gives that path for each stem of `stem_protocol::STEMS`, in that order.  M3 gives it to `core.growth.set_paths`, with the path of the "original" after it when that lane is stored.
-  * The four places of "Context and orientation" call them.  The loop of `keep_stored_stems_paused` pushes `stem_part_path` for a move that failed.  Only the relative name `<file>.part` that `move_file` takes stays.
+  * The four places of "Context and orientation" call them.  The loop of `keep_stored_now` pushes `stem_part_path` for a move that failed.  Only the relative name `<file>.part` that `move_file` takes stays.
   * The worker makes its own relative name (`worker/src/web/stems.rs`).  It stays: M2 changes no file of `protocol` or `worker`.
 * D2, the builder: `listen::growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<ShownLane>` in `app/src/listen.rs`, for each target.
   * It gives the 6 stems in the order of `stem_protocol::STEMS`.  Each is a `LaneAudio::Stored` with `LaneFormat::Pcm16`, `data_offset` `STEM_HEAD_BYTES`, `data_frames` `frames`, an empty overview and an empty path.
@@ -54,11 +54,12 @@ No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` 
 * D4, the shown song of a file's separation: `listen::separating_shown(source: &Shown, mix: Option<LaneFile>, store: &Rc<dyn LaneStore>) -> (Shown, Option<String>)`, for each target.
   * It is `with_original_files(source, growing_stem_lanes(source.frames, store), mix)`, with a mix overview in place of none.  It gives the note of `with_original_files` as it is.
   * The mix overview is that of `source`.  When `source` has none and the "original" lane of the result is in memory, it is the columns and the scale of that lane's samples (`lane_columns`).  That is what `make_lanes` draws as the mix lane of `source`, since the "original" is the one source, or the mix of the sources.  It reads the samples, and copies none (MEM-1).  With neither, the song has no mix overview.
+  * For a source of several lanes in memory, the "original" is a new mix of the song's length in memory (review round 1, finding 1-3).  It is the "original" of `with_original_files`: the same buffer that `show_separated` makes today at the end.  The mix overview is the columns of that lane.
   * So the lane names equal those of the song that `show_separated` makes, by construction.
   * Its user is the open of M3 ("The page opens the song of M2 with `load_song_with` and the core").  In M2, the tests call it.
 * D5, the kind of growth: `listen::Grows`, an enum for each target with `No`, `Capture` and `File`.
   * `listen::allowed(song: Grows) -> Allowed` is one rule: `open` is on unless the song is a capture's; each other control is on only for `Grows::No`.
-  * `Grows::off_hover(self) -> &'static str` gives `GROWING_HOVER` for a capture, and the new `SEPARATING_HOVER`, "Wait for the end of the separation.", for a file.  Each off control that gives `GROWING_HOVER` today gives `off_hover` of the shown song.
+  * `Grows::off_hover(self) -> &'static str` gives `LISTENING_HOVER` for a capture, and the new `SEPARATING_HOVER`, "Wait for the end of the separation.", for a file.  `LISTENING_HOVER` is the `GROWING_HOVER` of before, with a name that says that it is a capture's.  Each off control that gives that text today gives `off_hover` of the shown song.
   * `load_song_with` reads no `listen::allowed`: it turns the mix follower off when a core is given, since each growing song has it off.  `Allowed::mix_follower` then has no reader, so the field leaves, with its line in the tests.  The doc of `Allowed` says where the mix follower goes off.
   * "Listen…" stays off through `separating` and `growing_now`, with `LISTEN_BUSY_HOVER`, as today.  An existing test of `app/src/listen.rs` pins that text, so M2 adds none.
   * The parent's M2 lists the mix follower with the controls of `listen::allowed`.  The behaviour is the parent's: the mix follower is off.  Only the place of the rule differs.
@@ -91,9 +92,9 @@ Each simpler form that this design does not take, with the proof:
 
 Each step is one signed commit, or more.  Each leaves `cargo test -p app` and the wasm32 clippy line of `CLAUDE.md` green.
 
-1. The `.part` paths (D1).  Write the native tests in `app/src/store_meta.rs` first: the path of one stem, and the 6 paths in the order of `STEMS`, for the folder `sessions/7`.  Then make the three places call the functions.
+1. The `.part` paths (D1).  Write the native tests in `app/src/store_meta.rs` first: the path of one stem, and the 6 paths in the order of `STEMS`, for the folder `sessions/7`.  Then make the four places call the functions.
 2. The builder and the names of a capture (D2, D3).  Write the native test of `growing_stem_lanes` first: 6 lanes, their names, and the format, the offset, the frames and the empty path of each file.  Then change `growing.rs`, and each user of the old names in `app/` and in `docs/ARCHITECTURE.md`.
-3. The shown song of a file (D4).  Write the native tests first, beside the tests of `with_original_files` in `app/src/lib.rs` or in `app/src/listen.rs`.  For each source below, assert the lane names, the frames and the sample rate of the song, the file of each stem lane, the audio of the "original" lane, the mix overview and the note.  Also assert that the names equal those of `with_original_files` with kept stem lanes.
+3. The shown song of a file (D4).  Write the native tests first, beside the tests of `with_original_files` in `app/src/lib.rs` or in `app/src/listen.rs`.  For each source below, assert the lane names, the frames and the sample rate of the song.  Assert the file of each stem lane and the audio of the "original" lane.  Assert the mix overview and the note.  Also assert that the names equal those of `with_original_files` with kept stem lanes.
    * A source of one lane in memory, with no mix overview: the mix overview has columns.
    * A source of one stored lane.
    * A source of several stored lanes with a mix file and a mix overview.
@@ -102,14 +103,14 @@ Each step is one signed commit, or more.  Each leaves `cargo test -p app` and th
 5. The state and the lanes view (D6, D7).
    * Write the native test of `growing_lane_span` first: each lane name of a file's song and of a capture's, and `Grows::No`.
    * Change `StemApp::growing` to `Option<LiveSong>`.  The wasm tests of a capture pass with no change of an expected value.
-   * Write a wasm test in `app/src/listen/web/tests/` first: a `StemApp` with the song of `separating_shown`, opened with `load_song_with` and a core, with `growing` set to `LiveSong::File`, after a `stored` of half of the frames.  It asserts:
+   * Write a wasm test in `app/src/listen/web/tests/` first.  It makes a `StemApp` with the song of `separating_shown`.  It opens the song with `load_song_with` and a core, after a `stored` of half of the frames.  It sets `growing` to `LiveSong::File`.  It asserts:
      * `allowed()` equals `listen::allowed(Grows::File)`, and no mix follower runs;
      * after a frame, `lane_rects` has the mix lane, the 6 stems and the "original", and `preview_rects` is empty;
      * a click at a quarter of a stem lane asks a seek to a quarter of the song's frames, so the view spans the song;
      * a click at three quarters of a stem lane, and of the "original" lane, asks a seek to the playable edge;
      * `growing_wave_of` gives a wave for a stem lane.
    * The UI test and the snapshot, in `app/tests/listen.rs`: the lanes of a file that separates at half of its frames.  The mix lane and the "original" lane draw whole waveforms.  Each stem lane draws its waveform to the half, then the band to the end.  The test asserts the span of each lane before the snapshot.  The new PNG is `app/tests/snapshots/separating_file_half.png`.  Make it with `UPDATE_SNAPSHOTS=1` and a filter for this one test.  Look at the PNG.  `git status` shows no other PNG.
-6. The engine pin (D8): `a_growing_song_of_known_frames_holds_at_the_edge_then_plays_to_its_end`.  A song of known frames grows, with a ready count of about half.  The player plays to the playable edge and holds there with silence.  A seek past the edge does not play past it.  Then the ready count becomes the frames and `growing` goes off: the player plays to the song's end.  To show that the pin can fail, remove the edge term of `at_edge` in the working tree, run the pin, record its failure text in Progress, and restore the file.
+6. The engine pin (D8): `a_growing_song_of_known_frames_holds_at_the_edge_then_plays_to_its_end`.  A song of known frames grows, with a ready count of about half.  The player plays to the playable edge and holds there with silence.  A seek past the edge does not play past it.  Then the ready count becomes the frames and `growing` goes off: the player plays to the song's end.  To show that the pin can fail, remove the edge term of `at_edge` in the working tree.  Run the pin, and record its failure text in Progress.  Then restore the file.
 7. The docs (DOC-1), in the step that makes them wrong, or here: `docs/ARCHITECTURE.md` ("A growing song"), and the module doc of `growing.rs`.
 8. The checks.  Record each result in Progress.
    * `cargo run -p xtask -- check --tier push`.
@@ -180,6 +181,18 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `cargo run -p xtask -- e2e capture-play --browser chrome`, with the f16 model file: passed.
   * The acceptance commands: the diff of `protocol`, `worker`, `decoder`, `writer`, `xtask/e2e` and `xtask/src/e2e` from `e490ed5` is empty.  The grep of the `.part` text finds only `store_meta.rs`.  The grep of the old names finds nothing.  `app/tests/snapshots` has one new PNG and no changed PNG.  The diff of `engine/src` is one hunk in the test module of `player.rs`.
 * [ ] The review rounds.
+  * 2026-12-12, round 1 at `cca5327`: 25 findings.  They are 4 confirmed should-fix, 1 pre-existing should-fix, 9 nits, and 11 missed mutants refuted as wasm32-only code.  Mutants: full, tested 44, caught 22, missed 11, unviable 11.
+  * 1-1: `StemApp::separate_off_text` and `StemApp::save_off_text` give the off text of "Separate 6 stems" and of the save.  The wasm test `the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems` reads them for the song of a file and of a capture.  With the two places put back to the capture's text, it failed with `left: "Wait for the end of listening."`, `right: "Wait for the end of the separation."`.  With only the save put back, it failed with `left: Some("Wait for the end of listening.")`, `right: Some("Wait for the end of the separation.")`.
+  * 1-2: `listen::GROWING_HOVER` is `LISTENING_HOVER`.  The text stays.
+  * 1-3: the doc of `separating_shown` and D4 state the new mix of a source of several lanes in memory.  The native test `a_separating_song_of_several_lanes_in_memory_mixes_them_and_draws_the_mix` passed at once.  With the `or_else` branch of the mix overview out in the working tree, it failed with `left: None`, `right: Some(Overview { columns: [(-0.75, 0.75), (-0.75, 0.75), (-0.75, 0.75), (-0.75, 0.75)], scale: 1.3333334 })`.
+  * 1-4: `engine/tests/realtime.rs` has the case `Lanes::StoredWithMemory`: 5 stored lanes and one lane in memory.  It runs each phase, with the phases of stored lanes and "growing".  It counted no allocation.  It changes test code only, so no TD entry was needed.  `docs/invariants.md` (RT-1) names the case.
+  * 1-5, 1-8, 1-10: `docs/ARCHITECTURE.md` gives the mix overview of a source with none, names the controls of the hover text, and has no new sentence of more than 25 words.  The new line of `docs/README.md` and the named sentences of this plan are split.
+  * 1-6: the doc of `separating_shown` gives the limit of the equal columns: no sample passes the range of -1 to 1.
+  * 1-7: the docs of `listen::play_off_text` and of `StemApp::growing_live` name the growing song of a capture.  The parameter of `play_off_text` is `capture_grows`.
+  * 1-9: this plan names `store::keep_stored_now`, and "the four places".
+  * 1-11: `StemApp::growing_now` gives `self.grows() != listen::Grows::No`.
+  * 1-14: `separating_app` makes one `Samples`, and clones it for the second channel.
+  * `StemApp::capture_link`, `separate_off_text` and `save_off_text` have `#[cfg_attr(mutants, mutants::skip)]`, as `.cargo/mutants.toml` asks for wasm32-only functions.
 
 ## Surprises and discoveries
 
@@ -189,6 +202,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Decision log
 
+* 2026-12-12, agent (the team leader): no change for finding 1-12 of review round 1 (`CAPTURE_LANES` beside `capture_shown`).  Reason: M4 replaces the compare of `take_growing_end` with the names of the live song, so the list leaves there.
+* 2026-12-12, agent (the team leader): no change for finding 1-13 of review round 1 (the two scans of the "original").  Reason: it is a note for M3.
+* 2026-12-12, agent (the implementer): finding 1-1 is fixed with two functions of `StemApp` that give the off text, and a wasm test that reads them.  Reason: the wasm tests of the hover of Play read `StemApp::play_off_text` in the same way, and the two controls read state of `StemApp`.
+* 2026-12-12, agent (the implementer): finding 1-4 is fixed in the rig of `engine/tests/realtime.rs`, with no TD entry.  Reason: the player of stored lanes beside a lane in memory needed about 25 lines of test code.
 * 2026-12-12, agent (the implementer): `lanes_view` gives `growing_lane_span` the frame where the view ends before the floor of 1 frame: the live edge of a capture, else the song's frames (step 5, D7).  Reason: with the frames of the view (at least 1), each stem lane of a capture with a live edge of 0 gets a band over its whole width, which changes a capture.  `listen::view_frames` then gives the frames of the view from that end, for each song.
 * 2026-12-12, agent (the implementer): `draw_wave` is public, and the snapshot harness makes an `app::Lane` for the mix lane and the "original" lane (step 5, D7).  Reason: the harness calls the painter of a kept lane, and holds no copy of its code.
 * 2026-12-12, agent (the implementer): the wasm tests of the song of a file are in a new file, `app/src/listen/web/tests/separating_file.rs`, as three tests (step 5).  Reason: `growing.rs` of that folder holds the tests of a capture, and one test for each behaviour names its failure.  The third test also sets the spectrograms on, to pin that a whole lane then draws its waveform.

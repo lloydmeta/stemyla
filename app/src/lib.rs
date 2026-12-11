@@ -3379,18 +3379,11 @@ impl StemApp {
     /// True while a separation starts or runs, or its stems are read.
     /// Whether the shown song grows (M3 of listen-along).
     pub fn growing_now(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.growing.is_some()
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            false
-        }
+        self.grows() != listen::Grows::No
     }
 
-    /// The live edge of the growing song, if one grows (M3 of
-    /// listen-along): the lanes view spans it.
+    /// The live edge of the growing song of a capture, if one shows (M3
+    /// of listen-along): the lanes view spans it.
     pub fn growing_live(&self) -> Option<u64> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -3433,6 +3426,7 @@ impl StemApp {
 
     /// The link of the capture whose song shows, while that song grows.
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
     fn capture_link(&self) -> Option<&std::rc::Rc<listen::growing::Link>> {
         self.growing
             .as_ref()
@@ -4370,21 +4364,8 @@ impl StemApp {
             return;
         }
         if !self.separate_offered() {
-            let why = if self.listening() {
-                listen::SEPARATE_LISTENING_HOVER
-            } else if !self.allowed().separate {
-                self.grows().off_hover()
-            } else if self.classic_running() {
-                "Making classic drums…"
-            } else if self.reading_stems {
-                "Reading the separated stems from browser storage…"
-            } else if self.separating.is_none() {
-                "Opening the song from browser storage…"
-            } else {
-                "Starting the separation…"
-            };
             ui.add_enabled(false, egui::Button::new("Separate 6 stems"))
-                .on_disabled_hover_text(why);
+                .on_disabled_hover_text(self.separate_off_text());
             return;
         }
         if ui
@@ -4393,6 +4374,27 @@ impl StemApp {
             .clicked()
         {
             self.start_separation(ui.ctx());
+        }
+    }
+
+    /// The hover text of "Separate 6 stems" while the page does not offer
+    /// it.  A growing song gives the text of its kind
+    /// ([`listen::Grows::off_hover`]).
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn separate_off_text(&self) -> &'static str {
+        if self.listening() {
+            listen::SEPARATE_LISTENING_HOVER
+        } else if !self.allowed().separate {
+            self.grows().off_hover()
+        } else if self.classic_running() {
+            "Making classic drums…"
+        } else if self.reading_stems {
+            "Reading the separated stems from browser storage…"
+        } else if self.separating.is_none() {
+            "Opening the song from browser storage…"
+        } else {
+            "Starting the separation…"
         }
     }
 
@@ -6307,6 +6309,24 @@ impl StemApp {
         self.spectrograms.step(ctx, &mut self.lanes, source, more);
     }
 
+    /// The hover text of a lane's "Save" while it is off, or none while it
+    /// is on.  A growing song gives the text of its kind
+    /// ([`listen::Grows::off_hover`]).  `silent_mix` says that the save is
+    /// of the mix lane, and that no stem is heard.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn save_off_text(&self, silent_mix: bool) -> Option<&'static str> {
+        if !self.allowed().save {
+            Some(self.grows().off_hover())
+        } else if self.saving.is_some() {
+            Some("Wait for the save in progress")
+        } else if silent_mix {
+            Some("Unmute a stem to save a mix")
+        } else {
+            None
+        }
+    }
+
     /// A lane's "Save" menu: of its stem, or of the mix as heard for the
     /// mix lane.  It gives the format chosen.
     #[cfg(target_arch = "wasm32")]
@@ -6319,15 +6339,7 @@ impl StemApp {
         stem: Option<usize>,
     ) -> Option<export::Format> {
         let heard = MixRecipe::as_heard(params);
-        let why_not = if !self.allowed().save {
-            Some(self.grows().off_hover())
-        } else if self.saving.is_some() {
-            Some("Wait for the save in progress")
-        } else if stem.is_none() && heard.is_silent() {
-            Some("Unmute a stem to save a mix")
-        } else {
-            None
-        };
+        let why_not = self.save_off_text(stem.is_none() && heard.is_silent());
         let mut chosen = None;
         ui.add_enabled_ui(why_not.is_none(), |ui| {
             ui.menu_button("Save", |ui| {
@@ -9799,6 +9811,34 @@ mod tests {
         let (left, right) = song.lanes[6].audio.samples().expect("in memory");
         let (source_left, source_right) = source.lanes[0].audio.samples().expect("in memory");
         assert!(left.shares(source_left) && right.shares(source_right));
+        let (columns, scale) = lane_columns(left, right);
+        assert!(!columns.is_empty(), "the control: the lane has columns");
+        assert_eq!(
+            song.mix_overview.as_deref(),
+            Some(&lanes::Overview { columns, scale })
+        );
+        assert_eq!(note, None);
+    }
+
+    /// Finding 1-3 of review round 1 of M2: a source of several lanes in
+    /// memory.  The "original" is their mix, in memory, as
+    /// `with_original_files` makes it.  The mix lane draws its columns.
+    #[test]
+    fn a_separating_song_of_several_lanes_in_memory_mixes_them_and_draws_the_mix() {
+        let several = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
+        };
+        let (mix_left, mix_right) = mix_of_sources(&several);
+        let source = Shown::in_memory(several);
+        let (song, note, store) = separating(&source, None);
+        assert_eq!(song.names(), separated_names(&source, None));
+        assert_eq!(song.names()[6..], ["original"]);
+        assert_eq!((song.frames, song.sample_rate), (4, 44_100));
+        assert_the_stems_grow(&song, &store);
+        let (left, right) = song.lanes[6].audio.samples().expect("in memory");
+        assert_eq!((&**left, &**right), (&mix_left[..], &mix_right[..]));
         let (columns, scale) = lane_columns(left, right);
         assert!(!columns.is_empty(), "the control: the lane has columns");
         assert_eq!(

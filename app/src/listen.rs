@@ -165,11 +165,12 @@ pub fn play_enabled(growing: Option<bool>, capture: Option<Source>, has_sink_id:
     growing.is_none_or(|live| live) && capture.is_none_or(|source| live_stems(source, has_sink_id))
 }
 
-/// The hover text of Play when it is off ([`play_enabled`]).  `growing` is
-/// true while a growing song exists: its stems play after the stop.  Else
-/// an input capture runs, and its end opens no stems.
-pub fn play_off_text(growing: bool) -> &'static str {
-    if growing {
+/// The hover text of Play when it is off ([`play_enabled`]).
+/// `capture_grows` is true while the growing song of a capture shows: its
+/// stems play after the stop.  Else an input capture runs, and its end
+/// opens no stems.
+pub fn play_off_text(capture_grows: bool) -> &'static str {
+    if capture_grows {
         NO_SINK_TEXT
     } else {
         NO_SINK_CAPTURE_TEXT
@@ -1094,7 +1095,7 @@ impl Grows {
     pub fn off_hover(self) -> &'static str {
         match self {
             Grows::No => "",
-            Grows::Capture => GROWING_HOVER,
+            Grows::Capture => LISTENING_HOVER,
             Grows::File => SEPARATING_HOVER,
         }
     }
@@ -1135,7 +1136,7 @@ pub fn allowed(song: Grows) -> Allowed {
 }
 
 /// The hover text of a control that the song of a capture turns off.
-pub const GROWING_HOVER: &str = "Wait for the end of listening.";
+pub const LISTENING_HOVER: &str = "Wait for the end of listening.";
 /// The hover text of a control that the song of a file turns off while its
 /// separation runs.
 pub const SEPARATING_HOVER: &str = "Wait for the end of the separation.";
@@ -2009,11 +2010,18 @@ pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<Shown
 /// gives it from `source` and `mix`, with its note.  So the lane names are
 /// those of the song that shows after the separation.
 ///
+/// For a source of several lanes in memory, the "original" is a new mix of
+/// the song's length in memory (MEM-1).  Reason: it is the "original" of
+/// `with_original_files`, the same buffer that `show_separated` makes at
+/// the end of each separation of such a song.
+///
 /// The mix of the song is the mix of `source`, so the song has the mix
 /// overview of `source`.  When `source` has none and the "original" lane is
-/// in memory, the mix overview is the columns of that lane's samples, which
-/// the mix lane of `source` draws.  It reads the samples, and copies none
-/// (MEM-1).  With neither, the song has no mix overview.
+/// in memory, the mix overview is the columns of that lane's samples.  It
+/// reads the samples, and copies none (MEM-1).  The mix lane of `source`
+/// draws the same columns while no sample passes the range of -1 to 1: the
+/// mix of `source` goes through `dsp::mix`, which clamps.  With neither,
+/// the song has no mix overview.
 pub fn separating_shown(
     source: &Shown,
     mix: Option<LaneFile>,
@@ -2869,7 +2877,7 @@ mod tests {
             separate: true,
         };
         assert_eq!(allowed(Grows::No), on);
-        assert_eq!(GROWING_HOVER, "Wait for the end of listening.");
+        assert_eq!(LISTENING_HOVER, "Wait for the end of listening.");
     }
 
     /// M2 of `plans/active/play-while-stemming-files.md`: the song of a file
@@ -2887,7 +2895,7 @@ mod tests {
                 separate: false,
             }
         );
-        assert_eq!(Grows::Capture.off_hover(), GROWING_HOVER);
+        assert_eq!(Grows::Capture.off_hover(), LISTENING_HOVER);
         assert_eq!(Grows::File.off_hover(), SEPARATING_HOVER);
         assert_eq!(SEPARATING_HOVER, "Wait for the end of the separation.");
     }

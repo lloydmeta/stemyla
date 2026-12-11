@@ -1,7 +1,7 @@
 //! RT-1: after warm-up, the audio callback neither allocates nor frees
 //! memory, for the stretchers the app ships.  It plays the stems from memory,
 //! and as stored lanes over a `ReadAhead` that a fake reader fills between
-//! callbacks.
+//! callbacks.  It also plays stored lanes beside one lane in memory.
 //!
 //! This test binary installs a global allocator that counts calls on each
 //! thread, so a count covers only the code that ran on that thread.  The
@@ -10,6 +10,7 @@
 
 use engine::readahead::{LaneFormat, MIN_AHEAD_SLOTS, MIN_LOOP_SLOTS, ReadAhead};
 use engine::slot::{Scratch, WEB_BUFFER_FRAMES};
+use engine::source::{MemorySource, StemSource};
 use engine::stretch::{MAX_PUSH_FRAMES, StretcherKind};
 use engine::wav::{FRAME_BYTES, write_pcm16};
 use engine::{Player, PlayerConfig, PlayerSlot, SharedParams, Song, Stem};
@@ -155,6 +156,10 @@ enum Lanes {
     /// slots are given to new blocks during the run and a stall uses up
     /// the buffer in about 3 s of song.
     Stored,
+    /// The stored lanes of [`Lanes::Stored`] for each stem but the last,
+    /// which plays from memory: as the stems of a file that separates
+    /// beside its "original" lane in memory.
+    StoredWithMemory,
 }
 
 /// The stored lanes, and the fake reader that fills their slots between
@@ -256,16 +261,28 @@ impl Rig {
                 });
                 (Player::new(song, Arc::clone(&params), kind), None)
             }
-            Lanes::Stored => {
+            Lanes::Stored | Lanes::StoredWithMemory => {
+                let stored = match lanes {
+                    Lanes::StoredWithMemory => STEMS - 1,
+                    _ => STEMS,
+                };
                 // The buffer is made, with every slot, before the player.
-                let storage = Storage::new(&channels, frames, Arc::clone(&params));
+                let storage = Storage::new(&channels[..stored], frames, Arc::clone(&params));
+                let in_memory = channels.into_iter().skip(stored).map(|(left, right)| {
+                    Arc::new(MemorySource::new(left.into(), right.into())) as Arc<dyn StemSource>
+                });
                 let player = Player::with_sources(
                     rate,
                     frames,
                     Arc::clone(&params),
                     kind.build(rate),
                     PlayerConfig::default(),
-                    storage.ahead.sources(),
+                    storage
+                        .ahead
+                        .sources()
+                        .into_iter()
+                        .chain(in_memory)
+                        .collect(),
                 );
                 (player, Some(storage))
             }
@@ -440,7 +457,7 @@ fn run(kind: StretcherKind, rate: u32, callback_frames: usize, lanes: Lanes) -> 
         r.params.set_soloed(1, false);
         r.play(0.1);
     });
-    if lanes == Lanes::Stored {
+    if rig.storage.is_some() {
         stored_phases(&mut rig);
     }
     rig.phase("end", |r| {
@@ -636,7 +653,7 @@ fn the_callback_does_not_allocate_after_warm_up() {
     for kind in SHIPPED {
         for rate in RATES {
             for callback_frames in CALLBACK_FRAMES {
-                for lanes in [Lanes::Memory, Lanes::Stored] {
+                for lanes in [Lanes::Memory, Lanes::Stored, Lanes::StoredWithMemory] {
                     runs.push(std::thread::spawn(move || {
                         run(kind, rate, callback_frames, lanes)
                     }));

@@ -4,7 +4,7 @@
 //! opens it.
 
 use super::growing::{stem_names, stem_peaks};
-use super::separate::{STEMS, ready_app};
+use super::separate::{NAME, STEMS, ready_app};
 use crate::lanes::Shown;
 use crate::listen::growing::{LiveSong, StemGrowth};
 use crate::{StemApp, listen};
@@ -23,16 +23,17 @@ const STORED: usize = FRAMES / 2;
 /// memory, after a `stored` of `STORED` frames.  It gives the core too.
 fn separating_app() -> (StemApp, Rc<StemGrowth>) {
     let (mut app, _posts) = ready_app();
-    let samples: Vec<f32> = (0..FRAMES)
+    let samples: engine::Samples = (0..FRAMES)
         .map(|i| (i % 100) as f32 / 100.0 - 0.5)
-        .collect();
+        .collect::<Vec<f32>>()
+        .into();
     let source = Shown::in_memory(Song {
         sample_rate: 44_100,
         frames: FRAMES,
         stems: vec![Stem {
             name: "acme".into(),
-            left: samples.clone().into(),
-            right: samples.into(),
+            left: samples.clone(),
+            right: samples,
         }],
     });
     let store = app.lane_store.clone().expect("a lane store");
@@ -119,6 +120,20 @@ fn the_song_of_a_file_that_separates_keeps_the_opens_and_has_no_mix_follower() {
     assert!(app.growing_now(), "the song grows");
     assert_eq!(app.growing_live(), None, "a file has no live edge");
     assert!(app.mix_follower.is_none(), "no MixFollower");
+}
+
+/// Finding 1-1 of review round 1 of M2: the hover text of "Separate 6
+/// stems" and of the save, while they are off, names the separation for the
+/// song of a file, and the capture for the song of a capture.
+#[wasm_bindgen_test]
+fn the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems() {
+    let (file, _core) = separating_app();
+    assert_eq!(file.separate_off_text(), listen::SEPARATING_HOVER);
+    assert_eq!(file.save_off_text(false), Some(listen::SEPARATING_HOVER));
+    let (mut capture, _posts) = ready_app();
+    let _feed = capture.begin_capture_separation(NAME, listen::Source::Tab);
+    assert_eq!(capture.separate_off_text(), listen::LISTENING_HOVER);
+    assert_eq!(capture.save_off_text(false), Some(listen::LISTENING_HOVER));
 }
 
 /// The lanes view of the song of a file spans the song.  A click seeks, and
