@@ -142,8 +142,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_replies_of_a_job_reach_a_core_with_no_capture`: "assertion `left == right` failed: the first stored", left `(0, [[], [], [], [], [], []], true)`.  With `stored` done and `done` empty: "done ends the growth".
     * `each_failure_of_a_job_fails_a_core_with_no_capture`: "assertion `left == right` failed: an error: the control".  With `stored` done and `fail` empty: "an error: failed".
   * 2026-12-12: after the change, in Chrome: `web-test --browser chrome separator::` 37 passed.
-* [ ] Step 3: the open takes the core.
-* [ ] Step 4: the docs.
+* [x] Step 3: the open takes the core.
+  * 2026-12-12: the new test is `the_open_of_a_growing_song_takes_the_controls_of_its_core` (`app/src/listen/web/tests/growing.rs`).  It failed first in Chrome with "the core's params".  Then `Growing` was the core, and `load_song_with` still made its own `SharedParams`.
+  * 2026-12-12: `StemGrowth::of` of step 1 left.  `growing_params` is the function with a `cfg` for each target.
+* [x] Step 4: the docs.
+  * 2026-12-12: the module doc of `growing.rs` changed in step 1.  The sink in `docs/ARCHITECTURE.md` ("The waveforms of the stems while a separation runs") changed in step 2.  "A growing song" and the comments changed in step 3.
 * [ ] Step 5: the checks, with `web-test` in Chrome and in Safari.
 * [ ] The review rounds.
 

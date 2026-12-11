@@ -494,12 +494,24 @@ struct MemoryInput {
 #[cfg(target_arch = "wasm32")]
 type StemLanes = (Vec<ShownLane>, Option<std::rc::Rc<lanes::Overview>>);
 
-/// The reader of a growing song (M3 of listen-along).  Web only: a native
-/// build has no growing song.
+/// The core of a growing song (M3 of listen-along), with its controls and
+/// the state of its reader.  Web only: a native build has no growing song.
 #[cfg(target_arch = "wasm32")]
-type Growing = std::rc::Rc<playback::Growth>;
+type Growing = std::rc::Rc<listen::growing::StemGrowth>;
 #[cfg(not(target_arch = "wasm32"))]
 type Growing = std::convert::Infallible;
+
+/// The controls of the growing song of `growing`: those of its core.
+#[cfg(target_arch = "wasm32")]
+fn growing_params(growing: &Growing) -> Arc<SharedParams> {
+    Arc::clone(&growing.params)
+}
+
+/// A native build has no growing song, so it has no value to give.
+#[cfg(not(target_arch = "wasm32"))]
+fn growing_params(growing: &Growing) -> Arc<SharedParams> {
+    match *growing {}
+}
 
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
@@ -2972,10 +2984,11 @@ impl StemApp {
         mix_shown
     }
 
-    /// [`Self::load_song`], with the reader of a growing song when
-    /// `growth` is given (M3 of listen-along): its `SharedParams` then has
-    /// `growing` set and a ready count of 0.
-    fn load_song_with(&mut self, song: Shown, growth: Option<Growing>) {
+    /// [`Self::load_song`], as a growing song when `growing` is given (M3
+    /// of listen-along).  The player and the reader then take the controls
+    /// and the reader state of that core, which set `growing` and the
+    /// ready count.  The caller makes the core with the lanes of `song`.
+    fn load_song_with(&mut self, song: Shown, growing: Option<Growing>) {
         // `e2e capture-separate` reads the lanes of the shown song here.
         log::info!("song: {} lanes shown", song.lanes.len());
         // The old lanes' jobs go before the new lanes are made.  The old
@@ -2997,12 +3010,16 @@ impl StemApp {
         }
         let song = std::rc::Rc::new(song);
         let mix_shown = self.make_lanes(&song);
-        let params = Arc::new(SharedParams::new(song.lanes.len()));
+        let params = growing.as_ref().map_or_else(
+            || Arc::new(SharedParams::new(song.lanes.len())),
+            growing_params,
+        );
+        debug_assert_eq!(
+            params.stems.len(),
+            song.lanes.len(),
+            "a lane for each control"
+        );
         params.set_tempo(self.tempo_pct / 100.0);
-        if growth.is_some() {
-            params.set_growing(true);
-            params.set_ready(0);
-        }
         for (i, lane) in song.lanes.iter().enumerate() {
             if DERIVED.contains(&lane.name.as_str()) {
                 params.set_muted(i, true);
@@ -3016,7 +3033,7 @@ impl StemApp {
             MixFollower::unshown()
         });
         // A growing song's lane files are read only by its reader (M3).
-        if !listen::allowed(growth.is_some()).mix_follower {
+        if !listen::allowed(growing.is_some()).mix_follower {
             self.mix_follower = None;
         }
         // A save holds its song; it does not outlive the song's lanes.
@@ -3027,12 +3044,12 @@ impl StemApp {
         }
         // A growing song says its state in the status row, not the length
         // of the capture's limit (M3).
-        self.status = if growth.is_some() {
+        self.status = if growing.is_some() {
             self.growing_source.growing_status().to_string()
         } else {
             song_text(&song)
         };
-        let sources = self.lane_sources(&song, &params, growth);
+        let sources = self.lane_sources(&song, &params, growing);
         let player = Player::with_sources(
             song.sample_rate,
             song.frames,
@@ -3070,10 +3087,10 @@ impl StemApp {
         &mut self,
         song: &Shown,
         params: &Arc<SharedParams>,
-        growth: Option<Growing>,
+        growing: Option<Growing>,
     ) -> Vec<Arc<dyn engine::source::StemSource>> {
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = growth;
+        let _ = growing;
         let memory = memory_or_silent_sources(song);
         #[cfg(target_arch = "wasm32")]
         {
@@ -3085,7 +3102,7 @@ impl StemApp {
                 Arc::clone(params),
                 self.pending.clone(),
                 self.ctx.clone(),
-                growth,
+                growing.map(|core| std::rc::Rc::clone(&core.growth)),
             );
             let Some((playback, stored)) = started else {
                 let protected = song.has_stored_lane().then(|| self.session.clone());
@@ -3386,7 +3403,7 @@ impl StemApp {
     /// Gives `f` the waveform of lane `lane` of a growing song, or `None`
     /// for a lane with none.  The original lane has the link's waveform
     /// of the original (M2 of graphs-while-live).  The mix lane has the
-    /// same waveform, to the live edge.  Each stem lane has the link's
+    /// same waveform, to the live edge.  Each stem lane has the core's
     /// waveform of its stem, to `edge`, the playable edge of the lanes
     /// view (M4, and M5).  A lane with another name has none.
     fn growing_wave_of<R>(
@@ -5540,18 +5557,15 @@ impl StemApp {
         let earlier_session = self.session.clone();
         // M5: "Save" names the song that shows, so the capture's name.
         let earlier_name = self.song_name.replace(name.to_string());
-        let growth = playback::Growth::new();
         self.session = None;
         self.song_changes();
         self.drop_save_sources();
         self.growing_source = source;
-        self.load_song_with(
-            listen::growing::shown(&store),
-            Some(std::rc::Rc::clone(&growth)),
-        );
-        let params = self.params.clone()?;
+        let shown = listen::growing::shown(&store);
+        let core = listen::growing::StemGrowth::new(shown.lanes.len());
+        self.load_song_with(shown, Some(std::rc::Rc::clone(&core)));
         let link = std::rc::Rc::new(listen::growing::Link::new(
-            listen::growing::StemGrowth::of(params, growth),
+            core,
             earlier,
             earlier_session,
             earlier_name,

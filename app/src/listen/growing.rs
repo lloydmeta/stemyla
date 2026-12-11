@@ -77,9 +77,9 @@ pub fn lane_paths(id: &str) -> Vec<String> {
 }
 
 /// The shown song of a growing capture, at the click: 7 stored lanes of
-/// [`super::LIMIT_FRAMES`] frames with empty overviews.  The link holds
-/// the waveform of each lane while the song grows.  The reader takes each
-/// lane's path from the link.
+/// [`super::LIMIT_FRAMES`] frames with empty overviews.  The link and its
+/// core hold the waveform of each lane while the song grows.  The reader
+/// takes each lane's path from the `Growth` of the core.
 pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
     let frames = super::LIMIT_FRAMES;
     let lane = |name: &str| {
@@ -147,14 +147,10 @@ impl StemGrowth {
     /// needs no player and no shown song.  With `?checkreads=1`, the
     /// reader logs each block that it fills, for `e2e capture-play`.
     pub fn new(lanes: usize) -> Rc<StemGrowth> {
-        Self::of(Arc::new(SharedParams::new(lanes)), Growth::new())
-    }
-
-    /// The core of the song whose controls are `params`, and whose reader
-    /// shares `growth`.  It sets the ready count to 0 and `growing`.
-    pub fn of(params: Arc<SharedParams>, growth: Rc<Growth>) -> Rc<StemGrowth> {
+        let params = Arc::new(SharedParams::new(lanes));
         params.set_ready(0);
         params.set_growing(true);
+        let growth = Growth::new();
         growth.set_check_reads(crate::separator::has_param("checkreads"));
         Rc::new(StemGrowth {
             params,

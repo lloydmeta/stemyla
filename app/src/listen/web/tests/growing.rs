@@ -9,7 +9,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::{LANES, Link};
+use crate::listen::growing::{LANES, Link, StemGrowth};
 use crate::listen::tests::{noise, reference};
 use crate::{ListenStage, Output, StemApp, listen};
 use engine::overview::GrowingOverview;
@@ -154,6 +154,47 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     let song = app.song.as_ref().expect("a song");
     assert_eq!(song.frames, crate::listen::LIMIT_FRAMES);
     assert!(app.playback.as_ref().is_some_and(|p| p.growth.is_some()));
+}
+
+/// M1 of `plans/active/play-while-stemming-files.md`: the open of a growing
+/// song takes the controls and the reader state of its core.  A core that
+/// has a `stored` before the open keeps its ready count through the open.
+#[wasm_bindgen_test]
+fn the_open_of_a_growing_song_takes_the_controls_of_its_core() {
+    let (mut app, _posts) = ready_app();
+    let store = app.lane_store.clone().expect("a lane store");
+    let shown = listen::growing::shown(&store);
+    let core = StemGrowth::new(shown.lanes.len());
+    core.stored(
+        294_400,
+        usize::MAX,
+        &stem_names(),
+        &Peaks::Columns(Vec::new()),
+    );
+    app.load_song_with(shown, Some(Rc::clone(&core)));
+    let params = app.params.clone().expect("params");
+    assert!(Arc::ptr_eq(&params, &core.params), "the core's params");
+    assert_eq!(
+        params.ready(),
+        294_400,
+        "the ready count of before the open"
+    );
+    assert!(params.growing(), "growing");
+    assert!(params.is_muted(6), "the open mutes the original lane");
+    let growth = app.playback.as_ref().and_then(|p| p.growth.clone());
+    assert!(
+        growth.is_some_and(|growth| Rc::ptr_eq(&growth, &core.growth)),
+        "the reader has the core's growth"
+    );
+    match &app.output {
+        Some(Output::Silent(player)) => {
+            assert!(
+                Arc::ptr_eq(player.params(), &core.params),
+                "the output plays it"
+            )
+        }
+        _ => panic!("an output"),
+    }
 }
 
 #[wasm_bindgen_test]
