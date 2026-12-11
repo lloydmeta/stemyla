@@ -1,0 +1,149 @@
+# Play the stems of a file while it separates, M1: one core for each growing song
+
+## Purpose
+
+This is the milestone plan for M1 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M1 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+
+After M1, the parts that each growing song needs are in one type, the core.  A capture's `Link` holds a core and keeps only the parts of a capture.  The separator gives each reply of a growing song's job to one sink arm, which serves a capture and a core with no capture.  The user sees no change.  No message changes (PROTO-1).
+
+## Context and orientation
+
+The state at the start, on 2026-12-12, at commit `be8e31d` on the branch `play-while-stemming-files`.  The parent plan's terms apply.
+
+* `app/src/listen/growing.rs` (wasm32 only): `Link` holds the `SharedParams` (`params`), the reader's `Growth` (`growth`), the stem waveforms (`stems`, a `listen::StemOverviews`), the failed flag, and the state of a capture.  `Link::new` sets the ready count to 0 and `growing`.  `stored`, `done` and `fail` mix the parts of each growing song with the parts of a capture:
+  * `stored`: the peaks, the ready count and the wake are for each growing song.  The limit of the trim (`ready_of`), the time of the automatic start, the time of the last `stored` and the two `listen:` log lines are parts of a capture.
+  * `done`: the final ready count, the end of `growing` and the wake are for each growing song.  The limit and the `ended` flag are parts of a capture.
+  * `fail`: the failed flag, the pause, the ready count of 0 and the cleared waveforms are for each growing song.  The monitor's gain is a part of a capture.
+* `app/src/separator.rs`: `Sink::Link(Rc<Link>)` is the sink of a capture's job.  `onmessage` calls `progress`, `stored`, `done`, `unstored` and `fail` of the link.  `onerror` calls `fail` of each link.  `Separator::separate_capture` takes `Option<Rc<Link>>`.  The tests make a link with no player (`fn link()`).
+* `app/src/lib.rs`:
+  * `type Growing = Rc<playback::Growth>` on wasm32, and `Infallible` on native.
+  * `load_song_with(song, growth: Option<Growing>)` makes the `SharedParams`.  With a growth, it sets `growing` and a ready count of 0.  `lane_sources` gives the growth to `playback::Playback::start`.
+  * `begin_capture_separation` makes the `Growth`, calls `load_song_with`, then makes the `Link` from `self.params` and the growth.  So today a `Link` cannot exist before its song shows.
+  * `StemApp::growing` is `Option<Rc<Link>>`.  `lib.rs` reads `link.growth`, `link.failed()`, `link.stem_wave` and the capture parts.
+* The tests of a growing song are wasm32 tests: `app/src/listen/web/tests/` (`growing.rs`, `separate.rs`, `input.rs`), the tests of `app/src/separator.rs`, and `app/src/playback_tests/growing.rs`.  Many asserts read `link.params`, `link.growth`, `link.failed()`, `link.ended()`, `link.stem_wave` and `link.stems_suspended()`.
+* `xtask/src/e2e/capture.rs` reads the log lines of a capture after `listen: `, and has fixtures that name `app/src/listen/growing.rs`.  The log text of a capture must stay the same, from the same module.
+* `.cargo/mutants.toml` leaves `app/src/listen/growing.rs` out of the mutants run (`docs/tech-debt.md`).
+
+What M3 needs from M1 (decision 2 of the parent: the live lanes of a file start at the first `stored`):
+
+* M3 makes the core at the post of the job, and gives it to the separator as the job's sink.  No song with `growing` set shows then.
+* `onmessage` gives each `stored` to the core, which sets the ready count and takes the peaks.
+* At the first `stored`, M3 opens the song with `load_song_with`.  That player must use the `SharedParams` and the `Growth` of the core, with the ready count that the core has by then.
+
+So the core makes its own `SharedParams` and `Growth`, and `load_song_with` takes them from the core.  A capture then goes the same way: it makes the core, then opens the song with it.  That is one code path for the two.
+
+Three parts of the shared path stay as a capture needs them in M1, since M1 changes no behaviour.  M2 and M3 handle each for a file:
+
+* The automatic start.  `Growth::new` gives `Start::Armed`, and the reader then starts playback at the first block that it holds.  Decision 2 keeps the play state of a file, so M3 calls `growth.cancel_start()` for a file's core, as `Link::new` does for a capture with no live stems.
+* The status and the controls.  `load_song_with` gives the status row of a capture (`growing_source.growing_status()`) and `listen::allowed(true)` to each growing song.  M2 gives `listen::allowed` the case of a file, and M3 gives the status.
+* `?checkreads=1`.  M4 needs it for a file.  So the core sets it at its making (D1), at one place.
+
+## Plan of work
+
+### How the team works
+
+The team leader wrote this plan, has it reviewed, and runs the review rounds.  One implementer (a `general-purpose` subagent) does the steps and the review fixes.  It starts no other agent.  Before each commit it runs `cargo run -p xtask -- check --tier commit` (GIT-2).  It commits signed (`git commit -S`), with the attribution lines that the team leader gives.  It never pushes.
+
+Each new test fails first, on an assert.  For a test of a type that does not exist yet, first add the type with methods that do nothing, so the test compiles and fails on its assert.  Then move the code.  No existing assert changes: not its text, and not its expected value.  A test helper can change where the API changed, such as `fn link()` of `app/src/separator.rs`.
+
+The DRY rules of the parent plan apply ("Plan of work").  A doc that a step makes wrong changes in that step's commit (DOC-1).  The implementer does not edit `CLAUDE.md`, `.claude/**` or the parent plan.  It gives each such change to the team leader as text.
+
+### The design
+
+The names are in `app/src/listen/growing.rs`.
+
+* D1, the core: `growing::StemGrowth`, the state of the growth of the stems of one growing song.
+  * Its fields: `pub params: Arc<SharedParams>`, `pub growth: Rc<Growth>`, the `StemOverviews`, the failed flag, and the ready limit: the most frames of the ready count, or none.
+  * `StemGrowth::new(lanes: usize) -> Rc<StemGrowth>` makes a `SharedParams` of `lanes` lanes and a `Growth`.  It sets the ready count to 0 and `growing`.  It sets `check_reads` of the growth from `separator::has_param("checkreads")`.  It needs no player and no shown song.
+  * `stored(frames, len, stems, peaks) -> Option<String>`: after a failure, it changes nothing and gives `None`.  Else the overviews take the peaks, the ready count becomes `frames`, or the ready limit if that is less, and the reader wakes.  It gives the line of the stem lanes (`StemOverviews::line_after`), if there is one.  The caller logs it with its own prefix.
+  * `done(last: Option<(usize, usize)>) -> bool`: with a whole last `stored` and no failure, it sets the final ready count (at most the ready limit), ends `growing`, wakes the reader and gives true.  Else it calls `fail` and gives false.
+  * `fail()`: it sets the failed flag, pauses the player (`params.playing`), sets the ready count to 0 and clears the overviews.
+  * `limit_ready(frames)`: it sets the ready limit.  With no failure, it lowers the ready count to it.  `ready_limit()` gives it.
+  * `failed()`, `stem_wave(name, edge, f)` and `stems_suspended()`, with the code that `Link` has today.
+  * The ready limit is a field of the core, so one function clamps the ready count (`ready_of` of today), for `stored`, `done` and `limit_ready`.  The name does not name a capture: it is the most frames that can become ready.  The other way, a `limit` parameter of `stored` and `done`, gives two signatures for each (the core's and the sink's) and a direct write of the ready count in `Link::trim`.
+* D2, `Link`: it holds one `StemGrowth`, and keeps only the parts of a capture.
+  * `Link::new(core: Rc<StemGrowth>, earlier, earlier_session, earlier_name, step, (source, live_stems))`.  The fields `params`, `growth`, `failed`, `stems` and `limit` leave `Link`.  `Link::new` does not set the ready count or `growing`: the core did.  It keeps the `cancel_start` with no live stems.
+  * `Link` implements `Deref<Target = StemGrowth>`.  So `link.params`, `link.growth`, `link.failed()`, `link.stem_wave(..)` and `link.stems_suspended()` are the core's, with no pass-on function and no second field.
+  * `Link::stored`, `Link::done` and `Link::fail` keep their names and their signatures:
+    * `Link::stored` returns at once after a failure, as today.  Else it calls the core's `stored`, logs its line after `listen: `, and does the parts of a capture: the start delay with its log line, the time of the last `stored`, and `stored_line`.  The log lines keep their text and their order.
+    * `Link::done` calls the core's `done`.  On true, it sets `ended`.  On false, it does the capture part of a failure.
+    * `Link::fail` calls the core's `fail`, then does the capture part of a failure.
+    * The capture part of a failure is one private function: the monitor's gain of a tab capture goes to 1.
+  * `Link::trim` sets the limit with `limit_ready`, after its log line.  `Link::limit()` and `original_wave` read `ready_limit()`.
+  * The reason for `Deref`: about 33 places of the tests read `link.params` or `link.growth`, and no existing assert changes.  A pass-on function cannot give a field.  A clone of each handle in `Link` is a second field for one thing.
+  * The costs of `Deref`.  It is not usual Rust style on a type that is not a pointer.  `Link` shadows `stored`, `done` and `fail` of the core: if `Link::fail` is removed, `link.fail()` still compiles, and skips the gain.  The test `each_failure_of_the_stems_pauses_and_unmutes_the_monitor` pins the gain for each failure.
+* D3, the sink: the trait `growing::JobSink`, which is what `onmessage` and `onerror` of the separator call for the job of a growing song.
+  * `stored(&self, frames, len, stems, peaks)`, `done(&self, last) -> bool` and `fail(&self)` are required.
+  * `progress(&self, done: u32, at: f64)` does nothing by default.  `unstored(&self, reason: &str)` calls `fail` by default.
+  * `Link` implements it with its functions of today.  `StemGrowth` implements it, and logs the line of the stem lanes after `separator: `, as the preview arm does for a separation of the open song.
+  * `Sink::Link(Rc<Link>)` becomes `Sink::Growing(Rc<dyn JobSink>)`.  `Sink::link` and `Posted::link` become `growing`.  `separate_capture` takes `Option<Rc<dyn JobSink>>`.  The separator imports no `Link`.
+  * In M1, production code makes a `JobSink` only from a `Link`.  The implementation for `StemGrowth` is not dead code: decision 2 of the parent needs a core that takes `stored` in `onmessage` with no capture, and the parent's M1 asks for one arm for a capture and a file.  The other way, a `Sink` variant for each, is two arms.
+* D4, the open: `type Growing = Rc<listen::growing::StemGrowth>` on wasm32.  `Infallible` stays on native.
+  * `load_song_with(song, growing: Option<Growing>)` takes the `SharedParams` of the core, when one is given.  It does not set `growing` or the ready count: the core did.  It sets the tempo and the muted lanes as today, on one path.  `lane_sources` gives the core's `Growth` to `Playback::start`.
+  * One small function with a `cfg` for each target gives the `SharedParams` of a `Growing`.  On native, it has no value to give.  So the rest of `load_song_with` has no `cfg` copy.
+  * The caller makes the core with the lane count of the song that it opens.  `load_song_with` has a `debug_assert_eq!` of the two counts, and no runtime branch.
+  * `begin_capture_separation` makes the shown song, then `StemGrowth::new` with its lane count, then calls `load_song_with`, and makes the `Link` from the core.
+
+### Steps
+
+Each step is one signed commit, or more.  Each leaves `cargo test -p app` and the wasm32 clippy line of `CLAUDE.md` green.
+
+1. The core.  Write the new tests of `growing::StemGrowth` with no capture and no player (wasm32 tests, beside the tests of `app/src/listen/web/tests/growing.rs` or in a new file of that folder):
+   * `StemGrowth::new(7)`: `growing` is set, the ready count is 0, and no failure.
+   * `stored` sets the ready count to its frames, gives the overviews the peaks (`stem_wave` shows the columns), and wakes the reader.  For the wake, use a reader with a long idle time, as `the_waker_starts_a_read_at_once` does (`app/src/playback_tests/growing.rs`).  Add no test-only hook.
+   * After `limit_ready`, the ready count is at most the limit, also after a later `stored` and after `done`.  Unusable peaks suspend the lanes, and the ready count still rises.
+   * `fail` sets the ready count to 0, clears `playing`, clears the overviews and sets `failed`.  A later `stored` changes nothing.
+   * `done` with a whole last `stored` sets the final frames and ends `growing`.  `done` with a short one, or with none, fails.
+   * A pin of a capture, which passes before and after: after `Link::fail`, a `stored` leaves `last_stored_ms()` and `growth.start_at()` as they were.  Write it and commit it before the move.
+   Then move the code from `Link` into `StemGrowth`, and make `Link` hold one (D1, D2).  The code that moves leaves `Link` in this commit.
+2. The sink (D3).  Write the new tests in `app/src/separator.rs` first, with a `StemGrowth` of no capture as the sink of a storage job:
+   * a `progress`, a `stored`, then `done`: the ready count, the columns, and `growing` off;
+   * an `error` of the job, an `unstored`, and the worker's `onerror`: each fails the core.
+   A test-only way to post a storage job with a sink is allowed, if `separate_capture` does not serve.  Then change `Sink`, `Posted` and `separate_capture`.
+3. The open (D4).  Write the new test first: a core that has a `stored` before the open keeps its ready count through `load_song_with`, `growing` stays set, and `app.params` is the core's `SharedParams` (`Arc::ptr_eq`).  Then change `Growing`, `load_song_with`, `lane_sources` and `begin_capture_separation`.
+4. The docs (DOC-1), in the step that makes them wrong, or here: `docs/ARCHITECTURE.md` ("A growing song") names the core and the link's parts; the module doc of `growing.rs`; each comment that names the link where the core now does the work.
+5. The checks: `cargo run -p xtask -- check --tier push`; `cargo run -p xtask -- web-test` in Chrome and in Safari (`docs/references/local-browser-testing.md`); `cargo run -p xtask -- e2e capture-separate` and `capture-play` in Chrome with `--weights third_party/models/bs_roformer_sw.f16.safetensors`, if that doc says that an agent can run them on this Mac.  Record each result in Progress.  A scenario that cannot run is recorded with its reason.
+
+### Acceptance
+
+* `cargo test -p app` passes.
+* `cargo run -p xtask -- web-test` passes in Chrome and in Safari, with the new tests of steps 1 to 3 in the run.
+* No existing assert changes: `git diff be8e31d -- app xtask | grep -E '^-[^-].*assert'` finds nothing.  If it finds a line, Progress says why that line is not an assert of before, such as a line of a test helper.
+* No message changes: `git diff be8e31d --stat -- protocol worker decoder writer xtask/e2e` is empty.
+* Each new test failed first on an assert.  Progress names the failure text of each.  The pin of step 1 is the one exception: it passes before and after.
+* `grep -nE "Sink::Link|growing::Link" app/src/separator.rs` finds a line only in the test module.
+* In `struct Link`, `grep -nE "^\s+(pub )?(params|growth|failed|stems|limit):" app/src/listen/growing.rs` finds no field of `Link`.
+* `cargo run -p xtask -- check --tier push` passes.
+
+## Validation and acceptance
+
+The commands of "Acceptance" above.  The review rounds follow decision 0024, through `/review-rounds be8e31d <round> "<criteria>"`.  The criteria are the M1 section and the DRY rules of the parent plan, and this plan.
+
+## Idempotence and recovery
+
+Each step is a signed commit on `play-while-stemming-files`.  A session that resumes reads Progress below, then `git log be8e31d..HEAD`.  M1 changes no behaviour, no message and no stored file.  A revert of its commits gives the tree of `be8e31d`.
+
+## Progress
+
+* [ ] Step 1: the core `growing::StemGrowth`, and `Link` holds one.
+* [ ] Step 2: the sink `growing::JobSink`.
+* [ ] Step 3: the open takes the core.
+* [ ] Step 4: the docs.
+* [ ] Step 5: the checks, with `web-test` in Chrome and in Safari.
+* [ ] The review rounds.
+
+## Surprises and discoveries
+
+* 2026-12-12: at `be8e31d`, a `Link` cannot exist before its song shows, since `load_song_with` makes the `SharedParams`.  Decision 2 of the parent needs the other order, so D4 moves the making of the `SharedParams` and the `Growth` into the core.
+
+## Decision log
+
+* 2026-12-12, agent (the team leader): the core is `growing::StemGrowth`, and the sink is the trait `growing::JobSink` (D1, D3).  Reason: the parent lets the team name the type.  The name says the state, not a song (`engine::Song` and `Shown` are songs), and names no capture.
+* 2026-12-12, agent (the team leader): the core makes its `SharedParams` and `Growth`, and `load_song_with` takes them (D4).  Reason: decision 2 of the parent; one path for a capture and a file.
+* 2026-12-12, agent (the team leader): `Link` gives the core through `Deref` (D2).  Reason: no existing assert changes, with no pass-on function and no second field.  D2 lists the costs.
+* 2026-12-12, agent (the team leader): the ready limit is a field of the core, which `Link::trim` sets (D1).  Reason: one clamp and one signature.  The parent's list of the core's parts does not name it; it is the cap of the ready count, which the list names.
+* 2026-12-12, agent (the team leader): the plan review ran 1 round (a `Plan` agent): no blocker, 5 should-fix and 6 nits, each one fixed in this text.  The fixes: `Link::stored` returns first after a failure; `Link::done` does the capture part of a failure; the three parts that M2 and M3 handle; no runtime branch for a lane-count mismatch; the name of the core; the ready limit as a field; the `cfg` function; the acceptance commands.
+
+## Outcomes and retrospective
+
+To be written at the end.
