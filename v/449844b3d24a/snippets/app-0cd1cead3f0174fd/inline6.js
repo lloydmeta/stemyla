@@ -32,12 +32,22 @@ export async function st_write(within, rel, body) {
     return (e && e.name) || "Error";
   }
 }
-export async function st_remove(path) {
+// Removes `path` with all that it holds: "" when it is gone, else the
+// name of the error.  A removal that fails removes nothing, so the log
+// names the path and the error.
+export async function st_remove_why(path) {
   try {
     const [d, n] = split(path);
     await (await dir(d, false)).removeEntry(n, { recursive: true });
-    return true;
-  } catch (e) { return e.name === "NotFoundError"; }
+    return "";
+  } catch (e) {
+    if (e.name === "NotFoundError") return "";
+    console.warn("storage: could not remove", path, e.name);
+    return e.name || "Error";
+  }
+}
+export async function st_remove(path) {
+  return (await st_remove_why(path)) === "";
 }
 export async function st_move(path, from, to) {
   try {
