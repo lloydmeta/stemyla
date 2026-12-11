@@ -9,10 +9,15 @@
 //! devices of the input route (M4).  The browser glue is in `listen/web.rs`,
 //! and the glue of the devices in `listen/devices.rs`.
 
+use crate::lane_store::LaneStore;
+use crate::lanes::{LaneAudio, Overview, ShownLane};
+use crate::store_meta::LaneFile;
 use eframe::egui;
 use engine::overview::GrowingOverview;
+use engine::readahead::LaneFormat;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::rc::Rc;
 
 #[cfg(target_arch = "wasm32")]
 pub mod devices;
@@ -1909,6 +1914,53 @@ pub fn first_sound_ms(arrival_ms: f64, kept: usize) -> f64 {
     arrival_ms - kept as f64 * 1000.0 / f64::from(CAPTURE_RATE)
 }
 
+/// One stored lane of a growing song, of `frames` frames in `format` after
+/// `data_offset` bytes.  Its overview is empty: the growing state holds the
+/// waveform while the song grows.  Its path is empty: the reader takes each
+/// path from the `Growth` of the core.
+pub fn growing_lane(
+    name: &str,
+    format: LaneFormat,
+    data_offset: usize,
+    frames: usize,
+    store: &Rc<dyn LaneStore>,
+) -> ShownLane {
+    ShownLane {
+        name: name.to_string(),
+        audio: LaneAudio::Stored {
+            file: LaneFile {
+                path: String::new(),
+                format,
+                data_offset: data_offset as u64,
+                data_frames: frames as u64,
+            },
+            overview: Rc::new(Overview {
+                columns: Vec::new(),
+                scale: 1.0,
+            }),
+            store: Rc::clone(store),
+        },
+    }
+}
+
+/// The stem lanes of a growing song of `frames` frames: the 6 stems in the
+/// order of `stem_protocol::STEMS`.  Each plays the 16-bit frames of its
+/// `.part` file, after the header that the worker writes.
+pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<ShownLane> {
+    stem_protocol::STEMS
+        .iter()
+        .map(|stem| {
+            growing_lane(
+                stem,
+                LaneFormat::Pcm16,
+                stem_protocol::STEM_HEAD_BYTES,
+                frames,
+                store,
+            )
+        })
+        .collect()
+}
+
 /// The reader's lane paths of a growing song after the move of its stems.
 /// They follow the reader's lane order: each stem of `stem_protocol::STEMS`,
 /// then `capture`.  A stem takes the path at its name's index in `names`,
@@ -2043,6 +2095,41 @@ mod tests {
         let kept = kept_lane_paths(&names[1..], &paths[1..], part, "s/src/0.wav".into());
         assert_eq!(kept[5], "s/stems/piano.wav.part");
         assert_eq!(kept[..5], want[..5]);
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: one builder makes
+    /// the stem lanes of each growing song.
+    #[test]
+    fn the_stem_lanes_of_a_growing_song_play_the_part_files_of_its_frames() {
+        let store: Rc<dyn LaneStore> = crate::lane_store::MemoryStore::new();
+        let lanes = growing_stem_lanes(1_234, &store);
+        let names: Vec<&str> = lanes.iter().map(|lane| lane.name.as_str()).collect();
+        assert_eq!(names, stem_protocol::STEMS);
+        assert_eq!(lanes.len(), 6);
+        for lane in &lanes {
+            let LaneAudio::Stored {
+                file,
+                overview,
+                store: own,
+            } = &lane.audio
+            else {
+                panic!("{} is a stored lane", lane.name);
+            };
+            assert_eq!(
+                *file,
+                LaneFile {
+                    path: String::new(),
+                    format: LaneFormat::Pcm16,
+                    data_offset: 44,
+                    data_frames: 1_234,
+                },
+                "{}",
+                lane.name
+            );
+            assert!(overview.columns.is_empty(), "{}", lane.name);
+            assert_eq!(overview.scale, 1.0, "{}", lane.name);
+            assert!(Rc::ptr_eq(own, &store), "{}", lane.name);
+        }
     }
 
     /// A block of `frames` frames whose frame `i` is `(f(i), g(i))`.

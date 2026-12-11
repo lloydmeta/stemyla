@@ -9,7 +9,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::{LANES, Link, StemGrowth};
+use crate::listen::growing::{CAPTURE_LANES, Link, StemGrowth};
 use crate::listen::tests::{noise, reference};
 use crate::{ListenStage, Output, StemApp, listen};
 use engine::overview::GrowingOverview;
@@ -128,9 +128,9 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     let (mut app, _posts) = ready_app();
     app.session = Some("1792640000999".into());
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     assert_eq!(
-        LANES,
+        CAPTURE_LANES,
         [
             "bass", "drums", "other", "vocals", "guitar", "piano", "original"
         ]
@@ -163,7 +163,7 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
 fn the_open_of_a_growing_song_takes_the_controls_of_its_core() {
     let (mut app, _posts) = ready_app();
     let store = app.lane_store.clone().expect("a lane store");
-    let shown = listen::growing::shown(&store);
+    let shown = listen::growing::capture_shown(&store);
     let core = StemGrowth::new(shown.lanes.len());
     core.stored(
         294_400,
@@ -218,7 +218,7 @@ async fn the_first_sound_names_the_session_before_any_frame() {
     );
     assert_eq!(
         link.core.growth.paths(),
-        crate::listen::growing::lane_paths(&id)
+        crate::listen::growing::capture_lane_paths(&id)
     );
     assert_eq!(app.session, None, "no frame ran");
     frame(&mut app);
@@ -1135,7 +1135,11 @@ async fn the_end_keeps_the_same_player_in_each_order() {
             Arc::ptr_eq(&now, &params),
             "{order:?}: the same SharedParams"
         );
-        assert_eq!(names(&app), Vec::from(LANES.map(String::from)), "{order:?}");
+        assert_eq!(
+            names(&app),
+            Vec::from(CAPTURE_LANES.map(String::from)),
+            "{order:?}"
+        );
         assert_eq!(
             crate::decoder::test_decodes() - decodes,
             1,

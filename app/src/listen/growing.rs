@@ -23,9 +23,8 @@
 //! the kept samples of each block that the backlog accepts.
 
 use crate::lane_store::LaneStore;
-use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
+use crate::lanes::Shown;
 use crate::playback::Growth;
-use crate::store_meta::LaneFile;
 use engine::SharedParams;
 use engine::readahead::LaneFormat;
 use std::cell::{Cell, RefCell};
@@ -58,17 +57,17 @@ extern "C" {
 
 /// The name of the original lane, as `with_original_files` gives it.
 const ORIGINAL: &str = "original";
-/// The lane names of a growing song, in the order of
+/// The lane names of the growing song of a capture, in the order of
 /// `with_original_files`: the stems in the worker's order
 /// (`stem_protocol::STEMS`), then the original.
-pub const LANES: [&str; 7] = {
+pub const CAPTURE_LANES: [&str; 7] = {
     let s = STEMS;
     [s[0], s[1], s[2], s[3], s[4], s[5], ORIGINAL]
 };
 
-/// The path of each lane file of session `id`, in the order of
-/// [`LANES`]: each stem's `.part` file, then the capture file.
-pub fn lane_paths(id: &str) -> Vec<String> {
+/// The path of each lane file of the capture of session `id`, in the order
+/// of [`CAPTURE_LANES`]: each stem's `.part` file, then the capture file.
+pub fn capture_lane_paths(id: &str) -> Vec<String> {
     let folder = crate::store::session_folder(id);
     crate::store_meta::stem_part_paths(&folder)
         .into_iter()
@@ -76,39 +75,26 @@ pub fn lane_paths(id: &str) -> Vec<String> {
         .collect()
 }
 
-/// The shown song of a growing capture, at the click: 7 stored lanes of
-/// [`super::LIMIT_FRAMES`] frames with empty overviews.  The link and its
-/// core hold the waveform of each lane while the song grows.  The reader
-/// takes each lane's path from the `Growth` of the core.
-pub fn shown(store: &Rc<dyn LaneStore>) -> Shown {
+/// The shown song of a growing capture, at the click: the stem lanes of a
+/// growing song ([`super::growing_stem_lanes`]), then the lane of the
+/// capture file, each of [`super::LIMIT_FRAMES`] frames.  The link and its
+/// core hold the waveform of each lane while the song grows.
+pub fn capture_shown(store: &Rc<dyn LaneStore>) -> Shown {
     let frames = super::LIMIT_FRAMES;
-    let lane = |name: &str| {
-        let (format, data_offset) = if name == ORIGINAL {
-            (LaneFormat::F32, stem_protocol::CAPTURE_HEAD_BYTES as u64)
-        } else {
-            (LaneFormat::Pcm16, stem_protocol::STEM_HEAD_BYTES as u64)
-        };
-        ShownLane {
-            name: name.to_string(),
-            audio: LaneAudio::Stored {
-                file: LaneFile {
-                    path: String::new(),
-                    format,
-                    data_offset,
-                    data_frames: frames as u64,
-                },
-                overview: Rc::new(Overview {
-                    columns: Vec::new(),
-                    scale: 1.0,
-                }),
-                store: Rc::clone(store),
-            },
-        }
-    };
+    let capture = super::growing_lane(
+        ORIGINAL,
+        LaneFormat::F32,
+        stem_protocol::CAPTURE_HEAD_BYTES,
+        frames,
+        store,
+    );
     Shown {
         sample_rate: super::CAPTURE_RATE,
         frames,
-        lanes: LANES.iter().map(|name| lane(name)).collect(),
+        lanes: super::growing_stem_lanes(frames, store)
+            .into_iter()
+            .chain(std::iter::once(capture))
+            .collect(),
         mix_overview: None,
     }
 }
@@ -439,7 +425,7 @@ impl Link {
         let at = at.unwrap_or_else(lg_now);
         self.first_sound_ms.set(Some(at));
         self.core.growth.set_first_sound(at);
-        self.core.growth.set_paths(lane_paths(id));
+        self.core.growth.set_paths(capture_lane_paths(id));
     }
 
     /// The capture accepted `frames` frames from the worklet, which it

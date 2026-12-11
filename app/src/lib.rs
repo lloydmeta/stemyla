@@ -5562,7 +5562,7 @@ impl StemApp {
         self.song_changes();
         self.drop_save_sources();
         self.growing_source = source;
-        let shown = listen::growing::shown(&store);
+        let shown = listen::growing::capture_shown(&store);
         let core = listen::growing::StemGrowth::new(shown.lanes.len());
         self.load_song_with(shown, Some(std::rc::Rc::clone(&core)));
         let link = std::rc::Rc::new(listen::growing::Link::new(
@@ -5656,7 +5656,7 @@ impl StemApp {
         if link.session() != self.session {
             return false;
         }
-        let same = !link.core.failed() && song.names() == listen::growing::LANES;
+        let same = !link.core.failed() && song.names() == listen::growing::CAPTURE_LANES;
         self.growing = None;
         same
     }

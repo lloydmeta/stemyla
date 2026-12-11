@@ -13,7 +13,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::LANES;
+use crate::listen::growing::CAPTURE_LANES;
 use crate::listen::{
     INPUT_GROWING_STATUS, INPUT_KEY, INPUT_VOICE_PROCESSING_TEXT, MONO_TEXT, OUTPUT_KEY,
     OutputCheck, Setup,
@@ -178,7 +178,7 @@ async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
     // The click's frame: the song is open before the input opens.
     app.start_input(&egui::Context::default());
     assert_eq!(capture_separations(&posts), 1, "the click posts the job");
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     let params = app.params.clone().expect("params");
     assert!(params.growing(), "growing");
     match &app.output {
@@ -240,7 +240,7 @@ async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
     assert_eq!(app.song_serial, serial, "no open after the click");
     let now = app.params.clone().expect("params");
     assert!(Arc::ptr_eq(&now, &params), "the same SharedParams");
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     assert!(!params.growing(), "the growth ended");
     assert_eq!(params.ready(), frames as u64);
 }
@@ -498,7 +498,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         "finding 7-2 of review round 7: only the row of the growing song says why: {capture_warnings:?}"
     );
     assert!(end, "the end came: {}", app.status);
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     assert!(!params.growing(), "the growth ended");
     assert!(!params.playing.load(Relaxed), "the song opens paused");
     assert!(app.play_enabled(), "Play is on after the end");

@@ -143,7 +143,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `the_part_path_of_a_stem_is_in_the_stems_folder_of_its_session`: `left: ""`, `right: "sessions/7/stems/vocals.wav.part"`.
   * `the_part_paths_of_a_session_follow_the_order_of_the_stems`: `left: []`, `right: ["sessions/7/stems/bass.wav.part", ...]`.
   * The four places call the functions: `growing::lane_paths`, and `unread`, `part` and the push of `keep_stored_now` in `app/src/store.rs`.
-* [ ] Step 2: the builder, and the names of a capture.
+* [x] Step 2: the builder, and the names of a capture.  Done 2026-12-12.  `listen::tests::the_stem_lanes_of_a_growing_song_play_the_part_files_of_its_frames` failed first, with a body that gave no lane: `left: []`, `right: ["bass", "drums", "other", "vocals", "guitar", "piano"]`.
+  * `listen::growing_lane` makes one stored lane of a growing song.  `growing_stem_lanes` and `growing::capture_shown` call it.
+  * `growing.rs` has `CAPTURE_LANES`, `capture_lane_paths` and `capture_shown`.  The wasm tests and `begin_capture_separation` use the new names.
 * [ ] Step 3: the shown song of a file.
 * [ ] Step 4: the controls.
 * [ ] Step 5: the state, the lanes view and the snapshot.
@@ -159,6 +161,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Decision log
 
+* 2026-12-12, agent (the implementer): `listen::growing_lane` makes one stored lane of a growing song, with an empty path and an empty overview (step 2).  Reason: the stem lanes and the lane of the capture file differ only in the name, the format and the offset, so one function holds the shared part.
 * 2026-12-12, agent (the team leader): M2 makes `growing::LiveSong`, the growing state of `StemApp` that the parent's M3 names (D6).  Reason: the lanes view and the controls of M2 need the kind and the core.  M3 adds the song of before to its `File` case.
 * 2026-12-12, agent (the team leader): the stem lanes of the builder keep an empty path (D2).  Reason: a capture has no session at the click, and the reader takes each path from the `Growth`.
 * 2026-12-12, agent (the team leader): `Allowed::mix_follower` leaves (D5).  Reason: its one reader is `load_song_with`, which has the core and not the kind; each growing song has the mix follower off.
