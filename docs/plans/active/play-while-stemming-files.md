@@ -66,7 +66,9 @@ The code is DRY and clean, by the maintainer's rule of 2026-12-12.  Each milesto
 
 ### M2: a growing song of a known length
 
-* A function beside `listen::growing::shown` makes the shown song of a file's separation from the source song and the session: the 6 stems in the order of `stem_protocol::STEMS`, each a stored lane of its `.part` file (`LaneFormat::Pcm16`, from byte `STEM_HEAD_BYTES`), with the frames of the source.  Then the lane of `with_original_files`, when it gives one.  The lane names equal those of the song that `show_separated` makes.
+* One builder makes the stem lanes of each growing song, with the frames as a parameter: the 6 stems in the order of `stem_protocol::STEMS`, each a stored lane of its `.part` file (`LaneFormat::Pcm16`, from byte `STEM_HEAD_BYTES`).  One function gives the `.part` path of each stem of a session.  A capture and a file use both.  `listen::growing::shown`, `LANES` and `lane_paths` are a capture's today, with general names: M2 makes them calls of the shared code, and gives each part that stays a capture's a name that says so.
+* The shown song of a file's separation is those stem lanes, with the frames of the source, then the lane of `with_original_files`, when it gives one.  The lane names equal those of the song that `show_separated` makes.
+* The song has the mix overview of the source song, since its mix is the same.  The mix lane draws it whole, with the mix follower off.
 * The lanes view of such a song spans the song's frames.  Each stem lane draws with `paint_growing_lane`: its waveform to the playable edge, then the band to the song's end.  The "original" lane and the mix lane draw their whole waveforms, as in a kept song.
 * A seek clamps to the playable edge, and a loop ends one crossfade before it (`listen::clamp_seek`, `listen::clamp_loop`).  The playhead crosses the stem lanes, and a click on one seeks.
 * `listen::allowed` gets the case of a file that separates.  Opens stay on, as today.  Each control that reads a stem file stays off until the end: the save, classic drums, the spectrograms and the mix follower.  "Separate 6 stems" and "Listen…" stay off, as today.  Their hover text names the separation, not a capture.
@@ -79,12 +81,20 @@ The code is DRY and clean, by the maintainer's rule of 2026-12-12.  Each milesto
 ### M3: the stems of an open song play while its separation runs
 
 * Scope: the storage path, for the open song, when `playback::Playback::start` gives a reader for the lanes.  In each other case the separation runs as today, with preview lanes: the memory path (decision 3), a song that left, lanes that do not fit the read-ahead buffer.
-* At the post of the job (`post_separation`, `JobStage::Storage`), the page makes the core of M1 and gives it to the separator as the job's sink.  So `onmessage` sets the ready count and takes the peaks, also in a hidden tab.
-* The live lanes start as decision 2 says.  The page opens the song of M2 with `load_song_with` and a `Growth` whose paths are the lane files.  It keeps the song of before, its lanes and its name, to show again after a failure.
+* Before the post, the page checks that the lanes of the live song fit the read-ahead buffer.  The check is the one of `playback::Playback::start`, taken out as a function that both use.  If they do not fit, the job gets a preview, as today.
+* At the post of the job (`post_separation`, `JobStage::Storage`), the page makes the core of M1, with the lane count of the live song, and gives it to the separator as the job's sink.  `Separator::separate` takes a growing sink, as `separate_capture` does.  So `onmessage` sets the ready count and takes the peaks, also in a hidden tab.
+* The core of a file has no automatic start: decision 2 keeps the play state.  The core says so when it is made (a parameter of `StemGrowth::new`, or a core that starts cancelled and that a capture arms).  No caller cancels after the fact.
+* `StemApp` holds the growing state as one value, in place of `Option<Rc<Link>>`: a capture's `Link`, or the state of a file (the core, the song of before, its session and its name).  One accessor gives the core.  `growing_now`, `growing_wave_of`, the lanes view, `take_growing_end` and `keep_growing` read that value.  No second field with a branch at each reader.
+* From the post to the open of the live song, the page shows the preview lanes of today, drawn from the overviews of the core.  The M3 team decides, with its reason, whether `listen::StemPreview` stays for the memory path, or one type serves both.
+* The `Stored` arm of the separator requests a repaint for each sink.  `poll_separator` opens the live song in the first frame in which the playable edge of the core is above 0.  A hidden tab opens it in its first frame after it shows.
+* The live lanes start as decision 2 says.  The page opens the song of M2 with `load_song_with` and the core.  `core.growth.set_paths` gives the reader the lane files.  The play state stays.  The playhead stays when it is under the playable edge, else it goes to 0:00.  The page keeps the song of before, its lanes and its name, to show again after a failure.
+* `load_song_with` sets no status of a capture.  The caller of each growing song sets its status after the open.
+* No new call of `SharedParams::set_ready`: the proof that a failed core stays at 0 depends on it (M1, nit 2-6).  The page calls no `stored`, `done`, `fail` or `limit_ready` of `link.core` for a capture.
+* The text of each general part names no capture: the doc of `StemGrowth::new`, the log line of the start in `app/src/playback.rs`, and the comment of `protocol/src/lib.rs` on the sinks.
 * Mute, solo, tempo, loop and the master work on the live lanes.  The "original" lane is muted, as after a separation.
 * The status row shows the progress of the separation, as today.  While the player holds at the edge, it says so.
 * Each end of the job with no stems shows the song of before again, at the playhead of the live song, with no preview lane left: an `error`, the stop of the worker, the reset.  After `unstored`, the song of before shows, and the retry on the memory path runs as today, with its preview lanes.
-* A change of the song (an open, the start of a capture, the close) drops the live state through `StemApp::song_changes`.  The job goes on, and its late `stored` go nowhere.  A song that the user opens again while its job runs shows no live lane.
+* A change of the song (an open, the start of a capture, the close) drops the live state through `StemApp::song_changes`.  The job goes on.  The sink holds the core to the end of the job, so its late `stored` reach a core that no song shows, and change nothing that the user sees.  A song that the user opens again while its job runs shows no live lane.
 * MEM-4: the live song adds one read-ahead buffer, which replaces the buffer of the song of before (D9 of M6: two never live at once).  A test pins that.
 * Acceptance, wasm tests with the fake separation worker (`app/src/listen/web/tests/`, `app/src/decode_tests.rs`):
   * After a `stored`, the shown song has the stem lanes, the ready count equals the stored frames, and the reader holds the first block of each stem with the bytes of its `.part` file.
@@ -96,7 +106,7 @@ The code is DRY and clean, by the maintainer's rule of 2026-12-12.  Each milesto
 
 ### M4: the end on the same player, the browser check and the docs
 
-* At `done`, the page moves each `.part` file onto its `.wav` file with the reader paused (`store::keep_stored_stems_paused`, with no cut), and makes the overviews.  Then the lanes of the separated song go on the same player, `SharedParams` and reader (`keep_growing`, made general for a capture and a file).  The growth ends, and the ready count is the song's frames.  The sound does not stop, and mute, solo, tempo, the loop and the playhead stay.
+* At `done`, the page moves each `.part` file onto its `.wav` file with the reader paused (`store::keep_stored_stems_paused`, with no cut), and makes the overviews.  Then the lanes of the separated song go on the same player, `SharedParams` and reader (`keep_growing` and `take_growing_end`, made general for a capture and a file: the end compares the lane names with those of the live song, not with a capture's list, and the log line of the same player names no capture).  The growth ends, and the ready count is the song's frames.  The sound does not stop, and mute, solo, tempo, the loop and the playhead stay.
 * If the move fails, or the lane names differ, the song opens with `load_song`, as today.
 * `placing_preview` stays only for the cases that keep preview lanes.
 * `e2e separate` gets a check with the real model, or a new scenario `separate-play` does (the team picks, and says why): with `?checkreads=1`, the page logs a block of each stem that plays before the end line of the separation, with the SHA-256 of its bytes.  The scenario compares them with the stem files after the end.  It also checks the page's line that the song is kept with the same player.
@@ -187,6 +197,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 * 2026-12-12, the maintainer: the implementation is DRY and clean.  "Plan of work" holds the rules, each team brief names them, and they are part of the criteria of each review round.
 * 2026-12-12, agent (M1's team leader), review finding 1-1: `Link` has no `Deref`; it has the public field `core`.  So the receiver text of 32 test places changed, with no expected value changed.  This is the one exception to "no existing assert changes" of M1.
 * 2026-12-12, agent (M1's team leader), review nit 2-6: `StemGrowth::limit_ready` has no guard on the failed flag.  Round 3 proved that no `stored`, `done` or trim raises the ready count after a failure.  M3 adds no other call of `set_ready`.
+* 2026-12-12, agent (the orchestrator): M1's intent review, round 1: no blocker, 10 should-fix and nits on the plan text of M2 to M4, and 2 should-fix on code (the automatic start of a core, and the status text in `load_song_with`).  The 2 code changes go to M3 as plan text, not to a late round of M1.  Reason: M1 changes no behaviour by its section, and each change has its first user in M3.  The plan text of M2, M3 and M4 has each fix.
 
 ## Outcomes and retrospective
 
