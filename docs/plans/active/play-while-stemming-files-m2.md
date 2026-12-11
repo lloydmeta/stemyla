@@ -167,7 +167,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_lanes_of_a_separating_file_draw_the_stems_to_the_edge_and_the_rest_whole` failed first, with the lanes view of before: "each stem draws to the playable edge (spectrograms false)", `left: [0, 0, 0, 0, 0, 0]`, `right: [445, 445, 445, 445, 445, 445]`.
     * `a_click_on_a_lane_of_a_separating_file_seeks_and_clamps_at_the_edge` passed at once.  It is the pin of D7: no code changes for the seek and the playhead.
   * The UI test `separating_file_half` of `app/tests/listen.rs` failed first on its assert of the spans, with `growing_lane_span` put back to its empty body in the working tree: "bass grows", `left: None`, `right: Some(LaneSpan { filled: 4410000, band: Some(4410000..8820000) })`.  Then it failed with "Missing snapshot".  The new PNG is `app/tests/snapshots/separating_file_half.png`.  `git status` showed no other PNG.
-* [ ] Step 6: the engine pin.
+* [x] Step 6: the engine pin.  Done 2026-12-12.  `player::tests::a_growing_song_of_known_frames_holds_at_the_edge_then_plays_to_its_end` passes with the code as it is, so no code of `engine` changes.
+  * The song has 4 blocks, with a ready count of 2 blocks and 1,000 frames.  The player plays 62,464 frames, and holds 3 callbacks of 1,024 frames before the edge of 65,536.
+  * A seek past the edge jumps at once (`take_seeks`), and the player holds there with silence.  After the growth ends, it plays the 32,768 frames from the seek to the song's end, and stops.
+  * The proof that the pin can fail: with the term `(growing && to > edge) ||` out of `Player::at_edge` in the working tree, the pin failed with "the head 98304 is at the edge 65536".  The file was restored.
 * [ ] Step 7: the docs.
 * [ ] Step 8: the checks.
 * [ ] The review rounds.
