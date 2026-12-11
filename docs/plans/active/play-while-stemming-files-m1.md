@@ -164,12 +164,14 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `grep -nE "^\s+(pub )?(params|growth|failed|stems|limit):" app/src/listen/growing.rs` finds only fields of `StemGrowth`, and lines of functions.  `struct Link` has none.
 * [ ] The review rounds.
   * 2026-12-12, round 1 at `59cc06a`: 13 findings.  2 confirmed should-fix (1-1 `Deref`, 1-2 the count in D2), 10 nits, and 1 missed mutant, refuted (wasm32-only code).  Mutants: full, tested 8, caught 5, missed 1, unviable 2.
-  * 2026-12-12, round 2 at `2a45751`: 6 findings.  1 confirmed should-fix (2-1, a comment of `app/tests/listen.rs` that named `Link::stem_wave`) and 5 nits, each one fixed.  Mutants: full, tested 2, caught 1, missed 0, unviable 1.
   * 2026-12-12, the fixes of round 1, by the implementer:
     * 1-1: `impl Deref for Link` left.  `Link` has the public field `core`.  The receiver text changed from `link` to `link.core` in 32 places of the tests and 7 of `app/src/lib.rs`.  2 calls of a test helper give `&link.core`.  No expected value and no message changed.  `git diff 59cc06a -- app | grep -cE '^-[^-].*assert'` gives 25: lines with the new receiver, lines that `rustfmt` wrapped, and lines of M1's own tests with the new name of the helper.
     * 1-3: `stem_names` of `tests/growing.rs` is `pub(super)`, and `stem_growth.rs` uses it.  `growing::stem_columns` (`#[cfg(test)]`) replaces `columns` of `stem_growth.rs` and `growth_columns` of `app/src/separator.rs`.
     * 1-8, 1-9, 1-10, 1-12 and 1-7: the texts of `growing.rs`, `listen.rs`, `lib.rs` and `docs/ARCHITECTURE.md`.
     * The checks after the fixes: `check --tier commit` 12 lines passed; the wasm32 clippy line and `docs-check` passed; `cargo test -p app` 365 passed, 0 failed, 1 ignored; `web-test --browser chrome` 673 passed, 0 failed, 0 ignored.
+  * 2026-12-12, round 2 at `2a45751`: 6 findings.  1 confirmed should-fix (2-1, a comment of `app/tests/listen.rs` that named `Link::stem_wave`) and 5 nits, each one fixed.  Mutants: full, tested 2, caught 1, missed 0, unviable 1.
+  * 2026-12-12, after the fixes of round 2, at `a9090b0`, on the M2 Pro: `web-test` in Safari 673 passed, 0 failed; `web-test` in Chrome with the filters `stem_growth` (7 passed) and `growing` (67 passed); `e2e capture-separate` and `e2e capture-play` in Chrome with the local model passed.  `e2e capture-input` in Chrome passed at `59cc06a`.
+  * 2026-12-12, round 3 at `a9090b0`: 1 finding, a nit on the order of these lists, fixed.  No blocker and no should-fix.  Two reviewers proved that no path raises the ready count after a failure.  Mutants: none, no mutants in the diff.  Round 3 meets the stop rule of decision 0024.
 
 ## Surprises and discoveries
 
@@ -197,11 +199,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): `Link::trim` sets the ready limit before its log line.  Reason: the line reads the limit, and M1 changes no log text ("Surprises and discoveries").
 * 2026-12-12, agent (the implementer): step 1 has `StemGrowth::of(params, growth)` until step 3.  Reason: each step leaves the app green, and the open takes the core only in step 3.
 * 2026-12-12, agent (the implementer): `limit_ready` takes `u64` frames and `ready_limit` gives `Option<u64>`, as the ready count is `u64`.  `Link::trim` and `Link::limit` keep their `usize`.
-
 * 2026-12-12, agent (the team leader): after review round 1, `Link` has the public field `core` and no `Deref` (finding 1-1, from four reviewers, confirmed).  Reason: the DRY and clean rules of the parent, and the orchestrator asked the round to judge this point.  The cost: the tests that read the core through a link change their receiver text (`link.params` to `link.core.params`), with no change of an expected value.  This is the one exception to "no existing assert changes".
 * 2026-12-12, agent (the team leader): the comment of `protocol/src/lib.rs` that names the two sinks stays for M3 (finding 1-9).  Reason: M1 changes no file of `protocol`, and no production code makes a core with no capture in M1.
 * 2026-12-12, agent (the team leader): `StemGrowth::new` keeps its read of `?checkreads=1` (finding 1-5).  Reason: one place sets the flag (D1).  M3 can make it a parameter if it makes a core at more places.
-
 * 2026-12-12, agent (the team leader): `limit_ready` has no guard on the failed flag (finding 2-6).  Reason: after a failure the ready count is 0, so the guard changed nothing, and no test could fail without it.
 
 ## Outcomes and retrospective
