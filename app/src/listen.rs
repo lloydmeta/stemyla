@@ -1332,9 +1332,10 @@ pub fn clamp_loop(start: u64, end: u64, edge: u64, crossfade: u64, growing: bool
     (start.min(last), end.min(last))
 }
 
-/// The frames that the lanes view of a growing song spans: the live edge.
-pub fn view_frames(live: u64) -> u64 {
-    live.max(1)
+/// The frames that a lanes view that ends at the frame `end` spans: at
+/// least 1.  The view of a capture's growing song ends at the live edge.
+pub fn view_frames(end: u64) -> u64 {
+    end.max(1)
 }
 
 /// What one lane of a growing song shows: a fill from 0 to `filled`, and
@@ -1352,6 +1353,20 @@ pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
     LaneSpan {
         filled,
         band: (filled < live).then_some(filled..live),
+    }
+}
+
+/// What the lane `name` of the shown song `song` shows while the song
+/// grows, in a lanes view that ends at the frame `end`, with the playable
+/// edge `edge`.  Each lane of a capture's song has a span, as
+/// [`lane_span`] gives it.  Of a file's song, only a stem lane has one,
+/// with the band from the playable edge to `end`.  A lane with no span
+/// draws as the lane of a kept song.
+pub fn growing_lane_span(song: Grows, name: &str, end: u64, edge: u64) -> Option<LaneSpan> {
+    match song {
+        Grows::No => None,
+        Grows::Capture => Some(lane_span(name == "original", end, edge)),
+        Grows::File => stem_index(name).map(|_| lane_span(false, end, edge)),
     }
 }
 
@@ -2188,6 +2203,47 @@ mod tests {
             assert_eq!(overview.scale, 1.0, "{}", lane.name);
             assert!(Rc::ptr_eq(own, &store), "{}", lane.name);
         }
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: only the stem
+    /// lanes of a file's song grow.  Each lane of a capture's song grows.
+    #[test]
+    fn the_stem_lanes_of_a_file_and_each_lane_of_a_capture_have_a_span() {
+        let (end, edge) = (1_000, 400);
+        let stem = Some(LaneSpan {
+            filled: 400,
+            band: Some(400..1_000),
+        });
+        for name in stem_protocol::STEMS {
+            assert_eq!(growing_lane_span(Grows::File, name, end, edge), stem);
+            assert_eq!(growing_lane_span(Grows::Capture, name, end, edge), stem);
+            assert_eq!(growing_lane_span(Grows::No, name, end, edge), None);
+        }
+        for name in ["mix", "original", "classic drums", "acme"] {
+            assert_eq!(growing_lane_span(Grows::File, name, end, edge), None);
+            assert_eq!(growing_lane_span(Grows::No, name, end, edge), None);
+        }
+        assert_eq!(
+            growing_lane_span(Grows::Capture, "mix", end, edge),
+            stem,
+            "the mix lane of a capture fills to the playable edge"
+        );
+        assert_eq!(
+            growing_lane_span(Grows::Capture, "original", end, edge),
+            Some(LaneSpan {
+                filled: 1_000,
+                band: None,
+            }),
+            "the original lane of a capture fills to the live edge"
+        );
+        assert_eq!(
+            growing_lane_span(Grows::File, "bass", end, end),
+            Some(LaneSpan {
+                filled: 1_000,
+                band: None,
+            }),
+            "no band when each frame is playable"
+        );
     }
 
     /// A block of `frames` frames whose frame `i` is `(f(i), g(i))`.

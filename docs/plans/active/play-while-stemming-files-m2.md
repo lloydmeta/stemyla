@@ -154,7 +154,19 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * With the rule of before for each kind: `left: Allowed { open: false, classic_drums: false, save: false, spectrograms: false, separate: false }`, `right: Allowed { open: true, ... }`.
   * Then with an `off_hover` that gave an empty text: `left: ""`, `right: "Wait for the end of listening."`.
   * `StemApp::grows` gives the kind of the shown song.  The hover texts of "Open song…", "Demo song", "Separate 6 stems" and the save read `grows().off_hover()`.  `Allowed::mix_follower` left; `load_song_with` makes no follower for a growing song.
-* [ ] Step 5: the state, the lanes view and the snapshot.
+* [x] Step 5: the state, the lanes view and the snapshot.  Done 2026-12-12.
+  * `listen::tests::the_stem_lanes_of_a_file_and_each_lane_of_a_capture_have_a_span` failed first, with a `growing_lane_span` that gave none: `left: None`, `right: Some(LaneSpan { filled: 400, band: Some(400..1000) })`.
+  * The readers of `StemApp::growing` in `app/src/lib.rs`, after the change:
+    * `core()`: `growing_wave_of` (the `stem_wave`), and the `cancel_start` of the transport.
+    * `grows()`: `StemApp::grows`, which `StemApp::allowed`, `play_off_text`, the four hover texts and the lanes view read.
+    * `capture()`, through the private `StemApp::capture_link`: `stored_stems_arrived` (the `of_growing` arm, `is_none`), `growing_live`, `growing_wave_of` (the wave of the original), `play_enabled`, `separation_stored` (the link of the session), `listening_row` (`no_sink`, `is_none`), `growing_row`, `go_live`, the end of a capture in `listen_dialog`, `start_listening` and `start_input` (the monitor), `follow_growing` (two reads), `take_growing_end`, the end's open in `apply_inbox`, and the failed pick in `apply_inbox`.
+    * `is_some()` of the value: `growing_now`.
+    * The writes: `begin_capture_separation` sets `LiveSong::Capture`; five places set `None`, as before.
+  * The wasm tests of `app/src/listen/web/tests/separating_file.rs`, in Chrome (`web-test --browser chrome separating_file`):
+    * `the_song_of_a_file_that_separates_keeps_the_opens_and_has_no_mix_follower` failed first, while `StemApp::grows` gave `Capture` for each growing song: `left: Allowed { open: false, ... }`, `right: Allowed { open: true, classic_drums: false, save: false, spectrograms: false, separate: false }`.
+    * `the_lanes_of_a_separating_file_draw_the_stems_to_the_edge_and_the_rest_whole` failed first, with the lanes view of before: "each stem draws to the playable edge (spectrograms false)", `left: [0, 0, 0, 0, 0, 0]`, `right: [445, 445, 445, 445, 445, 445]`.
+    * `a_click_on_a_lane_of_a_separating_file_seeks_and_clamps_at_the_edge` passed at once.  It is the pin of D7: no code changes for the seek and the playhead.
+  * The UI test `separating_file_half` of `app/tests/listen.rs` failed first on its assert of the spans, with `growing_lane_span` put back to its empty body in the working tree: "bass grows", `left: None`, `right: Some(LaneSpan { filled: 4410000, band: Some(4410000..8820000) })`.  Then it failed with "Missing snapshot".  The new PNG is `app/tests/snapshots/separating_file_half.png`.  `git status` showed no other PNG.
 * [ ] Step 6: the engine pin.
 * [ ] Step 7: the docs.
 * [ ] Step 8: the checks.
@@ -168,6 +180,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Decision log
 
+* 2026-12-12, agent (the implementer): `lanes_view` gives `growing_lane_span` the frame where the view ends before the floor of 1 frame: the live edge of a capture, else the song's frames (step 5, D7).  Reason: with the frames of the view (at least 1), each stem lane of a capture with a live edge of 0 gets a band over its whole width, which changes a capture.  `listen::view_frames` then gives the frames of the view from that end, for each song.
+* 2026-12-12, agent (the implementer): `draw_wave` is public, and the snapshot harness makes an `app::Lane` for the mix lane and the "original" lane (step 5, D7).  Reason: the harness calls the painter of a kept lane, and holds no copy of its code.
+* 2026-12-12, agent (the implementer): the wasm tests of the song of a file are in a new file, `app/src/listen/web/tests/separating_file.rs`, as three tests (step 5).  Reason: `growing.rs` of that folder holds the tests of a capture, and one test for each behaviour names its failure.  The third test also sets the spectrograms on, to pin that a whole lane then draws its waveform.
+* 2026-12-12, agent (the implementer): `play_off_text` reads `grows() == Grows::Capture` (step 5, D6).  Reason: the text is for a capture's growing song, and the function compiles for each target.
 * 2026-12-12, agent (the implementer): `Grows::off_hover` gives an empty text for `Grows::No` (step 4).  Reason: D5 gives the function the type `&'static str`, and a song that does not grow turns no control off, so no control shows that text.
 * 2026-12-12, agent (the implementer): `StemApp::grows` is the one place that gives the kind of the shown song (step 4).  Reason: `StemApp::allowed` and the four hover texts need it, and step 5 makes it read `LiveSong::grows`.
 * 2026-12-12, agent (the implementer): `listen::growing_lane` makes one stored lane of a growing song, with an empty path and an empty overview (step 2).  Reason: the stem lanes and the lane of the capture file differ only in the name, the format and the offset, so one function holds the shared part.

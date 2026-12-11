@@ -1736,10 +1736,11 @@ pub struct StemApp {
     /// listen-along): its status row says so, and the stop's open too.
     #[cfg(target_arch = "wasm32")]
     capture_unstored: Option<String>,
-    /// The link of the growing song, from the click of "A browser tab" to
-    /// its end (M3 of listen-along).
+    /// The growing state of the shown song, while it grows.  For a
+    /// capture, it holds the link, from the click of "A browser tab" to the
+    /// end (M3 of listen-along).
     #[cfg(target_arch = "wasm32")]
-    growing: Option<std::rc::Rc<listen::growing::Link>>,
+    growing: Option<listen::growing::LiveSong>,
     /// The route of the growing song, for its status line (M4).
     growing_source: listen::Source,
     /// The label of the device that the live output plays on, after a
@@ -2908,7 +2909,7 @@ impl StemApp {
             // The end of the growing song came first, as in a hidden tab: its
             // status stays, and a failure of the stems comes after it (Step 1
             // of the M4 plan; finding 2-1 of review round 2).
-            None if of_growing && self.growing.is_none() => match not_kept {
+            None if of_growing && self.capture_link().is_none() => match not_kept {
                 Some(not_kept) => self.status = format!("{}  {not_kept}", self.status),
                 None => log::info!("listen: the stems are kept; the end already gave the status"),
             },
@@ -3393,7 +3394,7 @@ impl StemApp {
     pub fn growing_live(&self) -> Option<u64> {
         #[cfg(target_arch = "wasm32")]
         {
-            self.growing.as_ref().map(|link| link.live())
+            self.capture_link().map(|link| link.live())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -3402,11 +3403,12 @@ impl StemApp {
     }
 
     /// Gives `f` the waveform of lane `lane` of a growing song, or `None`
-    /// for a lane with none.  The original lane has the link's waveform
-    /// of the original (M2 of graphs-while-live).  The mix lane has the
-    /// same waveform, to the live edge.  Each stem lane has the core's
-    /// waveform of its stem, to `edge`, the playable edge of the lanes
-    /// view (M4, and M5).  A lane with another name has none.
+    /// for a lane with none.  The original lane of a capture has the
+    /// link's waveform of the original (M2 of graphs-while-live).  The mix
+    /// lane of a capture has the same waveform, to the live edge.  Each
+    /// stem lane has the core's waveform of its stem, to `edge`, the
+    /// playable edge of the lanes view (M4, and M5).  A lane with another
+    /// name has none.
     fn growing_wave_of<R>(
         &self,
         lane: usize,
@@ -3414,24 +3416,39 @@ impl StemApp {
         f: impl FnOnce(Option<&listen::LaneWave>) -> R,
     ) -> R {
         #[cfg(target_arch = "wasm32")]
-        if let Some(link) = &self.growing
+        if let Some(live) = &self.growing
             && let Some(name) = self.lanes.get(lane).map(|l| l.name.as_str())
         {
-            if name == "original" || name == "mix" {
+            if let Some(link) = live.capture()
+                && (name == "original" || name == "mix")
+            {
                 return link.original_wave(|wave| f(Some(wave)));
             }
-            return link.core.stem_wave(name, edge, f);
+            return live.core().stem_wave(name, edge, f);
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (lane, edge);
         f(None)
     }
 
+    /// The link of the capture whose song shows, while that song grows.
+    #[cfg(target_arch = "wasm32")]
+    fn capture_link(&self) -> Option<&std::rc::Rc<listen::growing::Link>> {
+        self.growing
+            .as_ref()
+            .and_then(listen::growing::LiveSong::capture)
+    }
+
     /// Whether the shown song grows, and what makes its stems.
     pub fn grows(&self) -> listen::Grows {
-        if self.growing_now() {
-            listen::Grows::Capture
-        } else {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.growing
+                .as_ref()
+                .map_or(listen::Grows::No, listen::growing::LiveSong::grows)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
             listen::Grows::No
         }
     }
@@ -4130,7 +4147,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     fn play_enabled(&self) -> bool {
         listen::play_enabled(
-            self.growing.as_ref().map(|link| link.live_stems()),
+            self.capture_link().map(|link| link.live_stems()),
             self.listen.capture_source(),
             listen::devices::has_sink_id(),
         )
@@ -4146,7 +4163,7 @@ impl StemApp {
     /// The hover text of Play when it is off ([`listen::play_off_text`]),
     /// from the growing song (finding 8-1 of review round 8).
     fn play_off_text(&self) -> &'static str {
-        listen::play_off_text(self.growing_now())
+        listen::play_off_text(self.grows() == listen::Grows::Capture)
     }
 
     fn transport(&mut self, ui: &mut egui::Ui) {
@@ -4198,8 +4215,8 @@ impl StemApp {
                 // A press before the automatic start of a growing song
                 // cancels it (M3 of listen-along).
                 #[cfg(target_arch = "wasm32")]
-                if let Some(link) = &self.growing {
-                    link.core.growth.cancel_start();
+                if let Some(live) = &self.growing {
+                    live.core().growth.cancel_start();
                 }
             }
             if ui.button("Rewind").clicked() {
@@ -4856,8 +4873,8 @@ impl StemApp {
         // M3: the stems of a growing song move with its reader paused, and
         // no song opens here.
         if let Some(link) = self
-            .growing
-            .clone()
+            .capture_link()
+            .cloned()
             .filter(|link| link.session().as_deref() == Some(id.as_str()))
         {
             self.keep_growing_stems(link, job, id, names, len, secs, ctx);
@@ -5174,7 +5191,7 @@ impl StemApp {
         );
         // The row of a growing song says why Play is off, if one grows.
         Some(listen::Listening {
-            no_sink: self.growing.is_none() && !self.play_enabled(),
+            no_sink: self.capture_link().is_none() && !self.play_enabled(),
             ..row
         })
     }
@@ -5184,7 +5201,7 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn growing_row(&self) -> Option<listen::GrowingRow> {
         let (link, params, song) = (
-            self.growing.as_ref()?,
+            self.capture_link()?,
             self.params.as_ref()?,
             self.song.as_ref()?,
         );
@@ -5208,7 +5225,8 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn go_live(&self) {
-        let (Some(link), Some(params), Some(song)) = (&self.growing, &self.params, &self.song)
+        let (Some(link), Some(params), Some(song)) =
+            (self.capture_link(), &self.params, &self.song)
         else {
             return;
         };
@@ -5270,7 +5288,7 @@ impl StemApp {
                     if finished.session.is_some() {
                         self.name_offer = finished.session.clone();
                     }
-                    match (self.growing.clone(), finished.session.clone()) {
+                    match (self.capture_link().cloned(), finished.session.clone()) {
                         // A capture that keeps nothing shows the earlier
                         // song again (M3).
                         (Some(link), None) => self.show_earlier(&link),
@@ -5321,7 +5339,7 @@ impl StemApp {
         // that fails drops the feed, which cancels the separation.
         let feed = self.begin_capture_separation(&name, source);
         // A growing song: the monitor plays to a gain node at 0 (M3).
-        let link = self.growing.clone();
+        let link = self.capture_link().cloned();
         let monitor = listen::web::monitor(&audio, source, link.as_deref());
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
@@ -5442,7 +5460,7 @@ impl StemApp {
             Some((id, label)) => (self.set_sink(&id), label),
             None => (None, None),
         };
-        let link = self.growing.clone();
+        let link = self.capture_link().cloned();
         let monitor = listen::web::monitor(&audio, source, link.as_deref());
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
@@ -5594,7 +5612,7 @@ impl StemApp {
             self.show_earlier(&link);
             return None;
         };
-        self.growing = Some(link);
+        self.growing = Some(listen::growing::LiveSong::Capture(link));
         self.record_separation(SeparationJob::capture(name.to_string(), cell));
         log::info!("listen: the capture separates while it grows");
         Some(feed)
@@ -5607,7 +5625,7 @@ impl StemApp {
     fn follow_growing(&mut self, ctx: &egui::Context) {
         // A failure after the stop comes from `onmessage`: the end may be
         // due in a frame.
-        if let Some(link) = &self.growing {
+        if let Some(link) = self.capture_link() {
             end_growing_if_due(
                 link,
                 &self.decoder,
@@ -5617,7 +5635,7 @@ impl StemApp {
                 self.memory_limit,
             );
         }
-        let Some(id) = self.growing.as_ref().and_then(|link| link.session()) else {
+        let Some(id) = self.capture_link().and_then(|link| link.session()) else {
             return;
         };
         if self.session.as_deref() != Some(id.as_str()) {
@@ -5659,7 +5677,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn take_growing_end(&mut self, song: &Shown) -> bool {
-        let Some(link) = &self.growing else {
+        let Some(link) = self.capture_link() else {
             return false;
         };
         if link.session() != self.session {
@@ -5875,8 +5893,7 @@ impl StemApp {
             // M3: the end's open of a growing song that fails, or that a
             // newer open replaced, ends the growth too.
             if self
-                .growing
-                .as_ref()
+                .capture_link()
                 .is_some_and(|link| link.ends_with(token))
                 && r.is_err()
             {
@@ -6002,7 +6019,7 @@ impl StemApp {
             Some(Err(text)) => {
                 self.listen = ListenStage::Closed;
                 // A pick that is cancelled or fails keeps nothing (M3).
-                if let Some(link) = self.growing.take() {
+                if let Some(link) = self.capture_link().cloned() {
                     self.show_earlier(&link);
                 }
                 self.status = text;
@@ -6924,9 +6941,12 @@ impl StemApp {
             });
             return;
         };
-        // A growing song spans its live edge (M3 of listen-along).
-        let live = self.growing_live();
-        let frames = live.map_or(song.frames.max(1) as u64, listen::view_frames) as f64;
+        // The song of a capture spans its live edge (M3 of listen-along).
+        // Each other song spans its frames.
+        let end = self.growing_live().unwrap_or(song.frames as u64);
+        let frames = listen::view_frames(end) as f64;
+        let grows = self.grows();
+        let spectrograms = self.show_spectrograms && self.allowed().spectrograms;
         // While it grows, a seek clamps to the playable edge, and a loop ends
         // a crossfade before it.
         let edge = params.playable_edge(song.frames as u64);
@@ -7023,8 +7043,9 @@ impl StemApp {
                             Color32::from_rgba_unmultiplied(255, 210, 0, 40),
                         );
                     }
-                    if let Some(live) = live {
-                        let span = listen::lane_span(l.name == "original", live, edge);
+                    // A lane that grows draws to its edge, then its band.
+                    // Each other lane draws as the lane of a kept song.
+                    if let Some(span) = listen::growing_lane_span(grows, &l.name, end, edge) {
                         self.growing_wave_of(lane, edge, |wave| {
                             listen::paint_growing_lane(
                                 &painter,
@@ -7035,7 +7056,7 @@ impl StemApp {
                                 color,
                             );
                         });
-                    } else if self.show_spectrograms {
+                    } else if spectrograms {
                         if let Some(tex) = &l.spectrogram {
                             painter.image(
                                 tex.id(),
@@ -7096,7 +7117,8 @@ impl StemApp {
     }
 }
 
-fn draw_wave(painter: &egui::Painter, rect: Rect, lane: &Lane, color: Color32) {
+/// Paints the whole waveform of `lane` in `rect`: the lane of a kept song.
+pub fn draw_wave(painter: &egui::Painter, rect: Rect, lane: &Lane, color: Color32) {
     let n = lane.columns.len();
     if n == 0 {
         return;

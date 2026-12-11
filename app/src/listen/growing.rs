@@ -21,6 +21,10 @@
 //! The link also holds the waveform of the original lane (M2 of
 //! graphs-while-live).  The capture glue gives it
 //! the kept samples of each block that the backlog accepts.
+//!
+//! `StemApp` holds the growing state of the shown song as one value
+//! ([`LiveSong`]): the link of a capture, or the core of a file that
+//! separates (M2 of `docs/plans/active/play-while-stemming-files.md`).
 
 use crate::lane_store::LaneStore;
 use crate::lanes::Shown;
@@ -700,6 +704,44 @@ impl Link {
     /// The time of the last `stored`, `performance.now()` in ms.
     pub fn last_stored_ms(&self) -> Option<f64> {
         self.last_stored_ms.get()
+    }
+}
+
+/// The growing state of the shown song: one value for each kind of growing
+/// song.
+pub enum LiveSong {
+    /// The song of a capture, with its link.
+    Capture(Rc<Link>),
+    /// The song of a file, while its separation runs.
+    File {
+        /// The core of the growing song.
+        core: Rc<StemGrowth>,
+    },
+}
+
+impl LiveSong {
+    /// The core of the growing song.
+    pub fn core(&self) -> &Rc<StemGrowth> {
+        match self {
+            LiveSong::Capture(link) => &link.core,
+            LiveSong::File { core } => core,
+        }
+    }
+
+    /// The link of the capture, if the song is a capture's.
+    pub fn capture(&self) -> Option<&Rc<Link>> {
+        match self {
+            LiveSong::Capture(link) => Some(link),
+            LiveSong::File { .. } => None,
+        }
+    }
+
+    /// The kind of the growing song.
+    pub fn grows(&self) -> super::Grows {
+        match self {
+            LiveSong::Capture(_) => super::Grows::Capture,
+            LiveSong::File { .. } => super::Grows::File,
+        }
     }
 }
 

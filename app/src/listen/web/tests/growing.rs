@@ -29,7 +29,7 @@ extern "C" {
 }
 
 pub(super) fn link(app: &StemApp) -> Rc<Link> {
-    app.growing.clone().expect("a growing song")
+    app.capture_link().cloned().expect("a growing song")
 }
 
 pub(super) fn names(app: &StemApp) -> Vec<String> {
@@ -796,7 +796,7 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
     });
     let mut opts = options(usize::MAX, usize::MAX);
     opts.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    opts.link = app.growing.clone();
+    opts.link = app.capture_link().cloned();
     let zeros = vec![0.0f32; RATE as usize / 2];
     let Some((running, done)) = play_through(&zeros, &zeros, opts).await else {
         return;
