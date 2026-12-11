@@ -10,7 +10,7 @@
 //! and the glue of the devices in `listen/devices.rs`.
 
 use crate::lane_store::LaneStore;
-use crate::lanes::{LaneAudio, Overview, ShownLane};
+use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
 use crate::store_meta::LaneFile;
 use eframe::egui;
 use engine::overview::GrowingOverview;
@@ -1959,6 +1959,37 @@ pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<Shown
             )
         })
         .collect()
+}
+
+/// The shown song of a separation of the file song `source`, while its
+/// stems grow: the stem lanes of a growing song with the frames of
+/// `source`, then the "original" lane, as [`crate::with_original_files`]
+/// gives it from `source` and `mix`, with its note.  So the lane names are
+/// those of the song that shows after the separation.
+///
+/// The mix of the song is the mix of `source`, so the song has the mix
+/// overview of `source`.  When `source` has none and the "original" lane is
+/// in memory, the mix overview is the columns of that lane's samples, which
+/// the mix lane of `source` draws.  It reads the samples, and copies none
+/// (MEM-1).  With neither, the song has no mix overview.
+pub fn separating_shown(
+    source: &Shown,
+    mix: Option<LaneFile>,
+    store: &Rc<dyn LaneStore>,
+) -> (Shown, Option<String>) {
+    let stems = growing_stem_lanes(source.frames, store);
+    let (song, note) = crate::with_original_files(source, stems, mix);
+    let mix_overview = source.mix_overview.clone().or_else(|| {
+        let original = song.lanes.iter().find(|lane| lane.name == "original")?;
+        let (left, right) = original.audio.samples()?;
+        let (columns, scale) = engine::overview::lane_columns(left, right);
+        Some(Rc::new(Overview { columns, scale }))
+    });
+    let song = Shown {
+        mix_overview,
+        ..song
+    };
+    (song, note)
 }
 
 /// The reader's lane paths of a growing song after the move of its stems.

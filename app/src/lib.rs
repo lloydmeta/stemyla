@@ -9682,6 +9682,177 @@ mod tests {
         assert_eq!(again.files()[2], file("s/mix.f32"));
     }
 
+    /// The song of [`listen::separating_shown`] of `source` and `mix`, with
+    /// its note and its store.
+    fn separating(
+        source: &Shown,
+        mix: Option<store_meta::LaneFile>,
+    ) -> (
+        Shown,
+        Option<String>,
+        std::rc::Rc<dyn lane_store::LaneStore>,
+    ) {
+        let store: std::rc::Rc<dyn lane_store::LaneStore> = lane_store::MemoryStore::new();
+        let (song, note) = listen::separating_shown(source, mix, &store);
+        (song, note, store)
+    }
+
+    /// The lane names of the song that `show_separated` makes of `source`
+    /// and `mix`, with kept stem lanes.
+    fn separated_names(source: &Shown, mix: Option<store_meta::LaneFile>) -> Vec<String> {
+        let kept = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: stem_protocol::STEMS
+                .iter()
+                .map(|name| stem(name, 0.1))
+                .collect(),
+        };
+        let (song, _) = with_original_files(source, Shown::in_memory(kept).lanes, mix);
+        song.names().into_iter().map(String::from).collect()
+    }
+
+    /// The first 6 lanes of `song` are the stem lanes of a growing song of
+    /// 4 frames, which read through `store`.
+    fn assert_the_stems_grow(song: &Shown, store: &std::rc::Rc<dyn lane_store::LaneStore>) {
+        assert_eq!(song.names()[..6], stem_protocol::STEMS);
+        for lane in &song.lanes[..6] {
+            let LaneAudio::Stored {
+                file, store: own, ..
+            } = &lane.audio
+            else {
+                panic!("{} is a stored lane", lane.name);
+            };
+            assert_eq!(
+                *file,
+                store_meta::LaneFile {
+                    path: String::new(),
+                    format: engine::readahead::LaneFormat::Pcm16,
+                    data_offset: 44,
+                    data_frames: 4,
+                },
+                "{}",
+                lane.name
+            );
+            assert!(std::rc::Rc::ptr_eq(own, store), "{}", lane.name);
+        }
+    }
+
+    fn mix_overview() -> std::rc::Rc<lanes::Overview> {
+        std::rc::Rc::new(lanes::Overview {
+            columns: vec![(-0.5, 0.75); 4],
+            scale: 1.25,
+        })
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: a source of one
+    /// lane in memory.  The "original" shares its samples, and the mix lane
+    /// draws their columns.
+    #[test]
+    fn a_separating_song_of_one_lane_in_memory_shares_it_and_draws_its_mix() {
+        let source = Shown::in_memory(Song {
+            sample_rate: 48_000,
+            frames: 4,
+            stems: vec![stem("acme", 0.25)],
+        });
+        let (song, note, store) = separating(&source, None);
+        assert_eq!(
+            song.names(),
+            [
+                "bass", "drums", "other", "vocals", "guitar", "piano", "original"
+            ]
+        );
+        assert_eq!(song.names(), separated_names(&source, None));
+        assert_eq!((song.frames, song.sample_rate), (4, 48_000));
+        assert_the_stems_grow(&song, &store);
+        let (left, right) = song.lanes[6].audio.samples().expect("in memory");
+        let (source_left, source_right) = source.lanes[0].audio.samples().expect("in memory");
+        assert!(left.shares(source_left) && right.shares(source_right));
+        let (columns, scale) = lane_columns(left, right);
+        assert!(!columns.is_empty(), "the control: the lane has columns");
+        assert_eq!(
+            song.mix_overview.as_deref(),
+            Some(&lanes::Overview { columns, scale })
+        );
+        assert_eq!(note, None);
+    }
+
+    /// M2: a source of one stored lane.  The "original" is that lane, with
+    /// its file, and the song has the mix overview of the source, or none.
+    #[test]
+    fn a_separating_song_of_one_stored_lane_keeps_its_file_and_its_mix_overview() {
+        let one = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("acme", 0.25)],
+        };
+        let bare = with_test_files(one, vec![file("s/mix.f32")]);
+        let (song, note, store) = separating(&bare, file("s/other.f32"));
+        assert_eq!(song.names(), separated_names(&bare, None));
+        assert_eq!(song.names()[6..], ["original"]);
+        assert_eq!((song.frames, song.sample_rate), (4, 44_100));
+        assert_the_stems_grow(&song, &store);
+        assert_eq!(song.files()[6], file("s/mix.f32"));
+        assert_eq!(song.mix_overview, None, "no mix overview, no samples");
+        assert_eq!(note, None);
+        let source = Shown {
+            mix_overview: Some(mix_overview()),
+            ..bare
+        };
+        let (song, _, _) = separating(&source, None);
+        assert!(
+            song.mix_overview
+                .as_ref()
+                .zip(source.mix_overview.as_ref())
+                .is_some_and(|(own, of_source)| std::rc::Rc::ptr_eq(own, of_source)),
+            "the mix overview of the source"
+        );
+    }
+
+    /// M2: a source of several stored lanes.  With a mix file, the
+    /// "original" plays it.  With none, the song has no "original", and the
+    /// note says why.  The song has the mix overview of the source.
+    #[test]
+    fn a_separating_song_of_several_stored_lanes_takes_the_mix_file_or_no_original() {
+        let several = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
+        };
+        let files = vec![file("s/decoded/0.f32"), file("s/decoded/1.f32")];
+        let source = Shown {
+            mix_overview: Some(mix_overview()),
+            ..with_test_files(several, files)
+        };
+        let has_the_mix_overview = |song: &Shown| {
+            song.mix_overview
+                .as_ref()
+                .zip(source.mix_overview.as_ref())
+                .is_some_and(|(own, of_source)| std::rc::Rc::ptr_eq(own, of_source))
+        };
+
+        let (song, note, store) = separating(&source, file("s/mix.f32"));
+        assert_eq!(song.names(), separated_names(&source, file("s/mix.f32")));
+        assert_eq!(song.names()[6..], ["original"]);
+        assert_eq!((song.frames, song.sample_rate), (4, 44_100));
+        assert_the_stems_grow(&song, &store);
+        assert_eq!(song.files()[6], file("s/mix.f32"));
+        match &song.lanes[6].audio {
+            LaneAudio::Stored { overview, .. } => assert_eq!(**overview, *mix_overview()),
+            LaneAudio::Memory { .. } => panic!("the original plays from the mix file"),
+        }
+        assert!(has_the_mix_overview(&song), "with a mix file");
+        assert_eq!(note, None);
+
+        let (song, note, store) = separating(&source, None);
+        assert_eq!(song.names(), stem_protocol::STEMS, "no original");
+        assert_eq!(song.names(), separated_names(&source, None));
+        assert_eq!((song.frames, song.sample_rate), (4, 44_100));
+        assert_the_stems_grow(&song, &store);
+        assert!(has_the_mix_overview(&song), "with no mix file");
+        assert_eq!(note.as_deref(), Some(NO_ORIGINAL));
+    }
+
     #[test]
     fn an_original_lane_is_the_original_even_beside_one_stem() {
         let source = Song {

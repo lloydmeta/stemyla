@@ -146,7 +146,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * [x] Step 2: the builder, and the names of a capture.  Done 2026-12-12.  `listen::tests::the_stem_lanes_of_a_growing_song_play_the_part_files_of_its_frames` failed first, with a body that gave no lane: `left: []`, `right: ["bass", "drums", "other", "vocals", "guitar", "piano"]`.
   * `listen::growing_lane` makes one stored lane of a growing song.  `growing_stem_lanes` and `growing::capture_shown` call it.
   * `growing.rs` has `CAPTURE_LANES`, `capture_lane_paths` and `capture_shown`.  The wasm tests and `begin_capture_separation` use the new names.
-* [ ] Step 3: the shown song of a file.
+* [x] Step 3: the shown song of a file.  Done 2026-12-12.  The three tests of `app/src/lib.rs` failed first, with a `separating_shown` that gave no lane.  Each failed on its assert of the lane names: `left: []`, `right: ["bass", "drums", "other", "vocals", "guitar", "piano", "original"]`.
+  * `a_separating_song_of_one_lane_in_memory_shares_it_and_draws_its_mix`.
+  * `a_separating_song_of_one_stored_lane_keeps_its_file_and_its_mix_overview`.
+  * `a_separating_song_of_several_stored_lanes_takes_the_mix_file_or_no_original`: with a mix file and a mix overview, then with no mix (no "original", and the note).
 * [ ] Step 4: the controls.
 * [ ] Step 5: the state, the lanes view and the snapshot.
 * [ ] Step 6: the engine pin.
@@ -158,6 +161,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 * 2026-12-12: `app/src/listen/growing.rs` compiles for wasm32 only, and the parent asks for native tests of the shown song.  So the builder and the shown song of a file are in `app/src/listen.rs`, and the paths in `app/src/store_meta.rs`.
 * 2026-12-12: the lanes view and `StemApp::allowed` cannot tell a file from a capture without a state of `StemApp`.  So M2 makes the one value that the parent's M3 names (D6).
+* 2026-12-12 (step 3): for a source of one lane in memory, the mix overview of `separating_shown` is the columns of that lane's samples as they are.  The mix lane of the source draws `mix_of_sources`, which goes through `dsp::mix`.  The two are equal while the samples stay in the range of -1 to 1.
 
 ## Decision log
 
