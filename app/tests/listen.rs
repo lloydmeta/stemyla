@@ -543,7 +543,7 @@ fn stem_wave(stem: usize, ready: u64) -> Wave {
 
 /// Test 15 of M4 of graphs-while-live, and test 7 of M5: each stem lane
 /// of a growing song draws its waveform to the playable edge, where its
-/// fill ends and the band starts, as `Link::stem_wave` gives it.
+/// fill ends and the band starts, as `StemGrowth::stem_wave` gives it.
 #[test]
 fn growing_stem_waves() {
     assert_the_shapes_of_a_stem_wave();

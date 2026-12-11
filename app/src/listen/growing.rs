@@ -14,9 +14,9 @@
 //! state that the capture glue, the separator's `onmessage` and `StemApp`
 //! share.  It holds one core, and keeps only the parts of a capture: the
 //! first sound, the live edge, the monitor, the start delay, the trim and
-//! the end.  The capture glue, the separator's `onmessage` and `StemApp`
-//! each run outside egui frames too, so a hidden tab keeps the ready count
-//! and the reader going.
+//! the end.  None of the capture glue, the separator's `onmessage` and
+//! `StemApp` needs an egui frame, so a hidden tab keeps the ready count and
+//! the reader going.
 //!
 //! The link also holds the waveform of the original lane (M2 of
 //! graphs-while-live).  The capture glue gives it
@@ -237,14 +237,12 @@ impl StemGrowth {
         self.failed.get()
     }
 
-    /// Sets the ready limit to `frames`.  With no failure, it lowers the
-    /// ready count to them.  Each later `stored` and `done` keeps the
-    /// ready count at or below them.
+    /// Sets the ready limit to `frames`, and lowers the ready count to
+    /// them.  Each later `stored` and `done` keeps the ready count at or
+    /// below them.  After a failure, the ready count is 0, and stays 0.
     pub fn limit_ready(&self, frames: u64) {
         self.ready_limit.set(Some(frames));
-        if !self.failed.get() {
-            self.params.set_ready(self.params.ready().min(frames));
-        }
+        self.params.set_ready(self.params.ready().min(frames));
     }
 
     /// The ready limit, if one is set.
@@ -459,8 +457,9 @@ impl Link {
     }
 
     /// Gives `f` the waveform of the original lane: its whole columns, its
-    /// scale, and the frames to draw to: the frames of the columns, and at
-    /// most the ready limit, which the trim sets.  After the trim,
+    /// scale and the frames to draw to.  Those frames are the frames of the
+    /// columns, and at most the ready limit.  The trim sets the ready
+    /// limit.  After the trim,
     /// the waveform ends at the last kept frame, or at the last whole
     /// column before it.  Its last line reads the whole column that holds
     /// the last frame of the waveform.  So that line can hold samples of
