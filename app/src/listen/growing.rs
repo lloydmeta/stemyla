@@ -1,17 +1,25 @@
-//! The link of a growing song (M3 of `docs/plans/completed/listen-along.md`).
-//! Web only.
+//! The core and the link of a growing song.  Web only.
+//!
+//! A growing song is a song whose stems play while the worker makes them.
+//! The core ([`StemGrowth`]) is the state of the growth of its stems (M1 of
+//! `docs/plans/active/play-while-stemming-files.md`).  It holds the song's
+//! controls, the state of the reader, the waveform of each stem, the
+//! failed flag and the ready limit.  It names no capture, so it serves
+//! each growing song.  The separator's `onmessage` gives it the ready
+//! count and the peaks of each `stored`, `done` and each failure.
 //!
 //! A capture whose separation starts at the click of "A browser tab" is
-//! the open song from the click: a growing song.  The link is the state
-//! that the capture glue, the separator's `onmessage` and `StemApp` share.
-//! Each of them runs outside egui frames too, so a hidden tab keeps the
-//! ready count and the reader going.
+//! the open song from the click: a growing song (M3 of
+//! `docs/plans/completed/listen-along.md`).  The link ([`Link`]) is the
+//! state that the capture glue, the separator's `onmessage` and `StemApp`
+//! share.  It holds one core, and keeps only the parts of a capture: the
+//! first sound, the live edge, the monitor, the start delay, the trim and
+//! the end.  Each of them runs outside egui frames too, so a hidden tab
+//! keeps the ready count and the reader going.
 //!
 //! The link also holds the waveform of the original lane (M2 of
 //! graphs-while-live).  The capture glue gives it
-//! the kept samples of each block that the backlog accepts.  It holds the
-//! waveform of each stem too (M4).  The separator's `onmessage` gives it
-//! the peaks of each `stored`.
+//! the kept samples of each block that the backlog accepts.
 
 use crate::lane_store::LaneStore;
 use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
@@ -116,12 +124,167 @@ pub fn now_ms() -> f64 {
     lg_now()
 }
 
-/// The link of one growing song.  See the module doc.
-pub struct Link {
+/// The core of one growing song: the state of the growth of its stems.
+/// See the module doc.
+pub struct StemGrowth {
     /// The growing song's controls, with `growing` true.
     pub params: Arc<SharedParams>,
     /// The reader's path list, waker and automatic start.
     pub growth: Rc<Growth>,
+    /// The waveform of each stem: the peaks of each `stored` of the job
+    /// (M4 of graphs-while-live).  A failure of the stems removes them.
+    /// Unusable peaks suspend them until the job ends.
+    stems: RefCell<super::StemOverviews>,
+    failed: Cell<bool>,
+    /// The most frames that can become ready, or none.  The ready count
+    /// never passes it.
+    ready_limit: Cell<Option<u64>>,
+}
+
+impl StemGrowth {
+    /// The core of a song of `lanes` lanes, with its own controls and its
+    /// own reader state.  It sets the ready count to 0 and `growing`.  It
+    /// needs no player and no shown song.  With `?checkreads=1`, the
+    /// reader logs each block that it fills, for `e2e capture-play`.
+    pub fn new(lanes: usize) -> Rc<StemGrowth> {
+        Self::of(Arc::new(SharedParams::new(lanes)), Growth::new())
+    }
+
+    /// The core of the song whose controls are `params`, and whose reader
+    /// shares `growth`.  It sets the ready count to 0 and `growing`.
+    pub fn of(params: Arc<SharedParams>, growth: Rc<Growth>) -> Rc<StemGrowth> {
+        params.set_ready(0);
+        params.set_growing(true);
+        growth.set_check_reads(crate::separator::has_param("checkreads"));
+        Rc::new(StemGrowth {
+            params,
+            growth,
+            stems: RefCell::new(super::StemOverviews::new()),
+            failed: Cell::new(false),
+            ready_limit: Cell::new(None),
+        })
+    }
+
+    /// The ready count of `frames` of the worker: at most the ready limit.
+    fn ready_of(&self, frames: usize) -> u64 {
+        let frames = frames as u64;
+        self.ready_limit
+            .get()
+            .map_or(frames, |limit| frames.min(limit))
+    }
+
+    /// A `stored` of the job: the stems hold `frames` frames of the `len`
+    /// known frames of the song.  `peaks` holds the new peak columns of
+    /// each stem of `stems`, or is unusable.  The waveform of each stem
+    /// takes its list, by its name.  The ready count becomes `frames`, and
+    /// at most the ready limit.  Then the reader wakes.  After a failure,
+    /// a `stored` changes nothing.
+    ///
+    /// Peaks never end the job.  Unusable peaks, and columns that do not
+    /// fit `frames`, suspend the stem lanes until the job ends
+    /// ([`super::StemOverviews::take`]).  The ready count rises as with
+    /// good peaks.
+    ///
+    /// It gives the line to log, with no prefix
+    /// ([`super::StemOverviews::line_after`]): the line of the stem lanes
+    /// after new columns, and [`super::suspended_line`] one time for a job.
+    pub fn stored(
+        &self,
+        frames: usize,
+        len: usize,
+        stems: &[String],
+        peaks: &stem_protocol::Peaks,
+    ) -> Option<String> {
+        if self.failed.get() {
+            return None;
+        }
+        let line = {
+            let mut overviews = self.stems.borrow_mut();
+            let took = overviews.take(stems, frames, len, peaks);
+            overviews.line_after(&took, frames)
+        };
+        self.params.set_ready(self.ready_of(frames));
+        self.growth.wake();
+        line
+    }
+
+    /// `done` of the job, with its last `stored` as `(frames, len)`.  The
+    /// song stops growing at the final frames, and at most at the ready
+    /// limit.  A short last `stored` is a failure.  Gives whether the
+    /// stems are whole.
+    pub fn done(&self, last: Option<(usize, usize)>) -> bool {
+        match last {
+            Some((frames, len)) if frames == len && !self.failed.get() => {
+                self.params.set_ready(self.ready_of(frames));
+                self.params.set_growing(false);
+                self.growth.wake();
+                true
+            }
+            _ => {
+                self.fail();
+                false
+            }
+        }
+    }
+
+    /// A failure of the stems: the player pauses and reads no more, and the
+    /// stems lose their waveforms.
+    pub fn fail(&self) {
+        self.failed.set(true);
+        self.params.playing.store(false, Relaxed);
+        self.params.set_ready(0);
+        self.stems.borrow_mut().clear();
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
+    /// Sets the ready limit to `frames`.  With no failure, it lowers the
+    /// ready count to them.  Each later `stored` and `done` keeps the
+    /// ready count at or below them.
+    pub fn limit_ready(&self, frames: u64) {
+        self.ready_limit.set(Some(frames));
+        if !self.failed.get() {
+            self.params.set_ready(self.params.ready().min(frames));
+        }
+    }
+
+    /// The ready limit, if one is set.
+    pub fn ready_limit(&self) -> Option<u64> {
+        self.ready_limit.get()
+    }
+
+    /// Gives `f` the waveform of the stem with the name `name`: its whole
+    /// columns, its scale, and the frames to draw to.  They are the frames
+    /// of the columns, and at most `edge`.  The lanes view gives the
+    /// playable edge, so one value ends the fill of the lane, starts its
+    /// band and ends its waveform.  While the song grows, the playable edge is a block
+    /// boundary at or before the ready count.  After `done`, it is the
+    /// ready count.  The ready count is at most the ready limit, and is 0
+    /// after a failure.  `f` gets `None` for a name that `STEMS` lacks.
+    pub fn stem_wave<R>(
+        &self,
+        name: &str,
+        edge: u64,
+        f: impl FnOnce(Option<&super::LaneWave>) -> R,
+    ) -> R {
+        f(self.stems.borrow().wave_of(name, edge).as_ref())
+    }
+
+    /// The cause, while the stem lanes are suspended
+    /// ([`super::StemOverviews::suspended`]).
+    pub fn stems_suspended(&self) -> Option<String> {
+        self.stems.borrow().suspended().map(str::to_string)
+    }
+}
+
+/// The link of one growing capture: its core, and the state of the
+/// capture.  See the module doc.
+pub struct Link {
+    /// The core of the growing song.  The link gives each part of the core
+    /// through `Deref`.
+    core: Rc<StemGrowth>,
     /// The song shown before the click, to show again if the capture keeps
     /// nothing.
     pub earlier: Option<Rc<Shown>>,
@@ -148,10 +311,6 @@ pub struct Link {
     /// The times of the `progress` of `done` 0 and of `done` 1 of the job,
     /// `performance.now()` in ms (M4).  Their difference is chunk 0's time.
     chunk_0: Cell<(Option<f64>, Option<f64>)>,
-    failed: Cell<bool>,
-    /// The frames of the kept song after the trim of the zeros at its end
-    /// (M4), from the stop on.  The ready count never passes it.
-    limit: Cell<Option<u64>>,
     /// The reason of an `unstored` of the job, for the status of the end.
     unstored: RefCell<Option<String>>,
     ended: Cell<bool>,
@@ -167,35 +326,39 @@ pub struct Link {
     /// the capture accepted, in the order of the file (M2 of
     /// graphs-while-live).  It holds at most 4,096 columns, 32 kB.
     original: RefCell<super::LaneOverview>,
-    /// The waveform of each stem: the peaks of each `stored` of the job
-    /// (M4 of graphs-while-live).  A failure of the stems removes them.
-    /// Unusable peaks suspend them until the job ends.
-    stems: RefCell<super::StemOverviews>,
+}
+
+/// The link gives the parts of its core: `params`, `growth`, `failed`,
+/// `stem_wave` and `stems_suspended`.  [`Link::stored`], [`Link::done`]
+/// and [`Link::fail`] hide those of the core, and add the parts of a
+/// capture.
+impl std::ops::Deref for Link {
+    type Target = StemGrowth;
+
+    fn deref(&self) -> &StemGrowth {
+        &self.core
+    }
 }
 
 impl Link {
-    /// The link of the song whose controls are `params`, and whose reader
-    /// shares `growth`.  `earlier` is the song shown before the click, with
-    /// its session and its name.  `step` is the demixer's step in frames.  It sets the
-    /// ready count to 0 and `growing`.  With no `live_stems`, the automatic
-    /// start never comes, and Play stays off until the end.
+    /// The link of the capture whose growing song has the core `core`.
+    /// `earlier` is the song shown before the click, with its session and
+    /// its name.  `step` is the demixer's step in frames.  With no
+    /// `live_stems`, the automatic start never comes, and Play stays off
+    /// until the end.
     pub fn new(
-        params: Arc<SharedParams>,
-        growth: Rc<Growth>,
+        core: Rc<StemGrowth>,
         earlier: Option<Rc<Shown>>,
         earlier_session: Option<String>,
         earlier_name: Option<String>,
         step: u64,
         (source, live_stems): (super::Source, bool),
     ) -> Self {
-        params.set_ready(0);
-        params.set_growing(true);
         if !live_stems {
-            growth.cancel_start();
+            core.growth.cancel_start();
         }
         Self {
-            params,
-            growth,
+            core,
             earlier,
             earlier_session,
             earlier_name,
@@ -209,8 +372,6 @@ impl Link {
             last_stored_ms: Cell::new(None),
             step,
             chunk_0: Cell::new((None, None)),
-            failed: Cell::new(false),
-            limit: Cell::new(None),
             unstored: RefCell::new(None),
             ended: Cell::new(false),
             stopped: Cell::new(false),
@@ -219,7 +380,6 @@ impl Link {
             ending: Cell::new(false),
             end_token: Cell::new(None),
             original: RefCell::new(super::LaneOverview::new()),
-            stems: RefCell::new(super::StemOverviews::new()),
         }
     }
 
@@ -263,32 +423,8 @@ impl Link {
     /// the last frame of the waveform.  So that line can hold samples of
     /// less than one column after the kept song.
     pub fn original_wave<R>(&self, f: impl FnOnce(&super::LaneWave) -> R) -> R {
-        let limit = self.limit.get().unwrap_or(u64::MAX);
+        let limit = self.ready_limit().unwrap_or(u64::MAX);
         f(&self.original.borrow().wave(limit))
-    }
-
-    /// Gives `f` the waveform of the stem with the name `name`: its whole
-    /// columns, its scale, and the frames to draw to.  They are the frames
-    /// of the columns, and at most `edge`.  The lanes view gives the
-    /// playable edge, so one value ends the fill of the lane, starts its
-    /// band and ends its waveform.  While the song grows, the playable edge is a block
-    /// boundary at or before the ready count.  After `done`, it is the
-    /// ready count.  The ready count is at most the limit of the trim, and
-    /// is 0 after a failure.  `f` gets `None` for a name that `STEMS`
-    /// lacks.
-    pub fn stem_wave<R>(
-        &self,
-        name: &str,
-        edge: u64,
-        f: impl FnOnce(Option<&super::LaneWave>) -> R,
-    ) -> R {
-        f(self.stems.borrow().wave_of(name, edge).as_ref())
-    }
-
-    /// The cause, while the stem lanes are suspended
-    /// ([`super::StemOverviews::suspended`]).
-    pub fn stems_suspended(&self) -> Option<String> {
-        self.stems.borrow().suspended().map(str::to_string)
     }
 
     /// The log line of the waveform of the original lane
@@ -312,30 +448,21 @@ impl Link {
     }
 
     /// The stop trimmed the zeros at the end of the capture: the kept song
-    /// has `frames` frames (M4).  It lowers the ready count to them, and
-    /// each later `stored` and `done` keeps it there.  The capture glue
+    /// has `frames` frames (M4).  They become the ready limit of the core
+    /// ([`StemGrowth::limit_ready`]): the ready count goes down to them,
+    /// and each later `stored` and `done` keeps it there.  The capture glue
     /// calls it before the end of the job, outside egui frames.  From now,
     /// the waveform of the original lane ends at the limit, or at the last
     /// whole column before it.  Its last line reads its whole column.  The
     /// link logs its line once, which `e2e capture-separate` reads.
     pub fn trim(&self, frames: usize) {
-        self.limit.set(Some(frames as u64));
+        self.limit_ready(frames as u64);
         log::info!("{}", self.original_wave_line());
-        if !self.failed.get() {
-            self.params
-                .set_ready(self.params.ready().min(frames as u64));
-        }
     }
 
     /// The frames of the kept song after the trim, from the stop on.
     pub fn limit(&self) -> Option<usize> {
-        self.limit.get().map(|frames| frames as usize)
-    }
-
-    /// The ready count of `frames` of the worker: at most the limit.
-    fn ready_of(&self, frames: usize) -> u64 {
-        let frames = frames as u64;
-        self.limit.get().map_or(frames, |limit| frames.min(limit))
+        self.ready_limit().map(|frames| frames as usize)
     }
 
     /// A `progress` of the capture's job, with `done` chunks, at `at`
@@ -371,20 +498,14 @@ impl Link {
         Some(super::first_part_estimate(c, since_t1, delay))
     }
 
-    /// A `stored` of the capture's job: the stems hold `frames` frames of
-    /// the `len` known frames of the song.  `peaks` holds the new peak
-    /// columns of each stem of `stems`, or is unusable.  The waveform of
-    /// each stem takes its list, by its name.
+    /// A `stored` of the capture's job.  The core takes it
+    /// ([`StemGrowth::stored`]): the peaks, the ready count and the wake of
+    /// the reader.  The link logs the line of the core after "listen: ":
+    /// the line of the stem lanes after new columns, and
+    /// [`super::suspended_line`] one time for a job.
     /// The first `stored` sets the time of the automatic start: now, plus
     /// the start delay of chunk 0's time (M4).  After a failure, a
-    /// `stored` changes nothing.  A `stored` with columns logs the line of
-    /// the stem lanes ([`super::StemOverviews::line`]) after "listen: ".
-    ///
-    /// Peaks never end the job.  Unusable peaks, and columns that do not
-    /// fit `frames`, suspend the stem lanes until the job ends
-    /// ([`super::StemOverviews::take`]).  The link then logs
-    /// [`super::suspended_line`] one time after "listen: ", and no more
-    /// line of the stem lanes.  The ready count rises as with good peaks.
+    /// `stored` changes nothing.
     pub fn stored(
         &self,
         frames: usize,
@@ -392,19 +513,13 @@ impl Link {
         stems: &[String],
         peaks: &stem_protocol::Peaks,
     ) {
-        if self.failed.get() {
+        if self.failed() {
             return;
         }
-        let line = {
-            let mut overviews = self.stems.borrow_mut();
-            let took = overviews.take(stems, frames, len, peaks);
-            overviews.line_after(&took, frames)
-        };
-        if let Some(line) = line {
+        if let Some(line) = self.core.stored(frames, len, stems, peaks) {
             // `e2e capture-separate` reads the line of the stem lanes.
             log::info!("listen: {line}");
         }
-        self.params.set_ready(self.ready_of(frames));
         let now = lg_now();
         if self.growth.start_at().is_none() {
             let edge = engine::source::playable_edge(u64::MAX, frames as u64, true);
@@ -417,37 +532,35 @@ impl Link {
         // `e2e capture-play` reads it.
         let after = self.first_sound_ms.get().map(|at| now - at);
         log::info!("{}", super::stored_line(frames, after));
-        self.growth.wake();
     }
 
     /// `done` of the capture's job, with its last `stored` as
-    /// `(frames, len)`.  The song stops growing at the final frames.  A
-    /// short last `stored` is a failure.  Gives whether the stems are kept.
+    /// `(frames, len)`.  The core takes it ([`StemGrowth::done`]): the song
+    /// stops growing at the final frames, and a short last `stored` is a
+    /// failure.  Gives whether the stems are kept.
     pub fn done(&self, last: Option<(usize, usize)>) -> bool {
-        match last {
-            Some((frames, len)) if frames == len && !self.failed.get() => {
-                self.params.set_ready(self.ready_of(frames));
-                self.params.set_growing(false);
-                self.ended.set(true);
-                self.growth.wake();
-                true
-            }
-            _ => {
-                self.fail();
-                false
-            }
+        let kept = self.core.done(last);
+        if kept {
+            self.ended.set(true);
+        } else {
+            self.unmute_monitor();
         }
+        kept
     }
 
-    /// A failure of the stems: the player pauses and reads no more, and the
-    /// stems lose their waveforms.  The original lane keeps its waveform.
-    /// The user hears a tab capture again.  The monitor of an input capture
-    /// stays at 0, since the output can be the loopback device (M4).
+    /// A failure of the stems.  The core takes it ([`StemGrowth::fail`]):
+    /// the player pauses and reads no more, and the stems lose their
+    /// waveforms.  The original lane keeps its waveform.  The user hears a
+    /// tab capture again.
     pub fn fail(&self) {
-        self.failed.set(true);
-        self.params.playing.store(false, Relaxed);
-        self.params.set_ready(0);
-        self.stems.borrow_mut().clear();
+        self.core.fail();
+        self.unmute_monitor();
+    }
+
+    /// The capture part of a failure of the stems: the monitor of a tab
+    /// capture plays.  The monitor of an input capture stays at 0, since
+    /// the output can be the loopback device (M4).
+    fn unmute_monitor(&self) {
         if self.source == super::Source::Tab {
             lg_set_gain(&self.gain.borrow(), 1.0);
         }
@@ -475,10 +588,6 @@ impl Link {
             .borrow()
             .as_deref()
             .map(|why| super::unstored_text(why, false))
-    }
-
-    pub fn failed(&self) -> bool {
-        self.failed.get()
     }
 
     /// Whether `done` came, with the stems kept.
@@ -521,7 +630,7 @@ impl Link {
     pub fn end_due(&self) -> bool {
         let due = self.stopped.get()
             && self.decoded.get()
-            && (self.kept.get() || self.failed.get())
+            && (self.kept.get() || self.failed())
             && !self.ending.get();
         if due {
             self.ending.set(true);

@@ -1697,7 +1697,7 @@ async fn the_wave_takes_no_block_that_the_backlog_refuses() {
 
 /// For each stem of `STEMS`, columns `from..to` of its own values: the
 /// low and the high of a column name its stem and its place.
-fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
+pub(super) fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
     (0..6)
         .map(|stem| {
             (from..to)

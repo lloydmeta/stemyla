@@ -5541,8 +5541,6 @@ impl StemApp {
         // M5: "Save" names the song that shows, so the capture's name.
         let earlier_name = self.song_name.replace(name.to_string());
         let growth = playback::Growth::new();
-        // `e2e capture-play` checks the bytes of each block that plays.
-        growth.set_check_reads(separator::has_param("checkreads"));
         self.session = None;
         self.song_changes();
         self.drop_save_sources();
@@ -5553,8 +5551,7 @@ impl StemApp {
         );
         let params = self.params.clone()?;
         let link = std::rc::Rc::new(listen::growing::Link::new(
-            params,
-            growth,
+            listen::growing::StemGrowth::of(params, growth),
             earlier,
             earlier_session,
             earlier_name,

@@ -1511,8 +1511,7 @@ export function spy_on_post(worker) {
     /// The link of a growing song with no player.
     fn link() -> Rc<Link> {
         Rc::new(Link::new(
-            std::sync::Arc::new(engine::SharedParams::new(7)),
-            crate::playback::Growth::new(),
+            crate::listen::growing::StemGrowth::new(7),
             None,
             None,
             None,

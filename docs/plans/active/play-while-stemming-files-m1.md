@@ -125,8 +125,18 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Progress
 
-* [ ] Step 1: the core `growing::StemGrowth`, and `Link` holds one.
-  * 2026-12-12: the pin `a_stored_after_a_failure_leaves_the_times_of_the_capture` (`app/src/listen/web/tests/growing.rs`) passes in Chrome before the move.
+* [x] Step 1: the core `growing::StemGrowth`, and `Link` holds one.
+  * 2026-12-12: the pin `a_stored_after_a_failure_leaves_the_times_of_the_capture` (`app/src/listen/web/tests/growing.rs`) passes in Chrome before the move, and after it.
+  * 2026-12-12: the new tests of the core are in `app/src/listen/web/tests/stem_growth.rs`.  The test of the wake is in `app/src/playback_tests/growing.rs`, which has the reader of the test.  Each failed first in Chrome, against a `StemGrowth` whose `new`, `stored`, `done`, `fail` and `limit_ready` did nothing:
+    * `a_new_core_grows_from_a_ready_count_of_zero`: "growing".
+    * `a_stored_sets_the_ready_count_and_takes_the_peaks`: "assertion `left == right` failed: the first stored", left 18446744073709551615.
+    * `the_ready_limit_caps_the_ready_count`: "assertion `left == right` failed", left `None`, right `Some(40000)`.
+    * `unusable_peaks_suspend_the_lanes_and_the_ready_count_rises`: "assertion `left == right` failed: the ready count rises", left 18446744073709551615, right 40000.
+    * `a_failure_pauses_the_player_and_clears_the_core`: "failed".
+    * `done_with_a_whole_last_stored_ends_the_growth`: "the stems are whole".
+    * `done_with_a_short_last_stored_or_none_fails_the_core`: "short: failed".
+    * `a_stored_of_the_core_starts_a_read_at_once`: "nothing is ready".  With the final code less the wake in `StemGrowth::stored`, it failed with "the block was not read within 2 s of the stored".
+  * 2026-12-12: after the move, in Chrome: `web-test --browser chrome stem_growth` 7 passed; `a_stored_of_the_core` 1 passed; `growing` 63 passed in the app's lib, with the pin.
 * [ ] Step 2: the sink `growing::JobSink`.
 * [ ] Step 3: the open takes the core.
 * [ ] Step 4: the docs.
@@ -137,6 +147,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 * 2026-12-12: at `be8e31d`, a `Link` cannot exist before its song shows, since `load_song_with` makes the `SharedParams`.  Decision 2 of the parent needs the other order, so D4 moves the making of the `SharedParams` and the `Growth` into the core.
 
+* 2026-12-12: `Link::trim` cannot set the limit after its log line, as D2 says.  The line gives the frames that the original lane draws to, and `Link::original_wave` reads them from the limit.  So `Link::trim` calls `limit_ready` first, then logs the line, as the code of before did.
+* 2026-12-12: step 1 cannot make `Link` hold a core of `StemGrowth::new` while `load_song_with` still makes the `SharedParams` (step 3).  So step 1 adds `StemGrowth::of(params, growth)`, which `StemGrowth::new` calls.  `begin_capture_separation` and no other caller uses it.  It leaves in step 3.
+
 ## Decision log
 
 * 2026-12-12, agent (the team leader): the core is `growing::StemGrowth`, and the sink is the trait `growing::JobSink` (D1, D3).  Reason: the parent lets the team name the type.  The name says the state, not a song (`engine::Song` and `Shown` are songs), and names no capture.
@@ -144,6 +157,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the team leader): `Link` gives the core through `Deref` (D2).  Reason: no existing assert changes, with no pass-on function and no second field.  D2 lists the costs.
 * 2026-12-12, agent (the team leader): the ready limit is a field of the core, which `Link::trim` sets (D1).  Reason: one clamp and one signature.  The parent's list of the core's parts does not name it; it is the cap of the ready count, which the list names.
 * 2026-12-12, agent (the team leader): the plan review ran 1 round (a `Plan` agent): no blocker, 5 should-fix and 6 nits, each one fixed in this text.  The fixes: `Link::stored` returns first after a failure; `Link::done` does the capture part of a failure; the three parts that M2 and M3 handle; no runtime branch for a lane-count mismatch; the name of the core; the ready limit as a field; the `cfg` function; the acceptance commands.
+
+* 2026-12-12, agent (the implementer): `Link::trim` sets the ready limit before its log line.  Reason: the line reads the limit, and M1 changes no log text ("Surprises and discoveries").
+* 2026-12-12, agent (the implementer): step 1 has `StemGrowth::of(params, growth)` until step 3.  Reason: each step leaves the app green, and the open takes the core only in step 3.
+* 2026-12-12, agent (the implementer): `limit_ready` takes `u64` frames and `ready_limit` gives `Option<u64>`, as the ready count is `u64`.  `Link::trim` and `Link::limit` keep their `usize`.
 
 ## Outcomes and retrospective
 

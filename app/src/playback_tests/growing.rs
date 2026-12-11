@@ -186,7 +186,17 @@ impl Grown {
         let params = Arc::new(SharedParams::new(2));
         params.set_growing(true);
         params.set_ready(ready);
-        let growth = Growth::new();
+        Self::start_with(params, Growth::new(), paths, idle_ms)
+    }
+
+    /// Starts the reader of a song with the controls `params` and the
+    /// growth `growth`.
+    fn start_with(
+        params: Arc<SharedParams>,
+        growth: Rc<Growth>,
+        paths: bool,
+        idle_ms: u32,
+    ) -> Self {
         growth.set_idle_ms(idle_ms);
         if paths {
             growth.set_paths(vec![part_path(), original_path()]);
@@ -383,6 +393,28 @@ async fn the_waker_starts_a_read_at_once() {
     assert!(
         song.until(2_000.0, |s| s.holds(0)).await,
         "the block was not read within 2 s of the wake"
+    );
+    fresh().await;
+}
+
+/// M1 of `plans/active/play-while-stemming-files.md`: a `stored` of the
+/// core of a growing song, with no capture, wakes the reader.  The idle
+/// wait of the reader is 10 s, so only a wake reads the block in time.
+#[wasm_bindgen_test]
+async fn a_stored_of_the_core_starts_a_read_at_once() {
+    use crate::listen::growing::StemGrowth;
+    fresh().await;
+    plant(2 * B as usize, 0).await;
+    let core = StemGrowth::new(2);
+    let (params, growth) = (Arc::clone(&core.params), Rc::clone(&core.growth));
+    let song = Grown::start_with(params, growth, true, 10_000);
+    pb_test_sleep(100).await;
+    assert!(!song.holds(0), "nothing is ready");
+    let no_peaks = stem_protocol::Peaks::Columns(Vec::new());
+    core.stored(B as usize, usize::MAX, &[], &no_peaks);
+    assert!(
+        song.until(2_000.0, |s| s.holds(0)).await,
+        "the block was not read within 2 s of the stored"
     );
     fresh().await;
 }
