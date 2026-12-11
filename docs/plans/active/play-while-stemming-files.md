@@ -178,6 +178,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 
 * 2026-12-12: the session's model is Claude Fable 5.2 (the system prompt, and `model` in the user settings file).  The effort is `xhigh` (`effortLevel` in the user settings file).
 * 2026-12-12: the feature needs no wire change and no new engine rule.  The worker writes the stems of a stored mix and of a capture with one `StemWriter`, and the engine's edge is one value for the song.
+* 2026-12-12 (M1): at `be8e31d`, a capture's `Link` could not exist before its song showed, since `load_song_with` made the `SharedParams`.  Decision 2 needs the other order.  So the core of M1, `listen::growing::StemGrowth`, makes its `SharedParams` and its `Growth`, and `load_song_with` takes them.  M3 must still cancel the automatic start of a file's core (`Growth::cancel_start`), and give a file its own status text at the open.
 
 ## Decision log
 
