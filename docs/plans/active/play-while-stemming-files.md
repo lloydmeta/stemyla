@@ -1,0 +1,181 @@
+# Play the stems of a file while it separates
+
+## Purpose
+
+"Separate 6 stems" on an open song takes minutes.  Today, the page shows a preview lane for each stem while the separation runs.  The stems do not play before the end.  A capture of "Listen…" already plays its stems while they grow.  After this plan, the stems of an open song also play while its separation runs, with mute, solo, tempo and loop.  The user hears the first stems some seconds after the click, not minutes later.
+
+## Context and orientation
+
+Terms:
+
+* Storage path: the separation of a song with a session.  The worker reads the mix file, and writes each stem to `<session>/stems/<file>.part`.  Each `stored` reply says how many frames each file holds, with the peaks of the new frames.
+* Memory path: the separation of a song with no session, or with no room in storage.  The stems come to the page in `segment` replies.  The page refuses a song of more than 100 s there.
+* Growing song: a song whose stems the player plays while they are made (`docs/ARCHITECTURE.md`, "A growing song").
+* Ready count: the frames that the stem files hold (`SharedParams::set_ready`).
+* Playable edge: the ready count, rounded down to a block of the reader (`engine::source::playable_edge`).
+* Preview lane: a lane that draws the waveform of a stem, and plays nothing (`listen::StemPreview`).
+
+The state on `main` at `449844b`:
+
+* The engine has what a growing song needs.  `SharedParams` has `growing` and the ready count.  `Player::at_edge` holds, with silence, at the playable edge.  `ReadAhead` wants no block at or past the edge.  The edge is one value for the whole song, not for each lane.  The callback allocates nothing (RT-1).
+* The reader of a growing song (`playback::Growth`, `app/src/playback.rs`) gets each lane's `File` again before each block, clamps each read at the edge, and wakes at each `stored`.
+* `listen::growing::Link` (`app/src/listen/growing.rs`) is the state of a capture's growing song.  It holds the `SharedParams`, the `Growth`, the overviews of the stems, and the state of the capture: the first sound, the live edge, the monitor, the trim, the stop.
+* `StemApp::begin_capture_separation` (`app/src/lib.rs`) opens the growing song with `load_song_with(listen::growing::shown(..), Some(growth))`.  The song has 7 lanes of `listen::LIMIT_FRAMES` frames: the 6 stems, then "original", which is muted (`DERIVED`).
+* The separator (`app/src/separator.rs`) gives each `stored` to the sink of the front job, in `onmessage`: `Sink::Link`, `Sink::Preview` or `Sink::None`.  So a hidden tab keeps the ready count and the peaks.
+* At `done` of a capture's job, `keep_growing_stems` moves each `.part` file onto its `.wav` file with the reader paused (`store::keep_stored_stems_paused`).  Then `keep_growing` puts the lanes of the kept song on the same player, so the sound does not stop.
+* A separation of an open song (`start_separation`, `separation_ready`, `post_separation`) makes a `StemPreview`.  At `done` on the storage path, `separation_stored` moves the files (`store::keep_stored_stems`) and makes the stem lanes (`store::stem_lanes`).  `show_separated` then calls `with_original_files` and `load_song`, which makes a new player.  The new song has the 6 stems, then "original", muted.
+* The worker writes the stems of a stored mix and of a capture with the same code (`worker/src/web/stems.rs`, `StemWriter`).  So the page can read a `.part` file of a stored mix as it reads one of a capture.
+
+So no wire change is needed (PROTO-1), and no engine change of the edge.  The work is in `app`: a separation of the open song gets the player, the reader and the lanes of a growing song.
+
+What differs from a capture:
+
+* The length is known.  The song has the frames of the source, not `LIMIT_FRAMES`.  The lanes view spans the song.  Each stem lane draws its waveform to the playable edge, and the band "separating" from there to the song's end.
+* The "original" lane is whole from the start: it is the lane that `with_original_files` gives.
+* No first sound, no live edge, no monitor, no trim and no stop.  The end has one part: `done`.
+* The user can open another song while the job runs, as today.  The job then goes on for the song that left.
+* A failure shows the song of before the click again, with no stems.
+
+The options for the edge, with their costs:
+
+* a) One edge for the song, as for a capture.  A seek clamps to the playable edge, and the player holds there.  Until the end, the user cannot play the song past the stems.  Cost: no change of `engine`.
+* b) An edge for each lane.  Past the edge, the stems are silent and the "original" plays in their place.  Cost: `Player`, `ReadAhead` and the callback get a rule for each lane, with a swap of gains at the edge that must agree with mute and solo.  It is a change of the RT-1 path, with new tests of `engine/tests/realtime.rs`.
+
+The plan takes a), by decision 1.
+
+## Plan of work
+
+Each new test fails first, on an assert.  Each milestone ends with `cargo run -p xtask -- check --tier push`.  A change of a doc that a step makes wrong lands in that step's commit (DOC-1).
+
+### M1: one core for each growing song
+
+* `Link` keeps the parts of a capture.  The parts that each growing song needs move to one type in `app/src/listen/growing.rs` (the team names it): the `SharedParams`, the `Growth`, the `StemOverviews`, the failed flag, and `stored`, `done`, `fail`, `stem_wave` and `stems_suspended`.  `Link` holds one, and passes its calls on.
+* The separator's sink of a growing song takes that type, or a trait of it, so one arm serves a capture and a file.  No message changes.
+* No behaviour changes.  No duplicate of the code of `Link` stays (the maintainer's rule of the clean option).
+* Acceptance:
+  * `cargo test -p app` and `cargo run -p xtask -- web-test` pass with no change of an existing assert.
+  * New tests of the core with no capture: `stored` sets the ready count, wakes the reader and takes the peaks; `fail` sets the ready count to 0, pauses the player and clears the overviews; `done` sets the final frames and ends the growth.
+
+### M2: a growing song of a known length
+
+* A function beside `listen::growing::shown` makes the shown song of a file's separation from the source song and the session: the 6 stems in the order of `stem_protocol::STEMS`, each a stored lane of its `.part` file (`LaneFormat::Pcm16`, from byte `STEM_HEAD_BYTES`), with the frames of the source.  Then the lane of `with_original_files`, when it gives one.  The lane names equal those of the song that `show_separated` makes.
+* The lanes view of such a song spans the song's frames.  Each stem lane draws with `paint_growing_lane`: its waveform to the playable edge, then the band to the song's end.  The "original" lane and the mix lane draw their whole waveforms, as in a kept song.
+* A seek clamps to the playable edge, and a loop ends one crossfade before it (`listen::clamp_seek`, `listen::clamp_loop`).  The playhead crosses the stem lanes, and a click on one seeks.
+* `listen::allowed` gets the case of a file that separates.  Opens stay on, as today.  Each control that reads a stem file stays off until the end: the save, classic drums, the spectrograms and the mix follower.  "Separate 6 stems" and "Listen…" stay off, as today.  Their hover text names the separation, not a capture.
+* The engine: a test of `engine` pins that a growing song of known frames holds at the edge and plays to its end after the growth ends.  Change `engine` only if that test shows a fault.
+* Acceptance:
+  * Native tests of the new function: the lanes, their files, their frames and their names, for a source of one lane, of several stored lanes with a mix file, and of several lanes with no mix (no "original").
+  * A UI test and a snapshot: the lanes of a file that separates at half of its frames.
+  * `cargo test -p engine`: the pin above.
+
+### M3: the stems of an open song play while its separation runs
+
+* Scope: the storage path, for the open song, when `playback::Playback::start` gives a reader for the lanes.  In each other case the separation runs as today, with preview lanes: the memory path (decision 3), a song that left, lanes that do not fit the read-ahead buffer.
+* At the post of the job (`post_separation`, `JobStage::Storage`), the page makes the core of M1 and gives it to the separator as the job's sink.  So `onmessage` sets the ready count and takes the peaks, also in a hidden tab.
+* The live lanes start as decision 2 says.  The page opens the song of M2 with `load_song_with` and a `Growth` whose paths are the lane files.  It keeps the song of before, its lanes and its name, to show again after a failure.
+* Mute, solo, tempo, loop and the master work on the live lanes.  The "original" lane is muted, as after a separation.
+* The status row shows the progress of the separation, as today.  While the player holds at the edge, it says so.
+* Each end of the job with no stems shows the song of before again, at the playhead of the live song, with no preview lane left: an `error`, the stop of the worker, the reset.  After `unstored`, the song of before shows, and the retry on the memory path runs as today, with its preview lanes.
+* A change of the song (an open, the start of a capture, the close) drops the live state through `StemApp::song_changes`.  The job goes on, and its late `stored` go nowhere.  A song that the user opens again while its job runs shows no live lane.
+* MEM-4: the live song adds one read-ahead buffer, which replaces the buffer of the song of before (D9 of M6: two never live at once).  A test pins that.
+* Acceptance, wasm tests with the fake separation worker (`app/src/listen/web/tests/`, `app/src/decode_tests.rs`):
+  * After a `stored`, the shown song has the stem lanes, the ready count equals the stored frames, and the reader holds the first block of each stem with the bytes of its `.part` file.
+  * A `stored` that comes with no egui frame still sets the ready count.
+  * A seek past the edge clamps.  The player holds at the edge, and plays on after the next `stored`.
+  * For each of an `error`, `unstored`, the stop of the worker and the reset: the song of before shows, and `growing` is off.
+  * An open of another song during the job leaves that song with no live lane, and the stems are kept at `done`.
+  * The memory path still shows preview lanes, and no live lane.
+
+### M4: the end on the same player, the browser check and the docs
+
+* At `done`, the page moves each `.part` file onto its `.wav` file with the reader paused (`store::keep_stored_stems_paused`, with no cut), and makes the overviews.  Then the lanes of the separated song go on the same player, `SharedParams` and reader (`keep_growing`, made general for a capture and a file).  The growth ends, and the ready count is the song's frames.  The sound does not stop, and mute, solo, tempo, the loop and the playhead stay.
+* If the move fails, or the lane names differ, the song opens with `load_song`, as today.
+* `placing_preview` stays only for the cases that keep preview lanes.
+* `e2e separate` gets a check with the real model, or a new scenario `separate-play` does (the team picks, and says why): with `?checkreads=1`, the page logs a block of each stem that plays before the end line of the separation, with the SHA-256 of its bytes.  The scenario compares them with the stem files after the end.  It also checks the page's line that the song is kept with the same player.
+* DOC-1: `docs/ARCHITECTURE.md` ("The waveforms of the stems while a separation runs", "A growing song"), `README.md` where it says when the stems play, and `docs/tech-debt.md` for decision 3.
+* Acceptance:
+  * A wasm test: after `done`, the player is the one of before `done`, `growing` is off, the lanes have their final overviews, and a read past the old edge gives the bytes of the `.wav` file.
+  * A wasm test: a failed move opens the song with `load_song`.
+  * The e2e scenario passes on this Mac's GPU in Chrome.  A run in Safari is named in the PR, or listed under "Not verified" with the reason.
+  * `cargo run -p xtask -- docs-check` passes.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push` passes.
+* `cargo run -p xtask -- web-test` passes in Chrome and in Safari.
+* `cargo run -p xtask -- e2e separate` passes on this Mac's GPU, and `separate-play` if M4 adds it.
+* `cargo run -p xtask -- e2e capture-separate`, `capture-play` and `capture-input` pass, since M1 and M4 change the code of a capture.
+* By hand, for the maintainer: open a song of some minutes, press "Separate 6 stems", and hear the stems some seconds later.  Mute and solo a stem while the separation runs.  The sound goes on through the end of the separation.
+
+## Idempotence and recovery
+
+Each milestone is a set of small signed commits on `play-while-stemming-files`.  A session that resumes reads Progress, then the Progress of the milestone plan in `docs/plans/active/`.  M1 changes no behaviour, so a revert of M2 to M4 leaves a working tree.  No wire format and no stored file changes, so a page of before the change reads each session of after it.
+
+### How the work runs
+
+#### Mode
+
+Orchestrated mode (decision 0023), with the `orchestrate` skill.  The maintainer asked for it on 2026-12-12.  One team runs each milestone, M1 to M4, in order.
+
+#### Branch and PR
+
+The branch is `play-while-stemming-files`, which the maintainer made from `main` at `449844b`.  One draft PR into `main`.  The orchestrator pushes between review rounds, and never to `main` (GIT-1).
+
+#### Maintainer steps
+
+* None before the start.
+* After the run: the check by hand of "Validation and acceptance", and the merge.
+
+#### Preflight
+
+The skill's preflight, and:
+
+* `caffeinate -dimsu` runs for the length of the run.
+* `third_party/models/` holds the model file for the GPU scenarios, or `STEMYLA_PERF_WEIGHTS` names it.
+
+#### Decision points
+
+See "Decisions for the maintainer".
+
+#### Review rule
+
+Decision 0024, through the `review-rounds` skill.  Each intent review follows the stop rule of the skill, with no stop at 1 round.
+
+#### Kick-off prompt
+
+```text
+/orchestrate docs/plans/active/play-while-stemming-files.md
+```
+
+#### Extra stop conditions
+
+* None beyond the skill's.  The orchestrator decides these cases, records them in the Decision log, and goes on:
+  * A GPU scenario fails for a cause outside this plan.  Record it, list it under "Not verified", and go on.
+  * A CI flake of a browser test gets one fix attempt of at most one hour in this PR, then a TD.
+
+### Decisions for the maintainer
+
+1. The edge while a file separates.  Options: A, one edge for the song, as for a capture: until the end, nothing plays past the stems; B, an edge for each lane: past the edge, the "original" plays in place of the stems.  Recommendation: A.  Reason: A changes no code of `engine`; B changes the audio callback's path (RT-1), and its swap of gains must agree with mute and solo.  A separation on the M2 Pro runs at about twice the speed of the song, so the player seldom meets the edge.  Answer: 2026-12-12, the maintainer: A.
+2. When the live lanes start.  Options: A, at the click, as a capture: the song pauses at 0:00, and the stems start by themselves when the first part is ready; B, at the first `stored`: until then the song plays as today, then the live lanes replace it, with the play state kept, and the playhead kept when it is under the edge, else at 0:00; C, at the click, paused at 0:00, and the user presses Play.  Recommendation: B.  Reason: A and C leave some seconds with nothing to play, and B changes the song only when the stems can play.  Answer: 2026-12-12, the maintainer: B.
+3. The memory path.  Options: A, out of scope: it keeps its preview lanes, with a TD; B, in scope: the stems of the memory path play while they grow, from the samples that the page holds.  Recommendation: A.  Reason: the memory path takes at most 100 s of song, so it ends soon, and B needs a new source type in the player for samples that still grow.  Answer: 2026-12-12, the maintainer: A.
+
+## Progress
+
+* [ ] M1: one core for each growing song.
+* [ ] M2: a growing song of a known length.
+* [ ] M3: the stems of an open song play while its separation runs.
+* [ ] M4: the end on the same player, the browser check and the docs.
+
+## Surprises and discoveries
+
+* 2026-12-12: the session's model is Claude Fable 5.2 (the system prompt, and `model` in the user settings file).  The effort is `xhigh` (`effortLevel` in the user settings file).
+* 2026-12-12: the feature needs no wire change and no new engine rule.  The worker writes the stems of a stored mix and of a capture with one `StemWriter`, and the engine's edge is one value for the song.
+
+## Decision log
+
+* 2026-12-12, agent (the orchestrator): the plan has 4 milestones, so the task is big, and the maintainer asked for orchestrated mode.  The orchestrator asks the 3 open choices once, before the work.
+* 2026-12-12, the maintainer: the answers to decisions 1 to 3 ("Decisions for the maintainer"): one edge for the song, the live lanes start at the first `stored`, and the memory path is out of scope with a TD.
+
+## Outcomes and retrospective
+
+To be written at the end.
