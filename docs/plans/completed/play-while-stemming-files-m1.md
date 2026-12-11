@@ -162,7 +162,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `git diff be8e31d --stat -- protocol worker decoder writer xtask/e2e` is empty.
     * `grep -nE "Sink::Link|growing::Link" app/src/separator.rs` finds nothing.  The test module imports `Link` in a group.
     * `grep -nE "^\s+(pub )?(params|growth|failed|stems|limit):" app/src/listen/growing.rs` finds only fields of `StemGrowth`, and lines of functions.  `struct Link` has none.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-12, in 3 rounds.  The log is `docs/reviews/play-while-stemming-files-m1.md`.
   * 2026-12-12, round 1 at `59cc06a`: 13 findings.  2 confirmed should-fix (1-1 `Deref`, 1-2 the count in D2), 10 nits, and 1 missed mutant, refuted (wasm32-only code).  Mutants: full, tested 8, caught 5, missed 1, unviable 2.
   * 2026-12-12, the fixes of round 1, by the implementer:
     * 1-1: `impl Deref for Link` left.  `Link` has the public field `core`.  The receiver text changed from `link` to `link.core` in 32 places of the tests and 7 of `app/src/lib.rs`.  2 calls of a test helper give `&link.core`.  No expected value and no message changed.  `git diff 59cc06a -- app | grep -cE '^-[^-].*assert'` gives 25: lines with the new receiver, lines that `rustfmt` wrapped, and lines of M1's own tests with the new name of the helper.
@@ -206,4 +206,28 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Outcomes and retrospective
 
-To be written at the end.
+Written on 2026-12-12.
+
+Achieved:
+
+* `listen::growing::StemGrowth` is the core of each growing song.  It makes its `SharedParams` and its `Growth`.  It holds the stem overviews, the failed flag and the ready limit.  It needs no player and no shown song, so M3 can make it at the post of the job.
+* `listen::growing::JobSink` is the one sink of the separator for the job of a growing song (`Sink::Growing`).  `Link` and `StemGrowth` implement it.
+* `Link` holds one core in the public field `core`, and keeps only the parts of a capture.
+* `load_song_with` takes the `SharedParams` and the `Growth` of the core.  A capture makes the core, then opens the song.
+* No behaviour and no message changed.  No expected value of an existing assert changed.
+* 11 new tests, each failed first on an assert, and one pin.
+* The checks at `a9090b0`: `web-test` 673 passed in Chrome and in Safari; `e2e capture-separate`, `capture-play` and `capture-input` passed in Chrome.
+
+Not achieved, and left for later milestones:
+
+* The comment of `protocol/src/lib.rs` that names the two sinks stays for M3.
+* M3 cancels the automatic start of a file's core, and gives a file its status text at the open.  M2 gives `listen::allowed` the case of a file.
+* `load_song_with` checks the lane count of the core with a `debug_assert_eq!` only.  M3 adds the second caller, and must make the core with the lane count of its song.
+* The ready count has one owner, the core.  M3 must add no other call of `params.set_ready`.
+
+The review: 3 rounds, 14 agents, 868,826 tokens, 13.3 wall minutes, 0 interventions.  Round 1 had 2 confirmed should-fix.  Rounds 2 and 3 had no significant finding.  No debt.
+
+To do differently:
+
+* The plan chose `Deref` to keep the text of each assert.  Four reviewers then found that it was not the clean form, and round 1 reversed it.  A rule such as "no assert changes" must say what it protects: the expected values.  Then the plan can choose the clean form at the start.
+* The plan gave a count ("about 33 places") that nobody measured.  Measure a number before it becomes the reason for a design.
