@@ -5488,7 +5488,7 @@ impl StemApp {
             params.playhead(),
             edge,
             song.sample_rate,
-            engine::source::loop_in_force(params.loop_region(), song.frames as u64),
+            params.loop_region(),
             PlayerConfig::default().crossfade as u64,
         );
         Some(listen::LiveRow::File(listen::FileRow { edge, waits }))

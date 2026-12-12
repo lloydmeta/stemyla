@@ -2061,10 +2061,13 @@ pub const HOLD_BOUND_SECS: f64 = 0.3;
 /// before the hold starts.
 ///
 /// A player that loops under the edge does not wait.  `looping` is the
-/// loop in force, as `engine::source::loop_in_force` gives it, and
-/// `crossfade` the crossfade of the player.  Along a loop in force, each
-/// read of the player ends at or before the end of the loop and its
-/// crossfade (`Player::reach`).  So no read passes the edge when
+/// loop region of the controls, and `crossfade` the crossfade of the
+/// player.  The function needs no rule of a loop in force.
+/// `SharedParams::set_loop` stores only a loop with its start before its
+/// end.  A loop that ends past the song's frames cannot end at or under
+/// the edge less one crossfade.  Along a loop, each read of the player
+/// ends at or before the end of the loop and its crossfade
+/// (`Player::reach`).  So no read passes the edge when
 /// that point is at or under the edge, and the playhead is before the end
 /// of the loop.  A playhead at or past the end of the loop first reads a
 /// crossfade from its place, which can pass the edge.  The rule with no
@@ -3692,8 +3695,7 @@ mod tests {
     /// playable edge never holds there, so it does not wait.  The loop and
     /// its crossfade end at or under the edge, and the playhead is in the
     /// loop.  The rule is that of `Player::reach` (`engine/src/player.rs`).
-    /// The function takes the loop in force.  The engine says which loop
-    /// that is (`engine::source::loop_in_force`).
+    /// The function takes the loop region of the controls.
     #[test]
     fn a_player_that_loops_under_the_playable_edge_does_not_wait() {
         let (rate, edge, crossfade) = (44_100, 100_000, 256);

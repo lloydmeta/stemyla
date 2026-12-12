@@ -727,8 +727,8 @@ pub enum LiveSong {
         /// the separation gives no stems.  It adds no copy (MEM-1).  The
         /// live song shares the lane of the source that holds the
         /// original.  For several lanes in memory, it holds one new mix.
-        /// For several stored lanes, its "original" is the session's mix
-        /// file, or it has none.
+        /// For several lanes that are not all in memory, its "original"
+        /// is the session's mix file, or it has none.
         before: Rc<Shown>,
     },
 }

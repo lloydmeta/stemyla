@@ -1436,3 +1436,54 @@ fn an_open_in_flight_at_the_click_of_a_capture_does_not_show() {
     assert_eq!(app.status, status, "the status is that of the capture");
     assert_eq!(app.song_name.as_deref(), Some(NAME), "the name too");
 }
+
+/// D5, a pin (review round 3 of M4, finding 3-2): the live song opens only
+/// when its stems can play.  The job has its core from the post.  With no
+/// `stored`, and with a `stored` under one block of the reader, the
+/// playable edge is 0.  Then no live song opens: the job keeps its core,
+/// and the preview lanes draw.  A `stored` past one block opens it.
+#[wasm_bindgen_test]
+async fn the_live_song_opens_only_when_its_stems_can_play() {
+    let (mut app, _posts, id) = sep::app_with_a_stored_song().await;
+    sep::plant_parts(&id, &sep::NAMES).await;
+    sep::press_separate(&mut app).await;
+    let stage = app.separating.as_ref().map(|job| job.stage);
+    let mut seen = Vec::new();
+    frame(&mut app);
+    seen.push((
+        app.grows(),
+        app.job_core().is_some(),
+        sep::preview_rows(&mut app),
+    ));
+    sep::deliver_stored_with(&app, 600, sep::preview_peaks(0, 2));
+    frame(&mut app);
+    seen.push((
+        app.grows(),
+        app.job_core().is_some(),
+        sep::preview_rows(&mut app),
+    ));
+    let edge = app
+        .job_core()
+        .map(|core| core.params.playable_edge(u64::MAX));
+    sep::deliver_stored_with(&app, LIVE_STORED, sep::preview_peaks(2, LIVE_STORED / 256));
+    frame(&mut app);
+    let opened = (
+        app.grows(),
+        sep::song_names(&app),
+        sep::preview_rows(&mut app),
+    );
+    sep::finish(app, &id).await;
+    assert_eq!(stage, Some(crate::JobStage::Storage), "the control");
+    let waits = (listen::Grows::No, true, 6);
+    assert_eq!(
+        seen[0], waits,
+        "before a stored: no live song, the core in the job, 6 preview lanes"
+    );
+    assert_eq!(seen[1], waits, "after a stored under one block: the same");
+    assert_eq!(edge, Some(0), "the control: no block is playable yet");
+    assert_eq!(
+        opened,
+        (listen::Grows::File, live_names(), 0),
+        "a stored past one block opens the live song"
+    );
+}
