@@ -2406,7 +2406,7 @@ pub fn original_wave_line(columns: usize, column_frames: u64, frames: u64) -> St
 /// a growing song filled, with `?checkreads=1`: the block, the lane, the
 /// byte range read, the playable edge, whether the song grows, and the
 /// count of failed first reads.  The page adds the SHA-256 of the bytes,
-/// in hex.  `e2e capture-play` reads it.
+/// in hex.  `e2e capture-play` and `e2e separate-play` read it.
 pub fn check_read_line(
     block: u64,
     lane: &str,

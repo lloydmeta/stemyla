@@ -103,7 +103,7 @@ A test that clicks a download link saves the file in `~/Downloads`: headless Chr
 
 ## The model
 
-`e2e selftest`, `separate`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play` and `weights` need the model weights (`--weights <path>`), which are never in the repo (ASSET-1).  The PyTorch reference fixtures from `tools/roformer_export.py` are on the M2 Pro only, in the git-ignored `third_party/roformer/` (TD-8).  Without them the reference tests skip, and `STEMYLA_REQUIRE=fixtures` makes them fail.
+`e2e selftest`, `separate`, `separate-play`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play` and `weights` need the model weights (`--weights <path>`), which are never in the repo (ASSET-1).  The PyTorch reference fixtures from `tools/roformer_export.py` are on the M2 Pro only, in the git-ignored `third_party/roformer/` (TD-8).  Without them the reference tests skip, and `STEMYLA_REQUIRE=fixtures` makes them fail.
 The clip for `tools/roformer_export.py` must have sound in each band.  Use real music, or the demo song with a noise floor.  The network normalises each band, so a band that is almost silent makes the PyTorch output itself unstable.  On 2026-12-10, a change of the input at -135 dB moved PyTorch's own output for the plain demo song by -36 dB to -59 dB against the mix.  With noise at -60 dB below the clip's RMS, the same change moved it by less than -100 dB.  With the plain demo song, `forward_matches_pytorch` failed for "bass our STFT" at 54.5 dB against its bound of 70 dB.  The STFT was not the cause: it matched `torch.stft` at 135 dB on the same clip.
 
 The reference runs of 2026-12-10 on the M2 Pro, at `50ad0d4`, with fixtures from the demo song plus that noise floor:

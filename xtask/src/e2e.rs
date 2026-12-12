@@ -79,6 +79,12 @@
 //!   graphs-while-live).  Its stored frames are fewer than the clip's
 //!   frames.  The page logs no line of suspended stem graphs: the peaks of
 //!   the real worker fit the page's rule.
+//! * `separate-play`: with the model loaded (`--weights`) and the default
+//!   chunk, a song of 2 minutes plays while it separates.  The play goes
+//!   on through the end of the separation, on the same player.  Each block
+//!   of a stem that the reader filled before the end equals the stem file
+//!   at the same place (M5 of play-while-stemming-files,
+//!   `e2e/separate_play.rs`).
 //! * `worker-check`: the worker's separation against PyTorch's
 //!   (`--weights`, `--reference` from `tools/roformer_export.py`).
 //! * `memory-budget`: separate songs of 1 and 4 minutes, each in a new
@@ -217,6 +223,7 @@ mod old_session;
 mod perf;
 mod playback;
 mod save;
+mod separate_play;
 mod touch;
 mod weights;
 
@@ -264,9 +271,15 @@ const START_Y: f64 = 523.0;
 /// hours, for a slow GPU or SwiftShader.  The scenario's time limit
 /// ([`scenario_limit_secs`]) can end a wait sooner.
 const MODEL_RUN_SECS: u64 = 4 * 3600;
+/// Chrome's flags for a page that runs the model on the GPU and plays with
+/// no user gesture.
+const GPU_AUDIO_ARGS: [&str; 2] = [
+    "--enable-unsafe-webgpu",
+    "--autoplay-policy=no-user-gesture-required",
+];
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 21] = [
+const SCENARIOS: [&str; 22] = [
     "smoke",
     "decode",
     "playback",
@@ -283,6 +296,7 @@ const SCENARIOS: [&str; 21] = [
     "bench",
     "selftest",
     "separate",
+    "separate-play",
     "worker-check",
     "memory-budget",
     "stored-stems",
@@ -307,9 +321,9 @@ const STORAGE_LIMIT_S: u64 = 30 * 60;
 /// on the M2 Pro.
 const PERF_RUN_LIMIT_S: u64 = 10 * 60;
 /// The time limit of `bench`, `selftest`, `separate`, `worker-check`,
-/// `stored-stems`, `memory-budget`, `capture-separate` and `capture-play`,
-/// in seconds.  No whole run of the first six was measured, so the limit
-/// is generous.
+/// `stored-stems`, `memory-budget`, `capture-separate`, `capture-play` and
+/// `separate-play`, in seconds.  No whole run of the first six was
+/// measured, so the limit is generous.
 /// `capture-separate` took about 25 s on the M2 Pro (M2 of listen-along).
 const GPU_LIMIT_S: u64 = 60 * 60;
 /// The time limit of `weights`, in seconds.  No whole run was measured, so
@@ -336,7 +350,7 @@ fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
         "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
-        | "capture-separate" | "capture-play" => model_run(GPU_LIMIT_S),
+        | "capture-separate" | "capture-play" | "separate-play" => model_run(GPU_LIMIT_S),
         "weights" => model_run(WEIGHTS_LIMIT_S),
         "perf" => model_run(PERF_RUN_LIMIT_S),
         _ => return None,
@@ -637,6 +651,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "bench" => bench(&o),
         "selftest" => selftest(&o),
         "separate" => separate(&o),
+        "separate-play" => separate_play::run(&o),
         "worker-check" => worker_check(&o),
         "memory-budget" => memory_budget(&o),
         "stored-stems" => stored_stems(&o),
@@ -1810,15 +1825,7 @@ fn separate(o: &Opts) -> Result<()> {
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
     let q = query(o, "chunk=16384&overlap=1&mm=s64");
-    let mut p = Page::open(
-        o,
-        base,
-        &[
-            "--enable-unsafe-webgpu",
-            "--autoplay-policy=no-user-gesture-required",
-        ],
-        &format!("index.html?{q}"),
-    )?;
+    let mut p = Page::open(o, base, &GPU_AUDIO_ARGS, &format!("index.html?{q}"))?;
     p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     p.screenshot("separate_empty")?;
     let from = p.mark();
@@ -2419,15 +2426,7 @@ fn memory_budget(o: &Opts) -> Result<()> {
     let mut shown_growths = Vec::new();
     let mut worker_growths = Vec::new();
     for minutes in BUDGET_MINUTES {
-        let mut p = Page::open(
-            o,
-            base.clone(),
-            &[
-                "--enable-unsafe-webgpu",
-                "--autoplay-policy=no-user-gesture-required",
-            ],
-            &format!("index.html?{q}"),
-        )?;
+        let mut p = Page::open(o, base.clone(), &GPU_AUDIO_ARGS, &format!("index.html?{q}"))?;
         p.scenario = format!("memory-budget-{minutes}");
         p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
         let from = open_song(
@@ -2689,10 +2688,7 @@ fn perf_run(
     let mut p = Page::open(
         o,
         site.base.clone(),
-        &[
-            "--enable-unsafe-webgpu",
-            "--autoplay-policy=no-user-gesture-required",
-        ],
+        &GPU_AUDIO_ARGS,
         &format!("index.html?{q}"),
     )?;
     p.scenario = name.to_string();
@@ -5025,7 +5021,7 @@ mod tests {
         let plain = Opts::parse(&args("capture-play"));
         assert!(plain.is_ok(), "{:?}", plain.err());
         let plain = plain.unwrap_or_else(|_| unreachable!());
-        let q = query(&plain, capture::PLAY_QUERY);
+        let q = query(&plain, capture::CHECK_READS_QUERY);
         assert_eq!(q, "checkreads=1");
         assert!(
             !q.contains("chunk") && !q.contains("overlap"),
@@ -5045,6 +5041,28 @@ mod tests {
                 < f64::from(capture::PLAY_MINUTES) * 60.0,
             "the capture stops before the file ends"
         );
+    }
+
+    /// `separate-play` needs the model: it has the limit of the GPU
+    /// scenarios, and its query with no chunk or overlap.  Its song is
+    /// longer than the run of the model on the M2 Pro (M5 of
+    /// play-while-stemming-files).
+    #[test]
+    fn separate_play_has_the_model_limit_its_query_and_its_song() {
+        assert!(SCENARIOS.contains(&"separate-play"));
+        assert_eq!(
+            scenario_limit_secs("separate-play", false),
+            Some(GPU_LIMIT_S)
+        );
+        assert_eq!(
+            scenario_limit_secs("separate-play", true),
+            Some(MODEL_RUN_SECS)
+        );
+        let plain = Opts::parse(&args("separate-play"));
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        let plain = plain.unwrap_or_else(|_| unreachable!());
+        assert_eq!(query(&plain, capture::CHECK_READS_QUERY), "checkreads=1");
+        assert_eq!(separate_play::SONG_MINUTES, 2);
     }
 
     /// `capture-separate` needs the model: it has the limit of the GPU

@@ -140,7 +140,7 @@ impl StemGrowth {
     /// `Start::Armed`, or `Start::Cancelled` for a song with none.  It sets
     /// the ready count to 0 and `growing`.  It needs no player and no
     /// shown song.  With `?checkreads=1`, the reader logs each block that
-    /// it fills, for `e2e capture-play`.
+    /// it fills, for `e2e capture-play` and `e2e separate-play`.
     pub fn new(lanes: usize, start: Start) -> Rc<StemGrowth> {
         let params = Arc::new(SharedParams::new(lanes));
         params.set_ready(0);

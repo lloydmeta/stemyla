@@ -325,7 +325,7 @@ pub(super) fn stem_waves_ok(line: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// The session of a `listen:` line that names one.
+/// The session of a line that names one.
 pub(super) fn session_of(line: &str) -> Option<String> {
     let rest = &line[line.find("session ")? + "session ".len()..];
     let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -1280,13 +1280,19 @@ pub(super) fn block_read(line: &str) -> Option<BlockRead> {
     })
 }
 
-/// The kept file of `lane` in session `session`, from the root of browser
-/// storage: a stem's `.wav` file, or the capture file.
+/// The `.wav` file of the stem `lane` in session `session`, from the root
+/// of browser storage.
+pub(super) fn stem_file(session: &str, lane: &str) -> String {
+    format!("sessions/{session}/stems/{lane}.wav")
+}
+
+/// The kept file of `lane` of a capture in session `session`, from the
+/// root of browser storage: a stem's `.wav` file, or the capture file.
 pub(super) fn kept_file(session: &str, lane: &str) -> String {
     if lane == "original" {
         format!("sessions/{session}/src/0.wav")
     } else {
-        format!("sessions/{session}/stems/{lane}.wav")
+        stem_file(session, lane)
     }
 }
 
@@ -1345,10 +1351,14 @@ pub(super) fn starts_in_time(start: Option<f64>) -> bool {
     start.is_some_and(|s| s <= MOST_START_SECS)
 }
 
+/// The start of the page's line of an end on the same player
+/// (`StemApp::keep_on_player` of `app`).  The count of the lanes follows it.
+pub(super) const SAME_PLAYER_LINE: &str = "song: kept with the same player";
+
 /// Whether `line` ends the wait for the end with the same player: the kept
 /// line, or a page error.
 pub(super) fn ends_the_keep(line: &str) -> bool {
-    line.contains("song: kept with the same player") || super::is_page_error(line)
+    line.contains(SAME_PLAYER_LINE) || super::is_page_error(line)
 }
 
 /// Whether "Go live" left a lag from [`LEAST_GO_LIVE_LAG_SECS`] to
@@ -1430,10 +1440,10 @@ pub(super) fn stopped_at(line: &str) -> Option<f64> {
     number_after(line, "playback: playing stopped at frame ")
 }
 
-/// The query of `capture-play`: the worker's default chunk and overlap,
-/// and the reader's log of each block that it fills.  `--query` replaces
-/// it.
-pub(super) const PLAY_QUERY: &str = "checkreads=1";
+/// The query of a scenario that compares the blocks of the reader with the
+/// kept files: the worker's default chunk and overlap, and the reader's
+/// log of each block that it fills.  `--query` replaces it.
+pub(super) const CHECK_READS_QUERY: &str = "checkreads=1";
 /// The minutes of the `long_song` WAV that the fake device plays.  The
 /// capture stops before the file ends.
 pub(super) const PLAY_MINUTES: u32 = 2;
@@ -1486,6 +1496,25 @@ const SLICE_HASHES: &str = "const [slices] = args;
     }
     return out;";
 
+/// The reads whose bytes differ from the same bytes of the kept file of
+/// their lane, as `lane block` ([`blocks_that_differ`]).  `file_of` gives
+/// the kept file of a lane, from the root of browser storage.
+pub(super) fn reads_that_differ(
+    p: &mut Page,
+    reads: &[BlockRead],
+    file_of: impl Fn(&str) -> String,
+) -> Result<Vec<String>> {
+    let slices: Vec<Value> = reads
+        .iter()
+        .map(|r| json!([file_of(&r.lane), r.bytes.0, r.bytes.1]))
+        .collect();
+    let hashes = in_page(p, SLICE_HASHES, json!([slices]), 300)?;
+    Ok(blocks_that_differ(
+        reads,
+        hashes.as_array().map_or(&[], Vec::as_slice),
+    ))
+}
+
 /// `e2e capture-play` (M3 of `plans/completed/listen-along.md`): with the
 /// model loaded and the default chunk, a capture on the fake route is the
 /// open song from the click.  The app's tab is hidden from the click.  The
@@ -1503,7 +1532,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
         mounts,
         &["console.js", "visibility.js", "capture_fake.js"],
     )?;
-    let q = super::query(o, PLAY_QUERY);
+    let q = super::query(o, CHECK_READS_QUERY);
     let mut args = fake_device_args(&source.wav());
     args.push("--enable-unsafe-webgpu".into());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1647,13 +1676,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
         &format!("no block is read past the playable edge: {past:?}"),
     );
     if let Some(session) = &session {
-        let slices: Vec<Value> = reads
-            .iter()
-            .map(|r| json!([kept_file(session, &r.lane), r.bytes.0, r.bytes.1]))
-            .collect();
-        let hashes = in_page(&mut p, SLICE_HASHES, json!([slices]), 300)?;
-        let hashes = hashes.as_array().cloned().unwrap_or_default();
-        let differ = blocks_that_differ(&reads, &hashes);
+        let differ = reads_that_differ(&mut p, &reads, |lane| kept_file(session, lane))?;
         p.check(
             differ.is_empty(),
             &format!(
@@ -2297,7 +2320,8 @@ mod tests {
             "cut short"
         );
         assert_eq!(block_read("playback: block 3"), None);
-        assert_eq!(kept_file("17", "bass"), "sessions/17/stems/bass.wav");
+        assert_eq!(stem_file("17", "bass"), "sessions/17/stems/bass.wav");
+        assert_eq!(kept_file("17", "bass"), stem_file("17", "bass"));
         assert_eq!(kept_file("17", "original"), "sessions/17/src/0.wav");
         let reads = vec![
             read(0, "bass", 65_536, true),

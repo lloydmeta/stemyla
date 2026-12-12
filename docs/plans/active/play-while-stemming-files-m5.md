@@ -241,7 +241,36 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The number of the right path is 3 for each channel: the live song that `show_separated` holds, the separated song and the test.  While the live song plays, it is 3 too: the song, its player and the test.
     * Shown to fail with the condition of D2 forced true.  The text is "assertion `left == right` failed: the holders of each channel of the mix, live and while the lanes are made", left `((3, 3), Some((4, 4)))`, right `((3, 3), Some((3, 3)))`.  The count is higher by the source of the live player.
   * With the code of the commit, the 34 tests of `separating_file` passed in Chrome.
-* [ ] Step 5: `e2e separate-play`.
+* [x] Step 5: `e2e separate-play`.  Done 2026-12-13.
+  * The scenario is `xtask/src/e2e/separate_play.rs`.  Its arms: `SCENARIOS`, `scenario_limit_secs` (the GPU limit), the dispatch, the module doc of `xtask/src/e2e.rs`, `README.md`, `docs/references/local-browser-testing.md` and `docs/tech-debt.md`.  `docs/ARCHITECTURE.md` ("A growing song") and the docs of `StemGrowth::new` and `check_read_line` name it.
+  * It calls the helpers that exist: `open_song`, `drop_model`, `long_song`, `no_fallback_check`, `played_a_second`, `audio_stats`, `holds_or_error`, `one_open`, `past_the_edge`, `block_read`, `stopped_at`, `session_of`, `ends_the_model_load` and `model_loaded`.
+  * Shared parts of `xtask/src/e2e/capture.rs`: `stem_file` (the stem part of `kept_file`), `reads_that_differ` (the hashes of the kept bytes and `blocks_that_differ`), `SAME_PLAYER_LINE` and `CHECK_READS_QUERY` (it was `PLAY_QUERY`).  `run_play` calls `reads_that_differ` too.  `GPU_AUDIO_ARGS` of `xtask/src/e2e.rs` holds Chrome's two flags of `separate`, `memory-budget` and `perf`.
+  * Native tests of `xtask`, each failed first with a stub body.
+    * `the_reads_to_compare_are_of_each_stem_while_the_song_grew`: "assertion `left == right` failed: no original, and no read after done", left `[]`, right the 6 stems.
+    * `the_play_goes_through_the_end_only_with_a_higher_playhead_and_no_stop`: "assertion `left == right` failed", left `Ok("")`, right `Ok("the play goes on through the end of the separation: the playhead goes from 2000000 to 2090000")`.
+    * `a_stop_in_the_window_fails_with_the_reason_of_its_place`: "assertion `left == right` failed", left `Ok("")`, right `Err("the song ended before the stems could play: playback stopped at frame 5292000 before the open of the live song")`.
+    * `a_slow_run_fails_with_its_own_reason`: "assertion `left == right` failed", left `Ok("")`, right `Err("the run was too slow for the check of the end: at the end of the separation, the playhead was at frame 5000000 of 5292000, within 15 s of the song's end")`.
+    * `a_run_is_slow_with_the_playhead_within_15_s_of_the_songs_end`: "assertion failed: slow_run(4_630_500.0)".
+    * `the_first_stop_gives_its_frame`: "assertion `left == right` failed: the first of two", left `None`, right `Some(7.0)`.
+    * `a_wait_of_the_storage_path_ends_on_its_line_an_error_or_a_fallback`: "assertion failed: holds_or_fails("x: song: 7 lanes shown", OPEN_LINE)".
+    * `the_place_of_a_line_is_its_first_at_or_after_the_start`: "assertion `left == right` failed", left `None`, right `Some(1)`.
+    * `only_an_audio_stats_line_has_a_playhead`: "assertion failed: has_a_playhead(&stats(44_100))".
+    * `the_reads_of_capture_play_are_read_and_checked` (the stem part of `kept_file`), with a stub `stem_file`: "assertion `left == right` failed", left `""`, right `"sessions/17/stems/bass.wav"`.
+    * `separate_play_has_the_model_limit_its_query_and_its_song`, before the arms: "assertion failed: SCENARIOS.contains(&"separate-play")".
+    * `separate_play_with_no_driver_fails_before_a_browser_starts` (`xtask/tests/e2e_cli.rs`), before the arms: "separate-play fails on the driver: Error: unknown scenario separate-play".
+  * `cargo test -p xtask` passed with the code of the commit: 882 tests of the lib, and 24 of `e2e_cli`.
+  * Three runs in Chrome 158 on the M2 Pro, with the f16 model file.  Each passed, with each check.  The model loaded in 34 s in each new profile, with its calibration.  The song played from 0:01 to about 0:44 before the live song opened.
+
+    | Run | Reads compared | Reads that differ | Separation | Playhead before the end line | Playhead after it |
+    | - | - | - | - | - | - |
+    | 1 | 600 | 0 | 70.0 s | 2,782,447 | 2,871,535 |
+    | 2 | 600 | 0 | 69.9 s | 2,702,575 | 2,791,663 |
+    | 3 | 600 | 0 | 70.0 s | 2,788,847 | 2,874,863 |
+
+  * The 600 reads are 100 blocks of each of the 6 stems.  No read was past its playable edge.  Each run had one "lanes shown" line from the click, no fallback line and no page error.  The line of the same player named 7 lanes, between the end line and "with the stems shown".
+  * The rule of a slow run: the playhead was near 1:03 of 2:00 at the end of the separation, about 57 s before the song's end.  The rule starts at frame 4,630,500 (1:45).  The model ran at 1.7 times the speed of the song.
+  * The compare can fail.  With each read compared with the file of the bass, in the working tree only, a run failed: "each block of a stem that was read before the end equals the stem file at its place: 500 of 600 differ".
+  * The click of "Separate 6 stems" at `--separate-x` holds while the song plays (the screenshots `separate_play_model` and `separate_play_live`).  The order stays Play, model, Separate.
 * [ ] Step 6: the off texts and the debt.
 * [ ] Step 7: the docs.
 * [ ] Step 8: the checks.
@@ -253,6 +282,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13 (the implementer, step 1): no test covered the frames of the overviews of a trimmed capture.  The stem files state the kept frames after the cut.  So with the frames of `done`, the task makes no overviews, and the end's open makes them.  Step 1 adds the pin.
 * 2026-12-13 (the implementer, step 3): the test page has no decode worker script.  So the page makes the overviews of the stems itself, and the separated song of a test has a mix overview.  The test of no mix overview uses a decode worker that replies `unstored`, and moves the file of the bass away while the page reads for the overviews.
 * 2026-12-13 (the implementer, step 3): `player_state` of the tests takes the seek that waits.  A load asks for a seek, and the same player asks for none.  So the tests of the same player read the playhead.
+* 2026-12-13 (the implementer, step 5): `e2e separate-play` passed at its first run.  The model runs at 1.7 times the speed of the song on the M2 Pro, not 2 times.  The song of 2 minutes leaves about 57 s after the end of the separation.
+* 2026-12-13 (the implementer, step 5): the reader logs 700 reads with `growing true` in a run.  100 of them are of the "original" lane, which the scenario does not compare.
 * 2026-12-13 (the implementer, step 1): the task sets `placing_graphs` for a capture's job too.  A capture's job has no stem graphs, so the value is none, as before.
 
 ## Decision log
@@ -276,6 +307,12 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's implementer): `CAPTURE_LANES` of the tests is a list of 7 literal names.  Reason: only tests use it, and a literal list is a statement that does not follow the code.
 * 2026-12-13, agent (M5's implementer): `playback_tests::follow_to_the_end` is `pub(crate)`, and the tests of the same player call it.  Reason: one helper steps the mix follower to its end.
 * 2026-12-13, agent (M5's implementer): the test of the mix follower compares the exact columns of the mix lane with those of the mix of the 5 stems that are heard.  Reason: the follower gives the columns of `lane_columns` of the mix, as a native test of `app` asserts.
+* 2026-12-13, agent (M5's implementer): `reads_that_differ` of `xtask/src/e2e/capture.rs` is the shared step of the compare, and `SLICE_HASHES` stays private.  Reason: D5 made the script `pub(super)`, and the two scenarios would then hold two copies of the same call.
+* 2026-12-13, agent (M5's implementer): one function, `play_through_the_end`, gives the verdict on the play, with one reason.  It holds the order of D5: a stop before the open, the rule of a slow run, a stop from the open, the playheads.  `slow_run` and `first_stop` are its parts.  Reason: the order has a native test.
+* 2026-12-13, agent (M5's implementer): `reads_to_compare` gives an error that names each stem with no read.  Reason: the rule "at least one for each stem" is part of the same function.
+* 2026-12-13, agent (M5's implementer): three small functions are new beside the list of D5: `holds_or_fails`, `line_at` and `has_a_playhead`.  Reason: each is a rule of a wait or of a place in the log, and each has a native test.
+* 2026-12-13, agent (M5's implementer): `PLAY_QUERY` is `CHECK_READS_QUERY`, and `GPU_AUDIO_ARGS` holds Chrome's flags of 4 scenarios.  Reason: the new scenario shares them, and a general part names no capture.
+* 2026-12-13, agent (M5's implementer): the scenario opens its song with `open_song`, which waits 300 s, not the 60 s of D5.  Reason: one helper drops a song and waits for the kept line.
 
 ## Outcomes and retrospective
 

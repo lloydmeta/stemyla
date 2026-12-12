@@ -200,6 +200,24 @@ fn capture_play_with_no_driver_fails_before_a_browser_starts() {
     );
 }
 
+/// M5 of play-while-stemming-files: a `separate-play` that does nothing
+/// fails this test.  So does one that runs the body of `separate`: only
+/// `separate_play::run` says its page query.
+#[test]
+fn separate_play_with_no_driver_fails_before_a_browser_starts() {
+    let dir = test_dir("separate-play");
+    let weights = dir.join("model.safetensors");
+    std::fs::write(&weights, b"not a model").unwrap();
+    let weights = weights.to_str().unwrap().to_string();
+    let out = run_without_a_driver(&dir, "separate-play", &["--weights", &weights]);
+    assert_fails_on_the_driver("separate-play", &out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("separate-play: the page query is checkreads=1"),
+        "the body of separate-play runs: {stderr}"
+    );
+}
+
 /// M4 of listen-along: a `capture-input` that does nothing fails this
 /// test.  So does one that runs the body of `capture`: only `run_input`
 /// says that the input route runs.
