@@ -99,7 +99,7 @@ The code is DRY and clean, by the maintainer's rule of 2026-12-12.  Each milesto
 * Each end of the job with no stems, after the live song opened, shows the song of before again, paused, at the playhead of the live song, with no preview lane left: an `error`, the stop of the worker, the reset.  The restore uses `load_song`, not `open_song`: the song is the same one, with the same session and serial, and `open_song` is for a different song (`song_changes`).  After `unstored`, the song of before shows, and the retry on the memory path runs as today, with its preview lanes.  Before the live song opened, the song of before still shows, and each such end is today's.
 * A change of the song (an open, the start of a capture, the close) drops the live state through `StemApp::song_changes`.  The job goes on.  The sink holds the core to the end of the job, so its late `stored` reach a core that no song shows, and change nothing that the user sees.  A song that the user opens again while its job runs shows no live lane.
 * MEM-4: the live song adds one read-ahead buffer, which replaces the buffer of the song of before (D9 of M6: two never live at once).  A test pins that.
-* MEM-1 and MEM-4, for a source of several lanes in memory: the "original" of the live song is one new mix of the song's length (`listen::separating_shown`).  The song of before shares each other buffer.  The stems are stored.  So the page holds N + 1 lanes of the N + 7 that the open allowed (`lanes_of`, decision 0020).
+* MEM-1 and MEM-4, for a source of several lanes in memory.  The "original" of the live song is one new mix of the song's length (`listen::separating_shown`).  The song of before shares each other buffer.  The stems are stored.  So the page holds N + 1 lanes of the N + 7 that the open allowed (`lanes_of`, decision 0020).
   * The end and the restore make no second mix while the first lives.  At `done`, the separated song takes the "original" of the live song: `with_original_files` of the live song shares it.  The restore shows the song of before, and drops the live song with its mix.
   * After `unstored`, the page drops the live song and its player before it makes the input of the memory path.
   * For such a source, the open of the live song runs `dsp::mix` and `lane_columns` over the whole song in one frame.  `show_separated` does the same today at the end.  The M3 team measures that frame for a song at the limit of the open, and records the time.  For a source of one lane in memory, `separating_shown` and `make_lanes` each scan the "original"; the team can give the columns one time.
@@ -110,7 +110,7 @@ The code is DRY and clean, by the maintainer's rule of 2026-12-12.  Each milesto
   * For each of an `error`, `unstored`, the stop of the worker and the reset: the song of before shows, and `growing` is off.
   * An open of another song during the job leaves that song with no live lane, and the stems are kept at `done`.
   * The memory path still shows preview lanes, and no live lane.
-  * For a source of several lanes in memory: after `done`, the "original" of the separated song shares the samples of the "original" of the live song.  After a restore, no lane of the shown song is that mix.
+  * A source of several lanes in memory.  After `done`, the "original" of the separated song shares the samples of the "original" of the live song.  After a restore, no lane of the shown song is that mix.
 
 ### M4: the end on the same player, the browser check and the docs
 
