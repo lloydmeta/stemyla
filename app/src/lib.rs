@@ -5088,7 +5088,6 @@ impl StemApp {
         wasm_bindgen_futures::spawn_local(async move {
             let reader = store::PausedReader {
                 growth: &link.core.growth,
-                others: vec![stem_protocol::capture_path(&store::session_folder(&id))],
                 cut,
             };
             let stored = store::keep_stored_stems_paused(&id, &names, reader).await;

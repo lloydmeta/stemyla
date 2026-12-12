@@ -229,7 +229,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 ## Progress
 
 * [x] Step 1: the comments.  Done 2026-12-12.  The doc of `StemPreview::stored` says that a preview takes a `segment`, and that the core takes a `stored`.  The comment of `protocol/src/lib.rs` names the growing sink.  `git diff 4ef67de -- protocol` shows only comment lines.
-* [ ] Step 2: the paths of the lanes that are not stems.
+* [x] Step 2: the paths of the lanes that are not stems.  Done 2026-12-12.
+  * `the_paused_keep_gives_the_reader_each_stem_by_its_name` and `the_cut_writes_each_stem_header_whole_while_the_reader_pauses` (`app/src/store.rs`): pins.  Each gives the reader its paths with `set_paths(capture_lane_paths(id))`, as the first sound does.  No expected value changed.  The first passed in Chrome before the change of `keep_stored_now`.
+  * The first pin, shown to fail.  The change: `keep_stored_now` skips each path of the reader (`.skip(usize::MAX)`), so the reader gets no other path.  The text is "assertion `left == right` failed: the reader's paths".  Left is the 6 `.wav` paths.  Right is the 6 `.wav` paths, then "sessions/1792640000002/src/0.wav".
+  * `PausedReader::others` left.  `keep_stored_now` takes the other paths from `growth.paths()`, after the first `stem_protocol::STEMS.len()`.  `keep_growing_stems` names no capture file.  `grep -n "others" app/src/store.rs` finds no field of `PausedReader`.
+  * With the code of the commit, each wasm test of `app` whose name holds "growing" passed in Chrome: 67 passed.  The two pins passed.
 * [ ] Step 3: the preview sink and the song of `begin_job_sink`.
 * [ ] Step 4: the carry function.
 * [ ] Step 5: the state and the open function.
