@@ -348,8 +348,8 @@ enum OriginalOf {
 }
 
 /// Chooses the "original" of `source`, with `mix`, the session's usable
-/// mix file.  [`with_original_files`] and [`listen::separating_lanes`]
-/// take the choice from here.
+/// mix file.  [`with_original_files`] and
+/// [`listen::separating_lane_count`] take the choice from here.
 fn original_of(source: &Shown, mix: Option<store_meta::LaneFile>) -> OriginalOf {
     if let Some(i) = original_index_of(&source.names()) {
         return OriginalOf::Lane(i);
@@ -2831,8 +2831,8 @@ impl StemApp {
         if !to_storage {
             return separator::Sink::preview_of(self.begin_stem_preview().as_ref());
         }
-        let lanes = listen::separating_lanes(song, self.separating_mix());
-        match self.begin_stem_growth(lanes.count) {
+        let lanes = listen::separating_lane_count(song, self.separating_mix());
+        match self.begin_stem_growth(lanes) {
             Some(core) => separator::Sink::Growing(core),
             None => separator::Sink::None,
         }
@@ -10108,13 +10108,16 @@ mod tests {
     #[test]
     fn the_stored_lanes_of_a_separating_song_fit_the_read_ahead_buffer() {
         for (name, source, mix) in separating_sources() {
-            let lanes = listen::separating_lanes(&source, mix);
-            assert!(store_meta::fits_read_ahead(&lanes.stored), "{name}");
+            let (song, _, _) = separating(&source, mix);
+            let formats: Vec<_> = song.files().iter().flatten().map(|f| f.format).collect();
+            assert!(store_meta::fits_read_ahead(&formats), "{name}");
         }
     }
 
-    /// M3 of `plans/active/play-while-stemming-files.md` (D5): the lanes of
-    /// the song of a file that separates, with no song made.
+    /// M3 of `plans/active/play-while-stemming-files.md` (D5): the lane
+    /// count of the song of a file that separates, with no song made.  It
+    /// is the lane count of the song of `separating_shown`, whose stored
+    /// lanes have these formats.
     #[test]
     fn the_lanes_of_a_separating_song_have_their_count_and_their_formats() {
         use engine::readahead::LaneFormat::{F32, Pcm16};
@@ -10128,11 +10131,12 @@ mod tests {
             (7, &stems),
         ];
         for ((name, source, mix), (count, stored)) in separating_sources().into_iter().zip(want) {
-            let lanes = listen::separating_lanes(&source, mix.clone());
-            assert_eq!((lanes.count, &lanes.stored[..]), (count, stored), "{name}");
-            // The control: the song of `separating_shown` has those lanes.
+            let lanes = listen::separating_lane_count(&source, mix.clone());
+            assert_eq!(lanes, count, "{name}");
+            // The song of `separating_shown` has those lanes.
             let (song, _, _) = separating(&source, mix);
             let formats: Vec<_> = song.files().iter().flatten().map(|f| f.format).collect();
+            assert_eq!(lanes, song.lanes.len(), "{name}: the count of the song");
             assert_eq!((song.lanes.len(), &formats[..]), (count, stored), "{name}");
         }
     }
@@ -10191,10 +10195,12 @@ mod tests {
         let from_mix = with_test_files(one, vec![file("sessions/7/mix.f32")]);
         assert!(input_is_the_mix_file(&from_mix, "sessions/7/mix.f32"));
         assert_eq!(listen::separating_mix_file(&from_mix, "sessions/7"), None);
-        let lanes = listen::separating_lanes(&from_mix, None);
+        let lanes = listen::separating_lane_count(&from_mix, None);
+        let (song, _, _) = separating(&from_mix, None);
+        let last = song.files().last().cloned().flatten().map(|f| f.format);
         assert_eq!(
-            (lanes.count, lanes.stored.last()),
-            (7, Some(&engine::readahead::LaneFormat::F32)),
+            (lanes, last),
+            (7, Some(engine::readahead::LaneFormat::F32)),
             "the lane of the mix file is the original"
         );
     }
