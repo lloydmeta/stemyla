@@ -282,7 +282,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * With none at "Demo song": "assertion `left == right` failed: Demo song of a capture", with the same values.
   * TD-122 lost the part of the off texts.  It keeps the call of the Play gate: Play is off only for a capture with no live stems, which needs the setup of the input tests.
   * D7: TD-130 is the debt of decision 3, under "Known breaches".  It names the tests of the preview lanes of the memory path, and the fix.
-* [ ] Step 7: the docs.
+* [x] Step 7: the docs.  Done 2026-12-13.
+  * Each doc of D8 changed in the step that made it wrong.  Steps 2 and 3: `docs/ARCHITECTURE.md` ("A growing song": the end of a capture, the end of a file, the sentence on MEM-4), `README.md`, and the module docs of `growing.rs` and `separating_file.rs`.  Step 5: the scenario in `README.md`, `docs/references/local-browser-testing.md`, `docs/ARCHITECTURE.md` and `docs/tech-debt.md`, and the docs of `StemGrowth::new` and `check_read_line`.  Step 6: TD-122 and TD-130.
+  * `cargo run -p xtask -- docs-check` passed at `9e5d332`.
+  * A search of the code, the docs and the comments found no name of a removed item, outside the plans and the review logs.  The names: `keep_growing_stems`, `keep_growing`, `take_live_end`, `of_growing`, `end_growing_if_due`, `PLAY_QUERY`, "the capture is kept with the same player", "removes the stop" and "each end replaces it again".  `CAPTURE_LANES` is only in `app/src/listen/web/tests/`.
+  * `CLAUDE.md` and `.claude/rules/` need no change: neither lists the scenarios of `e2e` by name, but for those that write messages by hand, and `separate-play` writes none.
 * [ ] Step 8: the checks.
 
 ## Surprises and discoveries
