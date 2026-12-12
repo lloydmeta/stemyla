@@ -2061,9 +2061,10 @@ pub const HOLD_BOUND_SECS: f64 = 0.3;
 /// before the hold starts.
 ///
 /// A player that loops under the edge does not wait.  `looping` is the
-/// loop region, and `crossfade` the crossfade of the player.  Along a loop
-/// in force, each read of the player ends at or before the end of the loop
-/// and its crossfade (`Player::reach`).  So no read passes the edge when
+/// loop in force, as `engine::source::loop_in_force` gives it, and
+/// `crossfade` the crossfade of the player.  Along a loop in force, each
+/// read of the player ends at or before the end of the loop and its
+/// crossfade (`Player::reach`).  So no read passes the edge when
 /// that point is at or under the edge, and the playhead is before the end
 /// of the loop.  A playhead at or past the end of the loop first reads a
 /// crossfade from its place, which can pass the edge.  The rule with no
@@ -2078,8 +2079,7 @@ pub fn waits_at_edge(
     crossfade: u64,
 ) -> bool {
     let bound = (HOLD_BOUND_SECS * f64::from(rate)).round() as u64;
-    let loops_under =
-        looping.is_some_and(|(start, end)| start < end && end + crossfade <= edge && head < end);
+    let loops_under = looping.is_some_and(|(_, end)| end + crossfade <= edge && head < end);
     growing && playing && !loops_under && edge.saturating_sub(head) <= bound
 }
 
@@ -3692,6 +3692,8 @@ mod tests {
     /// playable edge never holds there, so it does not wait.  The loop and
     /// its crossfade end at or under the edge, and the playhead is in the
     /// loop.  The rule is that of `Player::reach` (`engine/src/player.rs`).
+    /// The function takes the loop in force.  The engine says which loop
+    /// that is (`engine::source::loop_in_force`).
     #[test]
     fn a_player_that_loops_under_the_playable_edge_does_not_wait() {
         let (rate, edge, crossfade) = (44_100, 100_000, 256);
@@ -3713,10 +3715,6 @@ mod tests {
         assert!(
             waits(edge - crossfade, under),
             "the playhead is at the end of the loop"
-        );
-        assert!(
-            waits(edge - 1, (5_000, 5_000)),
-            "an empty loop is not in force"
         );
     }
 

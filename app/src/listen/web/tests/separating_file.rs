@@ -402,12 +402,6 @@ fn open(app: &mut StemApp) -> Option<Rc<StemGrowth>> {
     Some(core)
 }
 
-/// The names of the lanes of the shown song of `app`.
-fn lane_names(app: &StemApp) -> Vec<String> {
-    let song = app.song.as_ref().expect("a song");
-    song.names().iter().map(|name| name.to_string()).collect()
-}
-
 /// The names of the lanes of the live song of a file with an "original".
 fn live_names() -> Vec<String> {
     let names = sep::NAMES.iter().chain(["original"].iter());
@@ -458,9 +452,9 @@ fn first_frames(app: &StemApp) -> Vec<(Vec<f32>, Vec<f32>)> {
 #[wasm_bindgen_test]
 async fn the_open_shows_the_stems_as_live_lanes_that_the_reader_reads() {
     let (mut app, id) = job_with_stems(Source::OneInMemory).await;
-    let before = (lane_names(&app), sep::preview_rows(&mut app));
+    let before = (sep::song_names(&app), sep::preview_rows(&mut app));
     let core = open(&mut app);
-    let names = lane_names(&app);
+    let names = sep::song_names(&app);
     let grows = (grows_with(&app, core.as_ref()), app.grows());
     let job = (app.separating.is_some(), app.job_core().is_some());
     let previews = sep::preview_rows(&mut app);
@@ -588,7 +582,7 @@ async fn the_live_song_has_the_lane_count_of_its_core_for_each_source() {
         let (mut app, id) = job_with_stems(source).await;
         let of_core = app.job_core().map(|core| core.params.stems.len());
         let core = open(&mut app);
-        let shown = (grows_with(&app, core.as_ref()), lane_names(&app).len());
+        let shown = (grows_with(&app, core.as_ref()), sep::song_names(&app).len());
         sep::finish(app, &id).await;
         assert_eq!(of_core, Some(lanes), "{source:?}: the core of the job");
         assert_eq!(shown, (true, lanes), "{source:?}: the live song");
@@ -609,12 +603,12 @@ async fn a_new_song_drops_the_live_state_and_done_keeps_the_stems() {
     });
     app.session = None;
     frame(&mut app);
-    let after = (app.grows(), lane_names(&app), app.separating.is_some());
+    let after = (app.grows(), sep::song_names(&app), app.separating.is_some());
     let previews = sep::preview_rows(&mut app);
     sep::deliver_stored_and_done(&mut app);
     sep::settle(&mut app).await;
     let kept = sep::stem_lines(&id).await;
-    let end = (app.grows(), lane_names(&app), app.status.clone());
+    let end = (app.grows(), sep::song_names(&app), app.status.clone());
     sep::finish(app, &id).await;
     assert!(live, "the control: the live song was open");
     assert_eq!(
@@ -834,7 +828,7 @@ async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state(
     let at_done = (
         grows_with(&app, Some(&core)),
         app.reading_stems,
-        lane_names(&app) == live_names(),
+        sep::song_names(&app) == live_names(),
         sep::preview_rows(&mut app),
     );
     sep::settle(&mut app).await;
@@ -844,7 +838,7 @@ async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state(
         .collect();
     let paths = core.growth.paths();
     let resumed = !core.growth.reads_held();
-    let after = (app.grows(), lane_names(&app));
+    let after = (app.grows(), sep::song_names(&app));
     let state = crate::tests::player_state(&app);
     let new_player = match &app.params {
         Some(params) => !std::sync::Arc::ptr_eq(params, &core.params),
@@ -909,6 +903,8 @@ async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
         ),
         (
             "unstored",
+            // By hand, not `sep::deliver_unstored`, which also runs a
+            // frame: the test reads the player before the frame.
             |app| {
                 let (reply, _) = Reply::Unstored {
                     text: "QuotaExceededError: the disk is full".into(),
@@ -959,7 +955,7 @@ async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
             grows_with(&app, Some(&core)),
         );
         frame(&mut app);
-        let after = (app.grows(), lane_names(&app));
+        let after = (app.grows(), sep::song_names(&app));
         let state = crate::tests::player_state(&app);
         let status = app.status.clone();
         let stage = app.separating.as_ref().map(|job| job.stage);
@@ -1001,13 +997,13 @@ async fn a_reset_pauses_the_live_song_and_no_restore_runs() {
     frame(&mut app);
     let while_it_runs = (
         grows_with(&app, Some(&core)),
-        lane_names(&app) == live_names(),
+        sep::song_names(&app) == live_names(),
     );
     app.reset = crate::ResetStage::Failed(crate::reset::Reset::RefreshFiles, "refused".into());
     frame(&mut app);
     let after_it_failed = (
         grows_with(&app, Some(&core)),
-        lane_names(&app) == live_names(),
+        sep::song_names(&app) == live_names(),
     );
     sep::finish(app, &id).await;
     assert_eq!(at_once, (true, false), "the reset pauses the live player");
@@ -1018,7 +1014,7 @@ async fn a_reset_pauses_the_live_song_and_no_restore_runs() {
     app.reset = crate::ResetStage::Asking;
     core.fail();
     frame(&mut app);
-    let asking = (app.grows(), lane_names(&app));
+    let asking = (app.grows(), sep::song_names(&app));
     sep::finish(app, &id).await;
     assert_eq!(
         asking,
@@ -1086,7 +1082,7 @@ async fn done_with_stems_that_do_not_open_shows_the_song_of_before() {
     // the player: the restore still shows the song paused.
     core.params.playing.store(true, Relaxed);
     frame(&mut app);
-    let after = (app.grows(), lane_names(&app), app.status.clone());
+    let after = (app.grows(), sep::song_names(&app), app.status.clone());
     let state = crate::tests::player_state(&app);
     sep::finish(app, &id).await;
     assert!(
@@ -1126,14 +1122,6 @@ async fn a_restore_drops_the_mix_of_the_live_song() {
     let (mut app, id, core) = live_app(Source::TwoInMemory).await;
     let mix = Rc::new(original_samples(&app).expect("the mix of the live song"));
     let held_live = (mix.0.handles(), mix.1.handles());
-    let (reply, _) = Reply::Unstored {
-        text: "QuotaExceededError: the disk is full".into(),
-    }
-    .to_js();
-    sep::deliver(
-        app.separator.as_ref().expect("a separator").worker(),
-        &reply,
-    );
     let at_the_lanes = Rc::new(std::cell::Cell::new(None));
     {
         let (mix, at_the_lanes) = (Rc::clone(&mix), Rc::clone(&at_the_lanes));
@@ -1141,9 +1129,9 @@ async fn a_restore_drops_the_mix_of_the_live_song() {
             at_the_lanes.set(Some((mix.0.handles(), mix.1.handles())));
         })));
     }
-    frame(&mut app);
+    sep::deliver_unstored(&mut app, "QuotaExceededError: the disk is full");
     crate::probe_lanes_for_test(None);
-    let names = lane_names(&app);
+    let names = sep::song_names(&app);
     let song = app.song.clone().expect("a song");
     let shared: Vec<bool> = song
         .lanes
@@ -1187,7 +1175,7 @@ async fn the_separated_song_shares_the_mix_of_the_live_song() {
     let mix = original_samples(&app).expect("the mix of the live song");
     sep::deliver_stored_and_done(&mut app);
     sep::settle(&mut app).await;
-    let after = (app.grows(), lane_names(&app));
+    let after = (app.grows(), sep::song_names(&app));
     let original = original_samples(&app);
     let shared = original.map(|(left, right)| (left.shares(&mix.0), right.shares(&mix.1)));
     sep::finish(app, &id).await;
@@ -1215,7 +1203,7 @@ async fn the_end_with_no_live_song_keeps_only_the_playhead() {
     sep::deliver_stored_and_done(&mut app);
     let live = app.growing_now();
     sep::settle(&mut app).await;
-    let after = (app.grows(), lane_names(&app));
+    let after = (app.grows(), sep::song_names(&app));
     let state = crate::tests::player_state(&app);
     sep::finish(app, &id).await;
     assert!(!live, "no live song opened");
@@ -1241,7 +1229,7 @@ async fn the_open_waits_for_a_save_that_runs() {
     let still = app.grows();
     app.saving = None;
     frame(&mut app);
-    let after = (grows_with(&app, core.as_ref()), lane_names(&app));
+    let after = (grows_with(&app, core.as_ref()), sep::song_names(&app));
     sep::finish(app, &id).await;
     assert!(saving, "the control: a save runs");
     assert_eq!(
@@ -1282,7 +1270,7 @@ async fn a_job_of_the_memory_path_opens_no_live_song() {
     );
     frame(&mut app);
     frame(&mut app);
-    let after = (app.grows(), lane_names(&app));
+    let after = (app.grows(), sep::song_names(&app));
     let preview = crate::tests::preview_in(app.stem_graphs()).is_some();
     let rows = sep::preview_rows(&mut app);
     sep::finish(app, &id).await;
@@ -1311,12 +1299,12 @@ async fn a_song_opened_during_the_job_gets_no_live_lane() {
     app.session = None;
     frame(&mut app);
     frame(&mut app);
-    let other = (app.grows(), lane_names(&app), app.separating.is_some());
+    let other = (app.grows(), sep::song_names(&app), app.separating.is_some());
     let other_rows = sep::preview_rows(&mut app);
     sep::deliver_stored_and_done(&mut app);
     sep::settle(&mut app).await;
     let kept = sep::stem_lines(&id).await;
-    let other_end = (lane_names(&app), app.status.clone());
+    let other_end = (sep::song_names(&app), app.status.clone());
     sep::finish(app, &id).await;
     assert_eq!(
         other,
@@ -1337,11 +1325,11 @@ async fn a_song_opened_during_the_job_gets_no_live_lane() {
     app.open_song(again);
     frame(&mut app);
     frame(&mut app);
-    let same = (app.grows(), lane_names(&app), app.separating.is_some());
+    let same = (app.grows(), sep::song_names(&app), app.separating.is_some());
     let same_rows = sep::preview_rows(&mut app);
     sep::deliver_stored_and_done(&mut app);
     sep::settle(&mut app).await;
-    let same_end = (app.grows(), lane_names(&app));
+    let same_end = (app.grows(), sep::song_names(&app));
     sep::finish(app, &id).await;
     assert_eq!(
         same,
@@ -1379,7 +1367,7 @@ async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
     sep::deliver_stored_and_done(&mut app);
     sep::settle(&mut app).await;
     let at_end = ReadAhead::take_high_water();
-    let ended = (app.grows(), lane_names(&app), app.playback.is_some());
+    let ended = (app.grows(), sep::song_names(&app), app.playback.is_some());
     let live_gone = live.is_some_and(|watch| watch.ahead.upgrade().is_none());
     sep::finish(app, &id).await;
     assert!(opened, "the control: the live song opened");
@@ -1400,7 +1388,7 @@ async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
     core.fail();
     frame(&mut app);
     let at_restore = ReadAhead::take_high_water();
-    let restored = (app.grows(), lane_names(&app), app.playback.is_some());
+    let restored = (app.grows(), sep::song_names(&app), app.playback.is_some());
     let live_gone = live.is_some_and(|watch| watch.ahead.upgrade().is_none());
     sep::finish(app, &id).await;
     assert_eq!(
@@ -1441,7 +1429,7 @@ fn an_open_in_flight_at_the_click_of_a_capture_does_not_show() {
     assert!(same_link, "the link of the capture stays");
     assert_eq!(app.grows(), listen::Grows::Capture, "the song still grows");
     assert_eq!(
-        lane_names(&app),
+        sep::song_names(&app),
         listen::growing::CAPTURE_LANES,
         "the growing song of the capture still shows"
     );

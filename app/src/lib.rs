@@ -3384,9 +3384,10 @@ impl StemApp {
         }
     }
 
-    /// Frees the playing player before the next one is built (the old song
-    /// goes when `self.song` is replaced).  A live output stays open,
-    /// silent, for the next song.
+    /// Frees the playing player before the next one is built.  The old
+    /// song goes after it, before the new lanes are made
+    /// ([`Self::load_song_with`]).  A live output stays open, silent, for
+    /// the next song.
     fn stop_output(&mut self) {
         match &self.output {
             #[cfg(feature = "audio")]
@@ -5487,7 +5488,7 @@ impl StemApp {
             params.playhead(),
             edge,
             song.sample_rate,
-            params.loop_region(),
+            engine::source::loop_in_force(params.loop_region(), song.frames as u64),
             PlayerConfig::default().crossfade as u64,
         );
         Some(listen::LiveRow::File(listen::FileRow { edge, waits }))

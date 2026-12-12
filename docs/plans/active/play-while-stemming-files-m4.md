@@ -76,7 +76,7 @@ Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutant
 * D3, the state of a file's live song.  `LiveSong::File` gets the song of before: `File { core, before: Rc<Shown> }`.
   * It keeps no session and no name: the open changes neither.
   * `StemApp::song_changes` drops each `LiveSong`, with one rule and no branch on the case.  Each caller of a capture allows it.  `begin_capture_separation` calls `song_changes` before it sets `growing`.  `show_earlier` and `take_growing_end` clear `growing` before `open_song`.  `keep_growing` calls no `song_changes`.  The existing tests of a capture are the pins.
-  * MEM-1 and MEM-4: `before` adds no copy.  The live song shares the "original" of the source when the source has one, and else holds one new mix beside the lanes of the source.  Its player and its reader are dropped at the open, by `load_song_with`.
+  * MEM-1 and MEM-4: `before` adds no copy.  The live song shares the lane of the source that holds the original.  For several lanes in memory, it holds one new mix.  For several stored lanes, its "original" is the session's mix file, or it has none.  Its player and its reader are dropped at the open, by `load_song_with`.
 * D4, what the open does.  One private function of `StemApp` (this plan calls it `open_live_song`) opens the live song of the job that runs.
   * It makes the song with `listen::separating_shown(source, self.separating_mix(), store)`.
   * It moves the core out of `job.graphs` (`take`), so `job_core()` then gives none.  No preview lane draws, and `done` sets no `placing_graphs`.  There is no flag.
@@ -344,6 +344,16 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The open in flight at the click of a capture (Surprises): `begin_capture_separation` takes a new open token before it opens the growing song.  `an_open_in_flight_at_the_click_of_a_capture_does_not_show` (`separating_file.rs`) failed first with "the link of the capture stays", from its `assert!`.  With the fix, the 165 wasm tests of `listen::` passed in Chrome.  They hold the tests of the end's open of a capture and of a pick that fails.
   * After the fixes: `cargo test -p app --lib` passed, 305 tests.  `cargo run -p xtask -- web-test --browser chrome` passed in each crate, with 458 tests of `app`.  The check of the commit ran each line of tier `push`: 12 passed.  The Safari run and the three scenarios did not run at `acbb4d9`: the implementer stopped at the capture question (Surprises).
   * 2026-12-12, the whole checks at `466f472`, on the M2 Pro.  `check --tier push`: 12 passed; the perf gate did not run.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 459 passed in each.  `e2e separate`, `e2e capture-separate` and `e2e capture-play` in Chrome, with the f16 model file: each passed.
+  * 2026-12-12, round 2 at `a0a979a`: 9 findings.  2 are confirmed should-fix (2-1, 2-2), none significant.  2-2 is on VERIFY-1, with its missed mutant merged.  6 are nits.  1 is a missed mutant, refuted as test code for wasm32 only (2-9).  Mutants: full, tested 24, caught 22, missed 2, unviable 0.
+  * 2-1: `docs/ARCHITECTURE.md`, the doc of `LiveSong::File` and D3 of this plan say the cases of `original_of` in the same words.  The live song shares the lane of the source that holds the original.  For several lanes in memory, it holds one new mix.  For several stored lanes, its "original" is the session's mix file, or it has none.
+  * 2-2 and 2-8: `listen::waits_at_edge` takes the loop in force.  `StemApp::live_row` gives it `engine::source::loop_in_force(params.loop_region(), frames)`.  The term `start < end` left the function, and the assert "an empty loop is not in force" left with it.  The engine pins which loop is in force: `the_next_run_follows_the_loop` (`engine/src/source.rs`) and `the_reach_follows_the_bound_and_wraps_along_a_loop` (`engine/src/player.rs`).  The function keeps two comparisons of the loop.  A mutation of each fails `a_player_that_loops_under_the_playable_edge_does_not_wait`.  With `end + crossfade < edge`: "in a loop under the edge".  With `end + crossfade <= edge + 1`: "the crossfade of the loop passes the edge".  With `head <= end`: "the playhead is at the end of the loop".
+  * 2-3: "The controls stay off after the stop and `done`, until the end."
+  * 2-4: the long sentence of `docs/ARCHITECTURE.md` and the long comment of the engine test are split.  The three lines of the parent plan went to the orchestrator.
+  * 2-5: `separating_file.rs` uses `sep::song_names`, and `lane_names` left.  `a_restore_drops_the_mix_of_the_live_song` uses `sep::deliver_unstored`.  One `Reply::Unstored` by hand stays, in `each_failure_of_the_job_shows_the_song_of_before_paused`.  Reason: `deliver_unstored` also runs a frame, and that test reads the player before the frame.  Both helpers have a user outside their module, so they stay `pub(super)`.
+  * 2-6: the doc of `stop_output` says that the old song goes after the player, before the new lanes are made.
+  * 2-7: no change of code (Decision log).
+  * 2-9: refuted, no change.
+  * The production code changed only in `waits_at_edge` and its caller.  So the three e2e scenarios did not run again; their runs at `466f472` stand.
 
 ## Surprises and discoveries
 
@@ -397,6 +407,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer), finding 1-2: the loop cases are in their own native test.  Reason: the name says the rule, and the test of the bound keeps its form.
 
 * 2026-12-12, agent (the team leader): the click of a capture takes a new open token, so an open in flight goes stale and its song does not show.  Reason: the opens are off while the song of a capture grows, and an open in flight is the one way past that rule.  The token is taken in `begin_capture_separation`, where the growing song opens.  That is before the pick of the source: the growing song shows from the click, so an open that lands during the pick replaces it too.  A cancelled pick then leaves the older open stale; its files are kept.
+
+* 2026-12-12, agent (the team leader), finding 2-7: the test of the hold bound in `app` keeps its sum of the read.  Reason: decision 1 allows no change of `engine/src` but a test, so `Player::read_bound` cannot be public in M4.  The engine test pins the number 10,554, and each of the two tests names the other.  A later change of `engine` can give the bound to the page.
+* 2026-12-12, agent (the implementer), findings 2-2 and 2-8: the caller gives `waits_at_edge` the result of `loop_in_force`, and the function keeps its `Option<(u64, u64)>`.  Reason: the function stays pure with no song frames, and the engine's one rule says which loop is in force.
 
 ## Outcomes and retrospective
 
