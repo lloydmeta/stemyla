@@ -287,7 +287,23 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `cargo run -p xtask -- docs-check` passed at `9e5d332`.
   * A search of the code, the docs and the comments found no name of a removed item, outside the plans and the review logs.  The names: `keep_growing_stems`, `keep_growing`, `take_live_end`, `of_growing`, `end_growing_if_due`, `PLAY_QUERY`, "the capture is kept with the same player", "removes the stop" and "each end replaces it again".  `CAPTURE_LANES` is only in `app/src/listen/web/tests/`.
   * `CLAUDE.md` and `.claude/rules/` need no change: neither lists the scenarios of `e2e` by name, but for those that write messages by hand, and `separate-play` writes none.
-* [ ] Step 8: the checks.
+* [x] Step 8: the checks.  Done 2026-12-13, but for `e2e memory-budget`, which failed (below).
+  * Each check ran on the code of `9e5d332`, the last commit that changes code.  The commits after it change only this plan.  The page was built first with `(cd app && trunk build --release)`.
+  * `cargo run -p xtask -- check --tier push`: passed, 12 lines in 557 s.  It ran with no `STEMYLA_PERF_WEIGHTS`, so the perf gate did not run.  It also skipped the GPU test line, since the paths change no GPU code.  `cargo build -p xtask`: passed.
+  * `cargo run -p xtask -- web-test --browser chrome` (Chrome 158): passed, each of the 6 crates.  `app` had 471 tests in its lib, and `stem-worker` 135.
+  * `cargo run -p xtask -- web-test --browser safari` (Safari 27.2): passed, each of the 6 crates, with the same counts.  In Safari, the tests that need a running audio context skip (`docs/references/local-browser-testing.md`, "Known local failures").
+  * The e2e scenarios in Chrome 158 on the M2 Pro, with the f16 model file:
+    * `separate-play`: passed, 11 checks.  600 reads compared, 0 differ.  The separation took 70.1 s.  The playhead went from 2,788,847 to 2,877,935 across the end.
+    * `separate`: passed, 10 checks.  Its clip of 2 s also ends on the same player: the log has "song: kept with the same player, 7 lanes".
+    * `capture-separate`: passed, 19 checks.
+    * `capture-play`: passed, 18 checks.  The stems started 21.0 s after the first sound.  "Go live" left a lag of 18.8 s.  742 reads compared, 0 differ.
+    * `capture-input`: passed, 10 checks.
+    * `memory-budget`: FAILED on the song of 1 minute, so the song of 4 minutes did not run.  The text: "memory-budget-1 FAILED: the page grew by Some(22.0) MB during the separation, at most 4 MB".  Each other check of that song passed.  Its numbers: page wasm 15 MB at the start of the separation, 37 MB at its end, and 37 MB with the stems shown.  The page grew by 0 MB to show the stems.  The worker grew by 55 MB.  The peaks: page wasm 37 MB, worker wasm 86 MB, decoder wasm 6 MB, GPU live 630 MB, tab total 760 MB of at most 943 MB.
+  * The cause of the failure of `memory-budget` is not a fault of M5, and no step of M5 changes it (Surprises).  The check is not changed here: it is a sensor of MEM-4, and the plan does not name it.  The team leader decides.
+  * `cargo run -p xtask -- e2e separate-play --browser safari` (Safari 27.2), one time: passed, 11 checks.  912 reads compared, 0 differ.  The separation took 112.6 s.  The playhead went from 4,435,183 to 4,524,271 across the end.  The rule of a slow run starts at 4,630,500, so the margin was 4.4 s (Surprises).
+  * The commands of "Acceptance": `git diff e6e88aa --stat -- worker decoder writer protocol engine` is empty.  `grep -c "fn keep_growing_stems\|fn take_live_end" app/src/lib.rs` gives 0.  The diff of `app/src` adds no line with `set_ready`, and no `bool` field.  `git diff e6e88aa --stat -- app/tests/snapshots` is empty.
+  * The steps of the maintainer's check by hand went to the team leader as text.
+  * Not verified: the song of 4 minutes of `e2e memory-budget`, with its check of the growth to show the stems.  The perf gate.  The sound itself: no automated check listens.
 
 ## Surprises and discoveries
 
@@ -298,6 +314,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13 (the implementer, step 3): `player_state` of the tests takes the seek that waits.  A load asks for a seek, and the same player asks for none.  So the tests of the same player read the playhead.
 * 2026-12-13 (the implementer, step 5): `e2e separate-play` passed at its first run.  The model runs at 1.7 times the speed of the song on the M2 Pro, not 2 times.  The song of 2 minutes leaves about 57 s after the end of the separation.
 * 2026-12-13 (the implementer, step 5): the reader logs 700 reads with `growing true` in a run.  100 of them are of the "original" lane, which the scenario does not compare.
+* 2026-12-13 (the implementer, step 8): `e2e memory-budget` fails its check "the page grew by at most 4 MB during the separation", with 22 MB.  The growth is the read-ahead buffer of the 7 lanes of the live song, which opens while the separation runs (M4).  Before M4, the same buffer came after the end, in the growth "to show the stems", which is 0 MB now.  The growth does not follow the song's length: the page went from 16 MB to 36 MB for the clip of 2 s of `e2e separate`, and from 15 MB to 37 MB for the songs of 1 minute and of 2 minutes.  The tab total stays under its budget.  The growth is there before the line "as the separation ends", so before the end that M5 changes.  No milestone of this plan ran `memory-budget` before.
+* 2026-12-13 (the implementer, step 8): in Safari 27.2 the model runs at 1.07 times the speed of the song (112.6 s for 120 s).  `e2e separate-play` passed there with 4.4 s between the playhead and the start of the rule of a slow run.  So a Safari run can fail with the reason of a slow run.  In Chrome the margin is about 40 s.
 * 2026-12-13 (the implementer, step 6): egui draws a new tooltip one pass after the pass that opens it.  The first pass of its area only gives its size.  So a test reads a hover text in the third pass: the place of the control, the pointer event, the tooltip.
 * 2026-12-13 (the implementer, step 6): `run_ui` with a function of `StemApp` draws one part of the page in a wasm test, with no change of visibility.  The texts of the output give the place of a control and its hover text.
 * 2026-12-13 (the implementer, step 1): the task sets `placing_graphs` for a capture's job too.  A capture's job has no stem graphs, so the value is none, as before.
@@ -331,6 +349,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's implementer): the scenario opens its song with `open_song`, which waits 300 s, not the 60 s of D5.  Reason: one helper drops a song and waits for the kept line.
 * 2026-12-13, agent (M5's implementer): the test of the off texts landed with three egui passes for each control, one more than the rule of "small" of D6.  Reason: the third pass is egui's own, the test has no production change and runs in 0.1 s, and it closes a gap of VERIFY-1.  The team leader can remove the test and the change of TD-122 if the rule is strict.
 * 2026-12-13, agent (M5's implementer): the test of the off texts does not read Play.  Reason: its off state needs an input capture with a fake device, which is not small.  TD-122 keeps that part.
+* 2026-12-13, agent (M5's implementer): `e2e memory-budget` stays as it is, and fails.  Reason: its bound of 4 MB is a sensor of MEM-4 (strict), and a change of it is not in the plan.  A fix that the data supports: judge the sum of the growth during the separation and the growth to show the stems, the song of 4 minutes against the song of 1 minute, as `shown_growth_check` does.
 
 ## Outcomes and retrospective
 
