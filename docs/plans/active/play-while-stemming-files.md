@@ -166,21 +166,22 @@ The work, in order:
 
 ### M5: the end on the same player, the browser check and the docs
 
-* One end for each job of the storage path.  M4 gave `separation_stored` the paused move of a file.  M5 joins the capture's end with it: `keep_growing_stems` leaves, or keeps only the parts of a capture (the cut of the trim, the stop's decode).  `of_growing` of `stored_stems_arrived` stays only if a real difference of a capture needs it.
-* The stems of a growing song show at two places today: a capture ends in the open of the inbox (`take_growing_end`, then `keep_growing`), and a file ends in `show_separated`.  M5 makes one function that puts the lanes of the kept song on the same player, and each of the two places calls it, or opens with `load_song` when the same player cannot stay.
-* `take_growing_end` finds the growing song of a capture by `link.session()`.  The state of a file has no session.  For a file, the pair is that of M4: the job whose stems go to the shown song, and a `LiveSong::File`.
+* One end for each job of the storage path.  M4 gave `separation_stored` the paused move of a file.  M5 joins the capture's end with it: `keep_growing_stems` leaves, or keeps only the parts of a capture (the cut of the trim, the stop's decode).  What stays a capture's gets a capture's name.  `of_growing` of `stored_stems_arrived` stays only if a real difference of a capture needs it.
+* The stems of a growing song show at two places today: a capture ends in the open of the inbox (`take_growing_end`, then `keep_growing`), and a file ends in `show_separated`.  M5 makes one function that puts the lanes of the kept song on the same player, and each of the two places calls it, or opens with `load_song` when the same player cannot stay.  For a file, that path keeps the two log lines of `show_separated` that `xtask/src/e2e.rs` waits for: "separator: N stems in" and "with the stems shown".
+* `take_growing_end` finds the growing song of a capture by `link.session()`.  The state of a file has no session.  For a file, the test is that of M4, one condition: the job ends while `StemApp::growing` is a `LiveSong::File`.  M4 drops that state at the end in `StemApp::take_live_end`, which `show_separated` calls.
 * The lanes of the separated song go on the same player, `SharedParams` and reader.  `keep_growing` and `take_growing_end` become general for a capture and a file.  The end compares the lane names with those of the live song, not with a capture's list (`growing::CAPTURE_LANES` then leaves production code).  The log line of the same player names no capture; `xtask/src/e2e/capture.rs` matches "listen: the capture is kept with the same player", and the same commit changes its matcher.
 * The growth ends, and the ready count is the song's frames.  The sound does not stop, and mute, solo, tempo, the loop and the playhead stay.  The kept song takes the "original" of the live song, so the player and the shown song share one mix (MEM-1).
-* If the move fails, or the lane names differ, the song opens with `load_song`, as in M4.
-* `placing_graphs` and `SeparationJob::graphs` keep preview lanes only for the cases that have them: a job before the open of its live song, and the memory path.
+* The same player stays on one condition: each stem lane of the kept song is a stored lane, and the lane names equal those of the live song.  Else the song opens with `load_song`, as in M4.  Reason: the end gets no flag of a failed move, only the text `not_kept`, which a failed write of `meta` sets too.  A stem that did not move comes whole in memory, and `make_lanes` would mix such lanes while the live song shows (MEM-1, MEM-4).
+  * Stems that cannot be opened restore the song of before, as in M4.  That is the end of a failed move for a song above the memory limit.
+* `placing_graphs` and `SeparationJob::graphs` keep preview lanes only for the cases that have them: a job before the open of its live song, and the memory path.  This holds since M4, and M5 needs no work for it.
 * `e2e separate` gets a check with the real model, or a new scenario `separate-play` does (the team picks, and says why): with `?checkreads=1`, the page logs a block of each stem that plays before the end line of the separation, with the SHA-256 of its bytes.  The scenario compares them with the stem files after the end.  It also checks the page's line that the song is kept with the same player.
 * A test reads the off texts at the controls of a growing song, if it is a small change; it closes the wider part of TD-122.
 * DOC-1: `docs/ARCHITECTURE.md`, `README.md`, and `docs/tech-debt.md` for decision 3.
 * Acceptance:
   * A wasm test: after `done`, the player is the one of before `done`, `growing` is off, the lanes have their final overviews, and a read past the old edge gives the bytes of the `.wav` file.
-  * A wasm test: a failed move opens the song with `load_song`.
+  * A wasm test: a failed move opens the song with `load_song`.  Its song is within the memory limit, so the stem that did not move comes in memory.
   * The e2e scenario passes on this Mac's GPU in Chrome.  A run in Safari is named in the PR, or listed under "Not verified" with the reason.
-  * `e2e capture-separate` and `capture-play` pass, with the changed matcher.
+  * `e2e capture-separate`, `capture-play` and `capture-input` pass, with the changed matcher.  `capture-input` last ran in M1.
   * `cargo run -p xtask -- docs-check` passes.
 
 ## Validation and acceptance
@@ -290,6 +291,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 * 2026-12-12, agent (the orchestrator): M4's team started while CI ran on `4ef67de`, as for M2 and M3.  CI then passed on `4ef67de`.
 * 2026-12-12, the maintainer: a check by hand of M4 in Safari on the build of `ac8d955`.  The verdict was general: the live play of a file's stems seems good.  The maintainer gave no verdict for each stage, so the forced failure stays with its automated tests.
 * 2026-12-12, agent (the orchestrator), after review round 1 of M4: the start of a capture takes a new open token, so an open in flight at the click goes stale.  It is the team's form, and the orchestrator keeps it.  Reason: before M4 such an open replaced the song of the capture and left its link over the wrong song; the other form keeps that fault with a TD.  It changes one behaviour of a capture, and the PR names it.
+* 2026-12-13, agent (the orchestrator): M4's intent review, round 1: no blocker, 2 should-fix and 3 nits, none on M4's code, all on the plan text of M5.  The plan has each fix.  The same player stays only when each stem lane of the kept song is stored and the lane names are equal.  M5's acceptance has `e2e capture-input`.
 
 ## Outcomes and retrospective
 
