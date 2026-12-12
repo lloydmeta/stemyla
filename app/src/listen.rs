@@ -2059,9 +2059,28 @@ pub const HOLD_BOUND_SECS: f64 = 0.3;
 /// [`HOLD_BOUND_SECS`] of the edge, at `rate` Hz.  It reads the hold from
 /// the playhead, and keeps no state.  It can be true for at most that time
 /// before the hold starts.
-pub fn waits_at_edge(growing: bool, playing: bool, head: u64, edge: u64, rate: u32) -> bool {
+///
+/// A player that loops under the edge does not wait.  `looping` is the
+/// loop region, and `crossfade` the crossfade of the player.  Along a loop
+/// in force, each read of the player ends at or before the end of the loop
+/// and its crossfade (`Player::reach`).  So no read passes the edge when
+/// that point is at or under the edge, and the playhead is before the end
+/// of the loop.  A playhead at or past the end of the loop first reads a
+/// crossfade from its place, which can pass the edge.  The rule with no
+/// loop then applies.
+pub fn waits_at_edge(
+    growing: bool,
+    playing: bool,
+    head: u64,
+    edge: u64,
+    rate: u32,
+    looping: Option<(u64, u64)>,
+    crossfade: u64,
+) -> bool {
     let bound = (HOLD_BOUND_SECS * f64::from(rate)).round() as u64;
-    growing && playing && edge.saturating_sub(head) <= bound
+    let loops_under =
+        looping.is_some_and(|(start, end)| start < end && end + crossfade <= edge && head < end);
+    growing && playing && !loops_under && edge.saturating_sub(head) <= bound
 }
 
 /// The seconds until the first stems, after `live` frames of capture:
@@ -3649,29 +3668,64 @@ mod tests {
     fn a_player_waits_within_the_bound_of_the_playable_edge() {
         let (rate, edge) = (44_100, 100_000);
         let bound = 13_230;
-        let waits = |head: u64| waits_at_edge(true, true, head, edge, rate);
+        let waits = |head: u64| waits_at_edge(true, true, head, edge, rate, None, 256);
         assert!(!waits(0), "far under the edge");
         assert!(!waits(edge - bound - 1), "one frame more than the bound");
         assert!(waits(edge - bound), "at the bound");
         assert!(waits(edge - 1), "past the bound");
         assert!(waits(edge), "at the edge");
         assert!(
-            !waits_at_edge(true, false, edge - 1, edge, rate),
+            !waits_at_edge(true, false, edge - 1, edge, rate, None, 256),
             "a paused player does not wait"
         );
         assert!(
-            !waits_at_edge(false, true, edge - 1, edge, rate),
+            !waits_at_edge(false, true, edge - 1, edge, rate, None, 256),
             "after the growth ended, the player plays to the end"
         );
         assert!(
-            waits_at_edge(true, true, 48_000 - 14_400, 48_000, 48_000),
+            waits_at_edge(true, true, 48_000 - 14_400, 48_000, 48_000, None, 256),
             "the bound follows the rate"
+        );
+    }
+
+    /// Review round 1 of M4, finding 1-2: a player that loops under the
+    /// playable edge never holds there, so it does not wait.  The loop and
+    /// its crossfade end at or under the edge, and the playhead is in the
+    /// loop.  The rule is that of `Player::reach` (`engine/src/player.rs`).
+    #[test]
+    fn a_player_that_loops_under_the_playable_edge_does_not_wait() {
+        let (rate, edge, crossfade) = (44_100, 100_000, 256);
+        let waits = |head: u64, looping: (u64, u64)| {
+            waits_at_edge(true, true, head, edge, rate, Some(looping), crossfade)
+        };
+        let under = (edge - 8_000, edge - crossfade);
+        assert!(!waits(edge - 5_000, under), "in a loop under the edge");
+        assert!(!waits(edge - 8_000, under), "at the start of the loop");
+        assert!(!waits(1_000, under), "before the loop, far from the edge");
+        assert!(
+            waits(edge - 5_000, (edge - 8_000, edge - crossfade + 1)),
+            "the crossfade of the loop passes the edge"
+        );
+        assert!(
+            waits(edge - 100, (10_000, 20_000)),
+            "the playhead is past the end of the loop"
+        );
+        assert!(
+            waits(edge - crossfade, under),
+            "the playhead is at the end of the loop"
+        );
+        assert!(
+            waits(edge - 1, (5_000, 5_000)),
+            "an empty loop is not in force"
         );
     }
 
     /// D8: the bound covers one read of the web output at the highest
     /// tempo, and the latency of the playhead.  570 frames is the latency
-    /// of the stretcher at that tempo (`engine/src/stretch/wsola_adapter.rs`).
+    /// of the stretcher at that tempo.  This test holds the numbers of the
+    /// page.  The test of `engine/src/player.rs` with the name
+    /// `the_read_of_the_web_output_is_what_the_hold_bound_of_the_page_covers`
+    /// ties `Player::read_bound` and the latency to the same numbers.
     #[test]
     fn the_hold_bound_covers_one_read_of_the_web_output() {
         let cfg = engine::PlayerConfig::default();
@@ -3679,6 +3733,7 @@ mod tests {
         let out = f64::from(engine::slot::WEB_BUFFER_FRAMES);
         let latency = 570.0;
         let read = 2.0 * out * tempo + (2 * cfg.hop + cfg.crossfade) as f64 + latency;
+        assert_eq!(read, 10_554.0, "the number of the engine test");
         let under_the_edge = read + latency * tempo;
         assert_eq!(under_the_edge, 11_409.0);
         for rate in [44_100.0, 48_000.0] {

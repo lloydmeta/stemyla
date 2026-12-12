@@ -1719,6 +1719,23 @@ mod tests {
         assert_eq!(wsola.read_bound(512), 2_304 + latency);
     }
 
+    /// One read of the web output at the highest tempo, with the WSOLA
+    /// stretcher that the app ships: 2 x 3,072 x 1.5 frames, two hops of
+    /// 256, the crossfade of 256, and the latency of 570 frames.  The page
+    /// reads a hold from the playhead with `listen::HOLD_BOUND_SECS` of
+    /// `app`, which covers these numbers.  A change of a number here needs
+    /// a new proof of that bound, in the test of `app/src/listen.rs` with
+    /// the name `the_hold_bound_covers_one_read_of_the_web_output`.
+    #[test]
+    fn the_read_of_the_web_output_is_what_the_hold_bound_of_the_page_covers() {
+        let mut stretcher = crate::stretch::StretcherKind::Wsola.build(44_100);
+        stretcher.set_tempo(f64::from(MAX_TEMPO));
+        let wsola = placed(stretcher, 0, None);
+        assert_eq!(wsola.stretcher.latency(), 570.0, "the latency");
+        let out = crate::slot::WEB_BUFFER_FRAMES as usize;
+        assert_eq!(wsola.read_bound(out), 10_554, "one read");
+    }
+
     /// The runs that one `process` of 512 frames reaches, with the bound
     /// 2,304 and the crossfade 256 (review round 1 of M3, the missed
     /// mutants of `reach`).

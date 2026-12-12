@@ -699,6 +699,34 @@ async fn the_player_holds_at_the_edge_and_the_row_says_so_then_plays_on() {
     });
     let after_drop = app.live_row();
     sep::finish(app, &id).await;
+
+    // Review round 1 of M4, finding 1-2: a player that loops just under
+    // the edge does not hold, and the row has no sentence.
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let core = open(&mut app).expect("the core of the job");
+    let params = std::sync::Arc::clone(&core.params);
+    let crossfade = engine::PlayerConfig::default().crossfade as u64;
+    let looping = (LIVE_EDGE - 8_000, LIVE_EDGE - crossfade);
+    let loop_block = until_held(&app, 0).await;
+    params.set_loop(looping.0, looping.1);
+    params.request_seek(looping.0);
+    params.playing.store(true, Relaxed);
+    // The first steps take the seek.
+    for _ in 0..10 {
+        app.pump_silent(0.02);
+        sep::sleep(10).await;
+    }
+    let held_before = params.held_frames.load(Relaxed);
+    let (mut rows, mut heads) = (Vec::new(), Vec::new());
+    for _ in 0..100 {
+        app.pump_silent(0.02);
+        sep::sleep(10).await;
+        rows.push(app.live_row());
+        heads.push(params.playhead());
+    }
+    let held_in_the_loop = params.held_frames.load(Relaxed) - held_before;
+    sep::finish(app, &id).await;
+
     assert_eq!(before, None, "no row before the open");
     assert_eq!(at_open, file(LIVE_EDGE, false), "the row at the open");
     assert!(first_block, "the control: the reader holds the first block");
@@ -718,6 +746,22 @@ async fn the_player_holds_at_the_edge_and_the_row_says_so_then_plays_on() {
     assert_eq!(line_after.as_deref(), Some("Stems ready to 0:01."));
     assert!(plays_on, "the player plays on past the old edge");
     assert_eq!(after_drop, None, "no row after the drop of the live state");
+    assert!(loop_block, "the control: the reader holds the first block");
+    assert!(
+        heads
+            .iter()
+            .all(|head| (looping.0..looping.1).contains(head)),
+        "the control: the player loops under the edge: {heads:?}"
+    );
+    assert!(
+        heads.windows(2).any(|pair| pair[1] < pair[0]),
+        "the control: the loop wraps: {heads:?}"
+    );
+    assert_eq!(held_in_the_loop, 0, "the player does not hold in the loop");
+    assert!(
+        rows.iter().all(|row| *row == file(LIVE_EDGE, false)),
+        "the row of a player that loops under the edge has no sentence"
+    );
 }
 
 /// D4, a pin: mute, solo and the master of the page reach the controls of
@@ -762,12 +806,13 @@ async fn live_app(source: Source) -> (StemApp, String, Rc<StemGrowth>) {
     (app, id, core)
 }
 
-/// The left samples of the "original" lane of the shown song of `app`.
-fn original_samples(app: &StemApp) -> Option<engine::Samples> {
+/// The left and the right samples of the "original" lane of the shown
+/// song of `app`.
+fn original_samples(app: &StemApp) -> Option<(engine::Samples, engine::Samples)> {
     let song = app.song.as_ref()?;
     let lane = song.lanes.iter().find(|lane| lane.name == "original")?;
     match &lane.audio {
-        crate::lanes::LaneAudio::Memory { left, .. } => Some(left.clone()),
+        crate::lanes::LaneAudio::Memory { left, right } => Some((left.clone(), right.clone())),
         crate::lanes::LaneAudio::Stored { .. } => None,
     }
 }
@@ -834,8 +879,9 @@ async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state(
     assert!(status.starts_with("Separated into 6 stems"), "{status}");
 }
 
-/// D7: an `error`, `unstored` and the worker's `onerror` each pause the
-/// live player at once, with no frame.  After one frame, the song of
+/// D7: an `error`, `unstored`, the worker's `onerror` and a `done` with
+/// fewer frames than the song each pause the live player at once, with no
+/// frame.  After one frame, the song of
 /// before shows, paused, at the playhead and with the loop of the live
 /// song, and with the failure text.  The song grows no more.  After
 /// `unstored`, the song goes again on the memory path, with preview lanes.
@@ -844,7 +890,7 @@ async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
     /// A failure of the job, by its name, with the status after one frame
     /// and the preview lanes that then draw.
     type Failure = (&'static str, fn(&StemApp), &'static str, usize);
-    let failures: [Failure; 3] = [
+    let failures: [Failure; 4] = [
         (
             "an error",
             |app| {
@@ -884,6 +930,23 @@ async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
                 let _ = sep.onerror_for_test().call1(&JsValue::NULL, &error);
             },
             "The separation worker stopped (its script did not load).  Reload the page; if that does not help, press Reset…",
+            0,
+        ),
+        (
+            "a done with fewer frames than the song",
+            |app| {
+                let worker = app.separator.as_ref().expect("a separator").worker();
+                let (stored, _) = Reply::Stored {
+                    frames: 50_000,
+                    len: sep::FRAMES,
+                    stems: sep::NAMES.iter().map(|name| name.to_string()).collect(),
+                    peaks: Peaks::Unusable(Peaks::NO_FIELD.into()),
+                }
+                .to_js();
+                sep::deliver(worker, &stored);
+                sep::deliver(worker, &Reply::Done { secs: 2.0 }.to_js().0);
+            },
+            "Separation failed: the separation ended with 50000 of 88200 frames stored",
             0,
         ),
     ];
@@ -1052,11 +1115,17 @@ async fn done_with_stems_that_do_not_open_shows_the_song_of_before() {
 /// of the shown song is that mix, and the page holds it no more.  The
 /// cause is `unstored`: the live song and its player leave before the page
 /// makes the input of the memory path.
+///
+/// Review round 1 of M4, finding 1-1: the restore makes the mix lane of
+/// the song of before from a new mix of its lanes.  The page drops the
+/// live song, with its mix, before it makes those lanes.  So the two
+/// mixes never live at once.  The probe reads the holders of each channel
+/// of the mix of the live song at that point.
 #[wasm_bindgen_test]
 async fn a_restore_drops_the_mix_of_the_live_song() {
     let (mut app, id, core) = live_app(Source::TwoInMemory).await;
-    let mix = original_samples(&app).expect("the mix of the live song");
-    let held_live = mix.handles();
+    let mix = Rc::new(original_samples(&app).expect("the mix of the live song"));
+    let held_live = (mix.0.handles(), mix.1.handles());
     let (reply, _) = Reply::Unstored {
         text: "QuotaExceededError: the disk is full".into(),
     }
@@ -1065,32 +1134,48 @@ async fn a_restore_drops_the_mix_of_the_live_song() {
         app.separator.as_ref().expect("a separator").worker(),
         &reply,
     );
+    let at_the_lanes = Rc::new(std::cell::Cell::new(None));
+    {
+        let (mix, at_the_lanes) = (Rc::clone(&mix), Rc::clone(&at_the_lanes));
+        crate::probe_lanes_for_test(Some(Box::new(move || {
+            at_the_lanes.set(Some((mix.0.handles(), mix.1.handles())));
+        })));
+    }
     frame(&mut app);
+    crate::probe_lanes_for_test(None);
     let names = lane_names(&app);
     let song = app.song.clone().expect("a song");
     let shared: Vec<bool> = song
         .lanes
         .iter()
         .map(|lane| match &lane.audio {
-            crate::lanes::LaneAudio::Memory { left, right } => {
-                left.shares(&mix) || right.shares(&mix)
-            }
+            crate::lanes::LaneAudio::Memory { left, right } => [left, right]
+                .iter()
+                .any(|side| side.shares(&mix.0) || side.shares(&mix.1)),
             crate::lanes::LaneAudio::Stored { .. } => false,
         })
         .collect();
     let stage = app.separating.as_ref().map(|job| job.stage);
-    let held = mix.handles();
+    let held = (mix.0.handles(), mix.1.handles());
     sep::finish(app, &id).await;
     assert!(core.failed(), "the control: the job failed");
-    assert!(held_live > 1, "the control: the live song held the mix");
+    assert!(
+        held_live.0 > 1 && held_live.1 > 1,
+        "the control: the live song held each channel of the mix: {held_live:?}"
+    );
     assert_eq!(names, ["acme", "lloyd"], "the song of before shows");
+    assert_eq!(
+        at_the_lanes.get(),
+        Some((1, 1)),
+        "only the test holds the mix while the lanes of the song of before are made"
+    );
     assert_eq!(
         shared,
         [false, false],
         "no lane is the mix of the live song"
     );
     assert_eq!(stage, Some(crate::JobStage::Memory), "the retry runs");
-    assert_eq!(held, 1, "only the test holds the mix of the live song");
+    assert_eq!(held, (1, 1), "only the test holds the mix of the live song");
 }
 
 /// D9 (MEM-1), a pin: for a source of several lanes in memory, the
@@ -1104,15 +1189,17 @@ async fn the_separated_song_shares_the_mix_of_the_live_song() {
     sep::settle(&mut app).await;
     let after = (app.grows(), lane_names(&app));
     let original = original_samples(&app);
+    let shared = original.map(|(left, right)| (left.shares(&mix.0), right.shares(&mix.1)));
     sep::finish(app, &id).await;
     assert_eq!(
         after,
         (listen::Grows::No, live_names()),
         "the separated song"
     );
-    assert!(
-        original.is_some_and(|original| original.shares(&mix)),
-        "the original of the separated song is the mix of the live song"
+    assert_eq!(
+        shared,
+        Some((true, true)),
+        "each channel of the original of the separated song is the mix of the live song"
     );
 }
 

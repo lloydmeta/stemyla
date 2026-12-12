@@ -76,7 +76,7 @@ Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutant
 * D3, the state of a file's live song.  `LiveSong::File` gets the song of before: `File { core, before: Rc<Shown> }`.
   * It keeps no session and no name: the open changes neither.
   * `StemApp::song_changes` drops each `LiveSong`, with one rule and no branch on the case.  Each caller of a capture allows it.  `begin_capture_separation` calls `song_changes` before it sets `growing`.  `show_earlier` and `take_growing_end` clear `growing` before `open_song`.  `keep_growing` calls no `song_changes`.  The existing tests of a capture are the pins.
-  * MEM-1 and MEM-4: `before` shares each buffer of the source with the live song.  Its player and its reader are dropped at the open, by `load_song_with`.
+  * MEM-1 and MEM-4: `before` adds no copy.  The live song shares the "original" of the source when the source has one, and else holds one new mix beside the lanes of the source.  Its player and its reader are dropped at the open, by `load_song_with`.
 * D4, what the open does.  One private function of `StemApp` (this plan calls it `open_live_song`) opens the live song of the job that runs.
   * It makes the song with `listen::separating_shown(source, self.separating_mix(), store)`.
   * It moves the core out of `job.graphs` (`take`), so `job_core()` then gives none.  No preview lane draws, and `done` sets no `placing_graphs`.  There is no flag.
@@ -118,10 +118,11 @@ Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutant
 * D8, the status row.  `listen::GrowingRow` becomes `listen::CaptureRow`.  A file has its own text.
   * Reason: a file shares 4 of the 11 fields (the edge, the head, the play state, the growth), and no line of `GrowingRow::line`.  A general row would be one type with two sets of fields and a flag.
   * The hold.  `Player::at_edge` (`engine/src/player.rs`) holds while a run that the next `process` reads passes the edge.  So a player that plays into the edge holds with its playhead under the edge, by at most the bound of one read (`Player::read_bound`).
-  * The rule of the page: the player of a file's live song waits when `params.growing()` is true, it plays, and the playhead is within a bound of the playable edge.  The bound is `listen::START_BOUND_SECS` (0.25 s), which is "the bound of a hold" for a capture already.  One pure function of `app/src/listen.rs`, for each target, gives the fact.  It has no state.
+  * The rule of the page: the player of a file's live song waits when `params.growing()` is true, it plays, and the playhead is within a bound of the playable edge.  The bound is `listen::HOLD_BOUND_SECS` (0.3 s).  The first text named `listen::START_BOUND_SECS` (0.25 s), which does not cover the hold at 44,100 Hz (Progress, step 6).  One pure function of `app/src/listen.rs`, for each target, gives the fact.  It has no state.
+  * A player that loops under the edge does not wait (review finding 1-2).  The rule is false when a loop in force and its crossfade end at or under the edge, and the playhead is before the end of the loop.  Reason: `Player::reach` ends each read along such a loop at that point.
   * The implementer proves that the bound covers `read_bound` for the buffer of the web output (`engine::slot::WEB_BUFFER_FRAMES`) at the highest tempo and at 48 kHz, and records the numbers.  If it does not, the function takes the larger bound, with its own constant and that proof.
   * Two simpler or nearer forms fail.  "The playhead at or past the edge" is false during a hold (plan review, round 1).  "`SharedParams::held_frames` rose since the frame before" flickers: the web output calls the player one time for each 3,072 frames, about 70 ms, and a page frame is about 16 ms.  It also rises for a reader that is late, far from the edge (plan review, round 2).  A latch over the count and the playhead repairs both, but it is state and more code than the bound.
-  * The cost of the bound: the sentence can show for at most 0.25 s before the hold starts.  That is accepted.
+  * The cost of the bound: the sentence can show for at most 0.3 s before the hold starts.  That is accepted.
   * The status row of a file's live song shows for the life of the `LiveSong::File`, so the lanes do not move at each hold.  Its text is "Stems ready to <time>.", with the time of the playable edge, as the row of a capture says it.  While the player waits, the text is "Stems ready to <time>.  Waiting for the next stems."  The part "Stems ready to <time>." is one function for a capture and a file.
   * The form: `listen::status` and `listen::status_line` take the row of a growing song as one value with two cases, the `CaptureRow` of a capture or the row of a file.  `listen_status` makes that value, and no longer returns early for a file.  Its doc and the doc of `listen::status` name a growing song, not only a capture.  There is no second row function and no `ui.label` outside `listen::status`.
   * No capture listens while a file's live song shows: "Listen…" is off while a separation runs and while a song grows.  So the arm of `status_line` for a capture that waits for sound needs no test with a file's row.
@@ -140,7 +141,7 @@ Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutant
 Each simpler form that this design does not take, with the proof:
 
 * A flag `live` on the job in the place of the move of the core.  It fails the DRY rule of the parent: each reader of the preview lanes then gets a branch.
-* A restore in each failure arm of the event loop.  It fails for `unstored` and for the worker's `onerror`, whose `fail` comes in `onmessage`, and it makes four callers of one rule.  One check of the failed core serves each.
+* A restore in each failure arm of the event loop.  It fails for `unstored` and for the worker's `onerror`.  Their `fail` comes in `onmessage` or in the `onerror` closure, not in the event loop.  It also makes four callers of one rule.  One check of the failed core serves each.
 * `clamp_seek` for the playhead at the open.  It fails by decision 2: a playhead past the edge goes to 0:00, not to the edge.
 * A general `GrowingRow`.  See D8.
 
@@ -170,7 +171,7 @@ Until step 8, no production path makes a `LiveSong::File`.  So each commit befor
      * A change of the song drops the live state: after `open_song` of another song, `growing` is off and no live lane draws.  A late `done` keeps the stems (the status of today for a song that is not shown).
    * `song_changes` (D3), with the capture tests as pins.
 6. The status row and the controls (D8).
-   * The rename to `CaptureRow`.  `grep -rn "GrowingRow" app docs` finds nothing.
+   * The rename to `CaptureRow`.  `grep -rn "GrowingRow" app docs/ARCHITECTURE.md` finds nothing.
    * Native tests first of the pure function of the wait: under the bound, at the bound, past it; paused; after the growth ended.  A native test of the text of the row of a file, with and with no wait.
    * Wasm tests first.  A seek past the edge clamps.  The player plays into the edge (the test pumps the silent output, `pump_silent`), and holds with its playhead under the edge: `held_frames` rose.  The row then has the sentence.  After the next `stored` the player plays on, and the row has only "Stems ready to <time>."  The row shows from the open to the drop of the live state.
    * A pin: mute, solo and the master reach the `SharedParams` of the core.  Show that it fails with a `load_song_with` that makes new `SharedParams` for a growing song.
@@ -328,6 +329,19 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The memory of the tab on an iPhone (MEM-4).  The measure of the open ran only in Chrome on the M2 Pro.
     * The capture scenarios in Safari, and the perf gate.
 * [ ] The review rounds.
+  * 2026-12-12, round 1 at `ac8d955`: 14 findings.  3 are confirmed should-fix (1-1, 1-2, 1-3); 1-1 and 1-2 are significant.  9 are nits.  2 are missed mutants, refuted as code for wasm32 only.  Mutants: full, tested 41, caught 38, missed 2, unviable 1.
+  * 1-1: `load_song_with` sets `self.song = None` after the old player and the old reader go, before it makes the new lanes.  So a restore drops the live song, with its mix, before `make_lanes` makes the mix of the song of before.  No code reads `self.song` between that point and the new song.  `a_restore_drops_the_mix_of_the_live_song` reads `Samples::handles` of each channel of the live mix at the start of `make_lanes`, through `probe_lanes_for_test`, a probe for wasm tests only.  It failed first with "assertion `left == right` failed: only the test holds the mix while the lanes of the song of before are made", left `Some((2, 2))`, right `Some((1, 1))`.
+  * 1-2: `listen::waits_at_edge` takes the loop region and the crossfade.  It is false when a loop in force and its crossfade end at or under the edge, and the playhead is before the end of the loop.  A playhead at or past the end of the loop keeps the rule with no loop, since the player then reads a crossfade from its place.  The native test `a_player_that_loops_under_the_playable_edge_does_not_wait` failed first with "in a loop under the edge", from its `assert!`.  The loop case of `the_player_holds_at_the_edge_and_the_row_says_so_then_plays_on` failed first with "the row of a player that loops under the edge has no sentence".  Its controls passed: the player wraps in the loop, and `held_frames` does not rise.
+  * 1-3: `the_read_of_the_web_output_is_what_the_hold_bound_of_the_page_covers` (`engine/src/player.rs`, test code only) asserts a latency of 570 and a read bound of 10,554 for the WSOLA stretcher at the highest tempo.  A pin, shown to fail with 3 hops in `read_bound`: "assertion `left == right` failed: one read", left 10810, right 10554.  The test of `app` asserts 10,554 too, and names the engine test.
+  * 1-4: D8 names `listen::HOLD_BOUND_SECS` (0.3 s), and the rule of the loop.
+  * 1-5: `each_failure_of_the_job_shows_the_song_of_before_paused` has a fourth case, a `stored` of 50,000 frames and `done`.  A pin, shown to fail with a `StemGrowth::done` that does not fail a short `done`.  The text is "assertion `left == right` failed: a done with fewer frames than the song: the live player pauses with no frame", left `(false, true, true)`, right `(true, false, true)`.
+  * 1-6: `original_samples` gives the two channels, and the two sharing tests assert each.  No mutation ran for the right channel alone.
+  * 1-7: no change.  One `load_song_with` serves the open, the end and the restore.  So the assert of the open covers the mutation for each.
+  * 1-8, 1-9: the two lines of this plan say what the code does.
+  * 1-10: `docs/ARCHITECTURE.md` and the doc of `LiveSong::File` say that the song of before adds no copy.
+  * 1-11: the doc of `restore_before` names a `done` with fewer frames than the song.
+  * 1-12: the two long sentences of `docs/ARCHITECTURE.md` are split.
+  * After the fixes: `cargo test -p app --lib` passed, 305 tests.  `cargo run -p xtask -- web-test --browser chrome` passed in each crate, with 458 tests of `app`.  The check of the commit ran each line of tier `push`: 12 passed.  The Safari run and the three scenarios did not run again: the implementer stopped at the capture question (Surprises).
 
 ## Surprises and discoveries
 
@@ -337,6 +351,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12 (the implementer): `listen::START_BOUND_SECS` does not cover the hold of a player at 44,100 Hz.  The read bound of the web output is 10,554 frames, and the playhead is up to 855 frames behind the read position.  The sum, 11,409 frames, is more than the 11,025 frames of 0.25 s.  D8 named 48 kHz, where 0.25 s is 12,000 frames; a song that separates is at 44,100 Hz.
 * 2026-12-12 (the implementer): the silent output of a page with no audio device can call the player with up to 8,192 frames, in a frame of more than 70 ms.  Its read bound is then more than `HOLD_BOUND_SECS`.  So the sentence of the wait can be absent there during a hold.  Such a page plays no sound.
 * 2026-12-12 (the implementer): with a `song_changes` that keeps the stem graphs of the job, a song with no session reaches the `let … else` of `open_live_song`, and the open returns.  No input of the real code reaches it (D4).
+* 2026-12-12 (the implementer, review round 1): an open that was in flight before the click of "Listen…" can land while a capture grows.  A drop and "Open song…" take a token, and set no `StemApp::opening`.  So `listen::listen_waits` does not hold "Listen…" for them, and the click of a capture takes no new token.  A probe that is not kept ran it in Chrome: a token, then `begin_capture_separation`, then the song of that token in the inbox.  Before `apply_inbox`, the link showed.  After it, `capture_link()` gave none, `grows()` gave `No`, the song of the open showed, and the job of the capture was still in the slot.  Before M4, the same open replaced the song too, and the link stayed in `StemApp::growing` beside a song that does not grow.  With M4, `song_changes` drops the link.  The implementer did not fix it; it went to the team leader.
 * 2026-12-12 (the team leader): `job_core()` gives none after each change of the song, since `song_changes` drops the stem graphs of the job.  So the condition "the song of the job is the open song" of the parent needs no code of its own (D5).
 
 ## Decision log
@@ -373,6 +388,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): the test of the save ends the save with `app.saving = None`, as `prepare_reset` does.  Reason: the check reads only `saving`, and the real end of a save clicks a download link.
 
 * 2026-12-12, agent (the implementer): the measure of step 9 uses a test build with `opt-level` 3, and the test is not kept.  Reason: `xtask web-test` has no release build, and a test build with no optimisation says nothing of the page.  The test build keeps its debug assertions, so the page is not slower.
+
+* 2026-12-12, agent (the implementer), finding 1-1: the drop of the old song is in `load_song_with`, for each load, not in `restore_before`.  Reason: one line with no branch, and each load then frees the old song before it makes new lanes.  A caller that holds the old song keeps it, as `show_separated` does for the shared "original".
+* 2026-12-12, agent (the implementer), finding 1-1: the test means is `probe_lanes_for_test`, a thread-local probe that compiles only for wasm tests.  `make_lanes` calls it at its start.  Reason: `Samples` gives no weak handle, so only a read at that point sees the transient.
+* 2026-12-12, agent (the implementer), finding 1-2: the loop cases are in their own native test.  Reason: the name says the rule, and the test of the bound keeps its form.
 
 ## Outcomes and retrospective
 

@@ -724,8 +724,10 @@ pub enum LiveSong {
         /// The core of the growing song.
         core: Rc<StemGrowth>,
         /// The song shown before the live song opened, to show again if
-        /// the separation gives no stems.  It shares each buffer of the
-        /// source with the live song (MEM-1).
+        /// the separation gives no stems.  It adds no copy.  The live
+        /// song shares the "original" of the source when the source has
+        /// one.  Else it holds one new mix beside the lanes of the source
+        /// (MEM-1).
         before: Rc<Shown>,
     },
 }

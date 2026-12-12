@@ -530,6 +530,22 @@ struct MemoryInput {
     read: Result<export::JsChannels, String>,
 }
 
+#[cfg(all(test, target_arch = "wasm32"))]
+thread_local! {
+    /// The probe of a test, which `StemApp::make_lanes` calls before it
+    /// makes the lanes of a song.
+    static LANES_PROBE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Sets the probe that `StemApp::make_lanes` calls before it makes the
+/// lanes of a song, or none, for a test.  A test reads there what the page
+/// holds while the lanes are made.
+#[cfg(all(test, target_arch = "wasm32"))]
+pub(crate) fn probe_lanes_for_test(probe: Option<Box<dyn Fn()>>) {
+    LANES_PROBE.set(probe);
+}
+
 /// The stems of a separation as lanes, and the overview of their mix.
 #[cfg(target_arch = "wasm32")]
 type StemLanes = (Vec<ShownLane>, Option<std::rc::Rc<lanes::Overview>>);
@@ -3169,6 +3185,12 @@ impl StemApp {
     /// The lanes of `song`, with their columns, as `load_song` makes them.
     /// Gives whether the mix lane shows a mix.
     fn make_lanes(&mut self, song: &Shown) -> bool {
+        #[cfg(all(test, target_arch = "wasm32"))]
+        LANES_PROBE.with_borrow(|probe| {
+            if let Some(probe) = probe {
+                probe();
+            }
+        });
         let mut lanes = Vec::with_capacity(song.lanes.len() + 1);
         // D4 of the M7 plan: the mix lane draws the mix of the sources in
         // memory, or the song's mix overview.  With neither, it starts
@@ -3229,6 +3251,12 @@ impl StemApp {
         {
             self.playback = None;
         }
+        // The old song goes before the new lanes are made too.  The mix
+        // lane of a song of several lanes in memory is made from a new mix
+        // of the song's length.  A live song of a file holds one such mix
+        // as its "original".  So the two never live at once, unless the
+        // caller of the load holds the old song (MEM-1, MEM-4).
+        self.song = None;
         self.lanes_generation += 1;
         let mut song = song;
         // The stored lanes read through the page's store, which asks for a
@@ -5459,6 +5487,8 @@ impl StemApp {
             params.playhead(),
             edge,
             song.sample_rate,
+            params.loop_region(),
+            PlayerConfig::default().crossfade as u64,
         );
         Some(listen::LiveRow::File(listen::FileRow { edge, waits }))
     }
@@ -6083,12 +6113,14 @@ impl StemApp {
     /// Shows the song of before again, if the live song of a file failed
     /// (D7 of M4 of play-while-stemming-files).  It is the one check of
     /// each restore, in each frame.  The separator fails the core for an
-    /// `error`, for `unstored` and for the worker's `onerror`.  The page
-    /// fails it for a reset and for stems that cannot be opened.  The
-    /// song of before shows paused, at the playhead and with the loop of
-    /// the live song.  The status that the check finds stays: it is the
-    /// failure text.  The song is the same one, with the same session and
-    /// serial, so the load is [`Self::load_song`].
+    /// `error`, for `unstored`, for a `done` with fewer frames than the
+    /// song and for the worker's `onerror`.  The page fails it for a reset
+    /// and for stems that cannot be opened.  The song of before shows
+    /// paused, at the playhead and with the loop of the live song.  The
+    /// status that the check finds stays: it is the failure text.  The
+    /// song is the same one, with the same session and serial, so the load
+    /// is [`Self::load_song`].  The load drops the live song, with its
+    /// mix, before it makes the lanes of the song of before.
     ///
     /// No restore runs after a reset started ([`Self::reset_started`]):
     /// the live song stays, paused.
