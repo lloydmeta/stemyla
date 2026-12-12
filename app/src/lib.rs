@@ -2829,7 +2829,8 @@ impl StemApp {
     fn begin_job_sink(&mut self, song: &Shown, to_storage: bool) -> separator::Sink {
         let lanes = listen::separating_lanes(song, self.separating_mix());
         // No real song has lanes that do not fit.  So a test refuses the
-        // lanes here, as for `Playback::start`.
+        // lanes here, as for `Playback::start`.  The preview branch of the
+        // storage path is a guard that only this hook reaches.
         #[cfg(test)]
         let lanes = if playback::refused_for_test() {
             listen::SeparatingLanes {
@@ -7221,8 +7222,8 @@ impl StemApp {
                         }
                     } else {
                         self.growing_wave_of(lane, edge, |wave| {
-                            let growing = span.as_ref().map(|span| (frames as u64, span, wave));
-                            paint_lane_wave(&painter, rect, l, color, growing);
+                            let lane_grows = span.as_ref().map(|span| (frames as u64, span, wave));
+                            paint_lane_wave(&painter, rect, l, color, lane_grows);
                         });
                     }
                 });
@@ -10237,6 +10238,8 @@ mod tests {
         let [_, one, several, _, _] = separating_sources();
         let mut want = Vec::from(PARTS_OF_7.map(String::from));
         want.push("sessions/7/decoded/0.f32".to_string());
+        // The post of the storage path gives no mix file for one lane.
+        assert_eq!(reader_paths_of(&one.1, None), want, "{}, no mix", one.0);
         assert_eq!(reader_paths_of(&one.1, one.2), want, "{}", one.0);
 
         let mut want = Vec::from(PARTS_OF_7.map(String::from));

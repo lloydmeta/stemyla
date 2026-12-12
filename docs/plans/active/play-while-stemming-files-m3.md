@@ -88,7 +88,8 @@ Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutant
   * At the post of a job with `JobStage::Storage` and a session, the page asks `store_meta::fits_read_ahead` with the formats of `separating_lanes`.  With lanes that fit, the job gets a core.  Else it gets a preview, as today.  The memory path gets a preview, as today.
   * With the constants of today, the lanes of the song of M2 always fit ("Context and orientation").  The check stays, since the parent asks for it, and since a change of the lanes or of the buffer would else go unseen.  It is one call of the function that exists.
   * One pure function, for each target, chooses a core or a preview from the storage path and the formats.  It holds the one call of `fits_read_ahead`.  A native test gives it 22 f32 lanes on the storage path, and gets a preview.  It gives it the formats of `separating_lanes`, and gets a core.  It gives it the memory path, and gets a preview.  So a removed call, or a call with the wrong formats, fails a test.
-  * The wasm test of the case that does not fit, which the parent asks for: `post_separation` reads the test hook of `playback::refuse_for_test` in a test build, as `Playback::start` does, and then gives the pure function 22 f32 lanes.  It is no second check: the hook compiles for tests only.
+  * The parent asks for a wasm test of the case that does not fit.  For it, `StemApp::begin_job_sink`, which `post_separation` calls, reads `playback::refused_for_test` in a test build, as `Playback::start` does.  With the hook set, it gives the pure function 22 f32 lanes.  It is no second check: the hook compiles for tests only.
+  * The preview branch of the storage path is a guard that only the test hook reaches.  The rule "no dead path" does not apply to it (Decision log, review round 2).
 * D7, the separator.
   * `Separator::separate(mix, session, sink)` takes the sink of the job: nothing, a preview or a growing sink.  `separator::Sink` becomes public, with a constructor for a preview that keeps the `Weak`.  `separate_capture` keeps its parameter, an optional growing sink.  Reason: a capture's job never has a preview, so its type allows none.
   * A job of the memory path never has a growing sink.  `separate` has a `debug_assert!` for it.
@@ -224,7 +225,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * Pins, each shown to fail:
     * `a_short_done_ends_the_job_and_its_preview_lanes`: with an error of `separate` that keeps the job in `poll_separator`, it fails with "the job ended" (`assert!(!job)`).  The pin passes on the code of before step 7.  Two reviewers of review round 1 each ran the test text of `23cb44b` in a worktree at `37ec7a5`.  `web-test --browser chrome a_short_done_ends` gave "1 passed; 0 failed".  The source of this line is the reviewers' runs of round 1.
     * `a_job_whose_lanes_do_not_fit_gets_a_preview_and_no_core`: with a post that does not read the test hook, it fails with "no core" (`assert!(!core)`).
-    * `a_job_of_the_memory_path_gets_a_preview_and_no_core`: with a core for each job, it fails with "a growing sink only on the storage path".  That is the `debug_assert!` of `Separator::separate`, which guards the same fact, before the assert of the test.  The wire reviewer of review round 1 ran the mutation `job_gets_core(true, ..)` in `begin_job_sink`, with that `debug_assert!` made neutral.  The test then failed on its own assert: "panicked at app/src/lib.rs:11304:9: no core".
+    * `a_job_of_the_memory_path_gets_a_preview_and_no_core`: with a core for each job, it fails with "a growing sink only on the storage path".  That is the `debug_assert!` of `Separator::separate`, which guards the same fact, before the assert of the test.  The wire reviewer of review round 1 ran the mutation `job_gets_core(true, ..)` in `begin_job_sink`, with that `debug_assert!` made neutral.  The test then failed on its own assert, at `23cb44b`: "panicked at app/src/lib.rs:11304:9: no core".
     * `a_new_song_drops_the_hold_of_the_core_and_a_late_stored_reaches_it`, its first part.  The change is a `song_changes` that keeps the job's value.  The text is "assertion `left == right` failed: no preview lane after a new song".  Left is the columns and 6, and right is `(None, 0)`.
     * `the_preview_stays_from_done_until_the_stems_show`, an existing test that now runs with a core.  The change is a `separation_stored` that drops the job's value.  The text is "assertion `left == right` failed: the preview stays after done".  Left is `(None, 0)`, and right is the 345 columns of each stem and 6.
   * Existing tests stand in the place of new ones.  Each now runs with a core on the storage path.  They are `a_failed_separation_leaves_no_preview` (an error), `unstored_starts_a_new_preview_on_the_memory_path` (`unstored`) and `a_new_song_or_a_stop_after_done_leaves_no_preview`.  `a_stop_of_the_worker_leaves_no_preview` covers the reset and the stop of the worker.
@@ -241,20 +242,30 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 1-1: `the_preview_lanes_draw_the_columns_of_the_core_to_the_ready_count` reads the wave of each stem through `StemGraphs::wave_of`, and asserts its frames.  It failed first with `core.params.playable_edge(u64::MAX)` in the place of `core.params.ready()` in `StemGraphs::wave_of`.  The text is "assertion `left == right` failed: each wave draws to the columns before the ready count".  Left is 6 times `Some(0)`, and right is 6 times `Some(512)`.  With the code restored, it passed in Chrome.
   * 1-2: refuted, no change.
   * 1-3: the line of `a_short_done_ends_the_job_and_its_preview_lanes` has the reviewers' runs at `37ec7a5`.
-  * 1-4: `docs/ARCHITECTURE.md`, "Peaks never end a separation": the page logs the line for a core or a preview, and the next job has new stem graphs.
+  * 1-4: `docs/ARCHITECTURE.md`, "Peaks never end a separation".  The page logs the line for a core or a preview, and the next job has new stem graphs.
   * 1-5: the doc of `StemGraphs::span` says how a preview and a core differ.
   * 1-6: this plan has 21 f32 lanes for the buffer and 22 for the tests, in each place.
   * 1-7: the line of `a_job_of_the_memory_path_gets_a_preview_and_no_core` has the wire reviewer's proof, and the test has one comment.
   * 1-8: the docs of `Sink::stored` and `StemOverviews::line` say which line `e2e separate` reads.
   * 1-9: each sentence of more than 25 words that the implementer wrote in `docs/ARCHITECTURE.md` and in this plan is split.  The findings file names no sentence, so the implementer took each one of its own.
   * 1-10: the module doc of `separating_file.rs` says "before M4".
-  * 1-11: the two tests of `separating_lane_paths` take their sources from `separating_sources()`.  No expected value changed.
+  * 1-11: the two tests of `separating_lane_paths` take their sources from `separating_sources()`.  No expected value changed.  One input changed: the case "one stored lane" got a mix file.  Round 2 added the case with no mix file again (2-7).
   * 1-12: one comment at the `OriginalOf::MemoryMix` arm of `with_original_files`.
   * 1-13 and 1-14: the wasm32 body of `growing_parts` has `#[cfg_attr(mutants, mutants::skip)]`.  The native body stays in the mutants run.
+  * 2026-12-12, round 2 at `f1825af`: 9 findings.  1 is a confirmed should-fix, significant (2-1, a conflict of two criteria).  8 are nits.  No mutant is missed.  Mutants: full, tested 3, caught 0, missed 0, unviable 3.
+  * 2-1: the fit check and its preview branch stay, by the team leader's decision (Decision log).  D6 and the comment of the hook in `begin_job_sink` say that the branch is a guard.
+  * 2-2: no change.  The test stays with the guard branch that it runs on, and two other tests cover the core.
+  * 2-3: no change.  The tests of `app/src/playback_tests.rs` set and clear the same hook in the same form.  A guard for each use is its own change.
+  * 2-4: in `lanes_view`, the painter's tuple has the name `lane_grows`, which shadows no name.
+  * 2-5: the long sentences of D6, of the first line of Surprises and of the line of 1-4 are split.
+  * 2-6: D6 names `StemApp::begin_job_sink` and `playback::refused_for_test`.
+  * 2-7: `the_reader_of_a_separating_file_reads_the_parts_then_the_stored_original` has the case "one stored lane, no mix" again, which is the input of production.  Pin, shown to fail, with an `original_of` that takes a lane only with a mix file.  The text is "assertion `left == right` failed: one stored lane, no mix".  Left is the 6 `.part` paths.  Right is the 6 `.part` paths, then "sessions/7/decoded/0.f32".
+  * 2-8: the quoted panic line names `23cb44b`.
+  * 2-9: no change.  One form asks `separating_lanes` only for the storage path, and then gives `job_gets_core` an option or an empty list.  The function then gets a second sign of the storage path beside its parameter.  The other form changes what the pure function gives, and so the expected values of its native test.  The cost of today is a few small allocations for each post of the memory path.
 
 ## Surprises and discoveries
 
-* 2026-12-12: with the constants of today, the lanes of the song of M2 always fit the read-ahead buffer: at most 6 lanes of 16 bits and one f32 lane, and the buffer takes 21 f32 lanes.  So no real song reaches the case "the lanes do not fit".  The test of that case uses the hook of `playback::refuse_for_test`.
+* 2026-12-12: with the constants of today, the lanes of the song of M2 always fit the read-ahead buffer.  The song has at most 6 lanes of 16 bits and one f32 lane, and the buffer takes 21 f32 lanes.  So no real song reaches the case "the lanes do not fit".  The test of that case uses the hook of `playback::refuse_for_test`.
 * 2026-12-12: the task of `start_separation` already gets the frames of the usable mix.  At the post of the storage path the mix file is there, so `store_meta::mix_lane_file` makes the `LaneFile` with no async call (D5).
 * 2026-12-12: `SeparationJob` and the preview compile for the native target, and a core does not.  So the job holds an enum of the two (D8).
 * 2026-12-12 (the implementer): the read-ahead buffer takes 21 f32 lanes.  The first text of this plan said 20; review round 1 corrected each place.  21 lanes need 5,376 KiB a slot, and 6 slots of them fit 32 MiB.  22 lanes do not fit.  The test of `store_meta` has 20 f32 lanes and one 16-bit lane, which fit, and 21 with one, which do not.  So the tests of D6 use 22 f32 lanes.
@@ -290,6 +301,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): `job_core` has `expect(dead_code)` outside test builds, with the reason that the open of M4 reads it (D8).  Reason: the plan asks for the accessor in M3, and only tests call it before M4.
 * 2026-12-12, agent (the implementer): `playback::refused_for_test` reads the test hook, for `Playback::start` and for the post (D6).  With the hook, the post gives the pure function 22 f32 lanes.
 * 2026-12-12, agent (the implementer): the test `a_new_song_leaves_no_preview_and_the_old_job_goes_on` runs with the hook of `playback::refuse_for_test` (Surprises).  Reason: no expected value changes, and the simple other form changes the expected value of an existing assert.
+* 2026-12-12, agent (the team leader): the fit check and its preview branch stay (review round 2, finding 2-1).  The preview branch of the storage path is a guard that only a test hook reaches.  The rule "no dead path" does not apply to it.  Reasons: the parent's M3 section asks for the check before the post and for its test.  The open of M4 must know that the lanes fit before it replaces the song of before.  So a removal in M3 only moves the check and its hook to M4.
 
 ## Outcomes and retrospective
 
