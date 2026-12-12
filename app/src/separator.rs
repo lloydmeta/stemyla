@@ -228,8 +228,10 @@ impl Sink {
 
     /// Gives a `stored` of the job to the sink.  A growing sink logs its
     /// own line.  For a preview, the separator logs the line of the stem
-    /// lanes, which `e2e separate` reads.  Gives whether a sink took the
-    /// reply: a growing sink, or a preview that the app still owns.
+    /// lanes.  Each such line of a job of the open song has the prefix
+    /// "separator: ".  `e2e separate` reads the line of the sink of its
+    /// job, which is a core on the storage path.  Gives whether a sink took
+    /// the reply: a growing sink, or a preview that the app still owns.
     fn stored(
         &self,
         frames: usize,

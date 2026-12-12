@@ -381,6 +381,7 @@ pub fn with_original_files(
 ) -> (Shown, Option<String>) {
     let original = match original_of(source, mix) {
         OriginalOf::Lane(i) => Some(source.lanes[i].audio.clone()),
+        // The enum holds no samples, so this arm asks the sources again.
         OriginalOf::MemoryMix => sources_in_memory(source).map(|sources| {
             let (left, right) = mix_of_sources(&sources);
             LaneAudio::Memory {
@@ -551,6 +552,7 @@ type Growing = std::convert::Infallible;
 /// The controls of the growing song of `growing`, which are those of its
 /// core, and the head of its status line.
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 fn growing_parts(growing: &Growing) -> (Arc<SharedParams>, String) {
     (Arc::clone(&growing.core.params), growing.status.clone())
 }
@@ -10232,35 +10234,18 @@ mod tests {
     /// the file of the stored "original".
     #[test]
     fn the_reader_of_a_separating_file_reads_the_parts_then_the_stored_original() {
-        let one = Song {
-            sample_rate: 44_100,
-            frames: 4,
-            stems: vec![stem("acme", 0.25)],
-        };
-        let one = with_test_files(one, vec![file("sessions/7/decoded/0.f32")]);
+        let [_, one, several, _, _] = separating_sources();
         let mut want = Vec::from(PARTS_OF_7.map(String::from));
         want.push("sessions/7/decoded/0.f32".to_string());
-        assert_eq!(reader_paths_of(&one, None), want, "one stored lane");
+        assert_eq!(reader_paths_of(&one.1, one.2), want, "{}", one.0);
 
-        let several = Song {
-            sample_rate: 44_100,
-            frames: 4,
-            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
-        };
-        let files = vec![
-            file("sessions/7/decoded/0.f32"),
-            file("sessions/7/decoded/1.f32"),
-        ];
-        let several = Shown {
-            mix_overview: Some(mix_overview()),
-            ..with_test_files(several, files)
-        };
         let mut want = Vec::from(PARTS_OF_7.map(String::from));
         want.push("sessions/7/mix.f32".to_string());
         assert_eq!(
-            reader_paths_of(&several, file("sessions/7/mix.f32")),
+            reader_paths_of(&several.1, several.2),
             want,
-            "several stored lanes with a mix file"
+            "{}",
+            several.0
         );
     }
 
@@ -10268,35 +10253,10 @@ mod tests {
     /// growing song reads only the `.part` file of each stem.
     #[test]
     fn the_reader_of_a_separating_file_with_no_stored_original_reads_only_the_parts() {
-        let in_memory = Shown::in_memory(Song {
-            sample_rate: 44_100,
-            frames: 4,
-            stems: vec![stem("acme", 0.25)],
-        });
-        assert_eq!(
-            reader_paths_of(&in_memory, None),
-            PARTS_OF_7,
-            "one lane in memory"
-        );
-
-        let several = Song {
-            sample_rate: 44_100,
-            frames: 4,
-            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
-        };
-        let files = vec![
-            file("sessions/7/decoded/0.f32"),
-            file("sessions/7/decoded/1.f32"),
-        ];
-        let several = Shown {
-            mix_overview: Some(mix_overview()),
-            ..with_test_files(several, files)
-        };
-        assert_eq!(
-            reader_paths_of(&several, None),
-            PARTS_OF_7,
-            "several stored lanes with no mix"
-        );
+        let [in_memory, _, _, no_mix, _] = separating_sources();
+        for (name, source, mix) in [in_memory, no_mix] {
+            assert_eq!(reader_paths_of(&source, mix), PARTS_OF_7, "{name}");
+        }
     }
 
     #[test]
@@ -11249,7 +11209,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 
     /// D8: the preview lanes draw the columns of the core of the job.
     /// Each fills to the ready count, which is no block boundary here, and
-    /// not to the playable edge.
+    /// not to the playable edge.  The wave of each stem draws to the whole
+    /// columns before the ready count: 2 columns of 256 frames.
     #[wasm_bindgen_test]
     async fn the_preview_lanes_draw_the_columns_of_the_core_to_the_ready_count() {
         let (app, id, columns, rows) = app_with_a_preview().await;
@@ -11257,6 +11218,10 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let of_core = core.as_deref().map(listen::growing::stem_columns);
         let span = app.stem_graphs().map(|graphs| graphs.span());
         let view = app.stem_graphs().map(|graphs| graphs.frames());
+        let wave_frames = app.stem_graphs().map(|graphs| {
+            let frames = |name: &&str| graphs.wave_of(name, |wave| wave.map(|wave| wave.frames));
+            NAMES.iter().map(frames).collect::<Vec<_>>()
+        });
         let edge = core.map(|core| core.params.playable_edge(FRAMES as u64));
         finish(app, &id).await;
         assert_eq!(rows, 6, "one preview lane for each stem");
@@ -11268,6 +11233,11 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(columns, of_core, "the lanes view draws them");
         assert_eq!(span, Some(listen::lane_span(false, FRAMES as u64, 600)));
         assert_eq!(view, Some(FRAMES as u64), "the view spans the song");
+        assert_eq!(
+            wave_frames,
+            Some(vec![Some(512); 6]),
+            "each wave draws to the columns before the ready count"
+        );
         assert_eq!(edge, Some(0), "the control: the playable edge is behind");
     }
 
@@ -11295,6 +11265,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     async fn a_job_of_the_memory_path_gets_a_preview_and_no_core() {
         let (mut app, _posts, id) = app_with_a_stored_song().await;
         app.session = None;
+        // In a debug build, the `debug_assert!` of `separate` is the first
+        // guard of this fact.
         press_separate(&mut app).await;
         let stage = app.separating.as_ref().map(|j| j.stage);
         let core = app.job_core().is_some();

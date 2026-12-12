@@ -1624,9 +1624,10 @@ impl StemOverviews {
     /// are those of the first stem: each reply of a job gives each stem
     /// the same count of columns.  The line has no prefix.  The link of a
     /// capture logs it after "listen: ", and `e2e capture-separate` reads
-    /// it.  The separator logs the line of a preview after "separator: ",
-    /// and `e2e separate` reads it.  A core with no capture logs it after
-    /// "separator: " too.
+    /// it.  The separator logs the line of a preview after "separator: ".
+    /// A core with no capture logs it after "separator: " too.
+    /// `e2e separate` reads the line of the sink of its job.  That sink is
+    /// a core on the storage path.
     pub fn line(&self, frames: usize) -> String {
         let lanes: Vec<String> = stem_protocol::STEMS
             .iter()
@@ -1745,7 +1746,9 @@ impl StemGraphs {
     /// The fill to the stored frames, and the band from there to the
     /// song's end.  No band when all frames are stored.  For a core, the
     /// stored frames are the ready count, not the playable edge: a preview
-    /// lane plays nothing.
+    /// lane plays nothing.  A preview never lowers its stored frames, and
+    /// clamps them to the song's frames.  A core takes the ready count as
+    /// it is, and `lane_span` clamps the fill to the song's frames.
     pub fn span(&self) -> LaneSpan {
         match self {
             StemGraphs::Preview(preview) => preview.borrow().span(),

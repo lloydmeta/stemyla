@@ -1,6 +1,6 @@
 //! Browser tests of the growing song of a file (M2 of
 //! `plans/active/play-while-stemming-files.md`): its controls and its lanes
-//! view.  No production code opens such a song before M3, so the test
+//! view.  No production code opens such a song before M4, so the test
 //! opens it.
 
 use super::growing::{stem_names, stem_peaks};
