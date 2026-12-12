@@ -28,7 +28,7 @@
 
 use crate::lane_store::LaneStore;
 use crate::lanes::Shown;
-use crate::playback::Growth;
+use crate::playback::{Growth, Start};
 use engine::SharedParams;
 use engine::readahead::LaneFormat;
 use std::cell::{Cell, RefCell};
@@ -133,14 +133,16 @@ pub struct StemGrowth {
 
 impl StemGrowth {
     /// The core of a song of `lanes` lanes, with its own controls and its
-    /// own reader state.  It sets the ready count to 0 and `growing`.  It
-    /// needs no player and no shown song.  With `?checkreads=1`, the
-    /// reader logs each block that it fills, for `e2e capture-play`.
-    pub fn new(lanes: usize) -> Rc<StemGrowth> {
+    /// own reader state.  `start` is the automatic start of the song:
+    /// `Start::Armed`, or `Start::Cancelled` for a song with none.  It sets
+    /// the ready count to 0 and `growing`.  It needs no player and no
+    /// shown song.  With `?checkreads=1`, the reader logs each block that
+    /// it fills, for `e2e capture-play`.
+    pub fn new(lanes: usize, start: Start) -> Rc<StemGrowth> {
         let params = Arc::new(SharedParams::new(lanes));
         params.set_ready(0);
         params.set_growing(true);
-        let growth = Growth::new();
+        let growth = Growth::new(start);
         growth.set_check_reads(crate::separator::has_param("checkreads"));
         Rc::new(StemGrowth {
             params,
@@ -373,20 +375,19 @@ pub struct Link {
 impl Link {
     /// The link of the capture whose growing song has the core `core`.
     /// `earlier` is the song shown before the click, with its session and
-    /// its name.  `step` is the demixer's step in frames.  With no
-    /// `live_stems`, the automatic start never comes, and Play stays off
-    /// until the end.
+    /// its name.  `step` is the demixer's step in frames.  `source` is
+    /// the route of the capture.  The stems play while the song grows
+    /// unless `core` was made with `Start::Cancelled`.  Then the automatic
+    /// start never comes, and Play stays off until the end.
     pub fn new(
         core: Rc<StemGrowth>,
         earlier: Option<Rc<Shown>>,
         earlier_session: Option<String>,
         earlier_name: Option<String>,
         step: u64,
-        (source, live_stems): (super::Source, bool),
+        source: super::Source,
     ) -> Self {
-        if !live_stems {
-            core.growth.cancel_start();
-        }
+        let live_stems = core.growth.start() != Start::Cancelled;
         Self {
             core,
             earlier,

@@ -1515,12 +1515,12 @@ export function spy_on_post(worker) {
     /// The link of a growing song with no player.
     fn link() -> Rc<Link> {
         Rc::new(Link::new(
-            crate::listen::growing::StemGrowth::new(7),
+            crate::listen::growing::StemGrowth::new(7, crate::playback::Start::Armed),
             None,
             None,
             None,
             16_384,
-            (crate::listen::Source::Tab, true),
+            crate::listen::Source::Tab,
         ))
     }
 
@@ -2191,7 +2191,7 @@ export function spy_on_post(worker) {
     fn the_replies_of_a_job_reach_a_core_with_no_capture() {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
-        let core = StemGrowth::new(7);
+        let core = StemGrowth::new(7, crate::playback::Start::Armed);
         let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&core)));
         crate::decode_tests::start_log();
         deliver(&sep.worker, &progress(0));
@@ -2258,7 +2258,7 @@ export function spy_on_post(worker) {
         for (cause, fail) in failures {
             let mut sep = Separator::new(egui::Context::default()).expect("a worker");
             let _posts = spy_on_post(&sep.worker);
-            let core = StemGrowth::new(7);
+            let core = StemGrowth::new(7, crate::playback::Start::Armed);
             let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&core)));
             deliver(&sep.worker, &stored_with(300, 600, stem_peaks(0, 1)));
             core.params

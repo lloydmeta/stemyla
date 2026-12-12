@@ -94,7 +94,8 @@ const PAUSE_MOST_MS: f64 = 5_000.0;
 pub enum Start {
     /// The reader sets `playing` when it holds the run from frame 0.
     Armed,
-    /// A press of Play or Pause came first.
+    /// No automatic start comes.  A press of Play or Pause came first, or
+    /// the song has none.
     Cancelled,
     Started,
 }
@@ -124,14 +125,15 @@ pub struct Growth {
 }
 
 impl Growth {
-    pub fn new() -> Rc<Self> {
+    /// The shared state of a reader, with the automatic start `start`.
+    pub fn new(start: Start) -> Rc<Self> {
         Rc::new(Self {
             paths: RefCell::new(Vec::new()),
             waker: pb_waker(),
             paused: Cell::new(false),
             reading: Cell::new(false),
             idle_ms: Cell::new(IDLE_MS),
-            start: Cell::new(Start::Armed),
+            start: Cell::new(start),
             first_failed: Cell::new(0),
             first_sound: Cell::new(None),
             start_at: Cell::new(None),

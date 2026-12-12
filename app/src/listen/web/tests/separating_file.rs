@@ -39,7 +39,7 @@ fn separating_app() -> (StemApp, Rc<StemGrowth>) {
     let store = app.lane_store.clone().expect("a lane store");
     let (shown, note) = listen::separating_shown(&source, None, &store);
     assert_eq!(note, None);
-    let core = StemGrowth::new(shown.lanes.len());
+    let core = StemGrowth::new(shown.lanes.len(), crate::playback::Start::Cancelled);
     core.stored(
         STORED,
         FRAMES,

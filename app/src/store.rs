@@ -3105,7 +3105,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
             .rev()
             .map(|name| name.to_string())
             .collect();
-        let growth = crate::playback::Growth::new();
+        let growth = crate::playback::Growth::new(crate::playback::Start::Armed);
         let stored = keep_stored_stems_paused(id, &names, &growth, None).await;
         stored.kept.expect("kept");
         let expected: Vec<String> = stem_protocol::STEMS
@@ -3138,7 +3138,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
                 .expect("written");
         }
         let names: Vec<String> = stem_protocol::STEMS.iter().map(|n| n.to_string()).collect();
-        let growth = crate::playback::Growth::new();
+        let growth = crate::playback::Growth::new(crate::playback::Start::Armed);
         let held_at_each_header = std::rc::Rc::new(RefCell::new(Vec::new()));
         let serve = {
             let (growth, held) = (growth.clone(), held_at_each_header.clone());

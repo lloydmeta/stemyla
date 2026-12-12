@@ -164,7 +164,7 @@ fn the_open_of_a_growing_song_takes_the_controls_of_its_core() {
     let (mut app, _posts) = ready_app();
     let store = app.lane_store.clone().expect("a lane store");
     let shown = listen::growing::capture_shown(&store);
-    let core = StemGrowth::new(shown.lanes.len());
+    let core = StemGrowth::new(shown.lanes.len(), crate::playback::Start::Armed);
     core.stored(
         294_400,
         usize::MAX,

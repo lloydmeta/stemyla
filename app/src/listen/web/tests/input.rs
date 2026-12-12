@@ -264,6 +264,29 @@ fn each_lane_of_a_capture_with_no_live_stems_has_its_wave() {
     assert!(gone, "the spy removes setSinkId");
 }
 
+/// M3 of `plans/active/play-while-stemming-files.md` (D2): the core of a
+/// capture has its start state when it is made.  With no live stems, no
+/// automatic start comes.  The link and its core agree.
+#[wasm_bindgen_test]
+fn the_core_of_a_capture_is_armed_only_with_live_stems() {
+    use crate::playback::Start;
+    sk_unspy();
+    sk_spy(true);
+    let gone = !crate::listen::devices::has_sink_id();
+    let start_of = |source| {
+        let (mut app, _posts) = ready_app();
+        let _feed = app.begin_capture_separation(NAME, source);
+        let link = link(&app);
+        (link.core.growth.start(), link.live_stems())
+    };
+    let input = start_of(crate::listen::Source::Input);
+    let tab = start_of(crate::listen::Source::Tab);
+    sk_unspy();
+    assert!(gone, "the spy removes setSinkId");
+    assert_eq!(input, (Start::Cancelled, false), "an input, no setSinkId");
+    assert_eq!(tab, (Start::Armed, true), "a tab");
+}
+
 /// The status of a growing song from an input names no tab.
 #[wasm_bindgen_test]
 fn the_status_of_a_growing_input_capture_names_no_tab() {

@@ -186,7 +186,7 @@ impl Grown {
         let params = Arc::new(SharedParams::new(2));
         params.set_growing(true);
         params.set_ready(ready);
-        Self::start_with(params, Growth::new(), paths, idle_ms)
+        Self::start_with(params, Growth::new(Start::Armed), paths, idle_ms)
     }
 
     /// Starts the reader of a song with the controls `params` and the
@@ -405,7 +405,7 @@ async fn a_stored_of_the_core_starts_a_read_at_once() {
     use crate::listen::growing::StemGrowth;
     fresh().await;
     plant(2 * B as usize, 0).await;
-    let core = StemGrowth::new(2);
+    let core = StemGrowth::new(2, Start::Armed);
     let (params, growth) = (Arc::clone(&core.params), Rc::clone(&core.growth));
     let song = Grown::start_with(params, growth, true, 10_000);
     pb_test_sleep(100).await;
@@ -416,6 +416,27 @@ async fn a_stored_of_the_core_starts_a_read_at_once() {
         song.until(2_000.0, |s| s.holds(0)).await,
         "the block was not read within 2 s of the stored"
     );
+    fresh().await;
+}
+
+/// M3 of `plans/active/play-while-stemming-files.md` (D2): a core made with
+/// `Start::Cancelled` has no automatic start.  Its reader holds the first
+/// block after a `stored`, and the song stays paused.
+#[wasm_bindgen_test]
+async fn a_core_made_cancelled_does_not_start_by_itself() {
+    use crate::listen::growing::StemGrowth;
+    fresh().await;
+    plant(2 * B as usize, 0).await;
+    let core = StemGrowth::new(2, Start::Cancelled);
+    assert_eq!(core.growth.start(), Start::Cancelled, "when it is made");
+    let (params, growth) = (Arc::clone(&core.params), Rc::clone(&core.growth));
+    let song = Grown::start_with(params, growth, true, 10);
+    let no_peaks = stem_protocol::Peaks::Columns(Vec::new());
+    core.stored(B as usize, usize::MAX, &[], &no_peaks);
+    assert!(song.until(3_000.0, |s| s.holds(0)).await, "block 0");
+    pb_test_sleep(50).await;
+    assert!(!song.playing(), "a start with no press");
+    assert_eq!(core.growth.start(), Start::Cancelled, "after the stored");
     fresh().await;
 }
 

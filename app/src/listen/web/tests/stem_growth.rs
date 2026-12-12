@@ -4,6 +4,7 @@
 
 use super::growing::{stem_names, stem_peaks};
 use crate::listen::growing::{StemGrowth, stem_columns};
+use crate::playback::Start;
 use std::sync::atomic::Ordering::Relaxed;
 use stem_protocol::Peaks;
 use wasm_bindgen_test::*;
@@ -16,7 +17,7 @@ fn store(core: &StemGrowth, frames: usize, peaks: Vec<Vec<(f32, f32)>>) -> Optio
 
 #[wasm_bindgen_test]
 fn a_new_core_grows_from_a_ready_count_of_zero() {
-    let core = StemGrowth::new(7);
+    let core = StemGrowth::new(7, Start::Armed);
     assert!(core.params.growing(), "growing");
     assert_eq!(core.params.ready(), 0, "the ready count");
     assert_eq!(core.params.stems.len(), 7, "the lanes");
@@ -27,7 +28,7 @@ fn a_new_core_grows_from_a_ready_count_of_zero() {
 
 #[wasm_bindgen_test]
 fn a_stored_sets_the_ready_count_and_takes_the_peaks() {
-    let core = StemGrowth::new(7);
+    let core = StemGrowth::new(7, Start::Armed);
     let first = store(&core, 300, stem_peaks(0, 1));
     assert_eq!(core.params.ready(), 300, "the first stored");
     assert_eq!(stem_columns(&core), stem_peaks(0, 1), "the first columns");
@@ -44,7 +45,7 @@ fn a_stored_sets_the_ready_count_and_takes_the_peaks() {
 
 #[wasm_bindgen_test]
 fn the_ready_limit_caps_the_ready_count() {
-    let core = StemGrowth::new(7);
+    let core = StemGrowth::new(7, Start::Armed);
     store(&core, 70_000, stem_peaks(0, 273));
     core.limit_ready(40_000);
     assert_eq!(core.ready_limit(), Some(40_000));
@@ -56,7 +57,7 @@ fn the_ready_limit_caps_the_ready_count() {
     assert_eq!(core.params.ready(), 40_000, "done");
     assert!(!core.params.growing(), "done ends the growth");
 
-    let under = StemGrowth::new(7);
+    let under = StemGrowth::new(7, Start::Armed);
     store(&under, 20_000, stem_peaks(0, 78));
     under.limit_ready(40_000);
     assert_eq!(
@@ -65,7 +66,7 @@ fn the_ready_limit_caps_the_ready_count() {
         "a limit never raises the count"
     );
 
-    let failed = StemGrowth::new(7);
+    let failed = StemGrowth::new(7, Start::Armed);
     store(&failed, 70_000, stem_peaks(0, 273));
     failed.fail();
     failed.limit_ready(40_000);
@@ -79,7 +80,7 @@ fn the_ready_limit_caps_the_ready_count() {
 
 #[wasm_bindgen_test]
 fn unusable_peaks_suspend_the_lanes_and_the_ready_count_rises() {
-    let core = StemGrowth::new(7);
+    let core = StemGrowth::new(7, Start::Armed);
     store(&core, 1_024, stem_peaks(0, 4));
     let no_field = Peaks::Unusable(Peaks::NO_FIELD.into());
     let line = core.stored(40_000, usize::MAX, &stem_names(), &no_field);
@@ -98,7 +99,7 @@ fn unusable_peaks_suspend_the_lanes_and_the_ready_count_rises() {
 
 #[wasm_bindgen_test]
 fn a_failure_pauses_the_player_and_clears_the_core() {
-    let core = StemGrowth::new(7);
+    let core = StemGrowth::new(7, Start::Armed);
     store(&core, 1_024, stem_peaks(0, 4));
     core.params.playing.store(true, Relaxed);
     core.fail();
@@ -123,7 +124,7 @@ fn a_failure_pauses_the_player_and_clears_the_core() {
 
 #[wasm_bindgen_test]
 fn done_with_a_whole_last_stored_ends_the_growth() {
-    let core = StemGrowth::new(7);
+    let core = StemGrowth::new(7, Start::Armed);
     store(&core, 300, stem_peaks(0, 1));
     assert!(core.done(Some((500, 500))), "the stems are whole");
     assert_eq!(core.params.ready(), 500, "the final frames");
@@ -134,7 +135,7 @@ fn done_with_a_whole_last_stored_ends_the_growth() {
 #[wasm_bindgen_test]
 fn done_with_a_short_last_stored_or_none_fails_the_core() {
     for (case, last) in [("short", Some((100, 200))), ("none", None)] {
-        let core = StemGrowth::new(7);
+        let core = StemGrowth::new(7, Start::Armed);
         store(&core, 100, Vec::new());
         core.params.playing.store(true, Relaxed);
         assert!(!core.done(last), "{case}: no stems");

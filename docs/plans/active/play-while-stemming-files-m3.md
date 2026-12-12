@@ -189,7 +189,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `separating_file_half`: pin, shown to fail.  With `draw_wave` for each lane in `paint_lane_wave`, it fails with "'separating_file_half' Image did not match snapshot. Diff: 201988".  The PNG did not change.
   * `separated_names` and its 5 asserts left.  `cargo test -p app` passes.
   * The comment on the two sources of the kind of growth is in `lanes_view`.
-* [ ] Step 2: the automatic start.
+* [x] Step 2: the automatic start.  Done 2026-12-12.
+  * `a_core_made_cancelled_does_not_start_by_itself` (`app/src/playback_tests/growing.rs`): failed first, with a `StemGrowth::new` that ignored `start`: "assertion `left == right` failed: when it is made", left `Armed`, right `Cancelled`.
+  * `the_core_of_a_capture_is_armed_only_with_live_stems` (`app/src/listen/web/tests/input.rs`): pin, shown to fail.  It passed before the change.  With `Start::Armed` for each source in `begin_capture_separation`, it fails with "assertion `left == right` failed: an input, no setSinkId", left `(Armed, true)`, right `(Cancelled, false)`.
+  * `playback::Growth::new` and `StemGrowth::new` take the start state.  `Link::new` takes no `live_stems` and calls no `cancel_start`.
+  * After the change, each wasm test of `app` whose name holds an "a" passed in Chrome: 431 passed, 4 filtered out.
 * [ ] Step 3: the status and the names.
 * [ ] Step 4: the paths.
 * [ ] Step 5: the lanes of the song of M2.
@@ -217,6 +221,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the team leader): the case "the lanes do not fit" has a test through the hook of `playback::refuse_for_test` (D6).  Reason: no real song reaches it with the constants of today, and the parent asks for the test.
 * 2026-12-12, agent (the implementer): the one painter is `app::paint_lane_wave(painter, rect, lane, color, growing)` (D1).  `growing` holds the view's frames, the span and the waveform of a lane that grows.  Reason: the caller asks `growing_lane_span` one time, and the lanes view needs the span for its spectrogram branch.  The function has no `mutants::skip`: it compiles for each target, and the snapshot covers it.
 * 2026-12-12, agent (the implementer): each of the 5 asserts of `separated_names` leaves, and no literal list is new (D1).  Reason: each test already has its names: one literal list of 7, or `names()[6..]` with `assert_the_stems_grow`, which compares `names()[..6]` with `stem_protocol::STEMS`, or `names()` with `STEMS`.
+* 2026-12-12, agent (the implementer): `Link::new` sets its `live_stems` to `core.growth.start() != Start::Cancelled` (D2).  Reason: the link keeps the fact of the time when it is made, since a later press of Play also gives `Start::Cancelled`.
+* 2026-12-12, agent (the implementer): each test that made a core with no capture's choice gives `Start::Armed`, the state of before.  The helper of `separating_file.rs` gives `Start::Cancelled`, since its core is that of a file.
 
 ## Outcomes and retrospective
 

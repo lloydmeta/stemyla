@@ -5592,7 +5592,12 @@ impl StemApp {
         self.drop_save_sources();
         self.growing_source = source;
         let shown = listen::growing::capture_shown(&store);
-        let core = listen::growing::StemGrowth::new(shown.lanes.len());
+        let start = if listen::live_stems(source, listen::devices::has_sink_id()) {
+            playback::Start::Armed
+        } else {
+            playback::Start::Cancelled
+        };
+        let core = listen::growing::StemGrowth::new(shown.lanes.len(), start);
         self.load_song_with(shown, Some(std::rc::Rc::clone(&core)));
         let link = std::rc::Rc::new(listen::growing::Link::new(
             core,
@@ -5600,10 +5605,7 @@ impl StemApp {
             earlier_session,
             earlier_name,
             self.step_frames() as u64,
-            (
-                source,
-                listen::live_stems(source, listen::devices::has_sink_id()),
-            ),
+            source,
         ));
         let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let posted = self.separator.as_mut().and_then(|sep| {
