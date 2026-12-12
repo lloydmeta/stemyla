@@ -180,7 +180,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `cargo run -p xtask -- e2e capture-separate --browser chrome`, with the f16 model file: passed.
   * `cargo run -p xtask -- e2e capture-play --browser chrome`, with the f16 model file: passed.
   * The acceptance commands: the diff of `protocol`, `worker`, `decoder`, `writer`, `xtask/e2e` and `xtask/src/e2e` from `e490ed5` is empty.  The grep of the `.part` text finds only `store_meta.rs`.  The grep of the old names finds nothing.  `app/tests/snapshots` has one new PNG and no changed PNG.  The diff of `engine/src` is one hunk in the test module of `player.rs`.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-12, in 4 rounds.  The log is `docs/reviews/play-while-stemming-files-m2.md`.
   * 2026-12-12, round 1 at `cca5327`: 25 findings.  They are 4 confirmed should-fix, 1 pre-existing should-fix, 9 nits, and 11 missed mutants refuted as wasm32-only code.  Mutants: full, tested 44, caught 22, missed 11, unviable 11.
   * 1-1: `StemApp::separate_off_text` and `StemApp::save_off_text` give the off text of "Separate 6 stems" and of the save.  The wasm test `the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems` reads them for the song of a file and of a capture.  With the two places put back to the capture's text, it failed with `left: "Wait for the end of listening."`, `right: "Wait for the end of the separation."`.  With only the save put back, it failed with `left: Some("Wait for the end of listening.")`, `right: Some("Wait for the end of the separation.")`.
   * 1-2: `listen::GROWING_HOVER` is `LISTENING_HOVER`.  The text stays.
@@ -208,6 +208,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 3-2: D6 and the list of the readers after the change name `capture_live`.
   * 3-3: the comment of the length in `transport` names the song of a capture.
   * 3-6: the doc of the click test says that the count of `lane_rects` is the pin of the playhead.
+  * 2026-12-12, before round 3, at `d053208`, on the M2 Pro: `web-test` passed in Chrome 158 and in Safari 27.2, with 432 tests of the `app` lib in each.  `e2e capture-separate` and `e2e capture-play` passed in Chrome with the f16 model file.  `check --tier push`: 12 passed.
+  * 2026-12-12, round 4 at `8d8cd3c`, with the late rule: 2 findings, each a nit on sentence lengths (4-1, 4-2), each `reported, not fixed`.  No blocker and no should-fix.  `memory-reviewer` had no finding.  Mutants: full, tested 3, caught 3, missed 0.  No fix commit.  Round 4 meets the stop rule of decision 0024.
+  * 2026-12-12, at `8d8cd3c`: `web-test --browser safari separating_file` and the same in Chrome: 5 passed in each, with the loop test of round 3.
 
 ## Surprises and discoveries
 
@@ -243,4 +246,33 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Outcomes and retrospective
 
-To be written at the end.
+Written on 2026-12-12.
+
+Achieved:
+
+* One builder, `listen::growing_stem_lanes`, makes the stem lanes of each growing song.  `store_meta::stem_part_path` and `stem_part_paths` give the `.part` paths.  A capture and a file use both.
+* The parts of a capture have names that say so: `growing::capture_shown`, `CAPTURE_LANES`, `capture_lane_paths`, `StemApp::capture_live` and `listen::LISTENING_HOVER`.
+* `listen::separating_shown` makes the shown song of a file's separation: the stem lanes, the "original" of `with_original_files`, and a mix overview.
+* `listen::Grows` is the kind of growth, and `listen::allowed` is one rule of it.  A file keeps its opens.  The off texts of "Separate 6 stems" and of the save name the separation.
+* `growing::LiveSong` is the one growing state of `StemApp`: a capture's link, or the core of a file.  Production code makes only the capture's case; M3 makes the other.
+* The lanes view of a file's song spans the song.  Each stem lane draws to the playable edge, then the band.  The "original" lane and the mix lane draw whole.  A seek and a loop clamp, and tests pin both.
+* The engine did not change.  A pin shows that a growing song of known frames holds at the edge, and plays to its end after the growth.  The RT-1 test also plays stored lanes beside one lane in memory.
+* No message changed, and no behaviour of a capture changed.  One new snapshot, and no changed one.
+* The checks at `d053208`: `web-test` passed in Chrome and in Safari, and `e2e capture-separate` and `capture-play` passed in Chrome.
+
+Not achieved, and left for later milestones:
+
+* No production code opens the song of a file.  M3 does the open, the status text and the drop of the live state at a change of the song.
+* `growing_source`, `growing_row` and `follow_growing` keep general names (finding 3-5).  M3 decides the status row of a file, and their names with it.
+* `CAPTURE_LANES` is a second list of the lane names of a capture (finding 1-12).  M4 replaces its one compare.
+* The parent's M3 section has the memory rules of the live song of a source of several lanes in memory (finding 2-1).  M3 must pin them with tests.
+* No test reads the off texts at the controls themselves (TD-122).
+
+The review: 4 rounds, 22 agents, 1,234,488 tokens without one validator that a usage limit stopped, 1 intervention.  45 findings: 5 confirmed and 3 pre-existing should-fix, 23 nits, and 14 missed mutants, each refuted as code for wasm32 only.  One finding was significant: 2-1, on the plan text of M3.  Round 4 fixed nothing.
+
+To do differently:
+
+* The plan named the behaviours that needed no code change ("a seek and a loop clamp"), and asked for a pin of the seek only.  Round 3 found the loop with no test.  A plan that states a behaviour names its test, also when the code does not change.
+* D5 kept the name `GROWING_HOVER`, and D7 kept `growing_live`, for parts that became a capture's.  Rounds 1 and 2 renamed them.  When a design makes a general part a capture's, list each name that it leaves behind.
+* The plan did not ask what the new shown song costs in memory before M3 uses it.  The orchestrator asked in round 2, and the answer became plan text of M3.  Ask the memory question of a new song-sized value in the milestone that makes it.
+* A wait loop of the team leader matched its own command line, and did not end.  Wait on a fact of the repo, such as the commit subject, not on a process pattern that the loop's own text holds.
