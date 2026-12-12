@@ -1,0 +1,223 @@
+# Play the stems of a file while it separates, M5: the end on the same player, the browser check and the docs
+
+## Purpose
+
+This is the milestone plan for M5 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M5 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+
+After M5, the sound of a file's live song does not stop at the end of its separation.  The lanes of the separated song go on the player, the `SharedParams` and the reader of the live song.  Mute, solo, tempo, the loop and the playhead stay.  A capture and a file end through one move of the stems and one function that keeps the player.  A browser scenario with the real model checks the blocks that play before the end.  No message changes (PROTO-1).  No code of `engine/src` changes.  The memory path keeps its preview lanes (decision 3), with an entry in `docs/tech-debt.md`.
+
+## Context and orientation
+
+The state at the start, on 2026-12-13, at commit `e6e88aa` on the branch `play-while-stemming-files`.  The parent plan's terms apply.  `plans/completed/play-while-stemming-files-m4.md` tells what M4 gives.  All code below is in `app/src/lib.rs`, unless a file is named.
+
+* `separation_stored` ends each job of the storage path.  For a capture's job whose link has the session of the job, it calls `keep_growing_stems` and returns.  For each other job, its own task moves the stems.  With a `LiveSong::File`, that task calls `store::keep_stored_stems_paused` with the `Growth` of the live core and no cut.  Else it calls `store::keep_stored_stems`.
+* `keep_growing_stems` is the end of a capture's job.  It differs from the task of `separation_stored` in these parts: the cut of the trim (`link.limit()`, `store::StemCut`); it reads no stem lanes, and only makes the overviews; `link.set_kept()`; `end_growing_if_due`; `of_growing: true` in the `StoredSeparation`.
+* `stored_stems_arrived` reads `of_growing` in one arm: with no stems to show and no capture link, the end's open gave the status already.
+* A capture ends in the open of the inbox (`apply_inbox`): `take_growing_end(&song)`, then `keep_growing(song)` or `open_song(song)`.  `take_growing_end` reads `capture_link()`, compares `link.session()` with `self.session`, reads `link.core.failed()`, and compares the lane names with `listen::growing::CAPTURE_LANES`.
+* `keep_growing` puts the lanes of the kept song on the same player.  It sets the store of the song, makes the lanes (`make_lanes`), makes a `MixFollower`, sets the status to `song_text`, and logs "listen: the capture is kept with the same player, N lanes".
+* A file ends in `show_separated`: `take_live_end` drops the `LiveSong::File` and gives the carry, then `carry_across(carry, load_song)` makes a new player.  So the sound stops for a moment.  `show_separated` logs "separator: N stems in" at its start and "with the stems shown" at its end.
+* `core.done` ends the growth in the separator's `onmessage`: `params.growing()` is false, and the ready count is the song's frames.  After the paused move, the reader has the `.wav` paths (`playback::Growth::paths`).
+* `StemGrowth::new` (`app/src/listen/growing.rs`) turns on the log of `?checkreads=1` for each core.  So the reader of a file's live song logs its blocks already.
+* `xtask/src/e2e/capture.rs` has the parts of `e2e capture-play` that read those lines: `BlockRead`, `block_read`, `past_the_edge`, `blocks_that_differ`, `SLICE_HASHES` and `kept_file`.  `ends_the_keep` and `shows_six_stems` match the log line of `keep_growing`.
+* `e2e separate` (`xtask/src/e2e.rs`) separates a clip of 2 s, paused, at a chunk of 16,384 samples.  `long_song` makes a song of some minutes.
+* TD-122 (`docs/tech-debt.md`) says that no test reads the off texts at the controls.  The highest number of an entry there is TD-129.
+
+## Plan of work
+
+### How the team works
+
+The team leader wrote this plan, has it reviewed, and runs the review rounds.  One implementer (a `general-purpose` subagent) does the steps and the review fixes.  It starts no other agent.  Before each commit it runs `cargo run -p xtask -- check --tier commit` (GIT-2).  It commits signed (`git commit -S`), with the attribution lines that the team leader gives.  It never pushes.
+
+Each new test fails first, on an assert.  For a test of a function that does not exist yet, first add the function with a body that gives an empty or default value.  A pin is a test of a behaviour that M5 keeps: it passes before and after.  For each pin, change the code in the working tree to show that the pin can fail.  Record the failure text in Progress.  Then restore the file.
+
+No expected value of an existing assert changes, but for these: the text of the log line of the same player, and each assert of M4 that reads the new player at the end of a file's live song.  Progress names each.
+
+The DRY rules of the parent plan apply ("Plan of work").  For M5:
+
+* One end of a job of the storage path: `keep_growing_stems` leaves, and no second task moves stems.
+* One function decides whether the same player stays, with one condition for a capture and a file.
+* One function puts the lanes of the kept song on the same player.  It has two callers.
+* `take_live_end` leaves: the one function of the end gives what M4 took from it.
+* No guard has no real path.  When the plan names a branch, the implementer asks first which input reaches it.  With no real input, a test pins the fact and no branch is written.
+* A name that serves a capture and a file does not name a capture.  A part that only a capture uses says so.
+* The e2e helpers that a file's scenario shares with `capture-play` are called, not copied.
+
+After a removal, search each doc and comment for the names and the words of the removed path, in the same commit.
+
+A doc that a step makes wrong changes in that step's commit (DOC-1).  The implementer does not edit `CLAUDE.md`, `.claude/**` or the parent plan.  It gives each such change to the team leader as text.
+
+No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` changes.  No file of `engine/src` changes.  No message changes.  If a step seems to need one of these, the implementer stops and reports.
+
+Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutants::skip)]`, as `.cargo/mutants.toml` asks.
+
+### The design
+
+* D1, one end of each job of the storage path.  `separation_stored` has one task for each job.  `keep_growing_stems` leaves.
+  * One private helper gives the growing reader of the job that ends: the core whose reader pauses for the moves, the cut, and the link of a capture.  For a capture's job whose link has the session of the job, it gives `link.core`, the cut of the trim and the link.  For a job that ends while `self.growing` is a `LiveSong::File`, it gives that core, no cut and no link.  Else it gives none, and the move is `store::keep_stored_stems`.
+  * The parts of a capture that stay in the task, each behind the link: the frames of the overviews are the frames of the cut; the task reads no stem lanes (the end's open reads the session); `link.set_kept()`; `end_growing_if_due`.
+  * The order of a capture's parts stays: the move; the overviews, if the stems are kept; `set_kept`; the write of the inbox; `end_growing_if_due`.  Reason: `follow_capture` calls `end_growing_if_due` in each frame, and `Link::end_due` reads `kept`.  A `set_kept` before the overviews lets the end's open start with no overviews.
+  * `reading_stems`, `placing_graphs` and the guard follow from "the task reads the stems", which is false for a capture.  A capture's job has no stem graphs (`job_for_graphs`).
+  * `of_growing` leaves, and its one reader asks `job.is_capture()`.  Reason: the plan review found no real path where the two differ.  A capture's link drops only after the core failed, after `set_kept`, or with a job that ends with no stems.  The opens are off while a capture grows.  So `separation_stored` runs for a capture's job only with its link.  The implementer checks this first.  If a real input gives a capture's job with no link there, the field stays, with a capture's name, and a test pins that input.
+* D2, one decision of the end.  One function of `StemApp` ends the growing song for its kept song, and says how (this plan calls it `take_growing_end`, with a result of three cases).
+  * The cases: the song is not the end of the growing song; the same player stays; a new player is made.  The result is a `pub` type of `app/src/listen.rs`, as `Grows` and `Carried` are, and the pure condition below gives its last two cases.  So each case is made on each target, and the native build has no unused case.
+  * The function gives "not the end" when `self.grows()` is not the kind of the caller.  So `Grows::No` needs no arm, and no caller gives it.
+  * The caller names the kind of the end that it is, as a `listen::Grows`, with no new type: the open of the inbox is the end of a capture, and `show_separated` is the end of a file.  Reason: an open of another session can come while a file's live song shows.  That song can have the names of the live song, and each lane stored.  It is not the end.
+  * A capture's end also needs `link.session() == self.session`, as today.  A file's end needs only that `self.growing` is a `LiveSong::File` (the parent, M4).
+  * The function drops the growing state in the last two cases, as `take_growing_end` and `take_live_end` do today.
+  * The same player stays on one condition, for each kind: the core did not fail, the lane names of the kept song equal those of the shown song, and each stem lane of the kept song is a stored lane.  The stem lanes are the lanes whose names are in `stem_protocol::STEMS`.  The condition is a pure function of `app/src/listen.rs` for each target, if the types allow it.
+  * For a capture, the stored part is new.  The end's open reads each stem as a stored lane of its `.wav` file (`store::stem_paths`).  A stem comes in memory there only when its file is damaged (`store_meta::stem_lane_file`).  So the capture tests are the pins, and no new test of a capture is needed for this part.
+  * `growing::CAPTURE_LANES` leaves production code.  If only tests use it, it moves to the tests.
+  * `end_growing_if_due` serves only a capture: it takes a `Link`, and opens the capture.  It gets a capture's name in the commit of step 2.
+  * `show_separated` compiles for each target, and the growing state is for wasm32 only.  On native, the answer is always "no growing song".  The `cfg` sits in one place, as in `take_live_end` today.
+* D3, one function for the same player.  `keep_growing` gets a general name (this plan calls it `keep_on_player`) and two callers.
+  * It does what it does today, but for the mix follower.  It makes no player and no `SharedParams`.  So mute, solo, the tempo, the loop, the playhead and the play state stay.
+  * The mix follower.  Today `keep_growing` makes it with `MixRecipe::as_heard` of the kept controls.  That says that the mix lane shows the mix as heard.  But the mix lane shows the mix overview of the song: each lane at full volume, and each `DERIVED` lane off.  After a mute or a solo while the song grew, the follower then finds no difference, and the mix lane stays wrong until the next change of a control.  In `load_song_with` the same call is right, since the controls are new.  So on the same player, the follower starts with the recipe that the mix overview shows.  The follower then makes the mix as heard.  A capture has this fault today, and the one function repairs it for both.
+  * One function of `app` gives that recipe: `MixRecipe::new` with 1.0 for each lane and 0.0 for each `DERIVED` lane.  `load_song_with` and `keep_on_player` both call it, so one source says what `make_lanes` drew.  `separation_input` and `classic_read_first` write the same rule inline today.  The implementer checks that each is the same rule; each that is calls the function, in the commit of step 2.  The native test: after `load_song` of a song with a `DERIVED` lane, the recipe that the follower shows equals `MixRecipe::as_heard` of the controls of the app.  The test makes no controls of its own.  `MixRecipe` is a type of `engine`, which does not change.
+  * When `make_lanes` shows no mix, the follower is `MixFollower::unshown()`, as today, and makes the lane.  `store::stem_lanes` gives no mix overview when the overviews cannot be made, also with each stem stored.
+  * Its log line names no capture: "song: kept with the same player, N lanes".  The same commit changes `ends_the_keep`, the text of its check and the lines of its tests in `xtask/src/e2e/capture.rs`.  `shows_six_stems` matches "kept with the same player, ", which the new line holds, so it does not change.
+  * Its status is `song_text`, as today.  The caller of a file then puts "Separated into N stems in S s." before it, with the notes, as `show_separated` does after `load_song`.  No UI text is new.  After a load, the status also names the output device; after the same player it does not, as for a capture today.  A test reads the whole text.
+* D4, the end of a file in `show_separated`.
+  * After `with_original_files`, `show_separated` asks the function of D2.  For the same player, it calls `keep_on_player(separated)`.  `keep_on_player` stays for wasm32 only, as `keep_growing` is today, and that arm of `show_separated` has the `cfg`.  For a new player, it calls `carry_across` with the whole carry and `load_song`, as in M4.  For no growing song, it calls `carry_across` with `Carried::head_only`, as today.
+  * The two log lines stay at their places: "separator: N stems in" and "with the stems shown".
+  * The growth ended at `done`, and the ready count is the song's frames (`StemGrowth::done`).  The end sets no ready count (no new call of `set_ready`).
+  * MEM-1.  The kept song takes the "original" of the live song (`with_original_files`).  `make_lanes` makes no mix for a song with a stored lane that is not derived (`sources_in_memory`).  Each stem of the kept song is stored, so the end on the same player makes no mix.  A test pins it for a source of several lanes in memory.
+  * The reader of the kept song stays a reader of a growing song for the life of the song, as for a capture today.  It gets each lane's `File` again before each block, and logs the `?checkreads=1` lines after the end.  That is correct.  `docs/ARCHITECTURE.md` says so.
+  * MEM-4.  The same reader stays, so no second read-ahead buffer exists at the end.  The test of M4 reads the high water at the end already.
+  * A failed move.  `store::stem_lanes` reads a stem that did not move into memory, when the song is within the memory limit.  Then one stem lane is not stored, and the song opens with `load_song` and the whole carry.  With a song above the limit, the stems cannot be opened, and the restore of M4 runs.
+* D5, the browser check: a new scenario, `e2e separate-play`.
+  * Reason for a new scenario.  `e2e separate` has a clip of 2 s, a paused player and a chunk of 16,384 samples.  Its checks of the preview lines and of the memory read that run.  M5 needs a song longer than the run, that plays, at the default chunk, with `?checkreads=1`.  One scenario with both would have two clips and two runs of the model.
+  * The song is `long_song` of 2 minutes.  The length is a constant, and its doc gives the reason of the next bullet.  The query is `checkreads=1`.  Chrome gets the arguments of `separate`.
+  * A slow run.  The page logs "audio stats" only while it plays, and logs "playback: playing stopped" at the song's end.  If the separation runs at or under the speed of the song, the playhead is at the edge at `done`, and the play ends soon after.  So the scenario reads the playhead of the last "audio stats" line before the end line, of those from the open of the live song.  If it is within 15 s of the song's end, the run was too slow for the check of the end.  The scenario then fails with that reason in one line, not with "playing stopped".  On the M2 Pro the separation runs at about 2 times the speed of the song.
+  * The clicks.  "Separate 6 stems" is before Play in the top bar (`StemApp::transport`), so `--separate-x` holds while the song plays; the implementer checks it on a screenshot.  `--play-x` was measured with no model loaded, and the model's controls move Play.  So the scenario clicks Play at `--play-x` before the drop of the model, and the song plays while the model loads.  The drop of the model changes no song and no player (`handle_drops`).  If a run of the implementer shows that the model load is near the length of the song, the order becomes model, Play, Separate.  The implementer then measures the x of Play with the model loaded, as a constant with its date, as `MODEL_LISTEN_X` of `xtask/src/e2e/capture.rs` is.
+  * The run: drop the song, wait for "song kept in browser storage as session" (60 s), and take the session.  Click Play, and wait for a line that `played_a_second` takes (60 s), as `smoke` does.  Load the model with `drop_model`, `ends_the_model_load` and `model_loaded` (1,200 s, as in `separate`).  No seek is needed: the open of the live song puts a playhead past the edge at 0:00.  Click "Separate 6 stems".  Wait for "song: 7 lanes shown", the open of the live song.  Wait for "separator: 6 stems in", the end line.  Wait for "with the stems shown", which comes on each path of the end.  Wait for an "audio stats" line after it.
+  * Each wait ends on a failure too, and has its seconds.  The waits for the open and for the end line also end on a page error (`is_page_error`) and on a line of `FALLBACK_LINES`; the end line has `MODEL_RUN_SECS`, as in `separate`.  The wait for "with the stems shown" ends on a page error (`holds_or_error`).  The wait for the last "audio stats" line also ends on "playback: playing stopped" (`stopped_at`).
+  * The checks, each a pure function with a native test in `xtask`:
+    * The job ran on the storage path, with no fallback (`no_fallback_check`).
+    * From the click of Separate, the log has one "lanes shown" line (`one_open`).
+    * From the click of Play to the "audio stats" line after the end line, the log has no "playback: playing stopped".  A stop before the open of the live song fails with its own reason in one line: the song ended before the stems could play.
+    * The rule of a slow run and the check of the play through the end read only the "audio stats" lines from the open of the live song.
+    * The rule of a slow run is judged first.  Then: the playhead of the first "audio stats" line after the end line is above that of the last one before it.  The note gives both values.
+    * The line of the same player lies between the end line and "with the stems shown".
+    * The reads to compare: each `checkreads:` line before the end line, with `growing true`, of a stem lane.  There is at least one for each stem.
+    * None of them is past its playable edge (`past_the_edge`).
+    * The SHA-256 of each equals that of the same bytes of `sessions/<session>/stems/<lane>.wav` after the end (`SLICE_HASHES`, `blocks_that_differ`).
+    * The line of the same player names 7 lanes.
+    * The checks that exist are called, not written again: `one_open`, `no_fallback_check` and `past_the_edge`.  New functions, each with a native test, are only these: the reads to compare, no stop in the window, the play through the end, the rule of a slow run, and the stem part of `kept_file`.
+    * No page error.
+  * The shared helpers stay in `xtask/src/e2e/capture.rs`, and the new scenario calls them.  `SLICE_HASHES` becomes `pub(super)` for that.  `kept_file` maps "original" to a capture's file, so its stem part becomes one function that both use.  The scenario is one new file, `xtask/src/e2e/separate_play.rs`, as the other scenarios with their own file.
+  * The arms: `SCENARIOS`, `scenario_limit_secs` (the GPU limit), the dispatch, the module doc of `xtask/src/e2e.rs`, the usage text, `README.md` and `docs/references/local-browser-testing.md` ("The model").  Also a test of `xtask/tests/e2e_cli.rs` that the scenario fails before a browser starts, as for `capture-play`, with its name in the sentence of `docs/tech-debt.md` that lists those tests.  CI does not run it: it needs a GPU and the model.
+  * Safari: one run with `--browser safari`.  If it cannot run, the reason goes to "Not verified".
+* D6, the off texts at the controls (TD-122).  The parent asks for the test "if it is a small change".
+  * The rule of "small": a wasm test that draws the top bar in at most two egui passes with one pointer event, and reads the hover text of the controls, with no new production code but a change of visibility, and no new harness.  The implementer gives it at most 60 minutes.
+  * If it is small, the test lands, and TD-122 loses that part.  If it is not, no code lands, and TD-122 gets one sentence that says what the try found.
+* D7, the debt of decision 3.  `docs/tech-debt.md` gets a new entry, with the first number above the highest one: the stems of the memory path do not play while the separation runs.  It names the parent's decision 3, what guards the path (the tests of the preview lanes), and the fix (a source type of the player for samples that grow).
+* D8, the docs (DOC-1).  `docs/ARCHITECTURE.md`, "A growing song": the paragraph of the end of a file (the sentence "M5 of that plan removes the stop") and the paragraph of the end of a capture (`keep_growing`, the log line).  Also the sentence on MEM-4 of the paragraph of the restore ("each end replaces it again"): the end on the same player keeps the one buffer.  `README.md`: the scenario, and each sentence on the end of a separation that is now wrong.  The doc of `StemGrowth::new` names both scenarios.  The module docs of `app/src/listen/growing.rs` and `app/src/listen/web/tests/separating_file.rs`.
+* D9, what M5 does not do.
+  * No change of `engine/src`, `worker/`, `decoder/`, `writer/`, `protocol/` or a message.
+  * No play of the stems on the memory path (decision 3).
+  * No status text for an open that went stale at the start of a capture (the notes of M4): it is a product change, and no line of the M5 section asks for it.
+  * The engine's read bound stays a number in an app test (finding 2-7 of M4): `engine/src` does not change in M5.
+
+Each simpler form that this design does not take, with the proof:
+
+* A general condition with no stored part, as a capture has today.  It fails for a file: a stem that did not move comes in memory, while the reader keeps its `.part` path (the parent, M5).
+* The function of D2 with no kind from its caller.  See D2: an open of another session while a file's live song shows would keep the player.
+* The check with the real model inside `e2e separate`.  See D5.
+
+### Steps
+
+Each step is one signed commit, or more.  Each leaves `cargo test -p app` and the wasm32 clippy line of `CLAUDE.md` green.  The wasm tests run with `cargo run -p xtask -- web-test --browser chrome <filter>` (`docs/references/local-browser-testing.md`).  The tests of a file's live song are in `app/src/listen/web/tests/separating_file.rs`, with the fake separation worker.
+
+1. One end of a job of the storage path (D1).
+   * Pins first: the tests of the end of a capture's job (`app/src/listen/web/tests/growing.rs`, `app/src/store.rs`) and `done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state`.  Name the test that covers each part of a capture: the cut, the overviews with the cut frames, `set_kept` and the end's open.  Show that each fails with the joined task less that part.  If a part has no test, write the pin first.
+   * `of_growing` leaves, by D1.  The pin is the test of the end's open that comes first, as in a hidden tab (finding 2-1 of M3 of listen-along).  Name it, and show that it fails with the arm removed.
+   * Then `keep_growing_stems` leaves.  `grep -c "fn keep_growing_stems" app/src/lib.rs` gives 0, and `grep -c "keep_stored_stems_paused(" app/src/lib.rs` gives 1.
+2. The decision of the end and the same player, for a capture (D2, D3).  No behaviour of a file changes in this step.
+   * Native tests first of the pure condition: equal names with each stem stored; other names; a stem in memory; a failed core.
+   * In this step, the function of D2 serves only the open of the inbox.  It reads the capture's link, as today, and uses the pure condition with the names of the shown song.  It takes no kind yet: a parameter with one value is not written.  `keep_growing` gets its general name and its log line.  The matchers of `xtask/src/e2e/capture.rs` and their tests change in this commit.
+   * Pins: the capture tests of the same player and of the fallback pass.  Their asserts of the log line change only in the text.  Show that one fails with a condition that is always false.
+   * A native test first of the recipe function of D3.  `load_song_with` calls it in this step.
+   * A wasm test first, of the mix follower: mute a stem of a growing capture before the end (the `between` hook of `end_around`).  After the end with the same player and the frames of the follower, the mix lane has the columns of the mix as heard.  It fails first with today's recipe.  It has control asserts, so it cannot pass with no run: the run reached the end with no early return of the harness, and the mix lane shows a mix before the follower runs.  If the harness of a capture gives the kept song no mix overview, the follower is `unshown` and the test cannot fail.  Then this test of a capture is not written, the test of step 3 covers the one function, and Progress says so.
+   * A wasm pin: an open of another session whose song has the 7 names, each lane stored, while a file's live song shows.  The live state drops, and a new player is made.  Step 3 shows that it fails with a function that takes no kind.
+   * `grep -rn "CAPTURE_LANES" app/src` finds no line outside test code.
+3. The end of a file on the same player (D4).  The function of D2 gets the kind and its second caller here.  Show that the pin of step 2 fails with a function that takes no kind.  Wasm tests first, each through frames of the app:
+   * After `done`: the `SharedParams` are those of before `done` (`Arc::ptr_eq`), the reader is the same.  `growing` is off, and `params.growing()` is false.  Each stem lane has the columns of its final overview.  A seek past the old edge fills a block with the bytes of the `.wav` file.
+   * Mute, solo, the tempo, the loop, the playhead and the play state of before `done` stay.  The "original" stays muted.
+   * With a stem muted before `done`: after `done` and the frames of the follower, the mix lane has the columns of the mix as heard.
+   * The status is "Separated into 6 stems in S s." and the song text, with the notes.
+   * A failed move, with a song within the memory limit.  The spy of the moves (`sf_spy_moves`) gets a way to reject one `move` or each `move`, so the `.part` file stays.  A removed `.part` file is the wrong case: the stems then cannot be opened, and the restore runs.  The stem comes in memory, the song opens with `load_song`, and the play state, the playhead and the loop are carried.  The test is written before the production change of this step, and passes there, so it is a pin: show that it fails with a condition that does not read the stored lanes.
+   * With no mix overview of the kept song: the follower is `unshown`, and makes the mix lane.
+   * `the_live_song_holds_one_read_ahead_buffer_at_a_time` asserts that the buffer of the live song is gone at the end.  On the same player that buffer stays, and the high water stays 1.  That assert and the doc of the test change here.
+   * The asserts of M4 that read a new player at the end change to the same player.  Progress names each.
+   * `take_live_end` leaves: `grep -c "fn take_live_end" app/src/lib.rs` gives 0.
+   * The docs of the end (D8) are in this commit: `docs/ARCHITECTURE.md` and `README.md`.
+4. Memory at the end on the same player (D4).
+   * For a source of several lanes in memory, on the end with the same player: the columns of the mix lane are those of the mix overview of the kept song, so `make_lanes` made no mix.  `the_separated_song_shares_the_mix_of_the_live_song` still passes.
+   * A pin of the condition as the guard of MEM-1 and MEM-4.  The input: the same source, each of the 6 moves rejected, the song within the memory limit.  Each stem then comes in memory, and `make_lanes` mixes them.  The end opens with `load_song`, which drops the live player and the reader first.  The "original" of the kept song is the mix of the live song (D4), and `show_separated` holds the old song across the load.  So inside `make_lanes` (`probe_lanes_for_test`), each channel of that mix has those holders and the test, and the live player holds it no more.  The probe reads the count (`Samples::handles`), as in `a_restore_drops_the_mix_of_the_live_song`.  The implementer records the number of the right path.  Show that it fails with the condition of D2 forced true: the count is then higher by the source of the live player.  One stem in memory does not show it: `sources_in_memory` gives none when a lane that is not derived is stored.
+5. `e2e separate-play` (D5).
+   * Native tests first of each new pure function, in `xtask`: the reads to compare, no stop in the window, the play through the end, the rule of a slow run, and the stem part of `kept_file`.  Each fails first with a stub.  `one_open`, `no_fallback_check` and `past_the_edge` exist, and are called.
+   * The scenario and its arms.  The tests of `xtask` that list the scenarios pass.
+   * Run it in Chrome with `--weights third_party/models/bs_roformer_sw.f16.safetensors`.  Record the counts of the reads, the times and the notes in Progress.
+6. The off texts (D6) and the debt (D7).  Record the time that the try of D6 took.
+7. The docs (D8) changed in the steps that made them wrong.  Here: `cargo run -p xtask -- docs-check` passes, and a search finds no doc and no comment that names a removed item.
+8. The checks.  Record each result in Progress.
+   * `cargo run -p xtask -- check --tier push`, and `cargo build -p xtask`.
+   * `cargo run -p xtask -- web-test` in Chrome and in Safari.
+   * `cargo run -p xtask -- e2e separate-play`, `separate`, `capture-separate`, `capture-play` and `capture-input` in Chrome, with the model file where the scenario takes it.
+   * `cargo run -p xtask -- e2e memory-budget` one time in Chrome, with its numbers in Progress: it measures the page's growth to show the stems, through the changed end.
+   * `cargo run -p xtask -- e2e separate-play --browser safari` one time.
+   * The steps for the maintainer's check by hand, as text for the team leader.
+
+### Acceptance
+
+* `cargo test -p app` and `cargo test -p xtask` pass, with the native tests of steps 2 and 5, and with no changed PNG.
+* `cargo run -p xtask -- web-test` passes in Chrome and in Safari, with the wasm tests of steps 1 to 4.  They cover the two wasm tests of "Acceptance" of the parent's M5 section.
+* `e2e separate-play` passes in Chrome on this Mac's GPU.  The Safari run passes, or "Not verified" has its reason.
+* `e2e separate`, `capture-separate`, `capture-play` and `capture-input` pass in Chrome.
+* Each new test failed first on an assert, or is a pin that was shown to fail.  Progress names the failure text of each.
+* No message and no engine change: `git diff e6e88aa --stat -- worker decoder writer protocol engine` is empty.
+* One end: `grep -c "fn keep_growing_stems\|fn take_live_end" app/src/lib.rs` gives 0.
+* No new flag: `StemApp` and `SeparationJob` have no new `bool` field.
+* No new call of `set_ready`: `git diff e6e88aa -- app/src | grep '^+' | grep set_ready` finds nothing outside test code and comments.
+* `git diff e6e88aa --stat -- app/tests/snapshots` shows no changed file.
+* `cargo run -p xtask -- docs-check` and `cargo run -p xtask -- check --tier push` pass.
+
+## Validation and acceptance
+
+The commands of "Acceptance" above.  The review rounds follow decision 0024, through `/review-rounds e6e88aa <round> "<criteria>"`.  The criteria are the M5 section and the DRY rules of the parent plan, and this plan.
+
+## Idempotence and recovery
+
+Each step is a signed commit on `play-while-stemming-files`.  A session that resumes reads Progress below, then `git log e6e88aa..HEAD`.  M5 changes no message and no stored file.  A revert of its commits gives the tree of `e6e88aa`.
+
+## Progress
+
+* [ ] Step 1: one end of a job of the storage path.
+* [ ] Step 2: the decision of the end and the same player, for a capture.
+* [ ] Step 3: the end of a file on the same player.
+* [ ] Step 4: memory at the end on the same player.
+* [ ] Step 5: `e2e separate-play`.
+* [ ] Step 6: the off texts and the debt.
+* [ ] Step 7: the docs.
+* [ ] Step 8: the checks.
+
+## Surprises and discoveries
+
+* 2026-12-13: `StemGrowth::new` turns on the log of `?checkreads=1` for each core.  So the hook of the e2e check needs no page code.
+
+## Decision log
+
+* 2026-12-13, agent (M5's team leader): the browser check is a new scenario, `e2e separate-play`, not a part of `e2e separate`.  Reason: D5.
+* 2026-12-13, agent (M5's team leader): the function of the end takes the kind of the end from its caller.  Reason: D2.
+* 2026-12-13, agent (M5's team leader): the log line of the same player is "song: kept with the same player, N lanes".  It names no capture, and the matchers of `e2e capture-separate` and `capture-play` change with it.
+* 2026-12-13, agent (M5's team leader), plan review P1-1: on the same player, the mix follower starts with the recipe that the mix overview shows.  Reason: the kept controls can have a mute or a solo, and `MixRecipe::as_heard` of them hides the difference.  It repairs the same fault of a capture.
+* 2026-12-13, agent (M5's team leader), plan review P1-6: `of_growing` leaves for `job.is_capture()`, unless step 1 finds a real input where the two differ.
+* 2026-12-13, agent (M5's team leader), plan review P1-4: `e2e separate-play` fails with its own reason when the separation was too slow for the check of the end.
+* 2026-12-13, agent (M5's team leader), plan review P2-5: one function of `app` gives the recipe that `make_lanes` drew, for `load_song_with` and for the same player.
+* 2026-12-13, agent (M5's team leader), plan review P2-1: `e2e separate-play` clicks Play before the drop of the model, where `--play-x` holds.
+* 2026-12-13, agent (M5's team leader): the plan review had 4 rounds, each a new `Plan` agent.  Rounds 1 to 3 had no blocker, and 1, 2 and 2 significant should-fix.  Round 4, on the last changes only, had 1, on the measure of the pin of step 4.  The plan has each fix.  The review stops here: the last fix is the reviewer's own text, in one bullet of a test.
+* 2026-12-13, agent (M5's team leader): the test of the off texts has a limit of 60 minutes and the rule of "small" of D6.
+
+## Outcomes and retrospective
+
+To be written at the end.
