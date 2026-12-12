@@ -2822,7 +2822,9 @@ impl StemApp {
     /// also gives the job its stem graphs.  A job of the storage path gets
     /// a new core, with the lane count of the song of
     /// [`listen::separating_shown`].  A job of the memory path gets a new
-    /// preview.  It makes no song and no mix.
+    /// preview.  It makes no song and no mix.  The storage path gives no
+    /// sink when the job gets no stem graphs.  That is so with no song,
+    /// with no job, or for a capture's job.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn begin_job_sink(&mut self, song: &Shown, to_storage: bool) -> separator::Sink {
@@ -10100,6 +10102,17 @@ mod tests {
         ]
     }
 
+    /// The stored lanes of the song of a file that separates always fit
+    /// the read-ahead buffer (review finding 3-4 of M3 of
+    /// play-while-stemming-files).
+    #[test]
+    fn the_stored_lanes_of_a_separating_song_fit_the_read_ahead_buffer() {
+        for (name, source, mix) in separating_sources() {
+            let lanes = listen::separating_lanes(&source, mix);
+            assert!(store_meta::fits_read_ahead(&lanes.stored), "{name}");
+        }
+    }
+
     /// M3 of `plans/active/play-while-stemming-files.md` (D5): the lanes of
     /// the song of a file that separates, with no song made.
     #[test]
@@ -11339,12 +11352,16 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             _ => None,
         };
         let owners = old.as_ref().map(owners_of);
+        let is_preview = tests::preview_in(new).is_some();
+        let core = app.job_core().is_some();
         let after = (preview_columns(&app), preview_rows(&mut app));
         finish(app, &id).await;
         assert_eq!(columns, Some(preview_peaks(0, 2)), "the control");
         assert_eq!(stage, Some(JobStage::Memory));
-        assert_eq!(same, Some(false), "a new preview");
-        assert_eq!(owners, Some(1), "only the test holds the old preview");
+        assert_eq!(same, Some(false), "new stem graphs");
+        assert!(is_preview, "the new stem graphs are a preview");
+        assert!(!core, "the new job has no core");
+        assert_eq!(owners, Some(1), "only the test holds the old core");
         assert_eq!(after, (Some(vec![Vec::new(); 6]), 6), "no column yet");
     }
 
@@ -11385,9 +11402,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     /// of the song that left goes on.  The core stays its sink: a late
     /// `stored` sets its ready count, and logs its line.  `done` keeps the
     /// stems, as before.  The late peaks of a preview go nowhere:
-    /// `the_peaks_of_a_dropped_preview_go_nowhere` and
-    /// `a_segment_of_a_dropped_preview_requests_no_repaint` of
-    /// `app/src/separator.rs` cover that.
+    /// `the_peaks_of_a_dropped_preview_go_nowhere` of
+    /// `app/src/separator.rs` covers that, on the memory path.
     #[wasm_bindgen_test]
     async fn a_new_song_leaves_no_preview_and_the_old_job_goes_on() {
         let (mut app, id, columns, rows) = app_with_a_preview().await;

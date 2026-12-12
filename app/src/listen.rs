@@ -1721,8 +1721,7 @@ impl StemPreview {
 /// lanes draw while the job runs, and until its stems show.
 #[derive(Clone)]
 pub enum StemGraphs {
-    /// The preview of a job of the memory path, or of a job whose lanes do
-    /// not fit the read-ahead buffer.
+    /// The preview of a job of the memory path.
     Preview(Rc<std::cell::RefCell<StemPreview>>),
     /// The core of a job of the storage path, with the frames of the song.
     /// The core is also the sink of the job.
