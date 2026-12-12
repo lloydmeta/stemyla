@@ -1986,22 +1986,75 @@ pub fn growing_lane(
     }
 }
 
+/// The format of each stem lane of a growing song: the 16-bit frames of
+/// the `.part` file that the worker writes.
+const GROWING_STEM_FORMAT: LaneFormat = LaneFormat::Pcm16;
+
 /// The stem lanes of a growing song of `frames` frames: the 6 stems in the
-/// order of `stem_protocol::STEMS`.  Each plays the 16-bit frames of its
-/// `.part` file, after the header that the worker writes.
+/// order of `stem_protocol::STEMS`.  Each plays the frames of its `.part`
+/// file ([`GROWING_STEM_FORMAT`]), after the header that the worker writes.
 pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<ShownLane> {
     stem_protocol::STEMS
         .iter()
         .map(|stem| {
             growing_lane(
                 stem,
-                LaneFormat::Pcm16,
+                GROWING_STEM_FORMAT,
                 stem_protocol::STEM_HEAD_BYTES,
                 frames,
                 store,
             )
         })
         .collect()
+}
+
+/// The lanes of the song of [`separating_shown`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct SeparatingLanes {
+    /// The lanes of the song: the 6 stems, and the "original" if the song
+    /// has one.
+    pub count: usize,
+    /// The format of each lane with a file, in the order of the lanes.
+    pub stored: Vec<LaneFormat>,
+}
+
+/// The lanes of the song that [`separating_shown`] makes of `source` and
+/// `mix`.  It makes no song, no mix and no overview.
+pub fn separating_lanes(source: &Shown, mix: Option<LaneFile>) -> SeparatingLanes {
+    let stems = stem_protocol::STEMS.len();
+    // The format of the file of the "original", inside whether the song
+    // has an "original".
+    let original = match crate::original_of(source, mix) {
+        crate::OriginalOf::Lane(i) => Some(source.lanes[i].audio.file().map(|file| file.format)),
+        crate::OriginalOf::MemoryMix => Some(None),
+        crate::OriginalOf::MixFile { file, .. } => Some(Some(file.format)),
+        crate::OriginalOf::Nothing => None,
+    };
+    SeparatingLanes {
+        count: stems + usize::from(original.is_some()),
+        stored: std::iter::repeat_n(GROWING_STEM_FORMAT, stems)
+            .chain(original.flatten())
+            .collect(),
+    }
+}
+
+/// The mix file of the session in `folder`, if it is the "original" of the
+/// song of [`separating_shown`] of `source`.  That is so when `source` has
+/// no lane that holds the original, and its lanes are not all in memory.
+/// The caller knows that the session has a usable mix of the frames of
+/// `source`.  Else `None`: the song needs no mix file.
+pub fn separating_mix_file(source: &Shown, folder: &str) -> Option<LaneFile> {
+    let file = crate::store_meta::mix_lane_file(folder, source.frames);
+    let choice = crate::original_of(source, Some(file.clone()));
+    matches!(choice, crate::OriginalOf::MixFile { .. }).then_some(file)
+}
+
+/// Whether the job of a separation of the open song gets the core of a
+/// growing song.  It gets one on the storage path, when the stored lanes of
+/// the song of [`separating_shown`], of `formats`, fit the read-ahead
+/// buffer.  Else the job gets a preview.
+pub fn job_gets_core(storage_path: bool, formats: &[LaneFormat]) -> bool {
+    storage_path && crate::store_meta::fits_read_ahead(formats)
 }
 
 /// The shown song of a separation of the file song `source`, while its
@@ -2014,7 +2067,7 @@ pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<Shown
 /// the song's length in memory (MEM-1).  Reason: it is the "original" of
 /// `with_original_files`, which makes a new mix at each call.
 /// `show_separated` makes an equal mix at the end of each separation of
-/// such a song.  The M3 section of
+/// such a song.  The M4 section of
 /// `docs/plans/active/play-while-stemming-files.md` says which one stays.
 ///
 /// The mix of the song is the mix of `source`, so the song has the mix

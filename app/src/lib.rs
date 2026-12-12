@@ -328,6 +328,45 @@ pub const PLAYS_SILENT: &str =
 pub const NO_ORIGINAL: &str =
     "No \"original\" lane: the mix of the song's sources is not in browser storage.";
 
+/// What the "original" lane of the separated song of a source is made of
+/// (D1 of the M7 plan).  It holds no samples.
+enum OriginalOf {
+    /// The audio of the lane of the source at this index: the lane that
+    /// holds the original.
+    Lane(usize),
+    /// A new mix of the lanes of the source, which are all in memory.
+    MemoryMix,
+    /// The session's usable mix file, with the mix overview and the store
+    /// of the source.
+    MixFile {
+        file: store_meta::LaneFile,
+        overview: std::rc::Rc<lanes::Overview>,
+        store: std::rc::Rc<dyn lane_store::LaneStore>,
+    },
+    /// The song has no "original" lane.
+    Nothing,
+}
+
+/// Chooses the "original" of `source`, with `mix`, the session's usable
+/// mix file.  [`with_original_files`] and [`listen::separating_lanes`]
+/// take the choice from here.
+fn original_of(source: &Shown, mix: Option<store_meta::LaneFile>) -> OriginalOf {
+    if let Some(i) = original_index_of(&source.names()) {
+        return OriginalOf::Lane(i);
+    }
+    if sources_in_memory(source).is_some() {
+        return OriginalOf::MemoryMix;
+    }
+    match (mix, &source.mix_overview, source.store()) {
+        (Some(file), Some(overview), Some(store)) => OriginalOf::MixFile {
+            file,
+            overview: std::rc::Rc::clone(overview),
+            store,
+        },
+        _ => OriginalOf::Nothing,
+    }
+}
+
 /// [`with_original`] of a shown song: the stem lanes, then the "original"
 /// lane (D1 of the M7 plan).  It takes the audio of the source lane that
 /// holds the original, or, for several sources, their mix: in memory when
@@ -340,25 +379,25 @@ pub fn with_original_files(
     stems: Vec<ShownLane>,
     mix: Option<store_meta::LaneFile>,
 ) -> (Shown, Option<String>) {
-    let original = match original_index_of(&source.names()) {
-        Some(i) => Some(source.lanes[i].audio.clone()),
-        None => match sources_in_memory(source) {
-            Some(sources) => {
-                let (left, right) = mix_of_sources(&sources);
-                Some(LaneAudio::Memory {
-                    left: left.into(),
-                    right: right.into(),
-                })
+    let original = match original_of(source, mix) {
+        OriginalOf::Lane(i) => Some(source.lanes[i].audio.clone()),
+        OriginalOf::MemoryMix => sources_in_memory(source).map(|sources| {
+            let (left, right) = mix_of_sources(&sources);
+            LaneAudio::Memory {
+                left: left.into(),
+                right: right.into(),
             }
-            None => match (mix, &source.mix_overview, source.store()) {
-                (Some(file), Some(overview), Some(store)) => Some(LaneAudio::Stored {
-                    file,
-                    overview: std::rc::Rc::clone(overview),
-                    store,
-                }),
-                _ => None,
-            },
-        },
+        }),
+        OriginalOf::MixFile {
+            file,
+            overview,
+            store,
+        } => Some(LaneAudio::Stored {
+            file,
+            overview,
+            store,
+        }),
+        OriginalOf::Nothing => None,
     };
     let note = original.is_none().then(|| NO_ORIGINAL.to_string());
     let mut lanes = stems;
@@ -9934,6 +9973,148 @@ mod tests {
         assert_the_stems_grow(&song, &store);
         assert!(has_the_mix_overview(&song), "with no mix file");
         assert_eq!(note.as_deref(), Some(NO_ORIGINAL));
+    }
+
+    /// The sources of the tests of [`listen::separating_shown`], by name,
+    /// each with the mix file that its test gives.
+    fn separating_sources() -> [(&'static str, Shown, Option<store_meta::LaneFile>); 5] {
+        let one = || Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("acme", 0.25)],
+        };
+        let several = || Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
+        };
+        let stored = || {
+            let files = vec![
+                file("sessions/7/decoded/0.f32"),
+                file("sessions/7/decoded/1.f32"),
+            ];
+            Shown {
+                mix_overview: Some(mix_overview()),
+                ..with_test_files(several(), files)
+            }
+        };
+        let mix = || file("sessions/7/mix.f32");
+        [
+            ("one lane in memory", Shown::in_memory(one()), None),
+            (
+                "one stored lane",
+                with_test_files(one(), vec![file("sessions/7/decoded/0.f32")]),
+                mix(),
+            ),
+            ("several stored lanes with a mix file", stored(), mix()),
+            ("several stored lanes with no mix", stored(), None),
+            (
+                "several lanes in memory",
+                Shown::in_memory(several()),
+                mix(),
+            ),
+        ]
+    }
+
+    /// M3 of `plans/active/play-while-stemming-files.md` (D5): the lanes of
+    /// the song of a file that separates, with no song made.
+    #[test]
+    fn the_lanes_of_a_separating_song_have_their_count_and_their_formats() {
+        use engine::readahead::LaneFormat::{F32, Pcm16};
+        let stems = [Pcm16; 6];
+        let with_f32 = [Pcm16, Pcm16, Pcm16, Pcm16, Pcm16, Pcm16, F32];
+        let want: [(usize, &[engine::readahead::LaneFormat]); 5] = [
+            (7, &stems),
+            (7, &with_f32),
+            (7, &with_f32),
+            (6, &stems),
+            (7, &stems),
+        ];
+        for ((name, source, mix), (count, stored)) in separating_sources().into_iter().zip(want) {
+            let lanes = listen::separating_lanes(&source, mix.clone());
+            assert_eq!((lanes.count, &lanes.stored[..]), (count, stored), "{name}");
+            // The control: the song of `separating_shown` has those lanes.
+            let (song, _, _) = separating(&source, mix);
+            let formats: Vec<_> = song.files().iter().flatten().map(|f| f.format).collect();
+            assert_eq!((song.lanes.len(), &formats[..]), (count, stored), "{name}");
+        }
+    }
+
+    /// D5: for a source of several lanes in memory, the chooser gives the
+    /// mix in memory, and holds no samples.  For each other source of the
+    /// tests, it gives the case that `with_original_files` shows.
+    #[test]
+    fn the_chooser_of_the_original_names_the_mix_in_memory_and_holds_no_samples() {
+        let kind = |choice: &OriginalOf| match choice {
+            OriginalOf::Lane(i) => format!("lane {i}"),
+            OriginalOf::MemoryMix => "a mix in memory".to_string(),
+            OriginalOf::MixFile { file, .. } => format!("the mix file {}", file.path),
+            OriginalOf::Nothing => "nothing".to_string(),
+        };
+        let kinds: Vec<String> = separating_sources()
+            .iter()
+            .map(|(_, source, mix)| kind(&original_of(source, mix.clone())))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "lane 0",
+                "lane 0",
+                "the mix file sessions/7/mix.f32",
+                "nothing",
+                "a mix in memory"
+            ]
+        );
+    }
+
+    /// D5: the page makes the mix file of the session only when it is the
+    /// "original" of the song.  A source whose one lane is the mix file
+    /// needs none: that lane is the "original".
+    #[test]
+    fn the_mix_file_of_a_separating_song_is_made_only_for_several_stored_lanes() {
+        let files: Vec<Option<store_meta::LaneFile>> = separating_sources()
+            .iter()
+            .map(|(_, source, _)| listen::separating_mix_file(source, "sessions/7"))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                None,
+                None,
+                file("sessions/7/mix.f32"),
+                file("sessions/7/mix.f32"),
+                None
+            ]
+        );
+        let one = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("acme", 0.25)],
+        };
+        let from_mix = with_test_files(one, vec![file("sessions/7/mix.f32")]);
+        assert!(input_is_the_mix_file(&from_mix, "sessions/7/mix.f32"));
+        assert_eq!(listen::separating_mix_file(&from_mix, "sessions/7"), None);
+        let lanes = listen::separating_lanes(&from_mix, None);
+        assert_eq!(
+            (lanes.count, lanes.stored.last()),
+            (7, Some(&engine::readahead::LaneFormat::F32)),
+            "the lane of the mix file is the original"
+        );
+    }
+
+    /// D6: only a job of the storage path whose lanes fit the read-ahead
+    /// buffer gets a core.
+    #[test]
+    fn a_job_gets_a_core_only_on_the_storage_path_with_lanes_that_fit() {
+        use engine::readahead::LaneFormat::F32;
+        for (name, source, mix) in separating_sources() {
+            let formats = listen::separating_lanes(&source, mix).stored;
+            assert!(listen::job_gets_core(true, &formats), "{name}");
+            assert!(!listen::job_gets_core(false, &formats), "{name}: memory");
+        }
+        assert!(listen::job_gets_core(true, &[F32; 21]), "21 f32 lanes fit");
+        assert!(!listen::job_gets_core(true, &[F32; 22]), "22 do not");
+        assert!(!listen::job_gets_core(false, &[F32; 22]));
     }
 
     /// The `.part` path of each stem of the session folder `sessions/7`.

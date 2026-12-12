@@ -204,7 +204,13 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `the_reader_of_a_separating_file_with_no_stored_original_reads_only_the_parts` (`app/src/lib.rs`): failed first, with the same body: "assertion `left == right` failed: one lane in memory", left `[]`, right the 6 `.part` paths.
   * `the_reader_takes_each_kept_stem_by_its_name` (`app/src/listen.rs`): the existing test, with the list in the place of the capture path, and one new assert with an empty list.  Pin, shown to fail: with a `kept_lane_paths` that also adds "s/src/0.wav", it fails with "assertion `left == right` failed", left 6 `.wav` paths and two "s/src/0.wav", right 6 `.wav` paths and one "s/src/0.wav".
   * The paused move takes the list: `store::PausedReader { growth, others, cut }`.  `the_paused_keep_gives_the_reader_each_stem_by_its_name` and `the_cut_writes_each_stem_header_whole_while_the_reader_pauses` passed in Chrome, with no change of an expected value.  Each wasm test of `tests::growing::` passed in Chrome.
-* [ ] Step 5: the lanes of the song of M2.
+* [x] Step 5: the lanes of the song of M2.  Done 2026-12-12.  Each test is in `app/src/lib.rs`, and each failed first with a function body that gave a default value.
+  * `the_lanes_of_a_separating_song_have_their_count_and_their_formats`: "assertion `left == right` failed: one lane in memory", left `(0, [])`, right `(7, [Pcm16, Pcm16, Pcm16, Pcm16, Pcm16, Pcm16])`.
+  * `the_chooser_of_the_original_names_the_mix_in_memory_and_holds_no_samples`: "assertion `left == right` failed", left 5 times "nothing", right `["lane 0", "lane 0", "the mix file sessions/7/mix.f32", "nothing", "a mix in memory"]`.
+  * `the_mix_file_of_a_separating_song_is_made_only_for_several_stored_lanes`: "assertion `left == right` failed", left 5 times `None`, right `None`, `None`, 2 times the `LaneFile` of "sessions/7/mix.f32" with 4 frames, `None`.
+  * `a_job_gets_a_core_only_on_the_storage_path_with_lanes_that_fit`: "one lane in memory", from `assert!(listen::job_gets_core(true, &formats))`, with a body that gave `false`.
+  * `cargo test -p app --lib` passes: 296 tests.
+  * The comment of `listen::separating_shown` names the M4 section (step 8).
 * [ ] Step 6: the separator.
 * [ ] Step 7: the job holds the core.
 * [ ] Step 8: the docs.
@@ -216,6 +222,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12: with the constants of today, the lanes of the song of M2 always fit the read-ahead buffer: at most 6 lanes of 16 bits and one f32 lane, and the buffer takes 20 f32 lanes.  So no real song reaches the case "the lanes do not fit".  The test of that case uses the hook of `playback::refuse_for_test`.
 * 2026-12-12: the task of `start_separation` already gets the frames of the usable mix.  At the post of the storage path the mix file is there, so `store_meta::mix_lane_file` makes the `LaneFile` with no async call (D5).
 * 2026-12-12: `SeparationJob` and the preview compile for the native target, and a core does not.  So the job holds an enum of the two (D8).
+* 2026-12-12 (the implementer): the read-ahead buffer takes 21 f32 lanes, not 20.  21 lanes need 5,376 KiB a slot, and 6 slots of them fit 32 MiB.  22 lanes do not fit.  The test of `store_meta` has 20 f32 lanes and one 16-bit lane, which fit, and 21 with one, which do not.  So the tests of D6 use 22 f32 lanes.
+* 2026-12-12 (the implementer): the claim of D5 on `input_is_the_mix_file` holds.  That function is true only when `original_index_of` finds a lane, and the file of that lane is the mix file.  The chooser then gives that lane, so `separating_mix_file` gives no file.  The source can have more lanes than one: a lane named "original", or one source beside derived lanes.  A test asserts the case of one lane.
 
 ## Decision log
 
@@ -235,6 +243,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): `listen::Source::growing_status` keeps its name (D3).  Reason: it is a method of the route of a capture, so its receiver names the capture.
 * 2026-12-12, agent (the implementer): the function of a file's reader paths is `listen::separating_lane_paths(folder, song)` (D4).  It gives `growing_lane_paths` the path of each lane after the 6 stem lanes that has a file.
 * 2026-12-12, agent (the implementer): the paused move takes one struct, `store::PausedReader { growth, others, cut }` (D4).  Reason: the three values are one fact, the reader of a growing song at the move, and a tuple of three has no names.  `keep_stored_now` takes it as its option.
+* 2026-12-12, agent (the implementer): the names of D5 and D6.  `OriginalOf` and `original_of` (`app/src/lib.rs`, private) are the chooser.  `listen::separating_lanes(source, mix)` gives a `listen::SeparatingLanes { count, stored }`.  `listen::separating_mix_file(source, folder)` gives the optional mix `LaneFile`, for each target, so native tests cover it.  `listen::job_gets_core(storage_path, formats)` is the pure choice, and gives a `bool`.  `GROWING_STEM_FORMAT` is the one place of the stem format.
+* 2026-12-12, agent (the implementer): the case of the mix file of `OriginalOf` holds the file, the mix overview and the store.  Reason: `with_original_files` then takes each part from the chooser, with no second check.  They are no samples.
+* 2026-12-12, agent (the implementer): the tests of D6 give 22 f32 lanes, not 21.  Reason: 21 f32 lanes fit the buffer (Surprises).
 
 ## Outcomes and retrospective
 
