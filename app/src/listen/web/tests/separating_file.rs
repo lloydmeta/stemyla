@@ -1528,6 +1528,96 @@ async fn the_separated_song_shares_the_mix_of_the_live_song() {
     );
 }
 
+/// M5 (D4, MEM-1), a pin: for a source of several lanes in memory, the end
+/// on the same player makes no mix.  The mix lane has the columns of the
+/// mix overview of the separated song, which is the mix of the 6 stems.
+/// Each stem is a stored lane, so `make_lanes` has no sources in memory.
+#[wasm_bindgen_test]
+async fn the_end_on_the_same_player_makes_no_mix() {
+    let (mut app, id, core) = live_app(Source::TwoInMemory).await;
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let same_player = has_the_player_of(&app, &core);
+    let names = sep::song_names(&app);
+    let overview = app.song.as_ref().and_then(|song| song.mix_overview.clone());
+    let columns = app.lanes[0].columns.clone();
+    sep::finish(app, &id).await;
+    assert!(same_player, "the control: the same player");
+    assert_eq!(names, live_names(), "the control: the separated song");
+    let overview = overview.expect("the control: a mix overview");
+    assert!(
+        overview.columns == mix_columns(&[1.0; 6]),
+        "the control: the mix overview is the mix of the 6 stems"
+    );
+    assert!(
+        columns == overview.columns,
+        "the mix lane has the columns of the mix overview"
+    );
+}
+
+/// M5 (D2, MEM-1, MEM-4), a pin of the condition of the same player as a
+/// guard of memory.  The source has several lanes in memory, and each of
+/// the 6 moves fails.  The song is within the memory limit, so each stem
+/// comes in memory, and `make_lanes` mixes them.  The end opens with
+/// `load_song`, which drops the player and the reader of the live song
+/// first.  So the live player does not hold the mix of the live song while
+/// the new mix is made.  The probe counts the holders of each channel of
+/// that mix: the live song, which `show_separated` holds, the separated
+/// song, which shares it, and the test.
+#[wasm_bindgen_test]
+async fn an_end_with_each_stem_in_memory_drops_the_live_player_before_the_mix() {
+    let (mut app, id, core) = live_app(Source::TwoInMemory).await;
+    let mix = Rc::new(original_samples(&app).expect("the mix of the live song"));
+    let held_live = (mix.0.handles(), mix.1.handles());
+    let _probe = reject_moves_of(&sep::NAMES);
+    sep::deliver_stored_and_done(&mut app);
+    let at_the_lanes = Rc::new(std::cell::Cell::new(None));
+    {
+        let (mix, at_the_lanes) = (Rc::clone(&mix), Rc::clone(&at_the_lanes));
+        crate::probe_lanes_for_test(Some(Box::new(move || {
+            at_the_lanes.set(Some((mix.0.handles(), mix.1.handles())));
+        })));
+    }
+    sep::settle(&mut app).await;
+    crate::probe_lanes_for_test(None);
+    let moves = sf_moves_probed().length();
+    let ended = (app.grows(), sep::song_names(&app));
+    let in_memory = app.song.as_ref().map(|song| {
+        let mut lanes = song.lanes.iter();
+        lanes.all(|lane| lane.audio.samples().is_some())
+    });
+    let same_player = has_the_player_of(&app, &core);
+    let shared =
+        original_samples(&app).map(|(left, right)| (left.shares(&mix.0), right.shares(&mix.1)));
+    sep::finish(app, &id).await;
+    assert_eq!(moves, 6, "the control: the page tried each move");
+    assert_eq!(
+        ended,
+        (listen::Grows::No, live_names()),
+        "the control: the separated song shows"
+    );
+    assert_eq!(in_memory, Some(true), "the control: each lane is in memory");
+    assert_eq!(
+        shared,
+        Some((true, true)),
+        "the control: the separated song shares the mix of the live song"
+    );
+    assert_eq!(
+        (held_live, at_the_lanes.get()),
+        (HELD_LIVE, Some(HELD_AT_THE_LANES)),
+        "the holders of each channel of the mix, live and while the lanes are made"
+    );
+    assert!(!same_player, "the song has a new player");
+}
+
+/// The holders of each channel of the mix of the live song of a source of
+/// several lanes in memory, while that song plays: the song, its player
+/// and the test.
+const HELD_LIVE: (usize, usize) = (3, 3);
+/// The same while `make_lanes` makes the lanes of an end with a new
+/// player: the live song, the separated song and the test.
+const HELD_AT_THE_LANES: (usize, usize) = (3, 3);
+
 /// D6, a pin: the end of a separation with no live song keeps only the
 /// playhead, as before M4.  The `stored` and the `done` come in one frame,
 /// so no live song opens.

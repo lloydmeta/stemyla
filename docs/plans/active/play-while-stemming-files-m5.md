@@ -235,7 +235,12 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_live_song_holds_one_read_ahead_buffer_at_a_time`: "the buffer of the live song is gone" at the end is now "the end keeps the buffer of the live song".  The high water at the end stays that of one buffer.  Its doc says so.
   * The docs of D8: `docs/ARCHITECTURE.md` ("A growing song": the end of a file, the sentence on MEM-4, the kind of the end) and `README.md`.  The module docs of `growing.rs` and `separating_file.rs` name M5.
   * With the code of the commit: `cargo test -p app` passed, with 310 tests of the lib.  The wasm32 clippy line of `app` passed.  In Chrome, the 174 wasm tests of `listen::` passed, and the 52 tests of `separation_tests`.
-* [ ] Step 4: memory at the end on the same player.
+* [x] Step 4: memory at the end on the same player.  Done 2026-12-13.  Test code only (`app/src/listen/web/tests/separating_file.rs`).
+  * `the_end_on_the_same_player_makes_no_mix`: a pin, for a source of two lanes in memory.  The mix lane has the columns of the mix overview of the separated song, which is the mix of the 6 stems.  Shown to fail with a `sources_in_memory` that gives the lanes in memory beside stored lanes: "the mix lane has the columns of the mix overview", from its `assert!`.  `the_separated_song_shares_the_mix_of_the_live_song` still passes.
+  * `an_end_with_each_stem_in_memory_drops_the_live_player_before_the_mix`: a pin of the condition as the guard of MEM-1 and MEM-4.  The source has two lanes in memory, the spy rejects each of the 6 moves, and each stem comes in memory.  The probe of `make_lanes` reads `Samples::handles` of each channel of the mix of the live song.
+    * The number of the right path is 3 for each channel: the live song that `show_separated` holds, the separated song and the test.  While the live song plays, it is 3 too: the song, its player and the test.
+    * Shown to fail with the condition of D2 forced true.  The text is "assertion `left == right` failed: the holders of each channel of the mix, live and while the lanes are made", left `((3, 3), Some((4, 4)))`, right `((3, 3), Some((3, 3)))`.  The count is higher by the source of the live player.
+  * With the code of the commit, the 34 tests of `separating_file` passed in Chrome.
 * [ ] Step 5: `e2e separate-play`.
 * [ ] Step 6: the off texts and the debt.
 * [ ] Step 7: the docs.
