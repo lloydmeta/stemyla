@@ -354,6 +354,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 2-7: no change of code (Decision log).
   * 2-9: refuted, no change.
   * The production code changed only in `waits_at_edge` and its caller.  So the three e2e scenarios did not run again; their runs at `466f472` stand.
+  * 2026-12-12, the checks of round 2, on the M2 Pro.  The check of the commit ran each line of tier `push` on the tree of `7e2b77d`: 12 passed; the perf gate did not run.  At `7e2b77d`, `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 459 passed in each.
 
 ## Surprises and discoveries
 
