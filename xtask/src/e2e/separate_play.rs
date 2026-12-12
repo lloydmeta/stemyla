@@ -27,7 +27,7 @@ use anyhow::Result;
 
 /// The minutes of the song.  The song must still play when the separation
 /// ends, so it is longer than the run of the model.  On the M2 Pro, the
-/// model runs at about 2 times the speed of the song.  [`slow_run`] fails a
+/// model runs at about 1.7 times the speed of the song.  [`slow_run`] fails a
 /// run of a slower GPU with its own reason.
 pub(super) const SONG_MINUTES: u32 = 2;
 /// The frames of the song.
@@ -133,6 +133,60 @@ fn play_through_the_end(window: &[String], open: usize, end: usize) -> Result<St
     }
 }
 
+/// Whether `line` is an "audio stats" line with a playhead, or a stop
+/// line.  Such a line ends the wait after the stems shown, and the window
+/// of [`play_through_the_end`].
+fn plays_or_stops(line: &str) -> bool {
+    has_a_playhead(line) || stopped_at(line).is_some()
+}
+
+/// The place in `log` after the first line, at or after `from`, that
+/// `matches`.  With no such line, the end of `log`.
+fn place_after(log: &[String], from: usize, matches: impl Fn(&str) -> bool) -> usize {
+    log.iter()
+        .skip(from)
+        .position(|l| matches(l))
+        .map_or(log.len(), |at| from + at + 1)
+}
+
+/// The places in the log of the lines of the end of a separation, each
+/// the first from the click of "Separate 6 stems".
+#[derive(Debug, PartialEq)]
+struct End {
+    /// The open of the live song ([`OPEN_LINE`]).
+    open: usize,
+    /// The end line ([`END_LINE`]).
+    end: usize,
+    /// The line of the stems shown ([`SHOWN_LINE`]).
+    shown: usize,
+}
+
+impl End {
+    /// The places in `log`, from `click`.  An error names each place that
+    /// it found.
+    fn find(log: &[String], click: usize) -> Result<End, String> {
+        let places = (
+            line_at(log, click, OPEN_LINE),
+            line_at(log, click, END_LINE),
+            line_at(log, click, SHOWN_LINE),
+        );
+        match places {
+            (Some(open), Some(end), Some(shown)) => Ok(End { open, end, shown }),
+            _ => Err(format!(
+                "the live song opens, the separation ends and the stems show: lines {places:?}"
+            )),
+        }
+    }
+
+    /// The verdict of [`play_through_the_end`] on `log`.  The window goes
+    /// from `play`, the place of the click of Play, to the first line from
+    /// the stems shown that [`plays_or_stops`].
+    fn play(&self, log: &[String], play: usize) -> Result<String, String> {
+        let last = place_after(log, self.shown, plays_or_stops);
+        play_through_the_end(&log[play..last], self.open - play, self.end - play)
+    }
+}
+
 /// `e2e separate-play`: see the module doc.
 pub(super) fn run(o: &Opts) -> Result<()> {
     let mut mounts = Vec::new();
@@ -185,10 +239,13 @@ pub(super) fn run(o: &Opts) -> Result<()> {
     p.wait_for(click, 60, "the stems shown", |l| {
         holds_or_error(l, SHOWN_LINE)
     })?;
-    let after_shown = line_at(&p.log, click, SHOWN_LINE).map_or(p.mark(), |at| at + 1);
-    p.wait_for(after_shown, 30, "an audio stats line after the end", |l| {
-        has_a_playhead(l) || stopped_at(l).is_some()
-    })?;
+    let after_shown = place_after(&p.log, click, |l| l.contains(SHOWN_LINE));
+    p.wait_for(
+        after_shown,
+        30,
+        "an audio stats line after the end",
+        plays_or_stops,
+    )?;
     let log = p.log.clone();
     p.screenshot("separate_play_end")?;
 
@@ -200,34 +257,23 @@ pub(super) fn run(o: &Opts) -> Result<()> {
         shows.is_ok(),
         &format!("the live song opens one time: lines of lanes shown {shows:?}"),
     );
-    let places = (
-        line_at(&log, click, OPEN_LINE),
-        line_at(&log, click, END_LINE),
-        line_at(&log, click, SHOWN_LINE),
-    );
-    let (Some(open), Some(end), Some(shown)) = places else {
-        p.check(
-            false,
-            &format!(
-                "the live song opens, the separation ends and the stems show: lines {places:?}"
-            ),
-        );
-        return p.finish();
+    let places = match End::find(&log, click) {
+        Ok(places) => places,
+        Err(why) => {
+            p.check(false, &why);
+            return p.finish();
+        }
     };
-    let secs = number_after(&log[end], " stems in ");
+    let secs = number_after(&log[places.end], " stems in ");
     p.note(&format!(
         "separate-play: the separation of the song of {} s took {secs:?} s",
         SONG_MINUTES * 60
     ));
-    let last = log[shown..]
-        .iter()
-        .position(|l| has_a_playhead(l) || stopped_at(l).is_some())
-        .map_or(log.len(), |at| shown + at + 1);
-    match play_through_the_end(&log[play..last], open - play, end - play) {
+    match places.play(&log, play) {
         Ok(note) => p.check(true, &note),
         Err(why) => p.check(false, &why),
     }
-    let kept = log[end..shown]
+    let kept = log[places.end..places.shown]
         .iter()
         .find(|l| l.contains(SAME_PLAYER_LINE));
     p.check(
@@ -236,7 +282,7 @@ pub(super) fn run(o: &Opts) -> Result<()> {
             "the song is kept with the same player, between the end and the stems shown: {kept:?}"
         ),
     );
-    match (reads_to_compare(&log[click..end]), &session) {
+    match (reads_to_compare(&log[click..places.end]), &session) {
         (Ok(reads), Some(session)) => {
             let past = past_the_edge(&reads);
             p.check(
@@ -430,6 +476,141 @@ mod tests {
                 "a stop at place {place}"
             );
         }
+    }
+
+    #[test]
+    fn a_stats_line_or_a_stop_line_plays_or_stops() {
+        assert!(plays_or_stops(&stats(44_100)));
+        assert!(plays_or_stops(&stop(44_100)));
+        assert!(!plays_or_stops("audio stats: no callbacks yet"));
+        assert!(!plays_or_stops("separator: with the stems shown"));
+    }
+
+    #[test]
+    fn the_place_after_a_line_is_one_past_its_first_from_the_start() {
+        let log = lines(&["a", "b", "a", "c", "c", "b"]);
+        let is = |text: &'static str| move |l: &str| l == text;
+        assert_eq!(place_after(&log, 0, is("b")), 2);
+        assert_eq!(place_after(&log, 2, is("b")), 6);
+        assert_eq!(place_after(&log, 3, is("c")), 4);
+        assert_eq!(place_after(&log, 4, is("c")), 5);
+        assert_eq!(place_after(&log, 3, is("a")), 6, "no such line: the end");
+        assert_eq!(place_after(&log, 6, is("a")), 6);
+    }
+
+    /// The log of a run.  The click of Play is at place 2, and the click
+    /// of "Separate 6 stems" at place 5.  The open is at place 6, the end
+    /// line at 9, and the stems show at 12.  The first stats line from
+    /// there is at 14.
+    fn run_log() -> Vec<String> {
+        vec![
+            "separator: ready".to_string(),
+            "song: 1 lanes shown".to_string(),
+            stats(50_000),
+            stats(900_000),
+            "separator: model loaded".to_string(),
+            "separator: the job starts".to_string(),
+            "song: 7 lanes shown".to_string(),
+            stats(100_000),
+            stats(2_000_000),
+            "separator: 6 stems in 61.0 s".to_string(),
+            stats(2_050_000),
+            "song: kept with the same player, 7 lanes".to_string(),
+            "separator: memory: page wasm 37 MB with the stems shown".to_string(),
+            "decoder: an overview".to_string(),
+            stats(2_090_000),
+            stats(2_200_000),
+        ]
+    }
+
+    #[test]
+    fn the_places_of_the_end_are_the_first_from_the_click() {
+        let log = run_log();
+        assert_eq!(
+            End::find(&log, 5),
+            Ok(End {
+                open: 6,
+                end: 9,
+                shown: 12
+            })
+        );
+        assert_eq!(
+            End::find(&log[..12], 5),
+            Err("the live song opens, the separation ends and the stems show: lines (Some(6), Some(9), None)".to_string())
+        );
+        assert_eq!(
+            End::find(&log, 7),
+            Err("the live song opens, the separation ends and the stems show: lines (None, Some(9), Some(12))".to_string()),
+            "an open before the click is not read"
+        );
+        assert_eq!(
+            End::find(&log, 10),
+            Err("the live song opens, the separation ends and the stems show: lines (None, None, Some(12))".to_string())
+        );
+    }
+
+    /// The window of the verdict starts at the click of Play, and ends
+    /// after the first stats line from the stems shown.
+    #[test]
+    fn the_verdict_on_the_play_reads_the_window_from_play_to_the_line_after_the_stems_shown() {
+        let log = run_log();
+        let places = End::find(&log, 5).expect("the places");
+        // The last playhead before the end line is that of place 8.  The
+        // first after it is that of place 10, before the stems show.
+        assert_eq!(
+            places.play(&log, 2),
+            Ok("the play goes on through the end of the separation: the playhead goes from 2000000 to 2050000".to_string())
+        );
+        // With no stats line between the end line and the stems shown, the
+        // first playhead after the end line is that of place 13.
+        let mut late = run_log();
+        late.remove(10);
+        let places = End::find(&late, 5).expect("the places");
+        assert_eq!(
+            places.play(&late, 2),
+            Ok("the play goes on through the end of the separation: the playhead goes from 2000000 to 2090000".to_string())
+        );
+        // A stop after the first stats line from the stems shown is
+        // outside the window.
+        let mut stopped_later = late.clone();
+        stopped_later.push(stop(2_300_000));
+        assert!(places.play(&stopped_later, 2).is_ok());
+        // A stop line ends the window too.
+        let mut stopped = late.clone();
+        stopped[13] = stop(2_060_000);
+        assert_eq!(
+            places.play(&stopped, 2),
+            Err("playback stopped at frame 2060000 after the open of the live song".to_string())
+        );
+        // No line from the stems shown plays or stops: the window is the
+        // whole log.
+        assert_eq!(
+            places.play(&late[..13], 2),
+            Err("the play does not go on through the end of the separation: the playhead is at Some(2000000.0) before the end line, then at None".to_string())
+        );
+    }
+
+    /// A stop between the click of "Separate 6 stems" and the open is
+    /// before the open.  A stop at the open's place is after it.
+    #[test]
+    fn the_verdict_on_the_play_puts_a_stop_before_or_after_the_open() {
+        let mut before = run_log();
+        before[5] = stop(5_292_000);
+        let places = End::find(&before, 5).expect("the places");
+        assert_eq!(
+            places.play(&before, 2),
+            Err("the song ended before the stems could play: playback stopped at frame 5292000 before the open of the live song".to_string())
+        );
+        let mut after = run_log();
+        after[7] = stop(120_000);
+        assert_eq!(
+            places.play(&after, 2),
+            Err("playback stopped at frame 120000 after the open of the live song".to_string())
+        );
+        // A stop before the click of Play is not in the window.
+        let mut earlier = run_log();
+        earlier[1] = stop(7);
+        assert!(places.play(&earlier, 2).is_ok());
     }
 
     /// The rule of a slow run is judged before a stop after the open, and

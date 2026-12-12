@@ -468,7 +468,7 @@ pub fn run(o: &Opts) -> Result<()> {
     let mut mounts = vec![("/clip/".to_string(), clip_dir)];
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
-    let mut p = Page::open(o, base, &["--enable-unsafe-webgpu"], "__e2e/blank.html")?;
+    let mut p = Page::open(o, base, &[super::WEBGPU_ARG], "__e2e/blank.html")?;
     p.note(&format!(
         "the clip: {frames} frames; the long clip: {long} frames"
     ));

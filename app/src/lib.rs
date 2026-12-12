@@ -6004,7 +6004,8 @@ impl StemApp {
             MixFollower::unshown()
         });
         self.status = song_text(&song);
-        // `e2e capture-separate` and `e2e capture-play` read this line.
+        // `e2e capture-separate`, `e2e capture-play` and `e2e separate-play`
+        // read this line (`SAME_PLAYER_LINE` of `xtask/src/e2e/capture.rs`).
         log::info!(
             "song: kept with the same player, {} lanes",
             song.lanes.len()

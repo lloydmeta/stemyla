@@ -101,9 +101,9 @@
 //!   no read-back (M7).  The page's growth includes a write of the mix.
 //!   The worker grows by one chunk's working set, so it has four checks
 //!   (M1 of `docs/plans/completed/gpu-speed.md`).  It stays flat after
-//!   chunk 2.  It grows by at most 4 MB more for the 4-minute song than for the
-//!   1-minute song.  Its growth fits the working set's peak plus a
-//!   measured headroom.  The tab total fits the iPhone's budget (MEM-4).
+//!   chunk 2.  It grows by at most 4 MB more for the 4-minute song than
+//!   for the 1-minute song.  Its growth fits the working set's peak plus
+//!   a measured headroom.  The tab total fits the iPhone's budget (MEM-4).
 //!   A fallback to the memory path fails it.  It also checks that the
 //!   page and the decode worker grow by at most 4 MB while the song opens,
 //!   and that Separate writes no second mix (M5); `separate` checks that
@@ -272,12 +272,11 @@ const START_Y: f64 = 523.0;
 /// hours, for a slow GPU or SwiftShader.  The scenario's time limit
 /// ([`scenario_limit_secs`]) can end a wait sooner.
 const MODEL_RUN_SECS: u64 = 4 * 3600;
+/// Chrome's flag for a page that uses WebGPU.
+const WEBGPU_ARG: &str = "--enable-unsafe-webgpu";
 /// Chrome's flags for a page that runs the model on the GPU and plays with
 /// no user gesture.
-const GPU_AUDIO_ARGS: [&str; 2] = [
-    "--enable-unsafe-webgpu",
-    "--autoplay-policy=no-user-gesture-required",
-];
+const GPU_AUDIO_ARGS: [&str; 2] = [WEBGPU_ARG, "--autoplay-policy=no-user-gesture-required"];
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
 const SCENARIOS: [&str; 22] = [
@@ -394,7 +393,7 @@ fn wait_state(now: Instant, own_end: Instant, deadline: Instant) -> WaitState {
 }
 
 const SWIFTSHADER: [&str; 7] = [
-    "--enable-unsafe-webgpu",
+    WEBGPU_ARG,
     "--enable-features=Vulkan",
     "--use-vulkan=swiftshader",
     "--use-webgpu-adapter=swiftshader",
@@ -1618,12 +1617,7 @@ fn query(o: &Opts, default: &str) -> String {
 fn bench(o: &Opts) -> Result<()> {
     let base = start_server(&o.dist, Vec::new(), &["console.js"])?;
     let q = query(o, "bench&bench_quick=1&mm=s64");
-    let mut p = Page::open(
-        o,
-        base,
-        &["--enable-unsafe-webgpu"],
-        &format!("index.html?{q}"),
-    )?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], &format!("index.html?{q}"))?;
     // Any error ends the wait (no WebGPU adapter, say), not only the verdict.
     let verdict = p.wait_for(0, MODEL_RUN_SECS, "the end of the bench", |l| {
         l.contains("bench finished") || l.contains("WebGPU error") || is_page_error(l)
@@ -1708,12 +1702,7 @@ fn selftest(o: &Opts) -> Result<()> {
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
     let q = selftest_query(o.query.as_deref());
-    let mut p = Page::open(
-        o,
-        base,
-        &["--enable-unsafe-webgpu"],
-        &format!("index.html?{q}"),
-    )?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], &format!("index.html?{q}"))?;
     p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     drop_model(&mut p, &model)?;
     // A model that does not load never starts the self-test, so its
@@ -1984,26 +1973,56 @@ pub(super) const MAX_GROWTH_MB: f64 = 4.0;
 /// each length.
 ///
 /// The proof (step 9 of M5 of play-while-stemming-files, 2026-12-13,
-/// Chrome 158 on the M2 Pro, f16 weights).  The window holds the open of
-/// the live song (M4).  There, the read-ahead buffer of one f32 lane goes:
-/// 24 slots of 262,144 bytes, 6.29 MB.  That of six 16-bit stems and the
-/// f32 "original" comes: 24 slots of 1,048,576 bytes, 25.17 MB.  Three
-/// whole runs gave 6 growths, 3 for each song: 22 MB five times, and 21 MB
-/// one time.  A page with byte lines grew by 21,495,808 bytes for the
-/// 1-minute song, and by 21,757,952 bytes for the 4-minute song.  The page
-/// of before M4 (`4ef67de`) grew by 21,692,416 bytes, to the first frame
-/// after the stems shown.  The page logs whole MB, so a growth has an
-/// error of up to 1 MB: that is the taken noise.  The smallest fault to
-/// catch is a second read-ahead buffer.  The smallest one is the buffer of
-/// one f32 lane, 6.29 MB, when it stays while the next is made.  The
-/// margin above the measured growth is midway between the taken noise and
-/// that rise: 22 + (1 + 6.29) / 2 = 25.65, rounded down to 25 MB.  The
-/// taken noise (22 + 1 MB) does not fail it.  A buffer of one lane that
-/// stays (22 + 6.29 = 28.29 MB) fails it, also less the taken noise
-/// (27.29 MB).
+/// Chrome 158 on the M2 Pro, f16 weights).  It is a proof of Chrome on
+/// that Mac only: no other browser measured the growth.  The window holds
+/// the open of the live song (M4).  There, the read-ahead buffer of one
+/// f32 lane goes: 24 slots of 262,144 bytes, 6.29 MB.  That of six 16-bit
+/// stems and the f32 "original" comes: 24 slots of 1,048,576 bytes,
+/// 25.17 MB.  Three whole runs gave 6 growths, 3 for each song: 22 MB five
+/// times, and 21 MB one time.  A page with byte lines grew by 21,495,808
+/// bytes for the 1-minute song, and by 21,757,952 bytes for the 4-minute
+/// song.  The page of before M4 (`4ef67de`) grew by 21,692,416 bytes, to
+/// the first frame after the stems shown.  The page logs whole MB, so a
+/// growth has an error of up to 1 MB: that is the taken noise.  The fault
+/// to catch is a second read-ahead buffer at the open of the live song.
+/// A buffer that is made later can go into free heap, and then the page
+/// does not grow.  The smallest such fault is the buffer of one f32 lane,
+/// 6.29 MB, when it stays while the next is made.  The margin above the
+/// measured growth is midway between the taken noise and that rise:
+/// 22 + (1 + 6.29) / 2 = 25.65, rounded down to 25 MB.  The taken noise
+/// (22 + 1 MB) does not fail it.  A buffer of one lane that stays
+/// (22 + 6.29 = 28.29 MB) fails it, also less the taken noise (27.29 MB).
 ///
-/// Before M4, the buffer came after the separation's end.  The check of
-/// that time judged the growth to the separation's end against 4 MB.
+/// What the proof does not count.  The new buffer goes into the free heap
+/// first, and the free heap changes with the layout of the allocator.
+/// Beside the old buffer, 2,424,832 bytes were free at `6ddc22e`, and
+/// 4,456,448 bytes at `4ef67de`: 2.03 MB more.  The noise term does not
+/// count that difference.  In bytes, a buffer of one lane that stays gives
+/// 21.50 + 6.29 = 27.79 MB.  With 2.03 MB more of free heap, it gives
+/// 25.76 MB.  The lines can show that as 25 MB or as 26 MB, so the check
+/// can then pass that fault.
+///
+/// A run of a faulty page (finding 1-6 of review round 1 of M5,
+/// 2026-12-13, Chrome 158 on the M2 Pro).  The page kept the read-ahead
+/// buffer of the old reader at the open of a growing song.  It ran two times against `e2e memory-budget`, with the 1-minute song.
+/// It grew from 16 MB to 43 MB, by 27 MB, and from 15 MB to 43 MB, by
+/// 28 MB.  Each run failed this check.
+///
+/// What the window lost (finding 1-4 of the same round).  Before M4, the
+/// buffer came after the separation's end.  The check of that time judged
+/// the growth to the separation's end against 4 MB.  The measured growth
+/// was 2.49 MB, so each song had 1.51 MB of headroom.  Now the fixed bound
+/// has 3.24 MB of headroom for the 4-minute song: 25 less 21.76.  The rule
+/// of the song length ([`page_song_growth_check`]) has 3.74 MB: 4 less
+/// 0.26.  So a fixed growth of about 1.6 to 3.2 MB during the separation
+/// failed before, and passes now.  So does a growth of about 0.4 to 0.8 MB
+/// a minute.  Two parts are more strict.  The part from the separation's
+/// end to the stems shown had no fixed bound.  The first frame of the 7
+/// lanes was outside each window.  The loss is accepted for now.  The
+/// smallest audio-sized fault still fails: one mono 16-bit lane takes
+/// 5.3 MB a minute.  The tab total has 183 MB of margin.  Memory lines in
+/// bytes remove the 1 MB of noise, and both bounds can then drop.  That is
+/// a change of the page, so the maintainer chooses it.
 const PAGE_GROWTH_MB: f64 = 25.0;
 
 /// Whether `line` ends the wait of `memory-budget` for a separation: its
@@ -2407,15 +2426,16 @@ fn page_song_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, Strin
 /// worker wasm, decoder wasm and GPU live bytes for each, and their
 /// difference.  It also prints how much the worker grew during each
 /// separation, and the page from the start of each to the stems shown.  It
-/// runs at the default chunk, the chunk that users run.  It fails if the song does not open, the model does not load, the
-/// song does not separate, or the memory lines are missing.  The growth,
-/// memory and path checks fail it too:
+/// runs at the default chunk, the chunk that users run.  It fails if the
+/// song does not open, the model does not load, the song does not
+/// separate, or the memory lines are missing.  The growth, memory and path
+/// checks fail it too:
 /// * if the page grows by more than [`PAGE_GROWTH_MB`] from the start of
 ///   a separation to the stems shown ([`page_growth_check`]);
-/// * if the worker grows by more than that after chunk 2
+/// * if the worker grows by more than [`MAX_GROWTH_MB`] after chunk 2
 ///   ([`flat_after_warm_up_check`]);
-/// * if the worker grows by more than that more for the 4-minute song than
-///   for the 1-minute song ([`song_growth_check`]);
+/// * if the worker grows by more than [`MAX_GROWTH_MB`] more for the
+///   4-minute song than for the 1-minute song ([`song_growth_check`]);
 /// * if the worker grows by more than the working set's peak plus the
 ///   headroom ([`working_set_check`]), at the default chunk with f16
 ///   weights;
@@ -3242,7 +3262,7 @@ fn stored_stems(o: &Opts) -> Result<()> {
     let mut mounts = vec![("/clip/".to_string(), clip_dir)];
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
-    let mut p = Page::open(o, base, &["--enable-unsafe-webgpu"], "__e2e/blank.html")?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], "__e2e/blank.html")?;
     let r = in_page(
         &mut p,
         "const [model, session, names, attn] = args;
@@ -3468,7 +3488,7 @@ fn worker_check(o: &Opts) -> Result<()> {
         mounts.push(("/reference/".into(), r.clone()));
     }
     let base = start_server(&o.dist, mounts, &["console.js"])?;
-    let mut p = Page::open(o, base, &["--enable-unsafe-webgpu"], "__e2e/blank.html")?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], "__e2e/blank.html")?;
     let r = in_page(
         &mut p,
         "const [model, download, reference] = args;

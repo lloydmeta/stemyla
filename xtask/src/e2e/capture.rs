@@ -1039,7 +1039,7 @@ pub(super) fn run_separate(o: &Opts) -> Result<()> {
     )?;
     let q = super::query(o, SEPARATE_QUERY);
     let mut args = fake_device_args(&source.wav());
-    args.push("--enable-unsafe-webgpu".into());
+    args.push(super::WEBGPU_ARG.into());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // Only this scenario says this, before its driver starts
     // (`capture_separate_with_no_driver_fails_before_a_browser_starts`).
@@ -1534,7 +1534,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
     )?;
     let q = super::query(o, CHECK_READS_QUERY);
     let mut args = fake_device_args(&source.wav());
-    args.push("--enable-unsafe-webgpu".into());
+    args.push(super::WEBGPU_ARG.into());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // Only this scenario says this, before its driver starts
     // (`capture_play_with_no_driver_fails_before_a_browser_starts`).
