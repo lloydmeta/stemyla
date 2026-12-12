@@ -2819,33 +2819,21 @@ impl StemApp {
     }
 
     /// The sink of the job of the open song that the page posts now.  It
-    /// also gives the job its stem graphs.  On the storage path, the page
-    /// checks that the lanes of the song of [`listen::separating_shown`]
-    /// fit the read-ahead buffer.  With lanes that fit, the sink is a new
-    /// core, with the lane count of that song.  Else it is a new preview,
-    /// as on the memory path.  It makes no song and no mix.
+    /// also gives the job its stem graphs.  A job of the storage path gets
+    /// a new core, with the lane count of the song of
+    /// [`listen::separating_shown`].  A job of the memory path gets a new
+    /// preview.  It makes no song and no mix.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn begin_job_sink(&mut self, song: &Shown, to_storage: bool) -> separator::Sink {
-        let lanes = listen::separating_lanes(song, self.separating_mix());
-        // No real song has lanes that do not fit.  So a test refuses the
-        // lanes here, as for `Playback::start`.  The preview branch of the
-        // storage path is a guard that only this hook reaches.
-        #[cfg(test)]
-        let lanes = if playback::refused_for_test() {
-            listen::SeparatingLanes {
-                stored: vec![engine::readahead::LaneFormat::F32; 22],
-                ..lanes
-            }
-        } else {
-            lanes
-        };
-        if listen::job_gets_core(to_storage, &lanes.stored)
-            && let Some(core) = self.begin_stem_growth(lanes.count)
-        {
-            return separator::Sink::Growing(core);
+        if !to_storage {
+            return separator::Sink::preview_of(self.begin_stem_preview().as_ref());
         }
-        separator::Sink::preview_of(self.begin_stem_preview().as_ref())
+        let lanes = listen::separating_lanes(song, self.separating_mix());
+        match self.begin_stem_growth(lanes.count) {
+            Some(core) => separator::Sink::Growing(core),
+            None => separator::Sink::None,
+        }
     }
 
     /// The core of the job that runs, if the job has one.
@@ -10198,21 +10186,6 @@ mod tests {
         );
     }
 
-    /// D6: only a job of the storage path whose lanes fit the read-ahead
-    /// buffer gets a core.
-    #[test]
-    fn a_job_gets_a_core_only_on_the_storage_path_with_lanes_that_fit() {
-        use engine::readahead::LaneFormat::F32;
-        for (name, source, mix) in separating_sources() {
-            let formats = listen::separating_lanes(&source, mix).stored;
-            assert!(listen::job_gets_core(true, &formats), "{name}");
-            assert!(!listen::job_gets_core(false, &formats), "{name}: memory");
-        }
-        assert!(listen::job_gets_core(true, &[F32; 21]), "21 f32 lanes fit");
-        assert!(!listen::job_gets_core(true, &[F32; 22]), "22 do not");
-        assert!(!listen::job_gets_core(false, &[F32; 22]));
-    }
-
     /// The `.part` path of each stem of the session folder `sessions/7`.
     const PARTS_OF_7: [&str; 6] = [
         "sessions/7/stems/bass.wav.part",
@@ -11159,20 +11132,9 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     /// Gives the columns of the preview lanes and their count, as the
     /// control of a test of an end.  The job has a core.
     async fn app_with_a_preview() -> (StemApp, String, Option<Vec<Vec<(f32, f32)>>>, usize) {
-        app_with_preview_lanes(false).await
-    }
-
-    /// [`app_with_a_preview`].  With `refused`, the lanes of the song do not
-    /// fit the read-ahead buffer at the post, so the job has a preview and
-    /// no core.
-    async fn app_with_preview_lanes(
-        refused: bool,
-    ) -> (StemApp, String, Option<Vec<Vec<(f32, f32)>>>, usize) {
         let (mut app, _posts, id) = app_with_a_stored_song().await;
         plant_parts(&id, &NAMES).await;
-        playback::refuse_for_test(refused);
         press_separate(&mut app).await;
-        playback::refuse_for_test(false);
         deliver_stored_with(&app, 600, preview_peaks(0, 2));
         let columns = preview_columns(&app);
         let rows = preview_rows(&mut app);
@@ -11244,25 +11206,6 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(edge, Some(0), "the control: the playable edge is behind");
     }
 
-    /// D6: a job of the storage path whose lanes do not fit the read-ahead
-    /// buffer gets a preview, and no core.  A `stored` fills the preview.
-    #[wasm_bindgen_test]
-    async fn a_job_whose_lanes_do_not_fit_gets_a_preview_and_no_core() {
-        let (app, id, columns, rows) = app_with_preview_lanes(true).await;
-        let stage = app.separating.as_ref().map(|j| j.stage);
-        let core = app.job_core().is_some();
-        let preview = tests::preview_in(app.stem_graphs()).is_some();
-        finish(app, &id).await;
-        assert_eq!(stage, Some(JobStage::Storage));
-        assert!(!core, "no core");
-        assert!(preview, "a preview");
-        assert_eq!(
-            (columns, rows),
-            (Some(preview_peaks(0, 2)), 6),
-            "the stored fills the preview"
-        );
-    }
-
     /// D6: a job of the memory path gets a preview, and no core.
     #[wasm_bindgen_test]
     async fn a_job_of_the_memory_path_gets_a_preview_and_no_core() {
@@ -11299,41 +11242,6 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             status,
             "Separation failed: the separation ended with 600 of 88200 frames stored"
         );
-    }
-
-    /// D8: a new song drops the page's hold of the core, so no preview
-    /// lane draws.  The core stays the sink of the job: a late `stored`
-    /// sets its ready count, and logs its line.
-    #[wasm_bindgen_test]
-    async fn a_new_song_drops_the_hold_of_the_core_and_a_late_stored_reaches_it() {
-        let (mut app, id, _, rows) = app_with_a_preview().await;
-        let core = app.job_core().cloned();
-        app.open_memory_song(Song {
-            sample_rate: 44_100,
-            frames: FRAMES,
-            stems: vec![Stem {
-                name: "beachape".into(),
-                left: tone(FRAMES).into(),
-                right: tone(FRAMES).into(),
-            }],
-        });
-        app.session = None;
-        let after = (preview_columns(&app), preview_rows(&mut app));
-        let held = app.job_core().is_some();
-        crate::decode_tests::start_log();
-        deliver_stored_with(&app, 1_200, preview_peaks(2, 4));
-        let lines = crate::decode_tests::logged("the stem lanes");
-        let ready = core.as_ref().map(|core| core.params.ready());
-        let late = preview_rows(&mut app);
-        let job = app.separating.is_some();
-        finish(app, &id).await;
-        assert_eq!(rows, 6, "the control");
-        assert_eq!(after, (None, 0), "no preview lane after a new song");
-        assert!(!held, "the page holds no core");
-        assert!(job, "the job goes on");
-        assert_eq!(ready, Some(1_200), "the late stored reaches the core");
-        assert_eq!(late, 0, "no preview lane after the late stored");
-        assert_eq!(lines.len(), 1, "the core logs its line: {lines:?}");
     }
 
     /// D8: an error of `separate`, `unstored` and a stop of the worker each
@@ -11472,14 +11380,18 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert_eq!(after_stop, (None, 0), "after the worker stopped");
     }
 
-    /// Test 27: a new song removes the preview lanes.  The job of the song
-    /// that left goes on: its later `stored` logs no line of the stem
-    /// lanes, and its `done` keeps the stems, as before.  The job has a
-    /// preview here, of which the separator holds a `Weak`.  A core logs
-    /// its line on (`a_new_song_drops_the_hold_of_the_core_and_a_late_stored_reaches_it`).
+    /// Test 27: a new song removes the preview lanes, and drops the page's
+    /// hold of the core (D8 of M3 of play-while-stemming-files).  The job
+    /// of the song that left goes on.  The core stays its sink: a late
+    /// `stored` sets its ready count, and logs its line.  `done` keeps the
+    /// stems, as before.  The late peaks of a preview go nowhere:
+    /// `the_peaks_of_a_dropped_preview_go_nowhere` and
+    /// `a_segment_of_a_dropped_preview_requests_no_repaint` of
+    /// `app/src/separator.rs` cover that.
     #[wasm_bindgen_test]
     async fn a_new_song_leaves_no_preview_and_the_old_job_goes_on() {
-        let (mut app, id, columns, rows) = app_with_preview_lanes(true).await;
+        let (mut app, id, columns, rows) = app_with_a_preview().await;
+        let core = app.job_core().cloned();
         app.open_memory_song(Song {
             sample_rate: 44_100,
             frames: FRAMES,
@@ -11491,9 +11403,12 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         });
         app.session = None;
         let after = (preview_columns(&app), preview_rows(&mut app));
+        let held = app.job_core().is_some();
         crate::decode_tests::start_log();
         deliver_stored_with(&app, 1_200, preview_peaks(2, 4));
         let lines = crate::decode_tests::logged("the stem lanes");
+        let ready = core.as_ref().map(|core| core.params.ready());
+        let late = preview_rows(&mut app);
         let job = app.separating.is_some();
         deliver_stored_and_done(&mut app);
         settle(&mut app).await;
@@ -11508,8 +11423,11 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             "the control"
         );
         assert_eq!(after, (None, 0), "no preview after a new song");
+        assert!(!held, "the page holds no core");
         assert!(job, "the job goes on");
-        assert!(lines.is_empty(), "late peaks go nowhere: {lines:?}");
+        assert_eq!(ready, Some(1_200), "the late stored reaches the core");
+        assert_eq!(late, 0, "no preview lane after the late stored");
+        assert_eq!(lines.len(), 1, "the core logs its line: {lines:?}");
         assert_eq!(kept, NAMES, "the stems are kept at done");
         assert_eq!(shown, ["beachape"]);
         assert!(status.contains("kept them in this browser"), "{status}");

@@ -2101,14 +2101,6 @@ pub fn separating_mix_file(source: &Shown, folder: &str) -> Option<LaneFile> {
     matches!(choice, crate::OriginalOf::MixFile { .. }).then_some(file)
 }
 
-/// Whether the job of a separation of the open song gets the core of a
-/// growing song.  It gets one on the storage path, when the stored lanes of
-/// the song of [`separating_shown`], of `formats`, fit the read-ahead
-/// buffer.  Else the job gets a preview.
-pub fn job_gets_core(storage_path: bool, formats: &[LaneFormat]) -> bool {
-    storage_path && crate::store_meta::fits_read_ahead(formats)
-}
-
 /// The shown song of a separation of the file song `source`, while its
 /// stems grow: the stem lanes of a growing song with the frames of
 /// `source`, then the "original" lane, as [`crate::with_original_files`]

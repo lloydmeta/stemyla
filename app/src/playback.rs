@@ -236,12 +236,6 @@ pub fn refuse_for_test(refused: bool) {
     REFUSED.set(refused);
 }
 
-/// Whether a test refuses the lanes ([`refuse_for_test`]).
-#[cfg(test)]
-pub fn refused_for_test() -> bool {
-    REFUSED.get()
-}
-
 /// One source for each lane of a song, `None` for a lane in memory.
 pub type LaneSources = Vec<Option<Arc<dyn StemSource>>>;
 
@@ -336,7 +330,7 @@ impl Playback {
         growth: Option<Rc<Growth>>,
     ) -> Option<(Self, LaneSources)> {
         #[cfg(test)]
-        if refused_for_test() {
+        if REFUSED.get() {
             return None;
         }
         let stored: Vec<(LaneFile, String)> = files
