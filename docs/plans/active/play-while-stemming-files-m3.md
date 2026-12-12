@@ -296,6 +296,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_stored_lanes_of_a_separating_song_fit_the_read_ahead_buffer` takes the formats from the song of `listen::separating_shown`.  Pin, shown to fail with a `growing_stem_lanes` that gives 22 f32 lanes: "one lane in memory", from its `assert!`.
     * `the_lanes_of_a_separating_song_have_their_count_and_their_formats` keeps its asserts of the count, with the same expected values.  Its asserts of the formats of `separating_lanes` left.  The same test already had them on the song of `separating_shown`, and that assert stays.  One new assert ties the count to the lane count of that song.
     * `the_mix_file_of_a_separating_song_is_made_only_for_several_stored_lanes` reads the format of the last lane from the song of `separating_shown`.
+  * 2026-12-12, the whole checks again at `b91983a`, after the fixes of round 3.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 437 passed in each.  `(cd app && trunk build --release)` passed.  `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with the f16 model file: each passed.
 
 ## Surprises and discoveries
 
