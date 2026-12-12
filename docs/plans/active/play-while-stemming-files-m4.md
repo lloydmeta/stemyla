@@ -228,7 +228,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Progress
 
-* [ ] Step 1: the comments.
+* [x] Step 1: the comments.  Done 2026-12-12.  The doc of `StemPreview::stored` says that a preview takes a `segment`, and that the core takes a `stored`.  The comment of `protocol/src/lib.rs` names the growing sink.  `git diff 4ef67de -- protocol` shows only comment lines.
 * [ ] Step 2: the paths of the lanes that are not stems.
 * [ ] Step 3: the preview sink and the song of `begin_job_sink`.
 * [ ] Step 4: the carry function.

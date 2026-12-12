@@ -1665,8 +1665,9 @@ impl StemPreview {
         }
     }
 
-    /// A `stored` of the job, or a `segment` of the memory path that ends
-    /// at `frames`, of a song of `len`: `frames` frames are stored.
+    /// A `segment` of the memory path that ends at `frames`, of a song of
+    /// `len`: `frames` frames came.  A preview takes no `stored` reply: on
+    /// the storage path, the core of the job takes it.
     /// `peaks` holds the new peak columns of each stem of `stems`, or is
     /// unusable.  The stored frames never go down, and never pass the
     /// song's frames.  They rise also when the peaks suspend the lanes, so

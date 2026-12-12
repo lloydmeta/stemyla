@@ -842,8 +842,9 @@ pub enum Reply {
         /// The decoder gives [`Peaks::Unusable`] for a missing field and
         /// for each other shape, and keeps the reply.
         /// The page draws the waveform of each stem from the lists, when
-        /// the job has a sink.  A sink is the sink of a growing song's
-        /// job, or the preview of a separation of the open song.
+        /// the job has a growing sink: the core or the link of a growing
+        /// song.  A preview takes no `stored`: it takes the peaks of a
+        /// `segment`.
         peaks: Peaks,
     },
     /// Browser storage failed: it could not hold the stems, or could not
