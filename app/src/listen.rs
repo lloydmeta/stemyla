@@ -18,6 +18,7 @@ use engine::readahead::LaneFormat;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[cfg(target_arch = "wasm32")]
 pub mod devices;
@@ -1331,6 +1332,82 @@ pub fn clamp_loop(start: u64, end: u64, edge: u64, crossfade: u64, growing: bool
     }
     let last = edge.saturating_sub(crossfade);
     (start.min(last), end.min(last))
+}
+
+/// The state of a player that a load of the same song can carry: what the
+/// controls of the player say before the load (M4 of
+/// `docs/plans/active/play-while-stemming-files.md`).  The caller of the
+/// load says what to carry: it takes the whole state, or
+/// [`Carried::head_only`], [`Carried::paused`] or [`Carried::at_open`].
+/// Then [`Carried::apply`] gives it to the controls of after the load.  The
+/// load carries the tempo by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// The playhead.
+    pub head: u64,
+    /// Whether the player plays.
+    pub playing: bool,
+    /// The loop region, if the loop is on.
+    pub looping: Option<(u64, u64)>,
+}
+
+impl Carried {
+    /// The state of the player of `params`.
+    pub fn of(params: &engine::SharedParams) -> Self {
+        Self {
+            head: params.playhead(),
+            playing: params.playing.load(Relaxed),
+            looping: params.loop_region(),
+        }
+    }
+
+    /// Only the playhead: the song is paused after the load, with no loop.
+    pub fn head_only(self) -> Self {
+        Self {
+            looping: None,
+            ..self.paused()
+        }
+    }
+
+    /// The playhead and the loop: the song is paused after the load.
+    pub fn paused(self) -> Self {
+        Self {
+            playing: false,
+            ..self
+        }
+    }
+
+    /// The state for the open of a growing song with the playable edge
+    /// `edge`.  A playhead under the edge stays, and one at or past it goes
+    /// to 0.  The loop is clamped as [`clamp_loop`] clamps it, for a
+    /// crossfade of `crossfade` frames.  A loop that is then empty is off.
+    /// The play state stays.
+    pub fn at_open(self, edge: u64, crossfade: u64) -> Self {
+        let head = if self.head < edge { self.head } else { 0 };
+        let looping = self
+            .looping
+            .map(|(start, end)| clamp_loop(start, end, edge, crossfade, true))
+            .filter(|(start, end)| end > start);
+        Self {
+            head,
+            looping,
+            ..self
+        }
+    }
+
+    /// Gives the state to `params`, the controls of after the load: a seek
+    /// to the playhead, the play state of a player that plays, and the
+    /// loop.  It never pauses and never clears a loop: new controls are
+    /// paused, with no loop.
+    pub fn apply(self, params: &engine::SharedParams) {
+        params.request_seek(self.head);
+        if self.playing {
+            params.playing.store(true, Relaxed);
+        }
+        if let Some((start, end)) = self.looping {
+            params.set_loop(start, end);
+        }
+    }
 }
 
 /// The frames that a lanes view that ends at the frame `end` spans: at
@@ -3286,6 +3363,82 @@ mod tests {
         assert_eq!(music_frames(-5.0), 0, "a clock before the first sound");
         assert_eq!(lag_secs(music_frames(21_000.0), 2 * 44_100), 19.0);
         assert_eq!(lag_secs(music_frames(500.0), 44_100), 0.0, "never below 0");
+    }
+
+    /// A player at frame 500 that plays, with a loop from 100 to 400.
+    fn playing_with_a_loop() -> engine::SharedParams {
+        let params = engine::SharedParams::new(1);
+        params.request_seek(500);
+        params.playing.store(true, Relaxed);
+        params.set_loop(100, 400);
+        params
+    }
+
+    /// What `carried` gives to new controls: the seek, the play state and
+    /// the loop.
+    fn given(carried: Carried) -> (Option<u64>, bool, Option<(u64, u64)>) {
+        let after = engine::SharedParams::new(1);
+        carried.apply(&after);
+        let playing = after.playing.load(Relaxed);
+        (after.take_seek(), playing, after.loop_region())
+    }
+
+    /// D2 of M4 of play-while-stemming-files: the whole state of a player
+    /// carries to the controls of after a load.
+    #[test]
+    fn the_state_of_a_player_carries_to_new_controls() {
+        let carried = Carried::of(&playing_with_a_loop());
+        let want = Carried {
+            head: 500,
+            playing: true,
+            looping: Some((100, 400)),
+        };
+        assert_eq!(carried, want, "what the player has");
+        assert_eq!(given(want), (Some(500), true, Some((100, 400))));
+        let paused = Carried::of(&engine::SharedParams::new(1));
+        assert_eq!(paused, Carried::default(), "new controls");
+        assert_eq!(given(paused), (Some(0), false, None));
+    }
+
+    /// The caller says what to carry: only the playhead, or the playhead
+    /// and the loop with the song paused.  The apply never pauses and
+    /// never clears a loop.
+    #[test]
+    fn the_caller_chooses_the_play_state_and_the_loop() {
+        let carried = Carried::of(&playing_with_a_loop());
+        assert_eq!(given(carried.head_only()), (Some(500), false, None));
+        assert_eq!(
+            given(carried.paused()),
+            (Some(500), false, Some((100, 400)))
+        );
+        let same = playing_with_a_loop();
+        carried.head_only().apply(&same);
+        assert_eq!(
+            Carried::of(&same),
+            carried,
+            "controls that play keep their play state and their loop"
+        );
+    }
+
+    /// The open of a growing song: a playhead under the playable edge
+    /// stays, and one at or past it goes to 0 (decision 2).  The loop ends
+    /// one crossfade before the edge.  A loop wholly past the edge is off.
+    #[test]
+    fn the_open_keeps_a_playhead_under_the_edge_and_clamps_the_loop() {
+        let carried = Carried::of(&playing_with_a_loop());
+        let heads = [501, 500, 499, 0].map(|edge| carried.at_open(edge, 50).head);
+        assert_eq!(heads, [500, 0, 0, 0], "under, at and past the edge, edge 0");
+        let under = carried.at_open(1_000, 50);
+        assert_eq!(under, carried, "the edge is past the head and the loop");
+        let clamped = carried.at_open(300, 50);
+        assert_eq!(clamped.looping, Some((100, 250)), "one crossfade before");
+        assert!(clamped.playing, "the play state stays");
+        let past = Carried {
+            looping: Some((300, 400)),
+            ..carried
+        };
+        assert_eq!(past.at_open(300, 50).looping, None, "an empty loop is off");
+        assert_eq!(given(past.at_open(300, 50)), (Some(0), true, None));
     }
 
     #[test]

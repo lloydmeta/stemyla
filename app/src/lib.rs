@@ -3008,14 +3008,10 @@ impl StemApp {
                 return;
             }
         };
-        let head = self.params.as_ref().map(|p| p.playhead());
         let (mut separated, original_note) = with_original_files(&song, stems, mix);
         // The stems' mix overview (D7 of the M7 plan).
         separated.mix_overview = mix_overview;
-        self.load_song(separated);
-        if let (Some(h), Some(p)) = (head, &self.params) {
-            p.request_seek(h);
-        }
+        self.carry_across(listen::Carried::head_only, |app| app.load_song(separated));
         self.status = format!("Separated into {n} stems in {secs:.0} s.  {}", self.status);
         for note in [note, original_note].into_iter().flatten() {
             self.status = format!("{}  {note}", self.status);
@@ -3068,6 +3064,23 @@ impl StemApp {
                     .unwrap_or_else(|| kept_text(&name, stems.len(), secs));
                 self.show_separated(job, stems, (mix, mix_overview), secs, kept_status, not_kept);
             }
+        }
+    }
+
+    /// Runs `load`, a load of the same song, and carries the state of the
+    /// player across it (D2 of M4 of play-while-stemming-files).  `carry`
+    /// says what to carry of the state that the player had
+    /// ([`listen::Carried`]).  The controls of after the load take it.  The
+    /// load carries the tempo by itself.
+    fn carry_across(
+        &mut self,
+        carry: impl FnOnce(listen::Carried) -> listen::Carried,
+        load: impl FnOnce(&mut Self),
+    ) {
+        let carried = self.params.as_deref().map(listen::Carried::of);
+        load(self);
+        if let (Some(carried), Some(params)) = (carried, &self.params) {
+            carry(carried).apply(params);
         }
     }
 
@@ -3738,11 +3751,9 @@ impl StemApp {
             }
         };
         // Keep the transport where it was.
-        let head = self.params.as_ref().map(|p| p.playhead());
-        self.add_lane("classic drums", audio);
-        if let (Some(h), Some(p)) = (head, &self.params) {
-            p.request_seek(h);
-        }
+        self.carry_across(listen::Carried::head_only, |app| {
+            app.add_lane("classic drums", audio);
+        });
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
@@ -3763,11 +3774,9 @@ impl StemApp {
                 Ok((l, r)) => {
                     self.classic_job = None;
                     // Keep the transport where it was.
-                    let head = self.params.as_ref().map(|p| p.playhead());
-                    self.add_stem("classic drums", l, r);
-                    if let (Some(h), Some(p)) = (head, &self.params) {
-                        p.request_seek(h);
-                    }
+                    self.carry_across(listen::Carried::head_only, |app| {
+                        app.add_stem("classic drums", l, r);
+                    });
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -8024,6 +8033,71 @@ mod tests {
         assert!(app.status.contains("changed"), "status: {}", app.status);
     }
 
+    /// Gives the player of `app` a state that a load can carry: the
+    /// playhead at frame 12,345, the song playing, and a loop.
+    pub(super) fn set_player_state(app: &StemApp) {
+        let params = app.params.as_ref().expect("params");
+        params.request_seek(12_345);
+        params.take_seek();
+        params.playing.store(true, Relaxed);
+        params.set_loop(1_000, 2_000);
+    }
+
+    /// What the controls of `app` have: the seek that waits, the play
+    /// state and the loop.
+    pub(super) fn player_state(app: &StemApp) -> (Option<u64>, bool, Option<(u64, u64)>) {
+        let params = app.params.as_ref().expect("params");
+        let playing = params.playing.load(Relaxed);
+        (params.take_seek(), playing, params.loop_region())
+    }
+
+    /// M4 of play-while-stemming-files (D2): the end of a separation with
+    /// no live song keeps the playhead, and keeps neither the play state
+    /// nor the loop.
+    #[test]
+    fn the_end_of_a_separation_keeps_only_the_playhead() {
+        let mut app = StemApp {
+            want_device: false,
+            ..StemApp::default()
+        };
+        app.load_demo();
+        set_player_state(&app);
+        let before = app.params.clone().expect("params");
+        let frames = app.song.as_ref().expect("a song").frames;
+        let job = app.separation_job().expect("a job");
+        let stems = vec![Stem {
+            name: "bass".into(),
+            left: vec![0.1; frames].into(),
+            right: vec![0.1; frames].into(),
+        }];
+        app.apply_separated(job, stems, 1.0);
+        let after = app.params.as_ref().expect("params");
+        assert!(!Arc::ptr_eq(&before, after), "the stems have a new player");
+        assert_eq!(player_state(&app), (Some(12_345), false, None));
+    }
+
+    /// D2: classic drums that end on a thread keep the playhead, and keep
+    /// neither the play state nor the loop.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn classic_drums_on_a_thread_keep_only_the_playhead() {
+        let mut app = StemApp {
+            want_device: false,
+            ..StemApp::default()
+        };
+        app.load_demo();
+        set_player_state(&app);
+        let frames = app.song.as_ref().expect("a song").frames;
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((vec![0.0; frames], vec![0.0; frames]))
+            .expect("sent");
+        app.classic_job = Some((app.song_serial, app.lanes_generation, rx));
+        app.poll_jobs(&egui::Context::default());
+        let song = app.song.as_ref().expect("a song");
+        assert!(song.stem_index("classic drums").is_some(), "a lane added");
+        assert_eq!(player_state(&app), (Some(12_345), false, None));
+    }
+
     /// D2 of the M7 plan: a stored lane that the read-ahead buffer does
     /// not play plays silence; it never falls back to samples.  A lane in
     /// memory shares its samples.  Natively, a stored song opens and its
@@ -10807,6 +10881,27 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         assert!(muted, "a derived lane starts muted");
         assert_eq!(part, None, "the part file moved");
         assert!(meta.stems.is_empty(), "meta does not name classic drums");
+    }
+
+    /// M4 of play-while-stemming-files (D2): classic drums of a stored
+    /// song keep the playhead, and keep neither the play state nor the
+    /// loop.
+    #[wasm_bindgen_test]
+    async fn classic_drums_of_a_stored_song_keep_only_the_playhead() {
+        let (mut app, id, worker, requests) = app_with_a_stored_lane().await;
+        tests::set_player_state(&app);
+        app.start_classic_drums();
+        let req = classic_request_of(&requests).await;
+        plant_classic(&req).await;
+        deliver(
+            &worker,
+            &stem_protocol::decode::DecodeReply::ClassicMade.to_js().0,
+        );
+        classic_arrives(&mut app).await;
+        let (added, state) = (has_classic(&app), tests::player_state(&app));
+        finish(app, &id).await;
+        assert!(added, "the lane of classic drums shows");
+        assert_eq!(state, (Some(12_345), false, None));
     }
 
     #[wasm_bindgen_test]

@@ -238,7 +238,17 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `StemApp::begin_preview_sink` makes the sink of a preview, for `begin_job_sink` and `memory_input_read`.  `begin_job_sink(to_storage)` reads `self.song`.  `grep -c "Sink::preview_of" app/src/lib.rs` gives 1.
   * `a_segment_fills_the_preview_on_the_memory_path` and `a_stored_input_on_the_memory_path_gets_a_preview` (`app/src/lib.rs`, `separation_tests`): pins, shown to fail.  The change: `begin_preview_sink` makes the preview, and gives `Sink::None`.  Each then fails with "assertion `left == right` failed: the columns of the wire".  Left is 6 empty lists.  Right has the 3 columns of the bass.
   * With the code of the commit, the 51 tests of `separation_tests` passed in Chrome.
-* [ ] Step 4: the carry function.
+* [x] Step 4: the carry function.  Done 2026-12-12.
+  * `listen::Carried` is the pure part, for each target.  `Carried::of` reads the playhead, the play state and the loop of a `SharedParams`.  `head_only`, `paused` and `at_open` are the choices of a caller.  `Carried::apply` gives the state to the controls of after the load.  `StemApp::carry_across(carry, load)` is the one function across a load.
+  * Native tests of `app/src/listen.rs`, each failed first with stub bodies: `of` gave the default value, each choice gave `self`, and `apply` did nothing.
+    * `the_state_of_a_player_carries_to_new_controls`: "assertion `left == right` failed: what the player has", left `Carried { head: 0, playing: false, looping: None }`, right `Carried { head: 500, playing: true, looping: Some((100, 400)) }`.
+    * `the_caller_chooses_the_play_state_and_the_loop`: "assertion `left == right` failed", left `(None, false, None)`, right `(Some(500), false, None)`.
+    * `the_open_keeps_a_playhead_under_the_edge_and_clamps_the_loop`: "assertion `left == right` failed: under, at and past the edge, edge 0", left `[0, 0, 0, 0]`, right `[500, 0, 0, 0]`.
+  * Pins, each new, since no existing test read the playhead after these loads.  Each passed before `carry_across`.  Each was shown to fail with a whole carry (`|carried| carried`) in the place of `Carried::head_only` at its caller.  Each failure text is "assertion `left == right` failed", left `(Some(12345), true, Some((1000, 2000)))`, right `(Some(12345), false, None)`.
+    * `the_end_of_a_separation_keeps_only_the_playhead` (`app/src/lib.rs`, native): `show_separated`.
+    * `classic_drums_on_a_thread_keep_only_the_playhead` (`app/src/lib.rs`, native): `poll_jobs`.
+    * `classic_drums_of_a_stored_song_keep_only_the_playhead` (`app/src/lib.rs`, `separation_tests`, wasm): `classic_arrived`.
+  * `show_separated`, `classic_arrived` and `poll_jobs` call `carry_across` with `Carried::head_only`.  `cargo test -p app --lib` passed: 301 tests.  The 7 wasm tests whose name holds "classic" passed in Chrome.
 * [ ] Step 5: the state and the open function.
 * [ ] Step 6: the status row and the controls.
 * [ ] Step 7: the ends.
@@ -268,6 +278,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the team leader): the plan review ran round 2, a narrow round (a new `Plan` agent): 1 blocker, 2 should-fix and 2 nits, each one fixed in this text.  The blocker: a hold read from a rise of `held_frames` flickers with a real output.  Each other checked point held.
 * 2026-12-12, agent (the team leader): the page reads the wait from a bound under the playable edge, `listen::START_BOUND_SECS`, not from `SharedParams::held_frames` (D8).  The orchestrator had accepted the form with the counter after round 1.  Reason: the counter needs a latch and a term of the playhead to be right, and the bound is one pure function with no state.
 * 2026-12-12, agent (the team leader): the status row of a file's live song shows for the life of the live state, with "Stems ready to <time>." (D8).  Reason: a row that comes and goes moves the lanes at each hold.  The text is the part that the row of a capture has already.
+
+* 2026-12-12, agent (the implementer): the carry function has two parts (D2).  `listen::Carried` holds the state and the choices of a caller, as methods that give a new value.  `StemApp::carry_across(carry, load)` reads the state, runs the load and applies the choice.  Reason: a method for each choice needs no enum of flags, and native tests cover each choice.
+* 2026-12-12, agent (the implementer): `Carried::apply` never pauses, and never clears a loop.  Reason: new controls are paused with no loop, so "not carried" needs no write.  `add_lane` can refuse a lane with no load.  The controls are then the old ones, and they keep their play state and their loop, as before M4.
 
 ## Outcomes and retrospective
 
