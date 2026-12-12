@@ -209,6 +209,100 @@ fn the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems() {
     assert_eq!(capture.save_off_text(false), Some(listen::LISTENING_HOVER));
 }
 
+/// Each text that `output` draws, with its place.
+fn texts_of(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+            egui::Shape::Text(text) => {
+                out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// The hover text of the control with the text `label`, in the part of the
+/// page that `draw` draws: each text that the pointer over the control
+/// adds.  It takes three egui passes and one pointer event.  The first
+/// pass gives the place of the control.  The second has the pointer event.
+/// egui gives a new tooltip its size there, and draws it in the third.
+fn hover_text(
+    app: &mut StemApp,
+    label: &str,
+    draw: fn(&mut StemApp, &mut egui::Ui),
+) -> Vec<String> {
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let mut pass = |events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1_100.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| draw(app, ui));
+        output.textures_delta.clear();
+        texts_of(&output)
+    };
+    let before = pass(Vec::new());
+    let (_, rect) = before
+        .iter()
+        .find(|(text, _)| text == label)
+        .unwrap_or_else(|| panic!("no control {label}: {before:?}"));
+    pass(vec![egui::Event::PointerMoved(rect.center())]);
+    pass(Vec::new())
+        .into_iter()
+        .map(|(text, _)| text)
+        .filter(|text| !before.iter().any(|(old, _)| old == text))
+        .collect()
+}
+
+/// TD-122: each control that a growing song turns off shows the off text
+/// of the song.  For a file, the controls are "Separate 6 stems" and the
+/// save of a lane.  For a capture, they are "Open song…", "Demo song" and
+/// the save of a lane: its top bar shows the progress of the separation,
+/// not "Separate 6 stems".  The save is that of the mix lane, the first
+/// of the lanes view.
+#[wasm_bindgen_test]
+fn the_controls_that_a_growing_song_turns_off_show_its_off_text() {
+    type Draw = fn(&mut StemApp, &mut egui::Ui);
+    let (mut file, _core) = separating_app();
+    for (label, draw) in [
+        ("Separate 6 stems", StemApp::transport as Draw),
+        ("Save", StemApp::lanes_view),
+    ] {
+        assert_eq!(
+            hover_text(&mut file, label, draw),
+            [listen::SEPARATING_HOVER],
+            "{label} of a file"
+        );
+    }
+    let (mut capture, _posts) = ready_app();
+    let _feed = capture.begin_capture_separation(NAME, listen::Source::Tab);
+    for (label, draw) in [
+        ("Open song…", StemApp::transport as Draw),
+        ("Demo song", StemApp::transport),
+        ("Save", StemApp::lanes_view),
+    ] {
+        assert_eq!(
+            hover_text(&mut capture, label, draw),
+            [listen::LISTENING_HOVER],
+            "{label} of a capture"
+        );
+    }
+}
+
 /// The lanes view of the song of a file spans the song.  A click seeks, and
 /// a seek past the playable edge clamps to it.  The count of `lane_rects`
 /// is the pin of the playhead: the page draws one playhead from the first

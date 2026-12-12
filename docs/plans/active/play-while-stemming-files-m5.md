@@ -271,7 +271,17 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The rule of a slow run: the playhead was near 1:03 of 2:00 at the end of the separation, about 57 s before the song's end.  The rule starts at frame 4,630,500 (1:45).  The model ran at 1.7 times the speed of the song.
   * The compare can fail.  With each read compared with the file of the bass, in the working tree only, a run failed: "each block of a stem that was read before the end equals the stem file at its place: 500 of 600 differ".
   * The click of "Separate 6 stems" at `--separate-x` holds while the song plays (the screenshots `separate_play_model` and `separate_play_live`).  The order stays Play, model, Separate.
-* [ ] Step 6: the off texts and the debt.
+* [x] Step 6: the off texts and the debt.  Done 2026-12-13.
+  * D6: the test landed.  It is `the_controls_that_a_growing_song_turns_off_show_its_off_text` (`app/src/listen/web/tests/separating_file.rs`), with two test helpers, `texts_of` and `hover_text`.  The try took about 10 minutes, with the runs that show the failures.
+  * The measure against the rule of "small": one pointer event for each control, no production code, no change of visibility, and no new harness.  It takes three egui passes for each control, not two (Decision log).
+  * It reads "Separate 6 stems" and the save of the mix lane for a file.  It reads "Open song…", "Demo song" and the save of the mix lane for a capture.  The top bar of a capture shows the progress of the separation, so it has no "Separate 6 stems" to read.
+  * It is a pin, shown to fail with each call removed, in Chrome.
+    * With no `on_disabled_hover_text` in `separator_controls`: "assertion `left == right` failed: Separate 6 stems of a file", left `[]`, right `["Wait for the end of the separation."]`.
+    * With none in `save_menu`: "assertion `left == right` failed: Save of a file", with the same values.
+    * With none at "Open song…" in `transport`: "assertion `left == right` failed: Open song… of a capture", left `[]`, right `["Wait for the end of listening."]`.
+    * With none at "Demo song": "assertion `left == right` failed: Demo song of a capture", with the same values.
+  * TD-122 lost the part of the off texts.  It keeps the call of the Play gate: Play is off only for a capture with no live stems, which needs the setup of the input tests.
+  * D7: TD-130 is the debt of decision 3, under "Known breaches".  It names the tests of the preview lanes of the memory path, and the fix.
 * [ ] Step 7: the docs.
 * [ ] Step 8: the checks.
 
@@ -284,6 +294,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13 (the implementer, step 3): `player_state` of the tests takes the seek that waits.  A load asks for a seek, and the same player asks for none.  So the tests of the same player read the playhead.
 * 2026-12-13 (the implementer, step 5): `e2e separate-play` passed at its first run.  The model runs at 1.7 times the speed of the song on the M2 Pro, not 2 times.  The song of 2 minutes leaves about 57 s after the end of the separation.
 * 2026-12-13 (the implementer, step 5): the reader logs 700 reads with `growing true` in a run.  100 of them are of the "original" lane, which the scenario does not compare.
+* 2026-12-13 (the implementer, step 6): egui draws a new tooltip one pass after the pass that opens it.  The first pass of its area only gives its size.  So a test reads a hover text in the third pass: the place of the control, the pointer event, the tooltip.
+* 2026-12-13 (the implementer, step 6): `run_ui` with a function of `StemApp` draws one part of the page in a wasm test, with no change of visibility.  The texts of the output give the place of a control and its hover text.
 * 2026-12-13 (the implementer, step 1): the task sets `placing_graphs` for a capture's job too.  A capture's job has no stem graphs, so the value is none, as before.
 
 ## Decision log
@@ -313,6 +325,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's implementer): three small functions are new beside the list of D5: `holds_or_fails`, `line_at` and `has_a_playhead`.  Reason: each is a rule of a wait or of a place in the log, and each has a native test.
 * 2026-12-13, agent (M5's implementer): `PLAY_QUERY` is `CHECK_READS_QUERY`, and `GPU_AUDIO_ARGS` holds Chrome's flags of 4 scenarios.  Reason: the new scenario shares them, and a general part names no capture.
 * 2026-12-13, agent (M5's implementer): the scenario opens its song with `open_song`, which waits 300 s, not the 60 s of D5.  Reason: one helper drops a song and waits for the kept line.
+* 2026-12-13, agent (M5's implementer): the test of the off texts landed with three egui passes for each control, one more than the rule of "small" of D6.  Reason: the third pass is egui's own, the test has no production change and runs in 0.1 s, and it closes a gap of VERIFY-1.  The team leader can remove the test and the change of TD-122 if the rule is strict.
+* 2026-12-13, agent (M5's implementer): the test of the off texts does not read Play.  Reason: its off state needs an input capture with a fake device, which is not small.  TD-122 keeps that part.
 
 ## Outcomes and retrospective
 

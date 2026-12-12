@@ -630,13 +630,12 @@ It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 3-5 of
 * What guards it: `a_pageshow_while_an_input_is_open_keeps_play_and_record` checks the write with a stub `navigator.audioSession`.  `docs/references/browser-quirks.md` states the gap.
 * Fix: a by-hand Safari run that restarts the GPU process during a capture, and checks that the capture goes on.  Then keep the code, or write "auto" first.
 
-### TD-122: no check covers the call of the Play gate in `transport`, or the calls of the off texts of a growing song
+### TD-122: no check covers the call of the Play gate in `transport`
 
-It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 5-2 of review round 5).  `StemApp::transport` calls `play_enabled` to turn Play off for a growing song with no live stems.  No wasm test runs `transport` or `App::ui`.  On native, the gate is always on.  So no test fails if the call goes away.  The hover text of Play now comes from `StemApp::play_off_text`, which the browser tests read; only its call in `transport` stays untested.  The same holds for the off texts of a growing song (finding 2-8 of review round 2 of M2 of `plans/active/play-while-stemming-files.md`).  The browser tests read `StemApp::separate_off_text` and `StemApp::save_off_text`, not the controls.  So no test fails if `separator_controls` or `save_menu` stops its call.  No test fails either if "Open song…" or "Demo song" in `transport` stops its call of `Grows::off_hover`.
+It concerns VERIFY-1 and M4 of `plans/completed/listen-along.md` (finding 5-2 of review round 5).  `StemApp::transport` calls `play_enabled` to turn Play off for a growing song with no live stems.  No wasm test runs `transport` or `App::ui`.  On native, the gate is always on.  So no test fails if the call goes away.  The hover text of Play now comes from `StemApp::play_off_text`, which the browser tests read; only its call in `transport` stays untested.  The off texts of a growing song had the same gap (finding 2-8 of review round 2 of M2 of `plans/active/play-while-stemming-files.md`).  M5 of that plan closed that part.  `the_controls_that_a_growing_song_turns_off_show_its_off_text` draws `transport` and the lanes view, puts the pointer on each control, and reads its hover text.  The controls are "Open song…", "Demo song", "Separate 6 stems" and the save of a lane.
 
 * What guards it: `with_no_set_sink_id_the_stems_wait_for_the_stop` and `with_no_set_sink_id_an_input_capture_with_no_separation_plays_nothing` read `StemApp::play_enabled` and `StemApp::play_off_text` in a browser.  The unit test `play_is_off_for_no_live_stems_and_for_an_input_with_no_set_sink_id` checks `listen::play_enabled`.
-* What guards the off texts: `the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems` reads the two functions in a browser, and `a_separating_file_keeps_the_opens_and_turns_off_each_reader_of_its_stems` checks `Grows::off_hover`.
-* Fix: a wasm test that runs `transport` in an egui pass and reads the Play button.  For the off texts, it also reads "Open song…", "Demo song", "Separate 6 stems" and the save of a lane.
+* Fix: a wasm test that reads the hover text of Play, as the test of the off texts does (`hover_text` of `app/src/listen/web/tests/separating_file.rs`).  Its cost: Play is off only for a capture with no live stems, and that state needs the setup of the tests of `app/src/listen/web/tests/input.rs`.
 
 ### TD-125: the app works around eframe 0.36.2's touch handling for the phone keyboard
 
@@ -662,6 +661,13 @@ It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  `store
 
 * What guards it: `a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line` checks the lock in one page.  No test runs a rename in a second tab during a write of `meta`.
 * Fix: `lock_meta` also takes a Web Lock (`navigator.locks.request`) named for the session, as the stem worker's `storage_lock` does (`worker/src/web.rs`).  Its cost: it changes the lock of each writer of `meta`, so each writer needs its own tests in each browser.
+
+### TD-130: the stems of the memory path do not play while the separation runs
+
+It breaks no rule.  It concerns decision 3 of `plans/active/play-while-stemming-files.md` (2026-12-12, the maintainer: out of scope).  A separation on the storage path plays its stems while they grow.  A separation on the memory path does not: the page shows a preview lane for each stem, and the stems play only after the end.  The memory path serves a song with no session, or with no room in browser storage.  It takes at most 100 s of song, so it ends soon.
+
+* What guards it: `a_job_of_the_memory_path_gets_a_preview_and_no_core` and `a_segment_fills_the_preview_on_the_memory_path` check the preview lanes of the memory path.  `unstored_starts_a_new_preview_on_the_memory_path` checks them after a fall back from the storage path.
+* Fix: a source type of the player for samples that still grow, so the live song of the memory path plays from the samples that the page holds.  Its cost: a change of `engine`, on the path of the audio callback (RT-1).
 
 ### TD-120: a very long silence at the end of a capture stays in the kept song
 
