@@ -7,10 +7,12 @@ use super::growing::{stem_names, stem_peaks};
 use super::separate::{NAME, STEMS, ready_app};
 use crate::lanes::Shown;
 use crate::listen::growing::{LiveSong, StemGrowth};
+use crate::separation_tests as sep;
 use crate::{StemApp, listen};
 use eframe::egui;
 use engine::{Song, Stem};
 use std::rc::Rc;
+use std::sync::atomic::Ordering::Relaxed;
 use stem_protocol::Peaks;
 use wasm_bindgen_test::*;
 
@@ -53,6 +55,7 @@ fn separating_app() -> (StemApp, Rc<StemGrowth>) {
     app.load_song_with(shown, Some(growing));
     app.growing = Some(LiveSong::File {
         core: Rc::clone(&core),
+        before: Rc::new(source),
     });
     (app, core)
 }
@@ -264,4 +267,325 @@ fn the_lanes_of_a_separating_file_draw_the_stems_to_the_edge_and_the_rest_whole(
         );
         assert_eq!((band[0], band[7]), (0, 0), "no band on a whole lane");
     }
+}
+
+/// The frames of the first `stored` of a job of [`job_with_stems`]: more
+/// than one block of the reader, and less than two.
+const LIVE_STORED: usize = 40_000;
+/// The playable edge after that `stored`: one block.
+const LIVE_EDGE: u64 = engine::source::BLOCK_FRAMES;
+
+/// The kind of the source song of a job, as the page can hold it.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    /// One lane in memory: it is the "original".
+    OneInMemory,
+    /// One stored lane: it is the "original".
+    OneStored,
+    /// Two lanes in memory: the "original" is their mix.
+    TwoInMemory,
+    /// Two stored lanes with no mix overview: the song has no "original".
+    TwoStoredNoMix,
+}
+
+/// A lane of the tone of the stored song, with the name `name`.
+fn tone_stem(name: &str) -> Stem {
+    Stem {
+        name: name.into(),
+        left: sep::tone(sep::FRAMES).into(),
+        right: sep::tone(sep::FRAMES).into(),
+    }
+}
+
+/// An app that shows a song of `source` of [`sep::FRAMES`] frames with a
+/// session.  Its job runs on the storage path, with the `.part` file of
+/// each stem written.  The worker gave one `stored` of [`LIVE_STORED`]
+/// frames, with no egui frame.  Gives the session too.
+async fn job_with_stems(source: Source) -> (StemApp, String) {
+    let (mut app, id) = match source {
+        Source::OneInMemory | Source::TwoInMemory | Source::TwoStoredNoMix => {
+            let (app, _posts, id) = sep::app_with_a_stored_song().await;
+            (app, id)
+        }
+        Source::OneStored => {
+            let (app, id, _worker, _requests) = sep::app_with_a_stored_lane().await;
+            (app, id)
+        }
+    };
+    let song = Song {
+        sample_rate: 44_100,
+        frames: sep::FRAMES,
+        stems: vec![tone_stem("acme"), tone_stem("lloyd")],
+    };
+    match source {
+        Source::OneInMemory | Source::OneStored => {}
+        Source::TwoInMemory => {
+            app.open_memory_song(song);
+            app.session = Some(id.clone());
+        }
+        Source::TwoStoredNoMix => {
+            let bytes: Vec<u8> = sep::tone(sep::FRAMES)
+                .iter()
+                .flat_map(|v| [v.to_le_bytes(), v.to_le_bytes()])
+                .flatten()
+                .collect();
+            let mut files = Vec::new();
+            for k in 0..2 {
+                let path = format!("sessions/{id}/decoded/{k}.f32");
+                crate::store::test_write(&path, &bytes)
+                    .await
+                    .expect("planted");
+                files.push(Some(crate::store_meta::LaneFile::f32(path, sep::FRAMES)));
+            }
+            let store = app.lane_store.clone().expect("a lane store");
+            app.open_song(Shown::with_files(song, files, &store));
+            app.session = Some(id.clone());
+        }
+    }
+    sep::plant_parts(&id, &sep::NAMES).await;
+    sep::press_separate(&mut app).await;
+    assert_eq!(
+        app.separating.as_ref().map(|job| job.stage),
+        Some(crate::JobStage::Storage),
+        "{source:?}: the job runs on the storage path"
+    );
+    sep::deliver_stored_with(&app, LIVE_STORED, sep::preview_peaks(0, LIVE_STORED / 256));
+    (app, id)
+}
+
+/// Opens the live song of the job of `app`.  Gives the core of the job.
+fn open(app: &mut StemApp) -> Option<Rc<StemGrowth>> {
+    let core = app.job_core().cloned()?;
+    app.open_live_song(Rc::clone(&core));
+    Some(core)
+}
+
+/// The names of the lanes of the shown song of `app`.
+fn lane_names(app: &StemApp) -> Vec<String> {
+    let song = app.song.as_ref().expect("a song");
+    song.names().iter().map(|name| name.to_string()).collect()
+}
+
+/// The names of the lanes of the live song of a file with an "original".
+fn live_names() -> Vec<String> {
+    let names = sep::NAMES.iter().chain(["original"].iter());
+    names.map(|name| name.to_string()).collect()
+}
+
+/// Whether the growing state of `app` is that of a file with the core
+/// `core`.
+fn grows_with(app: &StemApp, core: Option<&Rc<StemGrowth>>) -> bool {
+    match (&app.growing, core) {
+        (Some(LiveSong::File { core: live, .. }), Some(core)) => Rc::ptr_eq(live, core),
+        _ => false,
+    }
+}
+
+/// Waits until the reader of `app` holds the block `block`, at most 5 s.
+async fn until_held(app: &StemApp, block: u64) -> bool {
+    for _ in 0..500 {
+        let held = app.playback.as_ref();
+        if held.is_some_and(|playback| playback.ahead.holds(block)) {
+            return true;
+        }
+        sep::sleep(10).await;
+    }
+    false
+}
+
+/// The first 256 frames of each stored lane of `app`, as its reader holds
+/// them.
+fn first_frames(app: &StemApp) -> Vec<(Vec<f32>, Vec<f32>)> {
+    let Some(playback) = &app.playback else {
+        return Vec::new();
+    };
+    let sources = std::sync::Arc::clone(&playback.ahead).sources();
+    let read = |source: &std::sync::Arc<dyn engine::source::StemSource>| {
+        let (mut left, mut right) = (vec![9.0; 256], vec![9.0; 256]);
+        source.read(0, &mut left, &mut right);
+        (left, right)
+    };
+    sources.iter().map(read).collect()
+}
+
+/// M4 of `plans/active/play-while-stemming-files.md` (D4): the open shows
+/// the 6 stems as live lanes, then the "original", muted.  The ready count
+/// is the stored frames.  The reader holds the first block of each stem,
+/// with the bytes of its `.part` file.  The core moves out of the job, so
+/// no preview lane draws.  The job goes on.
+#[wasm_bindgen_test]
+async fn the_open_shows_the_stems_as_live_lanes_that_the_reader_reads() {
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let before = (lane_names(&app), sep::preview_rows(&mut app));
+    let core = open(&mut app);
+    let names = lane_names(&app);
+    let grows = (grows_with(&app, core.as_ref()), app.grows());
+    let job = (app.separating.is_some(), app.job_core().is_some());
+    let previews = sep::preview_rows(&mut app);
+    let ready = core.as_ref().map(|core| core.params.ready());
+    let same_controls = match (&app.params, &core) {
+        (Some(params), Some(core)) => std::sync::Arc::ptr_eq(params, &core.params),
+        _ => false,
+    };
+    let muted: Vec<bool> = match &core {
+        Some(core) => (0..7).map(|lane| core.params.is_muted(lane)).collect(),
+        None => Vec::new(),
+    };
+    let held = until_held(&app, 0).await;
+    let read = first_frames(&app);
+    let paths = core.as_ref().map(|core| core.growth.paths());
+    sep::finish(app, &id).await;
+    assert_eq!(before, (vec!["acme".to_string()], 6), "the control");
+    assert_eq!(names, live_names(), "the stems, then the original");
+    assert_eq!(grows, (true, listen::Grows::File), "the live state");
+    assert_eq!(job, (true, false), "the job goes on, with no core");
+    assert_eq!(previews, 0, "no preview lane");
+    assert_eq!(ready, Some(LIVE_STORED as u64), "the ready count");
+    assert!(same_controls, "the player has the controls of the core");
+    assert_eq!(
+        muted,
+        [false, false, false, false, false, false, true],
+        "only the original is muted"
+    );
+    assert!(held, "the reader holds the first block");
+    assert_eq!(read.len(), 6, "the 6 stems play from browser storage");
+    for (k, (left, right)) in read.iter().enumerate() {
+        let want = sep::as_16_bits(&sep::stem_wave(k)[..256]);
+        let negated: Vec<f32> = want.iter().map(|v| -v).collect();
+        assert!(
+            *left == want,
+            "{}: the bytes of its part file",
+            sep::NAMES[k]
+        );
+        assert!(*right == negated, "{}: the right channel", sep::NAMES[k]);
+    }
+    let folder = format!("sessions/{id}/stems");
+    let parts: Vec<String> = sep::NAMES
+        .iter()
+        .map(|name| format!("{folder}/{name}.wav.part"))
+        .collect();
+    assert_eq!(paths, Some(parts), "the reader has the path of each part");
+}
+
+/// D2 and D4: the open keeps the play state, the tempo and a loop region,
+/// clamped.  A playhead under the playable edge stays.  One past it goes
+/// to 0:00.  A loop wholly past the edge is off.
+#[wasm_bindgen_test]
+async fn the_open_keeps_the_play_state_the_tempo_and_a_clamped_loop() {
+    /// The seek that waits, the play state and the loop.
+    type Controls = (Option<u64>, bool, Option<(u64, u64)>);
+    let last = LIVE_EDGE - engine::PlayerConfig::default().crossfade as u64;
+    let cases: [(u64, bool, (u64, u64), Controls); 3] = [
+        (
+            20_000,
+            true,
+            (1_000, 60_000),
+            (Some(20_000), true, Some((1_000, last))),
+        ),
+        (
+            50_000,
+            false,
+            (1_000, 60_000),
+            (Some(0), false, Some((1_000, last))),
+        ),
+        (LIVE_EDGE, true, (40_000, 60_000), (Some(0), true, None)),
+    ];
+    for (head, playing, (start, end), want) in cases {
+        let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+        app.tempo_pct = 120.0;
+        let params = app.params.clone().expect("params");
+        params.request_seek(head);
+        params.take_seek();
+        params.playing.store(playing, Relaxed);
+        params.set_loop(start, end);
+        let core = open(&mut app);
+        let controls = core.as_ref().map(|core| &core.params);
+        let got = controls.map(|params| {
+            let playing = params.playing.load(Relaxed);
+            (params.take_seek(), playing, params.loop_region())
+        });
+        let tempo = controls.map(|params| params.tempo());
+        let edge = controls.map(|params| params.playable_edge(sep::FRAMES as u64));
+        sep::finish(app, &id).await;
+        assert_eq!(edge, Some(LIVE_EDGE), "the control: one block is playable");
+        assert_eq!(got, Some(want), "a playhead at {head}, playing {playing}");
+        assert_eq!(tempo, Some(1.2), "the tempo stays");
+    }
+}
+
+/// D4: the status of a live song starts with the head of a file.  The note
+/// of a song with no "original" follows it.
+#[wasm_bindgen_test]
+async fn the_status_of_a_live_song_starts_with_the_head_of_a_file() {
+    let mut texts = Vec::new();
+    for source in [Source::OneInMemory, Source::TwoStoredNoMix] {
+        let (mut app, id) = job_with_stems(source).await;
+        open(&mut app);
+        texts.push(app.status.clone());
+        sep::finish(app, &id).await;
+    }
+    assert_eq!(texts[0], "Separating; the stems play as they are made");
+    assert_eq!(
+        texts[1],
+        format!(
+            "Separating; the stems play as they are made  {}",
+            crate::NO_ORIGINAL
+        )
+    );
+}
+
+/// D4: the lane count of the live song is that of the core of its job, for
+/// each kind of source.  So the open needs no check of the count.
+#[wasm_bindgen_test]
+async fn the_live_song_has_the_lane_count_of_its_core_for_each_source() {
+    let sources = [
+        (Source::OneInMemory, 7),
+        (Source::OneStored, 7),
+        (Source::TwoInMemory, 7),
+        (Source::TwoStoredNoMix, 6),
+    ];
+    for (source, lanes) in sources {
+        let (mut app, id) = job_with_stems(source).await;
+        let of_core = app.job_core().map(|core| core.params.stems.len());
+        let core = open(&mut app);
+        let shown = (grows_with(&app, core.as_ref()), lane_names(&app).len());
+        sep::finish(app, &id).await;
+        assert_eq!(of_core, Some(lanes), "{source:?}: the core of the job");
+        assert_eq!(shown, (true, lanes), "{source:?}: the live song");
+    }
+}
+
+/// D3: a change of the song drops the live state.  The song that opens has
+/// no live lane.  The job goes on, and a late `done` keeps the stems.
+#[wasm_bindgen_test]
+async fn a_new_song_drops_the_live_state_and_done_keeps_the_stems() {
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let core = open(&mut app);
+    let live = grows_with(&app, core.as_ref());
+    app.open_memory_song(Song {
+        sample_rate: 44_100,
+        frames: sep::FRAMES,
+        stems: vec![tone_stem("beachape")],
+    });
+    app.session = None;
+    let after = (app.grows(), lane_names(&app), app.separating.is_some());
+    let previews = sep::preview_rows(&mut app);
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let kept = sep::stem_lines(&id).await;
+    let end = (app.grows(), lane_names(&app), app.status.clone());
+    sep::finish(app, &id).await;
+    assert!(live, "the control: the live song was open");
+    assert_eq!(
+        after,
+        (listen::Grows::No, vec!["beachape".to_string()], true),
+        "the new song does not grow, and the job goes on"
+    );
+    assert_eq!(previews, 0, "no preview lane");
+    assert_eq!(kept, sep::NAMES, "the stems are kept at done");
+    assert_eq!(
+        (end.0, end.1),
+        (listen::Grows::No, vec!["beachape".to_string()])
+    );
+    assert!(end.2.contains("kept them in this browser"), "{}", end.2);
 }

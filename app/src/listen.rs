@@ -1281,6 +1281,9 @@ pub const SEPARATING_LABEL: &str = "separating";
 /// The status line of the growing song of a tab capture, before
 /// ", playing on" and the output.  The status row says its state.
 pub const TAB_GROWING_STATUS: &str = "Stems of the captured tab";
+/// The head of the status line of the growing song of a file, before the
+/// notes of its open.  The progress bar shows the progress.
+pub const FILE_GROWING_STATUS: &str = "Separating; the stems play as they are made";
 /// The text of a growing song after its stems failed.
 pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
 

@@ -2711,13 +2711,19 @@ impl StemApp {
     /// with no stem graphs.  The late peaks of a preview go nowhere.  A
     /// core stays the sink of its job, so its late `stored` change nothing
     /// that the user sees.  The stem graphs that the page holds after
-    /// `done` leave too.
+    /// `done` leave too.  The growing state of the song that left leaves
+    /// too (M4 of play-while-stemming-files): the song that shows next
+    /// does not grow, until its caller says so.
     fn song_changes(&mut self) {
         self.song_serial += 1;
         if let Some(job) = &mut self.separating {
             job.graphs = None;
         }
         self.placing_graphs = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.growing = None;
+        }
     }
 
     /// [`Self::open_song`] for a song whose lanes all play from memory.
@@ -2865,6 +2871,61 @@ impl StemApp {
         match self.separating.as_ref()?.graphs.as_ref()? {
             listen::StemGraphs::Core { core, .. } => Some(core),
             listen::StemGraphs::Preview(_) => None,
+        }
+    }
+
+    /// Opens the live song of the job that runs, with `core`, the core of
+    /// that job (D4 of M4 of play-while-stemming-files).  The song is that
+    /// of [`listen::separating_shown`]: the stems as lanes that grow, then
+    /// the "original", muted.  The player and the reader take the controls
+    /// and the reader state of `core`, and the reader gets its paths.
+    ///
+    /// The core moves out of the job into [`Self::growing`], with the song
+    /// of before.  So [`Self::job_core`] then gives none: no preview lane
+    /// draws, and `done` holds no stem graphs.  The play state and the
+    /// tempo stay.  A playhead under the playable edge stays, and one at
+    /// or past it goes to 0:00.  A loop stays, clamped.  Mute and solo
+    /// start new.
+    ///
+    /// The lane count of the song is that of `core`: no change of the song
+    /// keeps the core in the job ([`Self::song_changes`]).  A job with a
+    /// core has a song and a session, and the page has a lane store.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the check of the open of step 8 of M4 of play-while-stemming-files calls it"
+        )
+    )]
+    fn open_live_song(&mut self, core: std::rc::Rc<listen::growing::StemGrowth>) {
+        let (Some(before), Some(id), Some(store)) = (
+            self.song.clone(),
+            self.session.clone(),
+            self.lane_store.clone(),
+        ) else {
+            return;
+        };
+        if let Some(job) = &mut self.separating {
+            job.graphs = None;
+        }
+        let (song, note) = listen::separating_shown(&before, self.separating_mix(), &store);
+        let paths = listen::separating_lane_paths(&store::session_folder(&id), &song);
+        let edge = core.params.playable_edge(song.frames as u64);
+        let crossfade = PlayerConfig::default().crossfade as u64;
+        let growing = Growing {
+            core: std::rc::Rc::clone(&core),
+            status: listen::FILE_GROWING_STATUS.to_string(),
+        };
+        self.carry_across(
+            |carried| carried.at_open(edge, crossfade),
+            |app| app.load_song_with(song, Some(growing)),
+        );
+        core.growth.set_paths(paths);
+        self.growing = Some(listen::growing::LiveSong::File { core, before });
+        if let Some(note) = note {
+            self.status = format!("{}  {note}", self.status);
         }
     }
 
@@ -10461,7 +10522,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         fn stop_wav_read_spy() -> Vec<f64>;
         fn count_writes();
         fn writes_counted() -> u32;
-        fn deliver(worker: &web_sys::Worker, data: &JsValue);
+        pub(super) fn deliver(worker: &web_sys::Worker, data: &JsValue);
         fn stub_estimate(usage: f64, quota: f64);
         fn unstub_estimate();
         pub(super) async fn sleep(ms: u32);
@@ -10535,7 +10596,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// Waits for the page's browser work, then applies it.
-    async fn settle(app: &mut StemApp) {
+    pub(super) async fn settle(app: &mut StemApp) {
         for _ in 0..50 {
             sleep(20).await;
             let pending = app.pending.borrow();
@@ -10596,7 +10657,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
             .collect()
     }
 
-    fn deliver_unstored(app: &mut StemApp, text: &str) {
+    pub(super) fn deliver_unstored(app: &mut StemApp, text: &str) {
         let (reply, _) = Reply::Unstored { text: text.into() }.to_js();
         let sep = app.separator.as_ref().expect("a separator");
         deliver(sep.worker(), &reply);
@@ -10615,7 +10676,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// `x` as the 16-bit samples that a stem file holds.
-    fn as_16_bits(x: &[f32]) -> Vec<f32> {
+    pub(super) fn as_16_bits(x: &[f32]) -> Vec<f32> {
         x.iter()
             .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) / 32768.0)
             .collect()
@@ -10656,7 +10717,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The `stem` lines of session `id`'s `meta`.
-    async fn stem_lines(id: &str) -> Vec<String> {
+    pub(super) async fn stem_lines(id: &str) -> Vec<String> {
         store::list()
             .await
             .into_iter()
@@ -10753,7 +10814,8 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     /// A page showing a song whose lane plays from a session file, with a
     /// fake decode worker that said `decode-alive`: the page, its session,
     /// the worker and the posts to it.
-    async fn app_with_a_stored_lane() -> (StemApp, String, web_sys::Worker, js_sys::Array) {
+    pub(super) async fn app_with_a_stored_lane() -> (StemApp, String, web_sys::Worker, js_sys::Array)
+    {
         let (mut app, _posts, id) = app_with_a_stored_song().await;
         let path = format!("sessions/{id}/decoded/9.f32");
         let bytes: Vec<u8> = tone(FRAMES)
@@ -11150,7 +11212,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 
     /// For each stem of [`NAMES`], peak columns `from..to` of its own
     /// values.
-    fn preview_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
+    pub(super) fn preview_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
         (0..NAMES.len())
             .map(|stem| {
                 (from..to)
@@ -11165,7 +11227,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 
     /// A `stored` of `frames` frames of the song, with `peaks`, to the
     /// separator's `onmessage`.  No frame of the app runs.
-    fn deliver_stored_with(app: &StemApp, frames: usize, peaks: Vec<Vec<(f32, f32)>>) {
+    pub(super) fn deliver_stored_with(app: &StemApp, frames: usize, peaks: Vec<Vec<(f32, f32)>>) {
         let sep = app.separator.as_ref().expect("a separator");
         let (stored, _) = Reply::Stored {
             frames,
@@ -11205,13 +11267,13 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The names of the lanes of the song that the app holds.
-    fn song_names(app: &StemApp) -> Vec<String> {
+    pub(super) fn song_names(app: &StemApp) -> Vec<String> {
         let song = app.song.as_ref().expect("a song");
         song.names().iter().map(|name| name.to_string()).collect()
     }
 
     /// The preview lanes that one frame of the lanes view draws.
-    fn preview_rows(app: &mut StemApp) -> usize {
+    pub(super) fn preview_rows(app: &mut StemApp) -> usize {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

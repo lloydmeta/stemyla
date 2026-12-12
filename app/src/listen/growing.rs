@@ -720,6 +720,10 @@ pub enum LiveSong {
     File {
         /// The core of the growing song.
         core: Rc<StemGrowth>,
+        /// The song shown before the live song opened, to show again if
+        /// the separation gives no stems.  It shares each buffer of the
+        /// source with the live song (MEM-1).
+        before: Rc<Shown>,
     },
 }
 
@@ -728,7 +732,7 @@ impl LiveSong {
     pub fn core(&self) -> &Rc<StemGrowth> {
         match self {
             LiveSong::Capture(link) => &link.core,
-            LiveSong::File { core } => core,
+            LiveSong::File { core, .. } => core,
         }
     }
 

@@ -249,7 +249,19 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `classic_drums_on_a_thread_keep_only_the_playhead` (`app/src/lib.rs`, native): `poll_jobs`.
     * `classic_drums_of_a_stored_song_keep_only_the_playhead` (`app/src/lib.rs`, `separation_tests`, wasm): `classic_arrived`.
   * `show_separated`, `classic_arrived` and `poll_jobs` call `carry_across` with `Carried::head_only`.  `cargo test -p app --lib` passed: 301 tests.  The 7 wasm tests whose name holds "classic" passed in Chrome.
-* [ ] Step 5: the state and the open function.
+* [x] Step 5: the state and the open function.  Done 2026-12-12.
+  * `LiveSong::File` has `before`.  `StemApp::open_live_song(core)` opens the live song, and only tests call it before step 8.  `listen::FILE_GROWING_STATUS` is the head of the status.  `StemApp::song_changes` drops the growing state.
+  * The tests are in `app/src/listen/web/tests/separating_file.rs`.  The helper `job_with_stems(source)` posts a job on the storage path, writes the `.part` files, and gives one `stored` of 40,000 frames.  The helper `open` calls `open_live_song` with the core of the job.  The kinds of source are one lane in memory, one stored lane, two lanes in memory, and two stored lanes with no mix overview.
+  * New tests, each failed first with an `open_live_song` that did nothing:
+    * `the_open_shows_the_stems_as_live_lanes_that_the_reader_reads`: "assertion `left == right` failed: the stems, then the original", left `["acme"]`, right the 6 stems and "original".
+    * `the_open_keeps_the_play_state_the_tempo_and_a_clamped_loop`: "assertion `left == right` failed: a playhead at 20000, playing true", left `Some((None, false, None))`, right `Some((Some(20000), true, Some((1000, 32512))))`.
+    * `the_status_of_a_live_song_starts_with_the_head_of_a_file`: "assertion `left == right` failed", left "Separating; the stems go to browser storage as they are made…", right "Separating; the stems play as they are made".
+    * `the_live_song_has_the_lane_count_of_its_core_for_each_source`: "assertion `left == right` failed: OneInMemory: the live song", left `(false, 1)`, right `(true, 7)`.
+    * `a_new_song_drops_the_live_state_and_done_keeps_the_stems`: with the stub, it failed on its control, "the control: the live song was open".  With the real open and a `song_changes` that keeps the growing state, it fails with "assertion `left == right` failed: the new song does not grow, and the job goes on".  Left is `(File, ["beachape"], true)`, and right is `(No, ["beachape"], true)`.
+  * Pins:
+    * The tempo, in `the_open_keeps_the_play_state_the_tempo_and_a_clamped_loop`.  Shown to fail with a `load_song_with` that sets no tempo: "assertion `left == right` failed: the tempo stays", left `Some(1.0)`, right `Some(1.2)`.
+    * `song_changes` and a capture: the 150 wasm tests of `listen::` passed in Chrome with the new `song_changes`.  One was shown to fail, with a `begin_capture_separation` that calls `song_changes` after it sets `growing`.  `the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems` then fails with "assertion `left == right` failed", left "Starting the separation…", right "Wait for the end of listening.".
+  * With the code of the commit, the 10 tests of `separating_file` passed in Chrome.
 * [ ] Step 6: the status row and the controls.
 * [ ] Step 7: the ends.
 * [ ] Step 8: the check of the open.
@@ -281,6 +293,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 * 2026-12-12, agent (the implementer): the carry function has two parts (D2).  `listen::Carried` holds the state and the choices of a caller, as methods that give a new value.  `StemApp::carry_across(carry, load)` reads the state, runs the load and applies the choice.  Reason: a method for each choice needs no enum of flags, and native tests cover each choice.
 * 2026-12-12, agent (the implementer): `Carried::apply` never pauses, and never clears a loop.  Reason: new controls are paused with no loop, so "not carried" needs no write.  `add_lane` can refuse a lane with no load.  The controls are then the old ones, and they keep their play state and their loop, as before M4.
+
+* 2026-12-12, agent (the implementer): `open_live_song` takes the core as a parameter (D4).  The check of the open gives it the core of `job_core()`, and the open clears `job.graphs`.  Reason: the check reads the playable edge of the same core, so the open needs no second match on the stem graphs.
+* 2026-12-12, agent (the implementer): the tests of M4 are in `separating_file.rs`, and use the helpers of `separation_tests` (`app/src/lib.rs`) as `pub(super)`.  Reason: that file is the file of the growing song of a file, and a new test file needs a new line in `.cargo/mutants.toml`.
+* 2026-12-12, agent (the implementer): the test of the lane count has a fourth kind of source, two stored lanes with no mix overview.  Reason: it is the one kind that the fake worker can give with no "original", so it also gives the status note of that song.
 
 ## Outcomes and retrospective
 
