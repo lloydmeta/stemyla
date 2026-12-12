@@ -791,6 +791,60 @@ mod tests {
             .collect()
     }
 
+    /// The frames of `out` that are not silent.
+    fn sounding([left, _]: &[Vec<f32>; 2]) -> usize {
+        left.iter().filter(|v| **v != 0.0).count()
+    }
+
+    /// M2 of `docs/plans/active/play-while-stemming-files.md`: a song of
+    /// known frames grows, as the song of a file while it separates.  The
+    /// player plays to the playable edge, and holds there with silence.  A
+    /// seek past the edge plays nothing.  When the growth ends at the
+    /// song's frames, the player plays to the song's end, and stops.
+    #[test]
+    fn a_growing_song_of_known_frames_holds_at_the_edge_then_plays_to_its_end() {
+        const BLOCK: usize = crate::source::BLOCK_FRAMES as usize;
+        const OUT: usize = 1_024;
+        let frames = 4 * BLOCK;
+        let mut p = player(song(vec![("a", vec![0.25; frames])]), 256);
+        // The stems hold a little more than half of the song.
+        p.params.set_ready((2 * BLOCK + 1_000) as u64);
+        p.params.set_growing(true);
+        let edge = p.params.playable_edge(frames as u64);
+        assert_eq!(edge, 2 * BLOCK as u64, "the edge is a block boundary");
+
+        // Enough callbacks to play 3 blocks: the player holds at the edge.
+        let played: usize = (0..3 * BLOCK / OUT).map(|_| sounding(&p.render(OUT))).sum();
+        let head = p.params.playhead();
+        assert!(
+            (edge - 4 * OUT as u64..=edge).contains(&head),
+            "the head {head} is at the edge {edge}"
+        );
+        assert_eq!(played as u64, head, "each frame before the head played");
+        assert!(p.params.held_frames.load(Relaxed) > 0, "the player holds");
+        assert_eq!(sounding(&p.render(OUT)), 0, "the hold is silent");
+        assert_eq!(p.params.playhead(), head, "the head stays");
+        assert!(p.params.playing.load(Relaxed), "the hold is not a stop");
+
+        // A seek past the edge plays nothing while the song grows.
+        let target = 3 * BLOCK;
+        p.params.request_seek(target as u64);
+        let past_the_edge: usize = (0..8).map(|_| sounding(&p.render(OUT))).sum();
+        assert_eq!(past_the_edge, 0, "no frame past the edge plays");
+        assert!(p.params.playing.load(Relaxed), "the seek holds");
+
+        // The growth ends at the song's frames: the player plays to the end.
+        p.params.set_ready(frames as u64);
+        p.params.set_growing(false);
+        let to_the_end: usize = (0..2 * BLOCK / OUT).map(|_| sounding(&p.render(OUT))).sum();
+        assert_eq!(to_the_end, frames - target, "from the seek to the end");
+        assert_eq!(p.params.playhead(), frames as u64, "the head at the end");
+        assert!(
+            !p.params.playing.load(Relaxed),
+            "the player stops at the end"
+        );
+    }
+
     #[test]
     fn identity_render_equals_dsp_mix() {
         let a = noise(10_000, 1);
@@ -1663,6 +1717,24 @@ mod tests {
         let latency = wsola.stretcher.latency().ceil() as u64;
         assert!(latency > 0, "WSOLA has a latency");
         assert_eq!(wsola.read_bound(512), 2_304 + latency);
+    }
+
+    /// One read of the web output at the highest tempo, with the WSOLA
+    /// stretcher that the app ships.  It is 2 x 3,072 x 1.5 frames, two
+    /// hops of 256, the crossfade of 256, and the latency of 570 frames.
+    /// The page reads a hold from the playhead with
+    /// `listen::HOLD_BOUND_SECS` of `app`, which covers these numbers.  A
+    /// change of a number here needs a new proof of that bound.  The proof
+    /// is the test of `app/src/listen.rs` with the name
+    /// `the_hold_bound_covers_one_read_of_the_web_output`.
+    #[test]
+    fn the_read_of_the_web_output_is_what_the_hold_bound_of_the_page_covers() {
+        let mut stretcher = crate::stretch::StretcherKind::Wsola.build(44_100);
+        stretcher.set_tempo(f64::from(MAX_TEMPO));
+        let wsola = placed(stretcher, 0, None);
+        assert_eq!(wsola.stretcher.latency(), 570.0, "the latency");
+        let out = crate::slot::WEB_BUFFER_FRAMES as usize;
+        assert_eq!(wsola.read_bound(out), 10_554, "one read");
     }
 
     /// The runs that one `process` of 512 frames reaches, with the bound

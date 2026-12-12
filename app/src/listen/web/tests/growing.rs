@@ -9,7 +9,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::{LANES, Link};
+use crate::listen::growing::{CAPTURE_LANES, Link, StemGrowth};
 use crate::listen::tests::{noise, reference};
 use crate::{ListenStage, Output, StemApp, listen};
 use engine::overview::GrowingOverview;
@@ -29,7 +29,7 @@ extern "C" {
 }
 
 pub(super) fn link(app: &StemApp) -> Rc<Link> {
-    app.growing.clone().expect("a growing song")
+    app.capture_link().cloned().expect("a growing song")
 }
 
 pub(super) fn names(app: &StemApp) -> Vec<String> {
@@ -58,7 +58,7 @@ pub(super) fn stored_with(frames: usize, len: usize, peaks: Vec<Vec<(f32, f32)>>
     }
 }
 
-fn stem_names() -> Vec<String> {
+pub(super) fn stem_names() -> Vec<String> {
     STEMS.iter().map(|n| n.to_string()).collect()
 }
 
@@ -128,9 +128,9 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     let (mut app, _posts) = ready_app();
     app.session = Some("1792640000999".into());
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     assert_eq!(
-        LANES,
+        CAPTURE_LANES,
         [
             "bass", "drums", "other", "vocals", "guitar", "piano", "original"
         ]
@@ -140,7 +140,7 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     assert_eq!(params.ready(), 0);
     assert!(!params.playing.load(Relaxed), "paused");
     assert!(
-        Arc::ptr_eq(&params, &link(&app).params),
+        Arc::ptr_eq(&params, &link(&app).core.params),
         "the link's params"
     );
     match &app.output {
@@ -154,6 +154,66 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     let song = app.song.as_ref().expect("a song");
     assert_eq!(song.frames, crate::listen::LIMIT_FRAMES);
     assert!(app.playback.as_ref().is_some_and(|p| p.growth.is_some()));
+}
+
+/// M3 of `plans/active/play-while-stemming-files.md` (D3): the status of a
+/// capture whose lanes get no reader is the text of the capture, then the
+/// note that its stored lanes play silent.
+#[wasm_bindgen_test]
+fn the_status_of_a_capture_with_no_reader_keeps_its_text_and_its_note() {
+    let (mut app, _posts) = ready_app();
+    crate::playback::refuse_for_test(true);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    crate::playback::refuse_for_test(false);
+    assert_eq!(
+        app.status,
+        format!("Stems of the captured tab.  {}", crate::PLAYS_SILENT)
+    );
+}
+
+/// M1 of `plans/active/play-while-stemming-files.md`: the open of a growing
+/// song takes the controls and the reader state of its core.  A core that
+/// has a `stored` before the open keeps its ready count through the open.
+#[wasm_bindgen_test]
+fn the_open_of_a_growing_song_takes_the_controls_of_its_core() {
+    let (mut app, _posts) = ready_app();
+    let store = app.lane_store.clone().expect("a lane store");
+    let shown = listen::growing::capture_shown(&store);
+    let core = StemGrowth::new(shown.lanes.len(), crate::playback::Start::Armed);
+    core.stored(
+        294_400,
+        usize::MAX,
+        &stem_names(),
+        &Peaks::Columns(Vec::new()),
+    );
+    let growing = crate::Growing {
+        core: Rc::clone(&core),
+        status: "The stems grow".into(),
+    };
+    app.load_song_with(shown, Some(growing));
+    let params = app.params.clone().expect("params");
+    assert!(Arc::ptr_eq(&params, &core.params), "the core's params");
+    assert_eq!(
+        params.ready(),
+        294_400,
+        "the ready count of before the open"
+    );
+    assert!(params.growing(), "growing");
+    assert!(params.is_muted(6), "the open mutes the original lane");
+    let growth = app.playback.as_ref().and_then(|p| p.growth.clone());
+    assert!(
+        growth.is_some_and(|growth| Rc::ptr_eq(&growth, &core.growth)),
+        "the reader has the core's growth"
+    );
+    match &app.output {
+        Some(Output::Silent(player)) => {
+            assert!(
+                Arc::ptr_eq(player.params(), &core.params),
+                "the output plays it"
+            )
+        }
+        _ => panic!("an output"),
+    }
 }
 
 #[wasm_bindgen_test]
@@ -175,7 +235,10 @@ async fn the_first_sound_names_the_session_before_any_frame() {
         Some(id.as_str()),
         "before a frame"
     );
-    assert_eq!(link.growth.paths(), crate::listen::growing::lane_paths(&id));
+    assert_eq!(
+        link.core.growth.paths(),
+        crate::listen::growing::capture_lane_paths(&id)
+    );
     assert_eq!(app.session, None, "no frame ran");
     frame(&mut app);
     assert_eq!(app.session.as_deref(), Some(id.as_str()));
@@ -205,7 +268,7 @@ fn a_stored_and_done_with_no_frame_set_the_ready_count_and_the_end() {
     assert_eq!(params.ready(), 500_000);
     assert!(!params.growing(), "done ends the growth");
     assert!(link(&app).ended());
-    assert!(!link(&app).failed());
+    assert!(!link(&app).core.failed());
 }
 
 /// M4: two `progress` replies with no egui frame between them, as in a
@@ -244,7 +307,7 @@ async fn the_link_sets_the_start_from_the_time_of_chunk_0() {
     const TOLERANCE_MS: f64 = 15.0;
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let step = app.growing_row().expect("a row").step;
+    let step = app.capture_row().expect("a row").step;
     let progress = |done| Reply::Progress {
         done,
         total: 9,
@@ -278,7 +341,7 @@ async fn the_link_sets_the_start_from_the_time_of_chunk_0() {
         delay_ms > 200.0,
         "a step of {step} frames gives a delay: {delay_ms} ms"
     );
-    let start_at = link(&app).growth.start_at().expect("the start time");
+    let start_at = link(&app).core.growth.start_at().expect("the start time");
     assert!(
         (before_stored + delay_ms - TOLERANCE_MS..=after_stored + delay_ms + TOLERANCE_MS)
             .contains(&start_at),
@@ -325,22 +388,22 @@ fn the_status_row_of_a_growing_song_follows_its_edges() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     link(&app).grow(441_000);
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     assert_eq!(row.live, 441_000);
     assert_eq!(row.edge, 0);
     assert!(row.armed && row.growing && !row.playing && !row.failed);
     assert_eq!(row.step, 294_400, "the default chunk and overlap");
-    assert_eq!(app.growing_live(), Some(441_000), "the lanes view spans it");
+    assert_eq!(app.capture_live(), Some(441_000), "the lanes view spans it");
     deliver(&app, stored(300_000, usize::MAX));
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     assert_eq!(row.edge, 294_912, "the ready count in whole blocks");
     assert_eq!(
         app.status,
-        listen::GROWING_STATUS,
+        listen::TAB_GROWING_STATUS,
         "the status row says the state, not the limit"
     );
     link(&app).fail();
-    assert!(app.growing_row().expect("a row").failed);
+    assert!(app.capture_row().expect("a row").failed);
 }
 
 /// The session of the first sound in the tests of the music.
@@ -355,12 +418,12 @@ fn the_status_row_counts_the_music_from_the_first_sound() {
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
     link.grow(441_000);
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     assert_eq!(row.music, 441_000, "the live edge before the first sound");
     let at = crate::listen::growing::now_ms() - 20_000.0;
     link.first_sound(MUSIC_SESSION, Some(at));
     let least = listen::music_frames(crate::listen::growing::now_ms() - at);
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     let most = listen::music_frames(crate::listen::growing::now_ms() - at);
     assert!(
         (least..=most).contains(&row.music),
@@ -390,7 +453,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
     );
     late.stop();
     assert_eq!(
-        app.growing_row().expect("a row").music,
+        app.capture_row().expect("a row").music,
         441_000,
         "the music after a late stop: the captured part"
     );
@@ -404,7 +467,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
         Some(crate::listen::growing::now_ms() - 5_000.0),
     );
     link.stop();
-    let at_stop = app.growing_row().expect("a row").music;
+    let at_stop = app.capture_row().expect("a row").music;
     assert!(
         (220_000..441_000).contains(&at_stop),
         "the music at the stop: {at_stop}"
@@ -413,7 +476,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
     let passed = wait_until(|| crate::listen::growing::now_ms() - stopped >= 50.0, 1_000).await;
     assert!(passed, "50 ms passed");
     assert_eq!(
-        app.growing_row().expect("a row").music,
+        app.capture_row().expect("a row").music,
         at_stop,
         "the music 50 ms after the stop"
     );
@@ -673,8 +736,30 @@ fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
         assert!(!params.playing.load(Relaxed), "{cause}: playing");
         assert_eq!(params.ready(), 0, "{cause}: ready");
         assert_eq!(link.gain_value(), Some(1.0), "{cause}: the monitor's gain");
-        assert!(link.failed(), "{cause}: failed");
+        assert!(link.core.failed(), "{cause}: failed");
     }
+}
+
+/// A pin of a capture for M1 of
+/// `plans/active/play-while-stemming-files.md`: after a failure, a `stored`
+/// changes no part of a capture.  The time of the last `stored` and the
+/// time of the automatic start stay unset.
+#[wasm_bindgen_test]
+fn a_stored_after_a_failure_leaves_the_times_of_the_capture() {
+    let (mut app, _posts) = ready_app();
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let link = link(&app);
+    link.fail();
+    link.stored(
+        300_000,
+        usize::MAX,
+        &stem_names(),
+        &Peaks::Columns(Vec::new()),
+    );
+    assert!(link.core.failed(), "the control: failed");
+    assert_eq!(link.last_stored_ms(), None, "the time of the last stored");
+    assert_eq!(link.core.growth.start_at(), None, "the time of the start");
+    assert_eq!(link.core.params.ready(), 0, "the ready count");
 }
 
 #[wasm_bindgen_test]
@@ -730,7 +815,7 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
     });
     let mut opts = options(usize::MAX, usize::MAX);
     opts.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    opts.link = app.growing.clone();
+    opts.link = app.capture_link().cloned();
     let zeros = vec![0.0f32; RATE as usize / 2];
     let Some((running, done)) = play_through(&zeros, &zeros, opts).await else {
         return;
@@ -745,10 +830,10 @@ async fn a_capture_that_keeps_nothing_shows_the_earlier_song_again() {
 #[wasm_bindgen_test]
 fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
     let (mut app, _posts) = ready_app();
-    assert_eq!(app.allowed(), listen::allowed(false));
+    assert_eq!(app.allowed(), listen::allowed(listen::Grows::No));
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     assert!(app.growing_now());
-    assert_eq!(app.allowed(), listen::allowed(true));
+    assert_eq!(app.allowed(), listen::allowed(listen::Grows::Capture));
     assert!(app.mix_follower.is_none(), "no MixFollower");
     assert!(!crate::separate_enabled(
         app.separating.is_some(),
@@ -758,7 +843,7 @@ fn each_open_and_each_reader_of_the_files_is_off_while_the_song_grows() {
     app.pending.borrow_mut().listen_started = Some(Err("Listening did not start: z".into()));
     frame(&mut app);
     assert!(!app.growing_now());
-    assert_eq!(app.allowed(), listen::allowed(false));
+    assert_eq!(app.allowed(), listen::allowed(listen::Grows::No));
 }
 
 /// The order of the stop and `done` (Step 5 of the M3 plan).
@@ -1069,7 +1154,11 @@ async fn the_end_keeps_the_same_player_in_each_order() {
             Arc::ptr_eq(&now, &params),
             "{order:?}: the same SharedParams"
         );
-        assert_eq!(names(&app), Vec::from(LANES.map(String::from)), "{order:?}");
+        assert_eq!(
+            names(&app),
+            Vec::from(CAPTURE_LANES.map(String::from)),
+            "{order:?}"
+        );
         assert_eq!(
             crate::decoder::test_decodes() - decodes,
             1,
@@ -1094,7 +1183,7 @@ async fn the_end_keeps_the_same_player_in_each_order() {
         assert_eq!(store::test_made_current().as_deref(), Some(id.as_str()));
         assert_eq!(
             app.allowed(),
-            listen::allowed(false),
+            listen::allowed(listen::Grows::No),
             "{order:?}: the controls"
         );
         assert_eq!(app.song.as_ref().map(|s| s.frames), Some(frames));
@@ -1675,7 +1764,7 @@ async fn the_wave_takes_no_block_that_the_backlog_refuses() {
 
 /// For each stem of `STEMS`, columns `from..to` of its own values: the
 /// low and the high of a column name its stem and its place.
-fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
+pub(super) fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
     (0..6)
         .map(|stem| {
             (from..to)
@@ -1691,7 +1780,8 @@ fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
 /// The playable edge of the growing song of `link`, as the lanes view
 /// gives it to each lane.
 fn edge_of(link: &Link) -> u64 {
-    link.params
+    link.core
+        .params
         .playable_edge(crate::listen::LIMIT_FRAMES as u64)
 }
 
@@ -1708,7 +1798,10 @@ fn edge_in(app: &StemApp) -> u64 {
 fn stems_seen(link: &Link) -> Vec<WaveSeen> {
     STEMS
         .iter()
-        .map(|name| link.stem_wave(name, edge_of(link), |wave| seen_of(wave.expect("a stem"))))
+        .map(|name| {
+            link.core
+                .stem_wave(name, edge_of(link), |wave| seen_of(wave.expect("a stem")))
+        })
         .collect()
 }
 
@@ -1735,7 +1828,7 @@ fn the_peaks_of_each_stored_reach_the_stems_of_the_link_with_no_frame() {
     let link = link(&app);
     for name in ["original", "mix", ""] {
         assert!(
-            link.stem_wave(name, u64::MAX, |wave| wave.is_none()),
+            link.core.stem_wave(name, u64::MAX, |wave| wave.is_none()),
             "{name:?}"
         );
     }
@@ -1766,14 +1859,14 @@ fn the_playable_edge_limits_the_wave_of_each_stem() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
-    let edge = || link.params.playable_edge(listen::LIMIT_FRAMES as u64);
+    let edge = || link.core.params.playable_edge(listen::LIMIT_FRAMES as u64);
     deliver(&app, stored_with(20_000, usize::MAX, stem_peaks(0, 78)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 78));
     assert_eq!(edge(), 0, "less than one block is ready");
     assert_eq!(frames_seen(&link), [0; 6], "78 columns hold 19,968 frames");
     deliver(&app, stored_with(40_000, usize::MAX, stem_peaks(78, 156)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 156));
-    assert_eq!(link.params.ready(), 40_000);
+    assert_eq!(link.core.params.ready(), 40_000);
     assert_eq!(edge(), 32_768, "one block");
     assert_eq!(
         frames_seen(&link),
@@ -1806,8 +1899,11 @@ fn a_stored_with_no_peaks_gives_no_column_and_sets_the_ready_count() {
     assert_eq!(columns_seen(&link), vec![vec![]; 6]);
     assert_eq!(frames_seen(&link), [0; 6]);
     assert_eq!(app.params.clone().expect("params").ready(), 294_400);
-    assert!(link.growth.start_at().is_some(), "the first stored");
-    assert_eq!(link.stems_suspended().as_deref(), Some("no peaks field"));
+    assert!(link.core.growth.start_at().is_some(), "the first stored");
+    assert_eq!(
+        link.core.stems_suspended().as_deref(),
+        Some("no peaks field")
+    );
     assert_eq!(
         suspended,
         ["listen: the stem graphs are suspended until this job ends: no peaks field"]
@@ -1828,10 +1924,10 @@ fn a_stored_with_unusable_peaks_suspends_the_stems_of_the_link() {
     link.put_original(&noise(8, 2 * 3_000));
     let original = wave_seen(&link);
     deliver(&app, stored_with(1_024, usize::MAX, stem_peaks(0, 4)));
-    let before = (columns_seen(&link), link.stems_suspended());
+    let before = (columns_seen(&link), link.core.stems_suspended());
     crate::decode_tests::start_log();
     deliver(&app, stored(40_000, usize::MAX));
-    let at_unusable = (link.params.ready(), link.stems_suspended());
+    let at_unusable = (link.core.params.ready(), link.core.stems_suspended());
     // With no suspended state, these columns fit the 80,000 frames.
     deliver(&app, stored_with(80_000, usize::MAX, stem_peaks(4, 312)));
     let lanes = crate::decode_tests::logged("the stem lanes");
@@ -1841,8 +1937,15 @@ fn a_stored_with_unusable_peaks_suspends_the_stems_of_the_link() {
         (40_000, Some("no peaks field".to_string())),
         "the ready count rises, and the lanes are suspended"
     );
-    assert_eq!(link.params.ready(), 80_000, "the ready count still rises");
-    assert_eq!(link.stems_suspended().as_deref(), Some("no peaks field"));
+    assert_eq!(
+        link.core.params.ready(),
+        80_000,
+        "the ready count still rises"
+    );
+    assert_eq!(
+        link.core.stems_suspended().as_deref(),
+        Some("no peaks field")
+    );
     assert_eq!(columns_seen(&link), vec![vec![]; 6], "no column");
     assert_eq!(
         suspended_lines(),
@@ -1852,7 +1955,7 @@ fn a_stored_with_unusable_peaks_suspends_the_stems_of_the_link() {
     assert!(lanes.is_empty(), "no line of the stem lanes: {lanes:?}");
     assert_eq!(wave_seen(&link), original, "the original lane");
     assert_eq!(original.columns.len(), 11, "3,000 frames");
-    assert!(!link.failed(), "the job goes on");
+    assert!(!link.core.failed(), "the job goes on");
 }
 
 /// Test 10: each failure of the stems removes the columns of each stem.
@@ -1870,7 +1973,7 @@ fn each_failure_of_the_stems_removes_their_waves() {
         deliver(&app, stored_with(1_024, usize::MAX, stem_peaks(0, 4)));
         assert_eq!(columns_seen(&link), stem_peaks(0, 4), "{cause}: before");
         fail(&app);
-        assert!(link.failed(), "{cause}: failed");
+        assert!(link.core.failed(), "{cause}: failed");
         assert_eq!(columns_seen(&link), vec![vec![]; 6], "{cause}: the stems");
         assert_eq!(wave_seen(&link), original, "{cause}: the original lane");
         assert_eq!(original.columns.len(), 11, "{cause}: 3,000 frames");
@@ -1899,7 +2002,7 @@ fn the_trim_limits_the_wave_of_each_stem() {
     deliver(&app, stored_with(70_000, usize::MAX, stem_peaks(0, 273)));
     assert_eq!(frames_seen(&link), [65_536; 6], "two blocks are ready");
     link.trim(40_000);
-    assert_eq!(link.params.ready(), 40_000, "the trim");
+    assert_eq!(link.core.params.ready(), 40_000, "the trim");
     assert_eq!(frames_seen(&link), [32_768; 6], "one block before the trim");
     deliver(&app, stored_with(80_000, usize::MAX, stem_peaks(273, 312)));
     assert_eq!(columns_seen(&link), stem_peaks(0, 312), "no column leaves");
@@ -2040,13 +2143,13 @@ fn each_lane_of_a_growing_song_has_its_wave() {
 fn the_close_of_a_song_removes_a_held_preview() {
     let (mut app, _posts) = ready_app();
     let preview = std::rc::Rc::new(std::cell::RefCell::new(listen::StemPreview::new(1_000)));
-    app.placing_preview = Some(std::rc::Rc::clone(&preview));
-    let held = app.stem_preview().is_some();
+    app.placing_graphs = Some(listen::StemGraphs::Preview(std::rc::Rc::clone(&preview)));
+    let held = app.stem_graphs().is_some();
     let serial = app.song_serial;
     app.close_song();
     assert!(held, "the control: the page holds the preview");
     assert_eq!(app.song_serial, serial + 1, "a new serial");
-    assert!(app.stem_preview().is_none(), "no preview with no song");
+    assert!(app.stem_graphs().is_none(), "no preview with no song");
     assert_eq!(
         std::rc::Rc::strong_count(&preview),
         1,
@@ -2063,11 +2166,11 @@ fn a_capture_that_starts_after_done_removes_the_preview_lanes() {
     use eframe::egui;
     let (mut app, _posts) = ready_app();
     let preview = std::rc::Rc::new(std::cell::RefCell::new(listen::StemPreview::new(1_000)));
-    app.placing_preview = Some(std::rc::Rc::clone(&preview));
-    let held = app.stem_preview().is_some();
+    app.placing_graphs = Some(listen::StemGraphs::Preview(std::rc::Rc::clone(&preview)));
+    let held = app.stem_graphs().is_some();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let growing = app.growing_live().is_some();
-    let shown = app.stem_preview().is_some();
+    let growing = app.capture_live().is_some();
+    let shown = app.stem_graphs().is_some();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -2140,7 +2243,10 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
     let original = link.original_wave(count);
     let stems: Vec<usize> = STEMS
         .iter()
-        .map(|name| link.stem_wave(name, edge_of(&link), |wave| count(wave.expect("a stem"))))
+        .map(|name| {
+            link.core
+                .stem_wave(name, edge_of(&link), |wave| count(wave.expect("a stem")))
+        })
         .collect();
     assert!(
         original > 100 && original < pixels,
@@ -2150,7 +2256,7 @@ fn the_lanes_view_draws_the_wave_of_each_lane() {
         stems.iter().all(|&stem| stem > 100 && stem < original),
         "the playable edge is behind the live edge: {stems:?} of {original}"
     );
-    let edge = link.params.playable_edge(listen::LIMIT_FRAMES as u64);
+    let edge = link.core.params.playable_edge(listen::LIMIT_FRAMES as u64);
     assert_eq!(edge, 32_768, "one block of the 40,000 ready frames");
     let at_edge = (edge as usize * pixels).div_ceil(80_000);
     assert_eq!(stems, [at_edge; 6], "each wave ends at the playable edge");

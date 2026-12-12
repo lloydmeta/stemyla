@@ -9,10 +9,16 @@
 //! devices of the input route (M4).  The browser glue is in `listen/web.rs`,
 //! and the glue of the devices in `listen/devices.rs`.
 
+use crate::lane_store::LaneStore;
+use crate::lanes::{LaneAudio, Overview, Shown, ShownLane};
+use crate::store_meta::LaneFile;
 use eframe::egui;
 use engine::overview::GrowingOverview;
+use engine::readahead::LaneFormat;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[cfg(target_arch = "wasm32")]
 pub mod devices;
@@ -160,11 +166,12 @@ pub fn play_enabled(growing: Option<bool>, capture: Option<Source>, has_sink_id:
     growing.is_none_or(|live| live) && capture.is_none_or(|source| live_stems(source, has_sink_id))
 }
 
-/// The hover text of Play when it is off ([`play_enabled`]).  `growing` is
-/// true while a growing song exists: its stems play after the stop.  Else
-/// an input capture runs, and its end opens no stems.
-pub fn play_off_text(growing: bool) -> &'static str {
-    if growing {
+/// The hover text of Play when it is off ([`play_enabled`]).
+/// `capture_grows` is true while the growing song of a capture shows: its
+/// stems play after the stop.  Else an input capture runs, and its end
+/// opens no stems.
+pub fn play_off_text(capture_grows: bool) -> &'static str {
+    if capture_grows {
         NO_SINK_TEXT
     } else {
         NO_SINK_CAPTURE_TEXT
@@ -234,10 +241,10 @@ impl Source {
         }
     }
 
-    /// The status line of a growing song.
+    /// The status line of the growing song of a capture from this route.
     pub fn growing_status(self) -> &'static str {
         match self {
-            Source::Tab => GROWING_STATUS,
+            Source::Tab => TAB_GROWING_STATUS,
             Source::Input => INPUT_GROWING_STATUS,
         }
     }
@@ -1072,9 +1079,34 @@ pub fn listen_waits(model_ready: bool, opening: bool, saving: bool) -> bool {
     model_ready && (opening || saving)
 }
 
+/// Whether the shown song grows, and what makes its stems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grows {
+    /// The song does not grow.
+    No,
+    /// The song of a capture, from the click to its end.
+    Capture,
+    /// The song of a file, while its separation runs.
+    File,
+}
+
+impl Grows {
+    /// The hover text of a control that the song turns off.  A song that
+    /// does not grow turns no control off, so it has no text.
+    pub fn off_hover(self) -> &'static str {
+        match self {
+            Grows::No => "",
+            Grows::Capture => LISTENING_HOVER,
+            Grows::File => SEPARATING_HOVER,
+        }
+    }
+}
+
 /// The controls that a song turns on (M3 of listen-along).  A growing
-/// song turns each one off: an open would replace it while the capture
-/// goes on, and the others read the lane files up to the song's frames.
+/// song turns off each control that reads the lane files up to the song's
+/// frames.  The song of a capture also turns the opens off: an open would
+/// replace it while the capture goes on.  The mix lane's follower is not
+/// here: `load_song_with` makes none for a growing song.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allowed {
     /// A dropped file, the file picker, the Storage menu's "Open" and the
@@ -1084,29 +1116,31 @@ pub struct Allowed {
     /// The save and the export.
     pub save: bool,
     pub spectrograms: bool,
-    /// `MixFollower`, which draws the mix lane.
-    pub mix_follower: bool,
     /// "Separate 6 stems": the stems of the growing song are not yet
-    /// kept, and its lanes are of the capture's limit.
+    /// kept.
     pub separate: bool,
 }
 
-/// The controls that a song turns on: each is off while it grows, also
-/// after the job's `done` and the stop, until the end.
-pub fn allowed(growing: bool) -> Allowed {
-    let on = !growing;
+/// The controls that `song` turns on.  The opens are on unless the song is
+/// a capture's.  Each other control is on only for a song that does not
+/// grow: it is off while the song grows, also after the job's `done` and
+/// the stop, until the end.
+pub fn allowed(song: Grows) -> Allowed {
+    let on = song == Grows::No;
     Allowed {
-        open: on,
+        open: song != Grows::Capture,
         classic_drums: on,
         save: on,
         spectrograms: on,
-        mix_follower: on,
         separate: on,
     }
 }
 
-/// The hover text of a control that a growing song turns off.
-pub const GROWING_HOVER: &str = "Wait for the end of listening.";
+/// The hover text of a control that the song of a capture turns off.
+pub const LISTENING_HOVER: &str = "Wait for the end of listening.";
+/// The hover text of a control that the song of a file turns off while its
+/// separation runs.
+pub const SEPARATING_HOVER: &str = "Wait for the end of the separation.";
 
 /// The sessions that the Storage menu lists: all but the one that a
 /// capture writes now.
@@ -1244,9 +1278,12 @@ pub const GO_LIVE_BUTTON: &str = "Go live";
 /// The label of the band of a stem lane between the playable edge and the
 /// live edge.
 pub const SEPARATING_LABEL: &str = "separating";
-/// The status line of a growing song, before ", playing on" and the
-/// output.  The status row says its state.
-pub const GROWING_STATUS: &str = "Stems of the captured tab";
+/// The status line of the growing song of a tab capture, before
+/// ", playing on" and the output.  The status row says its state.
+pub const TAB_GROWING_STATUS: &str = "Stems of the captured tab";
+/// The head of the status line of the growing song of a file, before the
+/// notes of its open.  The progress bar shows the progress.
+pub const FILE_GROWING_STATUS: &str = "Separating; the stems play as they are made";
 /// The text of a growing song after its stems failed.
 pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
 
@@ -1300,9 +1337,86 @@ pub fn clamp_loop(start: u64, end: u64, edge: u64, crossfade: u64, growing: bool
     (start.min(last), end.min(last))
 }
 
-/// The frames that the lanes view of a growing song spans: the live edge.
-pub fn view_frames(live: u64) -> u64 {
-    live.max(1)
+/// The state of a player that a load of the same song can carry: what the
+/// controls of the player say before the load (M4 of
+/// `docs/plans/active/play-while-stemming-files.md`).  The caller of the
+/// load says what to carry: it takes the whole state, or
+/// [`Carried::head_only`], [`Carried::paused`] or [`Carried::at_open`].
+/// Then [`Carried::apply`] gives it to the controls of after the load.  The
+/// load carries the tempo by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// The playhead.
+    pub head: u64,
+    /// Whether the player plays.
+    pub playing: bool,
+    /// The loop region, if the loop is on.
+    pub looping: Option<(u64, u64)>,
+}
+
+impl Carried {
+    /// The state of the player of `params`.
+    pub fn of(params: &engine::SharedParams) -> Self {
+        Self {
+            head: params.playhead(),
+            playing: params.playing.load(Relaxed),
+            looping: params.loop_region(),
+        }
+    }
+
+    /// Only the playhead: the song is paused after the load, with no loop.
+    pub fn head_only(self) -> Self {
+        Self {
+            looping: None,
+            ..self.paused()
+        }
+    }
+
+    /// The playhead and the loop: the song is paused after the load.
+    pub fn paused(self) -> Self {
+        Self {
+            playing: false,
+            ..self
+        }
+    }
+
+    /// The state for the open of a growing song with the playable edge
+    /// `edge`.  A playhead under the edge stays, and one at or past it goes
+    /// to 0.  The loop is clamped as [`clamp_loop`] clamps it, for a
+    /// crossfade of `crossfade` frames.  A loop that is then empty is off.
+    /// The play state stays.
+    pub fn at_open(self, edge: u64, crossfade: u64) -> Self {
+        let head = if self.head < edge { self.head } else { 0 };
+        let looping = self
+            .looping
+            .map(|(start, end)| clamp_loop(start, end, edge, crossfade, true))
+            .filter(|(start, end)| end > start);
+        Self {
+            head,
+            looping,
+            ..self
+        }
+    }
+
+    /// Gives the state to `params`, the controls of after the load: a seek
+    /// to the playhead, the play state of a player that plays, and the
+    /// loop.  It never pauses and never clears a loop: new controls are
+    /// paused, with no loop.
+    pub fn apply(self, params: &engine::SharedParams) {
+        params.request_seek(self.head);
+        if self.playing {
+            params.playing.store(true, Relaxed);
+        }
+        if let Some((start, end)) = self.looping {
+            params.set_loop(start, end);
+        }
+    }
+}
+
+/// The frames that a lanes view that ends at the frame `end` spans: at
+/// least 1.  The view of a capture's growing song ends at the live edge.
+pub fn view_frames(end: u64) -> u64 {
+    end.max(1)
 }
 
 /// What one lane of a growing song shows: a fill from 0 to `filled`, and
@@ -1320,6 +1434,20 @@ pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
     LaneSpan {
         filled,
         band: (filled < live).then_some(filled..live),
+    }
+}
+
+/// What the lane `name` of the shown song `song` shows while the song
+/// grows, in a lanes view that ends at the frame `end`, with the playable
+/// edge `edge`.  Each lane of a capture's song has a span, as
+/// [`lane_span`] gives it.  Of a file's song, only a stem lane has one,
+/// with the band from the playable edge to `end`.  A lane with no span
+/// draws as the lane of a kept song.
+pub fn growing_lane_span(song: Grows, name: &str, end: u64, edge: u64) -> Option<LaneSpan> {
+    match song {
+        Grows::No => None,
+        Grows::Capture => Some(lane_span(name == "original", end, edge)),
+        Grows::File => stem_index(name).map(|_| lane_span(false, end, edge)),
     }
 }
 
@@ -1441,8 +1569,9 @@ pub enum Took {
 }
 
 /// The log line of a job whose stem lanes became suspended for `cause`.  It
-/// has no prefix.  The separator logs it after "separator: " for a preview,
-/// and the link of a growing song after "listen: ".
+/// has no prefix.  The separator logs it after "separator: " for a preview.
+/// A core with no capture logs it after "separator: " too.  The link of a
+/// capture logs it after "listen: ".
 pub fn suspended_line(cause: &str) -> String {
     format!("the stem graphs are suspended until this job ends: {cause}")
 }
@@ -1574,9 +1703,11 @@ impl StemOverviews {
     /// magnitude is 0 for a lane with no column.  The frames of a column
     /// are those of the first stem: each reply of a job gives each stem
     /// the same count of columns.  The line has no prefix.  The link of a
-    /// growing song logs it after "listen: ", and `e2e capture-separate`
-    /// reads it.  The separator logs the line of a preview after
-    /// "separator: ", and `e2e separate` reads it.
+    /// capture logs it after "listen: ", and `e2e capture-separate` reads
+    /// it.  The separator logs the line of a preview after "separator: ".
+    /// A core with no capture logs it after "separator: " too.
+    /// `e2e separate` reads the line of the sink of its job.  That sink is
+    /// a core on the storage path.
     pub fn line(&self, frames: usize) -> String {
         let lanes: Vec<String> = stem_protocol::STEMS
             .iter()
@@ -1614,8 +1745,9 @@ impl StemPreview {
         }
     }
 
-    /// A `stored` of the job, or a `segment` of the memory path that ends
-    /// at `frames`, of a song of `len`: `frames` frames are stored.
+    /// A `segment` of the memory path that ends at `frames`, of a song of
+    /// `len`: `frames` frames came.  A preview takes no `stored` reply: on
+    /// the storage path, the core of the job takes it.
     /// `peaks` holds the new peak columns of each stem of `stems`, or is
     /// unusable.  The stored frames never go down, and never pass the
     /// song's frames.  They rise also when the peaks suspend the lanes, so
@@ -1663,6 +1795,56 @@ impl StemPreview {
     /// frames.
     pub fn line(&self) -> String {
         self.stems.line(self.stored as usize)
+    }
+}
+
+/// The stem graphs of one separation of the open song: what the preview
+/// lanes draw while the job runs, and until its stems show.
+#[derive(Clone)]
+pub enum StemGraphs {
+    /// The preview of a job of the memory path.
+    Preview(Rc<std::cell::RefCell<StemPreview>>),
+    /// The core of a job of the storage path, with the frames of the song.
+    /// The core is also the sink of the job.
+    #[cfg(target_arch = "wasm32")]
+    Core {
+        core: Rc<growing::StemGrowth>,
+        frames: u64,
+    },
+}
+
+impl StemGraphs {
+    /// The song's frames: the view of each preview lane.
+    pub fn frames(&self) -> u64 {
+        match self {
+            StemGraphs::Preview(preview) => preview.borrow().frames(),
+            #[cfg(target_arch = "wasm32")]
+            StemGraphs::Core { frames, .. } => *frames,
+        }
+    }
+
+    /// The fill to the stored frames, and the band from there to the
+    /// song's end.  No band when all frames are stored.  For a core, the
+    /// stored frames are the ready count, not the playable edge: a preview
+    /// lane plays nothing.  A preview never lowers its stored frames, and
+    /// clamps them to the song's frames.  A core takes the ready count as
+    /// it is, and `lane_span` clamps the fill to the song's frames.
+    pub fn span(&self) -> LaneSpan {
+        match self {
+            StemGraphs::Preview(preview) => preview.borrow().span(),
+            #[cfg(target_arch = "wasm32")]
+            StemGraphs::Core { core, frames } => lane_span(false, *frames, core.params.ready()),
+        }
+    }
+
+    /// Gives `f` the wave of the stem with the name `name`, to the stored
+    /// frames.  `f` gets `None` for a name that is not a stem.
+    pub fn wave_of<R>(&self, name: &str, f: impl FnOnce(Option<&LaneWave>) -> R) -> R {
+        match self {
+            StemGraphs::Preview(preview) => f(preview.borrow().wave_of(name).as_ref()),
+            #[cfg(target_arch = "wasm32")]
+            StemGraphs::Core { core, .. } => core.stem_wave(name, core.params.ready(), f),
+        }
     }
 }
 
@@ -1727,9 +1909,9 @@ pub fn paint_growing_lane(
     );
 }
 
-/// What the status row says of a growing song.
+/// What the status row says of the growing song of a capture.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GrowingRow {
+pub struct CaptureRow {
     /// The live edge: the frames that the capture accepted.
     pub live: u64,
     /// The frames of the music since the first sound ([`music_frames`]),
@@ -1757,7 +1939,7 @@ pub struct GrowingRow {
     pub no_live: bool,
 }
 
-impl GrowingRow {
+impl CaptureRow {
     /// The line of the status row, after the first sound.
     pub fn line(&self) -> String {
         let clock = |frames: u64| crate::clock(frames as usize);
@@ -1774,7 +1956,7 @@ impl GrowingRow {
                 self.starts_in()
             );
         }
-        let ready = format!("Stems ready to {}.", clock(self.edge));
+        let ready = ready_text(self.edge);
         if self.playing {
             let behind = lag_secs(self.music, self.head).round() as u64;
             format!(
@@ -1796,6 +1978,112 @@ impl GrowingRow {
     pub fn go_live_on(&self) -> bool {
         self.growing && self.playing && !self.failed && !self.no_live
     }
+}
+
+/// How far the stems of a growing song are ready: the time of the
+/// playable edge `edge`.  The row of a capture and the row of a file say it.
+fn ready_text(edge: u64) -> String {
+    format!("Stems ready to {}.", crate::clock(edge as usize))
+}
+
+/// The sentence of the status row of a file while its player waits at the
+/// playable edge.
+pub const WAITING_FOR_STEMS_TEXT: &str = "Waiting for the next stems.";
+
+/// What the status row says of the growing song of a file.  The row shows
+/// while the live song shows, so the lanes do not move at each hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileRow {
+    /// The playable edge.
+    pub edge: u64,
+    /// The player waits at the playable edge ([`waits_at_edge`]).
+    pub waits: bool,
+}
+
+impl FileRow {
+    /// The line of the status row.
+    pub fn line(&self) -> String {
+        let ready = ready_text(self.edge);
+        if self.waits {
+            format!("{ready}  {WAITING_FOR_STEMS_TEXT}")
+        } else {
+            ready
+        }
+    }
+}
+
+/// The row of a growing song: one value for each kind of growing song.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveRow {
+    /// The row of the song of a capture.
+    Capture(CaptureRow),
+    /// The row of the song of a file, while its separation runs.
+    File(FileRow),
+}
+
+impl LiveRow {
+    /// The line of the status row.
+    pub fn line(&self) -> String {
+        match self {
+            LiveRow::Capture(row) => row.line(),
+            LiveRow::File(row) => row.line(),
+        }
+    }
+
+    /// Whether "Go live" is on.  Only a capture has a live edge to go to.
+    pub fn go_live_on(&self) -> bool {
+        match self {
+            LiveRow::Capture(row) => row.go_live_on(),
+            LiveRow::File(_) => false,
+        }
+    }
+}
+
+/// The seconds under the playable edge within which a player that plays
+/// waits there: the bound of a hold of a growing song of a file.
+///
+/// The player holds while one read of its next callback can pass the edge
+/// (`Player::at_edge`).  One read of the web output is at most 10,554
+/// frames at the highest tempo.  That is 2 x 3,072 x 1.5 frames, 2 hops of
+/// 256, the crossfade of 256, and the 570 frames of latency of the
+/// stretcher.  The playhead is the read position less the latency at the
+/// tempo, at most 855 frames.  So the playhead of a player that holds is
+/// less than 11,409 frames under the edge.  [`START_BOUND_SECS`] is 11,025
+/// frames at 44,100 Hz, which is too few.  0.3 s is 13,230 frames at
+/// 44,100 Hz and 14,400 at 48,000 Hz.  The silent output of a page with no
+/// audio device can read more in one call, in a frame of more than 70 ms.
+pub const HOLD_BOUND_SECS: f64 = 0.3;
+
+/// Whether the player of a growing song waits at its playable edge `edge`:
+/// the song grows, the player plays, and the playhead `head` is within
+/// [`HOLD_BOUND_SECS`] of the edge, at `rate` Hz.  It reads the hold from
+/// the playhead, and keeps no state.  It can be true for at most that time
+/// before the hold starts.
+///
+/// A player that loops under the edge does not wait.  `looping` is the
+/// loop region of the controls, and `crossfade` the crossfade of the
+/// player.  The function needs no rule of a loop in force.
+/// `SharedParams::set_loop` stores only a loop with its start before its
+/// end.  A loop that ends past the song's frames cannot end at or under
+/// the edge less one crossfade.  Along a loop, each read of the player
+/// ends at or before the end of the loop and its crossfade
+/// (`Player::reach`).  So no read passes the edge when
+/// that point is at or under the edge, and the playhead is before the end
+/// of the loop.  A playhead at or past the end of the loop first reads a
+/// crossfade from its place, which can pass the edge.  The rule with no
+/// loop then applies.
+pub fn waits_at_edge(
+    growing: bool,
+    playing: bool,
+    head: u64,
+    edge: u64,
+    rate: u32,
+    looping: Option<(u64, u64)>,
+    crossfade: u64,
+) -> bool {
+    let bound = (HOLD_BOUND_SECS * f64::from(rate)).round() as u64;
+    let loops_under = looping.is_some_and(|(_, end)| end + crossfade <= edge && head < end);
+    growing && playing && !loops_under && edge.saturating_sub(head) <= bound
 }
 
 /// The seconds until the first stems, after `live` frames of capture:
@@ -1889,9 +2177,9 @@ pub fn lag_secs(music: u64, at: u64) -> f64 {
     music.saturating_sub(at) as f64 / f64::from(CAPTURE_RATE)
 }
 
-/// The first line of the status row: the wait for sound, else the line
-/// of a growing song, else the time captured.
-pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) -> String {
+/// The first line of the status row: the wait for sound of a capture,
+/// else the line of a growing song, else the time captured.
+pub fn status_line(listening: Option<&Listening>, growing: Option<&LiveRow>) -> String {
     match (listening, growing) {
         (Some(listening), _) if listening.waiting => listening.line(),
         (_, Some(growing)) => growing.line(),
@@ -1907,15 +2195,140 @@ pub fn first_sound_ms(arrival_ms: f64, kept: usize) -> f64 {
     arrival_ms - kept as f64 * 1000.0 / f64::from(CAPTURE_RATE)
 }
 
+/// One stored lane of a growing song, of `frames` frames in `format` after
+/// `data_offset` bytes.  Its overview is empty: the growing state holds the
+/// waveform while the song grows.  Its path is empty: the reader takes each
+/// path from the `Growth` of the core.
+pub fn growing_lane(
+    name: &str,
+    format: LaneFormat,
+    data_offset: usize,
+    frames: usize,
+    store: &Rc<dyn LaneStore>,
+) -> ShownLane {
+    ShownLane {
+        name: name.to_string(),
+        audio: LaneAudio::Stored {
+            file: LaneFile {
+                path: String::new(),
+                format,
+                data_offset: data_offset as u64,
+                data_frames: frames as u64,
+            },
+            overview: Rc::new(Overview {
+                columns: Vec::new(),
+                scale: 1.0,
+            }),
+            store: Rc::clone(store),
+        },
+    }
+}
+
+/// The stem lanes of a growing song of `frames` frames: the 6 stems in the
+/// order of `stem_protocol::STEMS`.  Each plays the 16-bit frames of its
+/// `.part` file, after the header that the worker writes.
+pub fn growing_stem_lanes(frames: usize, store: &Rc<dyn LaneStore>) -> Vec<ShownLane> {
+    stem_protocol::STEMS
+        .iter()
+        .map(|stem| {
+            growing_lane(
+                stem,
+                LaneFormat::Pcm16,
+                stem_protocol::STEM_HEAD_BYTES,
+                frames,
+                store,
+            )
+        })
+        .collect()
+}
+
+/// The lane count of the song that [`separating_shown`] makes of `source`
+/// and `mix`: the 6 stems, and the "original" if the song has one.  It
+/// makes no song, no mix and no overview.
+pub fn separating_lane_count(source: &Shown, mix: Option<LaneFile>) -> usize {
+    let original = !matches!(crate::original_of(source, mix), crate::OriginalOf::Nothing);
+    stem_protocol::STEMS.len() + usize::from(original)
+}
+
+/// The mix file of the session in `folder`, if it is the "original" of the
+/// song of [`separating_shown`] of `source`.  That is so when `source` has
+/// no lane that holds the original, and its lanes are not all in memory.
+/// The caller knows that the session has a usable mix of the frames of
+/// `source`.  Else `None`: the song needs no mix file.
+pub fn separating_mix_file(source: &Shown, folder: &str) -> Option<LaneFile> {
+    let file = crate::store_meta::mix_lane_file(folder, source.frames);
+    let choice = crate::original_of(source, Some(file.clone()));
+    matches!(choice, crate::OriginalOf::MixFile { .. }).then_some(file)
+}
+
+/// The shown song of a separation of the file song `source`, while its
+/// stems grow: the stem lanes of a growing song with the frames of
+/// `source`, then the "original" lane, as [`crate::with_original_files`]
+/// gives it from `source` and `mix`, with its note.  So the lane names are
+/// those of the song that shows after the separation.
+///
+/// For a source of several lanes in memory, the "original" is a new mix of
+/// the song's length in memory (MEM-1).  Reason: it is the "original" of
+/// `with_original_files`, which makes a new mix at each call.
+/// The live song keeps that one mix.  At `done`, the separated song takes
+/// the "original" lane of the live song, so `show_separated` makes no
+/// second mix.  A restore drops the live song with its mix (M4 of
+/// `docs/plans/active/play-while-stemming-files.md`).
+///
+/// The mix of the song is the mix of `source`, so the song has the mix
+/// overview of `source`.  When `source` has none and the "original" lane is
+/// in memory, the mix overview is the columns of that lane's samples.  It
+/// reads the samples, and copies none (MEM-1).  The mix lane of `source`
+/// draws the same columns while no sample passes the range of -1 to 1.
+/// Reason: the mix of `source` goes through `dsp::mix`, which clamps.  With
+/// neither, the song has no mix overview.
+pub fn separating_shown(
+    source: &Shown,
+    mix: Option<LaneFile>,
+    store: &Rc<dyn LaneStore>,
+) -> (Shown, Option<String>) {
+    let stems = growing_stem_lanes(source.frames, store);
+    let (song, note) = crate::with_original_files(source, stems, mix);
+    let mix_overview = source.mix_overview.clone().or_else(|| {
+        let original = song.lanes.iter().find(|lane| lane.name == "original")?;
+        let (left, right) = original.audio.samples()?;
+        let (columns, scale) = engine::overview::lane_columns(left, right);
+        Some(Rc::new(Overview { columns, scale }))
+    });
+    let song = Shown {
+        mix_overview,
+        ..song
+    };
+    (song, note)
+}
+
+/// The path of each lane file that the reader of the growing song of a
+/// file reads.  `folder` is the folder of the song's session.  `song` is
+/// the song of [`separating_shown`].  The paths are those of
+/// [`crate::store_meta::growing_lane_paths`]: the `.part` path of each
+/// stem, then the path of each lane after the stem lanes that has a file.
+/// That lane is the stored "original", if the song has one.
+pub fn separating_lane_paths(folder: &str, song: &Shown) -> Vec<String> {
+    let others = song
+        .lanes
+        .iter()
+        .skip(stem_protocol::STEMS.len())
+        .filter_map(|lane| lane.audio.file())
+        .map(|file| file.path.clone());
+    crate::store_meta::growing_lane_paths(folder, others)
+}
+
 /// The reader's lane paths of a growing song after the move of its stems.
 /// They follow the reader's lane order: each stem of `stem_protocol::STEMS`,
-/// then `capture`.  A stem takes the path at its name's index in `names`,
-/// else its path from `unmoved`.
+/// then `others`.  A stem takes the path at its name's index in `names`,
+/// else its path from `unmoved`.  `others` holds the path of each stored
+/// lane that is not a stem, in the order of the lanes, as for
+/// [`crate::store_meta::growing_lane_paths`].
 pub fn kept_lane_paths(
     names: &[String],
     paths: &[String],
     unmoved: impl Fn(&str) -> String,
-    capture: String,
+    others: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
     stem_protocol::STEMS
         .iter()
@@ -1926,7 +2339,7 @@ pub fn kept_lane_paths(
                 .and_then(|i| paths.get(i).cloned())
                 .unwrap_or_else(|| unmoved(stem))
         })
-        .chain(std::iter::once(capture))
+        .chain(others)
         .collect()
 }
 
@@ -1978,15 +2391,17 @@ pub enum Press {
     GoLive,
 }
 
-/// The status row: "Stop listening" while the capture runs, "Go live"
-/// while a growing song's stems play, its line, and the capture's
-/// warnings.  After the stop, a growing song keeps its row with no "Stop
-/// listening" until its end.
+/// The status row of a capture that runs and of a growing song.  It has
+/// "Stop listening" while the capture runs, and "Go live" while the stems
+/// of a capture's growing song play.  Then it has the line of the growing
+/// song, and the capture's warnings.  After the stop, the growing song of
+/// a capture keeps its row with no "Stop listening" until its end.  The
+/// growing song of a file has its row while it shows.
 #[cfg_attr(mutants, mutants::skip)]
 pub fn status(
     ui: &mut egui::Ui,
     listening: Option<&Listening>,
-    growing: Option<&GrowingRow>,
+    growing: Option<&LiveRow>,
 ) -> Option<Press> {
     let mut press = None;
     // The buttons come first, so they stay in place while the line changes.
@@ -1994,7 +2409,7 @@ pub fn status(
         if listening.is_some() && ui.button(STOP_BUTTON).clicked() {
             press = Some(Press::Stop);
         }
-        if growing.is_some_and(GrowingRow::go_live_on) && ui.button(GO_LIVE_BUTTON).clicked() {
+        if growing.is_some_and(LiveRow::go_live_on) && ui.button(GO_LIVE_BUTTON).clicked() {
             press = Some(Press::GoLive);
         }
         ui.label(status_line(listening, growing));
@@ -2033,14 +2448,90 @@ mod tests {
             .map(|n| format!("s/stems/{n}.wav"))
             .chain(["s/src/0.wav".to_string()])
             .collect();
-        assert_eq!(
-            kept_lane_paths(&names, &paths, part, "s/src/0.wav".into()),
-            want
-        );
+        let capture = || ["s/src/0.wav".to_string()];
+        assert_eq!(kept_lane_paths(&names, &paths, part, capture()), want);
         // "piano", first in `names`, is left out: it keeps its `.part` path.
-        let kept = kept_lane_paths(&names[1..], &paths[1..], part, "s/src/0.wav".into());
+        let kept = kept_lane_paths(&names[1..], &paths[1..], part, capture());
         assert_eq!(kept[5], "s/stems/piano.wav.part");
         assert_eq!(kept[..5], want[..5]);
+        // With no stored lane after the stems, the reader has only stems.
+        assert_eq!(kept_lane_paths(&names, &paths, part, []), want[..6]);
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: one builder makes
+    /// the stem lanes of each growing song.
+    #[test]
+    fn the_stem_lanes_of_a_growing_song_play_the_part_files_of_its_frames() {
+        let store: Rc<dyn LaneStore> = crate::lane_store::MemoryStore::new();
+        let lanes = growing_stem_lanes(1_234, &store);
+        let names: Vec<&str> = lanes.iter().map(|lane| lane.name.as_str()).collect();
+        assert_eq!(names, stem_protocol::STEMS);
+        assert_eq!(lanes.len(), 6);
+        for lane in &lanes {
+            let LaneAudio::Stored {
+                file,
+                overview,
+                store: own,
+            } = &lane.audio
+            else {
+                panic!("{} is a stored lane", lane.name);
+            };
+            assert_eq!(
+                *file,
+                LaneFile {
+                    path: String::new(),
+                    format: LaneFormat::Pcm16,
+                    data_offset: 44,
+                    data_frames: 1_234,
+                },
+                "{}",
+                lane.name
+            );
+            assert!(overview.columns.is_empty(), "{}", lane.name);
+            assert_eq!(overview.scale, 1.0, "{}", lane.name);
+            assert!(Rc::ptr_eq(own, &store), "{}", lane.name);
+        }
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: only the stem
+    /// lanes of a file's song grow.  Each lane of a capture's song grows.
+    #[test]
+    fn the_stem_lanes_of_a_file_and_each_lane_of_a_capture_have_a_span() {
+        let (end, edge) = (1_000, 400);
+        let stem = Some(LaneSpan {
+            filled: 400,
+            band: Some(400..1_000),
+        });
+        for name in stem_protocol::STEMS {
+            assert_eq!(growing_lane_span(Grows::File, name, end, edge), stem);
+            assert_eq!(growing_lane_span(Grows::Capture, name, end, edge), stem);
+            assert_eq!(growing_lane_span(Grows::No, name, end, edge), None);
+        }
+        for name in ["mix", "original", "classic drums", "acme"] {
+            assert_eq!(growing_lane_span(Grows::File, name, end, edge), None);
+            assert_eq!(growing_lane_span(Grows::No, name, end, edge), None);
+        }
+        assert_eq!(
+            growing_lane_span(Grows::Capture, "mix", end, edge),
+            stem,
+            "the mix lane of a capture fills to the playable edge"
+        );
+        assert_eq!(
+            growing_lane_span(Grows::Capture, "original", end, edge),
+            Some(LaneSpan {
+                filled: 1_000,
+                band: None,
+            }),
+            "the original lane of a capture fills to the live edge"
+        );
+        assert_eq!(
+            growing_lane_span(Grows::File, "bass", end, end),
+            Some(LaneSpan {
+                filled: 1_000,
+                band: None,
+            }),
+            "no band when each frame is playable"
+        );
     }
 
     /// A block of `frames` frames whose frame `i` is `(f(i), g(i))`.
@@ -2655,20 +3146,38 @@ mod tests {
             classic_drums: false,
             save: false,
             spectrograms: false,
-            mix_follower: false,
             separate: false,
         };
-        assert_eq!(allowed(true), off);
+        assert_eq!(allowed(Grows::Capture), off);
         let on = Allowed {
             open: true,
             classic_drums: true,
             save: true,
             spectrograms: true,
-            mix_follower: true,
             separate: true,
         };
-        assert_eq!(allowed(false), on);
-        assert_eq!(GROWING_HOVER, "Wait for the end of listening.");
+        assert_eq!(allowed(Grows::No), on);
+        assert_eq!(LISTENING_HOVER, "Wait for the end of listening.");
+    }
+
+    /// M2 of `plans/active/play-while-stemming-files.md`: the song of a file
+    /// that separates keeps the opens, and turns off each reader of a stem
+    /// file.  Its hover text names the separation.
+    #[test]
+    fn a_separating_file_keeps_the_opens_and_turns_off_each_reader_of_its_stems() {
+        assert_eq!(
+            allowed(Grows::File),
+            Allowed {
+                open: true,
+                classic_drums: false,
+                save: false,
+                spectrograms: false,
+                separate: false,
+            }
+        );
+        assert_eq!(Grows::Capture.off_hover(), LISTENING_HOVER);
+        assert_eq!(Grows::File.off_hover(), SEPARATING_HOVER);
+        assert_eq!(SEPARATING_HOVER, "Wait for the end of the separation.");
     }
 
     #[test]
@@ -2968,9 +3477,85 @@ mod tests {
         assert_eq!(lag_secs(music_frames(500.0), 44_100), 0.0, "never below 0");
     }
 
+    /// A player at frame 500 that plays, with a loop from 100 to 400.
+    fn playing_with_a_loop() -> engine::SharedParams {
+        let params = engine::SharedParams::new(1);
+        params.request_seek(500);
+        params.playing.store(true, Relaxed);
+        params.set_loop(100, 400);
+        params
+    }
+
+    /// What `carried` gives to new controls: the seek, the play state and
+    /// the loop.
+    fn given(carried: Carried) -> (Option<u64>, bool, Option<(u64, u64)>) {
+        let after = engine::SharedParams::new(1);
+        carried.apply(&after);
+        let playing = after.playing.load(Relaxed);
+        (after.take_seek(), playing, after.loop_region())
+    }
+
+    /// D2 of M4 of play-while-stemming-files: the whole state of a player
+    /// carries to the controls of after a load.
+    #[test]
+    fn the_state_of_a_player_carries_to_new_controls() {
+        let carried = Carried::of(&playing_with_a_loop());
+        let want = Carried {
+            head: 500,
+            playing: true,
+            looping: Some((100, 400)),
+        };
+        assert_eq!(carried, want, "what the player has");
+        assert_eq!(given(want), (Some(500), true, Some((100, 400))));
+        let paused = Carried::of(&engine::SharedParams::new(1));
+        assert_eq!(paused, Carried::default(), "new controls");
+        assert_eq!(given(paused), (Some(0), false, None));
+    }
+
+    /// The caller says what to carry: only the playhead, or the playhead
+    /// and the loop with the song paused.  The apply never pauses and
+    /// never clears a loop.
+    #[test]
+    fn the_caller_chooses_the_play_state_and_the_loop() {
+        let carried = Carried::of(&playing_with_a_loop());
+        assert_eq!(given(carried.head_only()), (Some(500), false, None));
+        assert_eq!(
+            given(carried.paused()),
+            (Some(500), false, Some((100, 400)))
+        );
+        let same = playing_with_a_loop();
+        carried.head_only().apply(&same);
+        assert_eq!(
+            Carried::of(&same),
+            carried,
+            "controls that play keep their play state and their loop"
+        );
+    }
+
+    /// The open of a growing song: a playhead under the playable edge
+    /// stays, and one at or past it goes to 0 (decision 2).  The loop ends
+    /// one crossfade before the edge.  A loop wholly past the edge is off.
+    #[test]
+    fn the_open_keeps_a_playhead_under_the_edge_and_clamps_the_loop() {
+        let carried = Carried::of(&playing_with_a_loop());
+        let heads = [501, 500, 499, 0].map(|edge| carried.at_open(edge, 50).head);
+        assert_eq!(heads, [500, 0, 0, 0], "under, at and past the edge, edge 0");
+        let under = carried.at_open(1_000, 50);
+        assert_eq!(under, carried, "the edge is past the head and the loop");
+        let clamped = carried.at_open(300, 50);
+        assert_eq!(clamped.looping, Some((100, 250)), "one crossfade before");
+        assert!(clamped.playing, "the play state stays");
+        let past = Carried {
+            looping: Some((300, 400)),
+            ..carried
+        };
+        assert_eq!(past.at_open(300, 50).looping, None, "an empty loop is off");
+        assert_eq!(given(past.at_open(300, 50)), (Some(0), true, None));
+    }
+
     #[test]
     fn the_line_of_a_growing_song_says_what_plays() {
-        let playing = GrowingRow {
+        let playing = CaptureRow {
             live: (2 * 60 + 41) * 44_100,
             // The block in the worklet: the music is 1 s past the live edge.
             music: (2 * 60 + 42) * 44_100,
@@ -2989,7 +3574,7 @@ mod tests {
             "Captured 2:41.  Stems ready to 2:27.  Playing 2:22, 19 s behind the music."
         );
         assert!(playing.go_live_on());
-        let first = GrowingRow {
+        let first = CaptureRow {
             live: 12 * 44_100,
             edge: 0,
             head: 0,
@@ -3002,7 +3587,7 @@ mod tests {
             "Captured 0:12.  Separating the first part.  The stems start in about 9 s."
         );
         assert!(!first.go_live_on());
-        let paused = GrowingRow {
+        let paused = CaptureRow {
             playing: false,
             ..playing.clone()
         };
@@ -3011,7 +3596,7 @@ mod tests {
             "Captured 2:41.  Stems ready to 2:27.  Paused at 2:22."
         );
         assert!(!paused.go_live_on());
-        let failed = GrowingRow {
+        let failed = CaptureRow {
             failed: true,
             playing: false,
             ..playing.clone()
@@ -3021,13 +3606,13 @@ mod tests {
             format!("Captured 2:41.  {STEMS_FAILED_TEXT}")
         );
         assert!(!failed.go_live_on());
-        let ended = GrowingRow {
+        let ended = CaptureRow {
             growing: false,
             ..playing.clone()
         };
         assert!(!ended.go_live_on(), "after done the song does not grow");
         // The maintainer's decision in review round 3 of M4.
-        let no_live = GrowingRow {
+        let no_live = CaptureRow {
             no_live: true,
             ..playing.clone()
         };
@@ -3041,13 +3626,14 @@ mod tests {
             waiting: true,
             ..Listening::default()
         };
-        let row = GrowingRow {
+        let row = CaptureRow {
             live: 44_100,
             armed: true,
             growing: true,
             step: S,
-            ..GrowingRow::default()
+            ..CaptureRow::default()
         };
+        let row = LiveRow::Capture(row);
         assert_eq!(status_line(Some(&waiting), Some(&row)), WAITING_TEXT);
         let sound = Listening {
             frames: 44_100,
@@ -3056,6 +3642,107 @@ mod tests {
         assert_eq!(status_line(Some(&sound), Some(&row)), row.line());
         assert_eq!(status_line(None, Some(&row)), row.line(), "after the stop");
         assert_eq!(status_line(Some(&sound), None), sound.line());
+    }
+
+    /// D8 of M4 of play-while-stemming-files: the row of the growing song
+    /// of a file says how far the stems are ready.  While the player waits
+    /// at the playable edge, it says so.  It has no "Go live".
+    #[test]
+    fn the_row_of_a_file_says_how_far_the_stems_are_ready_and_when_it_waits() {
+        let row = FileRow {
+            edge: (2 * 60 + 27) * 44_100 + 100,
+            waits: false,
+        };
+        assert_eq!(row.line(), "Stems ready to 2:27.");
+        let waits = FileRow { waits: true, ..row };
+        assert_eq!(
+            waits.line(),
+            "Stems ready to 2:27.  Waiting for the next stems."
+        );
+        let live = LiveRow::File(waits.clone());
+        assert_eq!(live.line(), waits.line());
+        assert!(!live.go_live_on(), "a file has no live edge");
+        assert_eq!(status_line(None, Some(&live)), waits.line());
+    }
+
+    /// D8: a player that plays waits when its playhead is within the bound
+    /// of the playable edge, while the song grows.
+    #[test]
+    fn a_player_waits_within_the_bound_of_the_playable_edge() {
+        let (rate, edge) = (44_100, 100_000);
+        let bound = 13_230;
+        let waits = |head: u64| waits_at_edge(true, true, head, edge, rate, None, 256);
+        assert!(!waits(0), "far under the edge");
+        assert!(!waits(edge - bound - 1), "one frame more than the bound");
+        assert!(waits(edge - bound), "at the bound");
+        assert!(waits(edge - 1), "past the bound");
+        assert!(waits(edge), "at the edge");
+        assert!(
+            !waits_at_edge(true, false, edge - 1, edge, rate, None, 256),
+            "a paused player does not wait"
+        );
+        assert!(
+            !waits_at_edge(false, true, edge - 1, edge, rate, None, 256),
+            "after the growth ended, the player plays to the end"
+        );
+        assert!(
+            waits_at_edge(true, true, 48_000 - 14_400, 48_000, 48_000, None, 256),
+            "the bound follows the rate"
+        );
+    }
+
+    /// Review round 1 of M4, finding 1-2: a player that loops under the
+    /// playable edge never holds there, so it does not wait.  The loop and
+    /// its crossfade end at or under the edge, and the playhead is in the
+    /// loop.  The rule is that of `Player::reach` (`engine/src/player.rs`).
+    /// The function takes the loop region of the controls.
+    #[test]
+    fn a_player_that_loops_under_the_playable_edge_does_not_wait() {
+        let (rate, edge, crossfade) = (44_100, 100_000, 256);
+        let waits = |head: u64, looping: (u64, u64)| {
+            waits_at_edge(true, true, head, edge, rate, Some(looping), crossfade)
+        };
+        let under = (edge - 8_000, edge - crossfade);
+        assert!(!waits(edge - 5_000, under), "in a loop under the edge");
+        assert!(!waits(edge - 8_000, under), "at the start of the loop");
+        assert!(!waits(1_000, under), "before the loop, far from the edge");
+        assert!(
+            waits(edge - 5_000, (edge - 8_000, edge - crossfade + 1)),
+            "the crossfade of the loop passes the edge"
+        );
+        assert!(
+            waits(edge - 100, (10_000, 20_000)),
+            "the playhead is past the end of the loop"
+        );
+        assert!(
+            waits(edge - crossfade, under),
+            "the playhead is at the end of the loop"
+        );
+    }
+
+    /// D8: the bound covers one read of the web output at the highest
+    /// tempo, and the latency of the playhead.  570 frames is the latency
+    /// of the stretcher at that tempo.  This test holds the numbers of the
+    /// page.  The test of `engine/src/player.rs` with the name
+    /// `the_read_of_the_web_output_is_what_the_hold_bound_of_the_page_covers`
+    /// ties `Player::read_bound` and the latency to the same numbers.
+    #[test]
+    fn the_hold_bound_covers_one_read_of_the_web_output() {
+        let cfg = engine::PlayerConfig::default();
+        let tempo = f64::from(engine::params::MAX_TEMPO);
+        let out = f64::from(engine::slot::WEB_BUFFER_FRAMES);
+        let latency = 570.0;
+        let read = 2.0 * out * tempo + (2 * cfg.hop + cfg.crossfade) as f64 + latency;
+        assert_eq!(read, 10_554.0, "the number of the engine test");
+        let under_the_edge = read + latency * tempo;
+        assert_eq!(under_the_edge, 11_409.0);
+        for rate in [44_100.0, 48_000.0] {
+            assert!(HOLD_BOUND_SECS * rate >= under_the_edge, "{rate} Hz");
+        }
+        assert!(
+            START_BOUND_SECS * 44_100.0 < under_the_edge,
+            "the bound of the start is too small"
+        );
     }
 
     #[test]
@@ -3087,7 +3774,7 @@ mod tests {
     #[test]
     fn the_growing_texts() {
         assert_eq!(GO_LIVE_BUTTON, "Go live");
-        assert_eq!(GROWING_STATUS, "Stems of the captured tab");
+        assert_eq!(TAB_GROWING_STATUS, "Stems of the captured tab");
         assert_eq!(SEPARATING_LABEL, "separating");
         assert_eq!(
             STEMS_FAILED_TEXT,
@@ -3202,13 +3889,13 @@ mod tests {
         let run = start_model::run(chunks, S);
         let c = start_model::chunk(&run).expect("chunk 0's time");
         let delay = start_delay(Some(c), S, first_edge(S));
-        let row = GrowingRow {
+        let row = CaptureRow {
             live: (run.t1 * start_model::RATE) as u64,
             armed: true,
             growing: true,
             step: S,
             first_part: Some(starts_in_secs(first_part_estimate(c, 0.0, delay))),
-            ..GrowingRow::default()
+            ..CaptureRow::default()
         };
         (row.starts_in(), start_model::start(&run, S) - run.t1)
     }
@@ -3289,11 +3976,11 @@ mod tests {
         assert_eq!(chunk_secs(Some(3_000.0), None), None);
         assert_eq!(chunk_secs(Some(1_000.0), Some(6_400.0)), Some(5.4));
         assert_eq!(start_delay(None, S, first_edge(S)), 0.0, "M3's start");
-        let row = GrowingRow {
+        let row = CaptureRow {
             live: 12 * 44_100,
             armed: true,
             step: S,
-            ..GrowingRow::default()
+            ..CaptureRow::default()
         };
         assert_eq!(row.starts_in(), first_part_secs(S, 12 * 44_100));
         assert_eq!(row.starts_in(), 9);
@@ -3409,7 +4096,7 @@ mod tests {
         assert_eq!(tab.silent_text(), SILENT_TEXT);
         assert_eq!(tab.voice_processing_text(), VOICE_PROCESSING_TEXT);
         assert_eq!(tab.nothing_captured_text(), NOTHING_CAPTURED_TEXT);
-        assert_eq!(tab.growing_status(), GROWING_STATUS);
+        assert_eq!(tab.growing_status(), TAB_GROWING_STATUS);
     }
 
     /// M4: the texts of a tab with no sound name no browser.

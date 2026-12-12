@@ -162,7 +162,7 @@ async fn capture_with_feed(app: &mut StemApp, frames: usize) -> Option<(Running,
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = feed;
     // M3: the page gives a growing song's capture its link.
-    with_feed.link = app.growing.clone();
+    with_feed.link = app.capture_link().cloned();
     let running = capture(&source, with_feed).await;
     lt_play(&source);
     let ended = source_ended(&source, frames).await;
@@ -381,7 +381,7 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     // M3: the page gives a growing song's capture its link.
-    with_feed.link = app.growing.clone();
+    with_feed.link = app.capture_link().cloned();
     let link = super::growing::link(&app);
     let shown = app.song_serial;
     let Some((running, done)) = play_through(&left, &right, with_feed).await else {
@@ -395,7 +395,7 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
         Some((None, 0, true)),
         "a part-written block cancels the separation: {all:?}"
     );
-    assert!(!link.failed(), "a failure before the worker's error");
+    assert!(!link.core.failed(), "a failure before the worker's error");
     deliver(
         &app,
         Reply::Error {
@@ -403,7 +403,7 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
             text: stem_protocol::CAPTURE_KEPT_NOTHING.into(),
         },
     );
-    assert!(link.failed(), "the worker's error fails the link");
+    assert!(link.core.failed(), "the worker's error fails the link");
     app.listen = ListenStage::Running(running);
     // Review round 11, finding 11-1: M2's path ends the growing song and
     // starts the open in the stop's frame.  M3's path decodes first.
@@ -608,7 +608,7 @@ async fn unstored_of_the_capture_leaves_it_listening_and_says_so() {
     let mut with_feed = options(usize::MAX, usize::MAX);
     with_feed.feed = feed;
     // M3: the page gives a growing song's capture its link.
-    with_feed.link = app.growing.clone();
+    with_feed.link = app.capture_link().cloned();
     let running = capture(&source, with_feed).await;
     lt_play(&source);
     app.listen = ListenStage::Running(running.clone());

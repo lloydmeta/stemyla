@@ -13,7 +13,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::LANES;
+use crate::listen::growing::CAPTURE_LANES;
 use crate::listen::{
     INPUT_GROWING_STATUS, INPUT_KEY, INPUT_VOICE_PROCESSING_TEXT, MONO_TEXT, OUTPUT_KEY,
     OutputCheck, Setup,
@@ -178,7 +178,7 @@ async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
     // The click's frame: the song is open before the input opens.
     app.start_input(&egui::Context::default());
     assert_eq!(capture_separations(&posts), 1, "the click posts the job");
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     let params = app.params.clone().expect("params");
     assert!(params.growing(), "growing");
     match &app.output {
@@ -240,7 +240,7 @@ async fn an_input_capture_is_the_open_song_of_the_click_and_plays_on() {
     assert_eq!(app.song_serial, serial, "no open after the click");
     let now = app.params.clone().expect("params");
     assert!(Arc::ptr_eq(&now, &params), "the same SharedParams");
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     assert!(!params.growing(), "the growth ended");
     assert_eq!(params.ready(), frames as u64);
 }
@@ -262,6 +262,29 @@ fn each_lane_of_a_capture_with_no_live_stems_has_its_wave() {
     }
     sk_unspy();
     assert!(gone, "the spy removes setSinkId");
+}
+
+/// M3 of `plans/active/play-while-stemming-files.md` (D2): the core of a
+/// capture has its start state when it is made.  With no live stems, no
+/// automatic start comes.  The link and its core agree.
+#[wasm_bindgen_test]
+fn the_core_of_a_capture_is_armed_only_with_live_stems() {
+    use crate::playback::Start;
+    sk_unspy();
+    sk_spy(true);
+    let gone = !crate::listen::devices::has_sink_id();
+    let start_of = |source| {
+        let (mut app, _posts) = ready_app();
+        let _feed = app.begin_capture_separation(NAME, source);
+        let link = link(&app);
+        (link.core.growth.start(), link.live_stems())
+    };
+    let input = start_of(crate::listen::Source::Input);
+    let tab = start_of(crate::listen::Source::Tab);
+    sk_unspy();
+    assert!(gone, "the spy removes setSinkId");
+    assert_eq!(input, (Start::Cancelled, false), "an input, no setSinkId");
+    assert_eq!(tab, (Start::Armed, true), "a tab");
 }
 
 /// The status of a growing song from an input names no tab.
@@ -289,7 +312,7 @@ fn a_failure_of_an_input_capture_keeps_the_monitor_at_0() {
         deliver(&app, stored(300_000, usize::MAX));
         params.playing.store(true, Relaxed);
         fail(&app);
-        assert!(link.failed(), "{cause}: failed");
+        assert!(link.core.failed(), "{cause}: failed");
         assert!(!params.playing.load(Relaxed), "{cause}: playing");
         assert_eq!(link.gain_value(), Some(0.0), "{cause}: the monitor's gain");
     }
@@ -445,11 +468,11 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         frame(&mut app);
         lt_sleep(20).await;
     }
-    let start = link(&app).growth.start();
+    let start = link(&app).core.growth.start();
     let play_before_the_stop = app.play_enabled();
     let off_text_before_the_stop = app.play_off_text();
     let playing_before_the_stop = params.playing.load(Relaxed);
-    let row = app.growing_row().expect("the row of the growing song");
+    let row = app.capture_row().expect("the row of the growing song");
     let capture_warnings = app
         .listening_row()
         .map(|row| row.warnings())
@@ -498,7 +521,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
         "finding 7-2 of review round 7: only the row of the growing song says why: {capture_warnings:?}"
     );
     assert!(end, "the end came: {}", app.status);
-    assert_eq!(names(&app), Vec::from(LANES.map(String::from)));
+    assert_eq!(names(&app), Vec::from(CAPTURE_LANES.map(String::from)));
     assert!(!params.growing(), "the growth ended");
     assert!(!params.playing.load(Relaxed), "the song opens paused");
     assert!(app.play_enabled(), "Play is on after the end");
