@@ -361,6 +361,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 3-3: no change of code.  Before M4, a failure of the job also left only its failure text in the status, with no note of the song.  At `4ef67de`, the arm of an `error` sets `self.status = format!("{what} failed: {text}")`, and the arm of the worker's stop sets its whole text.  So the restore, which keeps the failure text, drops no note that the user had before M4.
   * 3-4: the three places say "For several lanes that are not all in memory, its "original" is the session's mix file, or it has none."
   * 3-5: the parent plan; the team leader gave the split to the orchestrator.
+  * 2026-12-13, the checks of round 3 at `04802ee`, on the M2 Pro.  `check --tier push`: 12 passed; the perf gate did not run.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 460 passed in each.  `e2e separate`, `e2e capture-separate` and `e2e capture-play` in Chrome, with the f16 model file: each passed.  `e2e separate --browser safari`: passed.
 
 ## Surprises and discoveries
 
