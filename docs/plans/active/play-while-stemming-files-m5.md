@@ -192,7 +192,19 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Progress
 
-* [ ] Step 1: one end of a job of the storage path.
+* [x] Step 1: one end of a job of the storage path.  Done 2026-12-13.
+  * `separation_stored` has one task for each job.  `StemApp::ending_reader` gives the growing reader of the job that ends, as an `EndingReader`: the core, the cut and the link of a capture.  `keep_growing_stems` and `of_growing` left.  The arm of `stored_stems_arrived` asks `job.is_capture()`.
+  * `grep -c "fn keep_growing_stems" app/src/lib.rs` gives 0.  `grep -c "keep_stored_stems_paused(" app/src/lib.rs` gives 1.
+  * The claim of D1 holds: `separation_stored` runs for a capture's job only with its link (Surprises).
+  * Pins of the parts of a capture, each shown to fail with the joined task less that part.  Each ran in Chrome through `xtask web-test`.
+    * The cut: `the_trim_cuts_the_stems_in_each_order` (`app/src/listen/web/tests/growing.rs`).  With `cut: None` for the paused move: "assertion `left == right` failed: StopThenDone: the header of bass", left `Some(310471)`, right `Some(88200)`.  `the_cut_writes_each_stem_header_whole_while_the_reader_pauses` (`app/src/store.rs`) covers the cut in `store`.
+    * The overviews with the cut frames: no test covered this part.  With the frames of `done` for the overviews, `the_trim_cuts_the_stems_in_each_order` passed, since the end's open makes the overviews again.  The new pin is `done_of_a_trimmed_capture_makes_the_overviews_of_the_kept_frames` (`growing.rs`).  It reads `meta` after the task of `done`, with no stop and no end's open.  With the frames of `done`, it fails with "the overviews of the kept frames: None", from its `assert!`.
+    * `set_kept`: `the_end_keeps_the_same_player_in_each_order`.  With no `set_kept`, it fails with "the end came: Separated "Tab capture 2026-11-29 10-00" into 6 stems in 2 s and kept them in this browser; open it from Storage to play them.", from the `assert!` of its harness.
+    * The end's open from the task: `a_failed_open_at_the_end_says_why_also_with_no_frame_before_it` and `separate_stays_off_until_the_end_of_a_growing_song`.  With no `end_growing_if_due` in the task, each fails with "the end's open came", from the `assert!` of its harness.
+    * The task reads no stem lanes of a capture: `the_end_keeps_the_same_player_in_each_order` and `the_trim_cuts_the_stems_in_each_order`.  With a `read` that does not ask for the link, each fails with "StopThenDone: the same SharedParams", from its `assert!`.  Three more tests of the end fail then.
+  * The pin of the arm of `stored_stems_arrived`: `a_failed_cut_says_so_also_after_the_end`.  With the arm removed (`None if false`), it fails with "the status keeps the end's text "1 stems, 2.0 s at 44100 Hz" first: Stems not kept in browser storage: browser storage could not cut bass.wav to the kept song", from its `assert!`.
+  * The pin of the paused move of a file: `done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state`.  With an `ending_reader` that gives none for a file: "assertion `left == right` failed: the reader pauses for each move", left 6 times `Some(false)`, right 6 times `Some(true)`.
+  * With the code of the commit, in Chrome: the 167 wasm tests of `listen::` passed, the 52 tests of `separation_tests` passed, and the 40 tests of `store::tests` passed.
 * [ ] Step 2: the decision of the end and the same player, for a capture.
 * [ ] Step 3: the end of a file on the same player.
 * [ ] Step 4: memory at the end on the same player.
@@ -204,6 +216,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 ## Surprises and discoveries
 
 * 2026-12-13: `StemGrowth::new` turns on the log of `?checkreads=1` for each core.  So the hook of the e2e check needs no page code.
+* 2026-12-13 (the implementer, step 1): the check of D1 found no real input that gives a capture's job to `separation_stored` with no link.  The separator gives `StemsStored` only for a `done` with each frame stored, and the core of that job did not fail.  The link then drops only at the end's open, which needs `set_kept` of the task of `separation_stored`.  A capture that keeps nothing has no session, so `separation_stored` returns before the task.  A reset takes the job.  The start of a capture is refused while a job runs, and the opens are off.
+* 2026-12-13 (the implementer, step 1): no test covered the frames of the overviews of a trimmed capture.  The stem files state the kept frames after the cut.  So with the frames of `done`, the task makes no overviews, and the end's open makes them.  Step 1 adds the pin.
+* 2026-12-13 (the implementer, step 1): the task sets `placing_graphs` for a capture's job too.  A capture's job has no stem graphs, so the value is none, as before.
 
 ## Decision log
 
@@ -217,6 +232,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's team leader), plan review P2-1: `e2e separate-play` clicks Play before the drop of the model, where `--play-x` holds.
 * 2026-12-13, agent (M5's team leader): the plan review had 4 rounds, each a new `Plan` agent.  Rounds 1 to 3 had no blocker, and 1, 2 and 2 significant should-fix.  Round 4, on the last changes only, had 1, on the measure of the pin of step 4.  The plan has each fix.  The review stops here: the last fix is the reviewer's own text, in one bullet of a test.
 * 2026-12-13, agent (M5's team leader): the test of the off texts has a limit of 60 minutes and the rule of "small" of D6.
+* 2026-12-13, agent (M5's implementer): `ending_reader` keeps the condition that the link of a capture has the session of the job.  Reason: D1 states it, and the code of before had it.  The implementer found no real input where the two differ.  A removal changes a guard of a capture, which is not in the plan.
+* 2026-12-13, agent (M5's implementer): `end_growing_if_due` keeps its name in step 1.  D2 gives it a capture's name in the commit of step 2.
 
 ## Outcomes and retrospective
 

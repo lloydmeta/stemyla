@@ -1510,6 +1510,54 @@ async fn the_trim_cuts_the_stems_in_each_order() {
     store::test_wipe().await;
 }
 
+/// The task of `done` of a capture's job makes the stem overviews for the
+/// frames of the kept song, before the end's open can start.  The stop
+/// trimmed the capture, and the page did not see the stop yet, so no end's
+/// open runs.  The stem files state the kept frames after the cut, so
+/// overviews for the frames of `done` cannot be made.
+#[wasm_bindgen_test]
+async fn done_of_a_trimmed_capture_makes_the_overviews_of_the_kept_frames() {
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let (frames, written) = (30_000, 40_000);
+    app.decoder = decode_responder(Rc::new(std::cell::Cell::new(frames)), false, true);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let id = "1792640000456";
+    let meta = crate::store_meta::Meta {
+        name: NAME.into(),
+        rate: RATE,
+        ..Default::default()
+    };
+    store::test_write(&format!("sessions/{id}/meta"), meta.to_text().as_bytes())
+        .await
+        .expect("planted");
+    plant_parts(id, written).await;
+    let link = link(&app);
+    link.first_sound(id, None);
+    link.trim(frames);
+    app.separating.as_mut().expect("the job").session = Some(id.into());
+    deliver_stored_and_done(&app, written);
+    app.poll_separator(&eframe::egui::Context::default());
+    for _ in 0..500 {
+        if app.pending.borrow().stored.is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    let arrived = app.pending.borrow().stored.is_some();
+    let no_open = app.pending.borrow().song.is_none();
+    let meta = meta_of(id).await;
+    store::test_wipe().await;
+    assert!(arrived, "the control: the task of done ended");
+    assert!(no_open, "the control: no end's open ran");
+    assert_eq!(meta.stems.len(), 6, "the control: the stems are kept");
+    assert!(
+        meta.stem_overviews_for(frames),
+        "the overviews of the kept frames: {:?}",
+        meta.stem_overviews
+    );
+}
+
 /// Test 7 of M2 of graphs-while-live, in the page: a `usize` has 32 bits
 /// here, and `x * view` of the largest lane passes them.
 #[wasm_bindgen_test]

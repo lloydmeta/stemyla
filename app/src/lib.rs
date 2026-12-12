@@ -618,9 +618,18 @@ struct StoredSeparation {
     not_kept: Option<String>,
     /// Protects the session until the stems are shown (D10 of M6).
     _guard: Option<store::OpenGuard>,
-    /// The stems of a growing song (M3 of listen-along): the end's open
-    /// gives the last status, also when it reaches the inbox first.
-    of_growing: bool,
+}
+
+/// The growing reader of a job that ends, for the move of its stems.  Web
+/// only.
+#[cfg(target_arch = "wasm32")]
+struct EndingReader {
+    /// The core whose reader pauses for the moves.
+    core: std::rc::Rc<listen::growing::StemGrowth>,
+    /// The cut of the stems of a trimmed capture, or none.
+    cut: Option<store::StemCut>,
+    /// The link of the capture, when the job is a capture's.
+    capture: Option<std::rc::Rc<listen::growing::Link>>,
 }
 
 /// A song to show, with what belongs to it, applied together so the shown
@@ -3120,13 +3129,12 @@ impl StemApp {
             count,
             not_kept,
             _guard,
-            of_growing,
         } = stored;
         match stems {
             // The end of the growing song came first, as in a hidden tab: its
             // status stays, and a failure of the stems comes after it (Step 1
             // of the M4 plan; finding 2-1 of review round 2).
-            None if of_growing && self.capture_link().is_none() => match not_kept {
+            None if job.is_capture() && self.capture_link().is_none() => match not_kept {
                 Some(not_kept) => self.status = format!("{}  {not_kept}", self.status),
                 None => log::info!("listen: the stems are kept; the end already gave the status"),
             },
@@ -5120,19 +5128,16 @@ impl StemApp {
             self.status = "Separated, but the stems were stored for no song".into();
             return;
         };
-        // M3: the stems of a growing song move with its reader paused, and
-        // no song opens here.
-        if let Some(link) = self
-            .capture_link()
-            .cloned()
-            .filter(|link| link.session().as_deref() == Some(id.as_str()))
-        {
-            self.keep_growing_stems(link, job, id, names, len, secs, ctx);
-            return;
-        }
+        // The reader of a growing song reads the `.part` files, so it
+        // pauses for the moves.
+        let ending = self.ending_reader(&id, len);
+        let cut = ending.as_ref().and_then(|ending| ending.cut);
+        let capture = ending.as_ref().and_then(|ending| ending.capture.clone());
         let destination = job.destination(self.song_serial, self.session.as_deref());
         let being_opened = self.opening.as_ref().is_some_and(|(_, o)| *o == id);
-        let read = destination == StemsGo::Show || being_opened;
+        // The task reads no stem lanes of a capture: the open of its end
+        // reads the session.
+        let read = capture.is_none() && (destination == StemsGo::Show || being_opened);
         self.reading_stems = read;
         // The preview lanes stay until the lanes of the stems show, only
         // for the open song.
@@ -5140,25 +5145,19 @@ impl StemApp {
         self.placing_graphs = graphs.filter(|_| destination == StemsGo::Show);
         self.status = format!("Separated in {secs:.0} s; putting the stems in place…");
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
+        let (opens, memory_limit) = (self.opens.clone(), self.memory_limit);
         // D3 of the catch-up plan: a stem that is not complete is read
         // whole only within the memory path's limit for the song's lanes.
         let limit = memory_path_frames(self.memory_limit, job.lanes);
         let decoder = self.decoder.clone();
         // D10 of M6: the read protects the session until the stems show.
         let guard = read.then(|| store::OpenGuard::new(&id));
-        // D6 of M4 of play-while-stemming-files: the job that ends while
-        // the live song of a file shows is the job of that song.  Its
-        // reader reads the `.part` files, so it pauses for the moves.
-        let live = match &self.growing {
-            Some(listen::growing::LiveSong::File { core, .. }) => Some(std::rc::Rc::clone(core)),
-            _ => None,
-        };
         wasm_bindgen_futures::spawn_local(async move {
-            let stored = match &live {
-                Some(core) => {
+            let stored = match &ending {
+                Some(ending) => {
                     let reader = store::PausedReader {
-                        growth: &core.growth,
-                        cut: None,
+                        growth: &ending.core.growth,
+                        cut,
                     };
                     store::keep_stored_stems_paused(&id, &names, reader).await
                 }
@@ -5171,12 +5170,14 @@ impl StemApp {
                 .map(|e| format!("Stems not kept in browser storage: {e:#}"));
             // D11 of the M7 plan: the stems show as stored lanes, read only
             // in their headers, with the overviews of D7, made before they
-            // show.  A song not shown gets its overviews all the same.
+            // show.  A song not shown gets its overviews all the same, for
+            // the frames of the kept song.
             let stems = if read {
                 Some(store::stem_lanes(&id, &names, &stored.paths, len, &decoder, limit).await)
             } else {
                 if kept {
-                    store::stem_overviews(&id, len, &decoder).await;
+                    let frames = cut.map_or(len, |cut| cut.frames);
+                    store::stem_overviews(&id, frames, &decoder).await;
                 }
                 None
             };
@@ -5185,6 +5186,11 @@ impl StemApp {
             } else {
                 None
             };
+            // After the overviews: the open of the end of a capture reads
+            // them, and it can start from this point.
+            if let Some(link) = &capture {
+                link.set_kept();
+            }
             pending.borrow_mut().stored = Some(StoredSeparation {
                 job,
                 stems,
@@ -5193,66 +5199,44 @@ impl StemApp {
                 count: names.len(),
                 not_kept,
                 _guard: guard,
-                of_growing: false,
             });
             ctx.request_repaint();
+            if let Some(link) = &capture {
+                end_growing_if_due(link, &decoder, &pending, &ctx, &opens, memory_limit);
+            }
             refresh_storage(&pending).await;
         });
     }
 
-    /// `done` of a growing song's job: the stems move into place with the
-    /// reader paused for the moves, then their overviews are made.  After a
-    /// trim, the same pause writes each stem's header for the kept song (M4).
-    /// The end opens the kept song when the stop's decode has ended too.
+    /// The growing reader of the job of session `id` that ends with `len`
+    /// frames, if the stems of that job play.  A capture's job has it when
+    /// its link has the session of the job.  The job that ends while the
+    /// live song of a file shows is the job of that song (D6 of M4 of
+    /// play-while-stemming-files).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    #[expect(clippy::too_many_arguments, reason = "the parts of one `done`")]
-    fn keep_growing_stems(
-        &mut self,
-        link: std::rc::Rc<listen::growing::Link>,
-        job: SeparationJob,
-        id: String,
-        names: Vec<String>,
-        len: usize,
-        secs: f64,
-        ctx: &egui::Context,
-    ) {
-        self.reading_stems = false;
-        self.status = format!("Separated in {secs:.0} s; putting the stems in place…");
-        let (decoder, pending, ctx) = (self.decoder.clone(), self.pending.clone(), ctx.clone());
-        let (opens, memory_limit) = (self.opens.clone(), self.memory_limit);
-        // M4: the stop gave the link the frames of the kept song before the
-        // end of the job.  The stems are cut to them by their headers.
-        let frames = link.limit().map_or(len, |limit| limit.min(len));
-        let cut = (frames < len).then_some(store::StemCut { frames, len });
-        wasm_bindgen_futures::spawn_local(async move {
-            let reader = store::PausedReader {
-                growth: &link.core.growth,
-                cut,
-            };
-            let stored = store::keep_stored_stems_paused(&id, &names, reader).await;
-            let not_kept = stored
-                .kept
-                .err()
-                .map(|e| format!("Stems not kept in browser storage: {e:#}"));
-            if not_kept.is_none() {
-                store::stem_overviews(&id, frames, &decoder).await;
+    fn ending_reader(&self, id: &str, len: usize) -> Option<EndingReader> {
+        match self.growing.as_ref()? {
+            listen::growing::LiveSong::Capture(link) => {
+                if link.session().as_deref() != Some(id) {
+                    return None;
+                }
+                // M4 of listen-along: the stop gave the link the frames of
+                // the kept song before the end of the job.  The stems are
+                // cut to them by their headers.
+                let frames = link.limit().map_or(len, |limit| limit.min(len));
+                Some(EndingReader {
+                    core: std::rc::Rc::clone(&link.core),
+                    cut: (frames < len).then_some(store::StemCut { frames, len }),
+                    capture: Some(std::rc::Rc::clone(link)),
+                })
             }
-            link.set_kept();
-            pending.borrow_mut().stored = Some(StoredSeparation {
-                job,
-                stems: None,
-                mix: None,
-                secs,
-                count: names.len(),
-                not_kept,
-                _guard: None,
-                of_growing: true,
-            });
-            ctx.request_repaint();
-            end_growing_if_due(&link, &decoder, &pending, &ctx, &opens, memory_limit);
-            refresh_storage(&pending).await;
-        });
+            listen::growing::LiveSong::File { core, .. } => Some(EndingReader {
+                core: std::rc::Rc::clone(core),
+                cut: None,
+                capture: None,
+            }),
+        }
     }
 
     /// `?streamtest`: the button that starts the storage playback test, and
