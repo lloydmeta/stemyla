@@ -5356,8 +5356,8 @@ impl StemApp {
         }
     }
 
-    /// The status row of a running capture, under the top bar, also with
-    /// no song open.
+    /// The status row of a running capture and of a growing song, under
+    /// the top bar.  The row of a capture shows also with no song open.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_status(&mut self, ui: &mut egui::Ui) {
@@ -5366,8 +5366,10 @@ impl StemApp {
             _ => None,
         };
         let listening = self.listening_row();
-        // A growing song keeps its row after the stop, until its end (M3).
-        let growing = self.capture_row();
+        // The growing song of a capture keeps its row after the stop,
+        // until its end (M3).  The growing song of a file has its row
+        // while it shows.
+        let growing = self.live_row();
         if listening.is_none() && growing.is_none() {
             return;
         }
@@ -5409,17 +5411,41 @@ impl StemApp {
         })
     }
 
+    /// What the status row says of the growing song, if one grows: the
+    /// row of a capture, or the row of a file.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn live_row(&self) -> Option<listen::LiveRow> {
+        if let Some(row) = self.capture_row() {
+            return Some(listen::LiveRow::Capture(row));
+        }
+        let (Some(listen::growing::LiveSong::File { .. }), Some(params), Some(song)) =
+            (&self.growing, &self.params, &self.song)
+        else {
+            return None;
+        };
+        let edge = params.playable_edge(song.frames as u64);
+        let waits = listen::waits_at_edge(
+            params.growing(),
+            params.playing.load(Relaxed),
+            params.playhead(),
+            edge,
+            song.sample_rate,
+        );
+        Some(listen::LiveRow::File(listen::FileRow { edge, waits }))
+    }
+
     /// What the status row says of the growing song of a capture, if one
     /// grows.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn capture_row(&self) -> Option<listen::GrowingRow> {
+    fn capture_row(&self) -> Option<listen::CaptureRow> {
         let (link, params, song) = (
             self.capture_link()?,
             self.params.as_ref()?,
             self.song.as_ref()?,
         );
-        Some(listen::GrowingRow {
+        Some(listen::CaptureRow {
             live: link.live(),
             music: link.music_frames(),
             edge: params.playable_edge(song.frames as u64),

@@ -1909,9 +1909,9 @@ pub fn paint_growing_lane(
     );
 }
 
-/// What the status row says of a growing song.
+/// What the status row says of the growing song of a capture.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GrowingRow {
+pub struct CaptureRow {
     /// The live edge: the frames that the capture accepted.
     pub live: u64,
     /// The frames of the music since the first sound ([`music_frames`]),
@@ -1939,7 +1939,7 @@ pub struct GrowingRow {
     pub no_live: bool,
 }
 
-impl GrowingRow {
+impl CaptureRow {
     /// The line of the status row, after the first sound.
     pub fn line(&self) -> String {
         let clock = |frames: u64| crate::clock(frames as usize);
@@ -1956,7 +1956,7 @@ impl GrowingRow {
                 self.starts_in()
             );
         }
-        let ready = format!("Stems ready to {}.", clock(self.edge));
+        let ready = ready_text(self.edge);
         if self.playing {
             let behind = lag_secs(self.music, self.head).round() as u64;
             format!(
@@ -1978,6 +1978,90 @@ impl GrowingRow {
     pub fn go_live_on(&self) -> bool {
         self.growing && self.playing && !self.failed && !self.no_live
     }
+}
+
+/// How far the stems of a growing song are ready: the time of the
+/// playable edge `edge`.  The row of a capture and the row of a file say it.
+fn ready_text(edge: u64) -> String {
+    format!("Stems ready to {}.", crate::clock(edge as usize))
+}
+
+/// The sentence of the status row of a file while its player waits at the
+/// playable edge.
+pub const WAITING_FOR_STEMS_TEXT: &str = "Waiting for the next stems.";
+
+/// What the status row says of the growing song of a file.  The row shows
+/// while the live song shows, so the lanes do not move at each hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileRow {
+    /// The playable edge.
+    pub edge: u64,
+    /// The player waits at the playable edge ([`waits_at_edge`]).
+    pub waits: bool,
+}
+
+impl FileRow {
+    /// The line of the status row.
+    pub fn line(&self) -> String {
+        let ready = ready_text(self.edge);
+        if self.waits {
+            format!("{ready}  {WAITING_FOR_STEMS_TEXT}")
+        } else {
+            ready
+        }
+    }
+}
+
+/// The row of a growing song: one value for each kind of growing song.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveRow {
+    /// The row of the song of a capture.
+    Capture(CaptureRow),
+    /// The row of the song of a file, while its separation runs.
+    File(FileRow),
+}
+
+impl LiveRow {
+    /// The line of the status row.
+    pub fn line(&self) -> String {
+        match self {
+            LiveRow::Capture(row) => row.line(),
+            LiveRow::File(row) => row.line(),
+        }
+    }
+
+    /// Whether "Go live" is on.  Only a capture has a live edge to go to.
+    pub fn go_live_on(&self) -> bool {
+        match self {
+            LiveRow::Capture(row) => row.go_live_on(),
+            LiveRow::File(_) => false,
+        }
+    }
+}
+
+/// The seconds under the playable edge within which a player that plays
+/// waits there: the bound of a hold of a growing song of a file.
+///
+/// The player holds while one read of its next callback can pass the edge
+/// (`Player::at_edge`).  One read of the web output is at most 10,554
+/// frames at the highest tempo.  That is 2 x 3,072 x 1.5 frames, 2 hops of
+/// 256, the crossfade of 256, and the 570 frames of latency of the
+/// stretcher.  The playhead is the read position less the latency at the
+/// tempo, at most 855 frames.  So the playhead of a player that holds is
+/// less than 11,409 frames under the edge.  [`START_BOUND_SECS`] is 11,025
+/// frames at 44,100 Hz, which is too few.  0.3 s is 13,230 frames at
+/// 44,100 Hz and 14,400 at 48,000 Hz.  The silent output of a page with no
+/// audio device can read more in one call, in a frame of more than 70 ms.
+pub const HOLD_BOUND_SECS: f64 = 0.3;
+
+/// Whether the player of a growing song waits at its playable edge `edge`:
+/// the song grows, the player plays, and the playhead `head` is within
+/// [`HOLD_BOUND_SECS`] of the edge, at `rate` Hz.  It reads the hold from
+/// the playhead, and keeps no state.  It can be true for at most that time
+/// before the hold starts.
+pub fn waits_at_edge(growing: bool, playing: bool, head: u64, edge: u64, rate: u32) -> bool {
+    let bound = (HOLD_BOUND_SECS * f64::from(rate)).round() as u64;
+    growing && playing && edge.saturating_sub(head) <= bound
 }
 
 /// The seconds until the first stems, after `live` frames of capture:
@@ -2071,9 +2155,9 @@ pub fn lag_secs(music: u64, at: u64) -> f64 {
     music.saturating_sub(at) as f64 / f64::from(CAPTURE_RATE)
 }
 
-/// The first line of the status row: the wait for sound, else the line
-/// of a growing song, else the time captured.
-pub fn status_line(listening: Option<&Listening>, growing: Option<&GrowingRow>) -> String {
+/// The first line of the status row: the wait for sound of a capture,
+/// else the line of a growing song, else the time captured.
+pub fn status_line(listening: Option<&Listening>, growing: Option<&LiveRow>) -> String {
     match (listening, growing) {
         (Some(listening), _) if listening.waiting => listening.line(),
         (_, Some(growing)) => growing.line(),
@@ -2284,15 +2368,17 @@ pub enum Press {
     GoLive,
 }
 
-/// The status row: "Stop listening" while the capture runs, "Go live"
-/// while a growing song's stems play, its line, and the capture's
-/// warnings.  After the stop, a growing song keeps its row with no "Stop
-/// listening" until its end.
+/// The status row of a capture that runs and of a growing song.  It has
+/// "Stop listening" while the capture runs, and "Go live" while the stems
+/// of a capture's growing song play.  Then it has the line of the growing
+/// song, and the capture's warnings.  After the stop, the growing song of
+/// a capture keeps its row with no "Stop listening" until its end.  The
+/// growing song of a file has its row while it shows.
 #[cfg_attr(mutants, mutants::skip)]
 pub fn status(
     ui: &mut egui::Ui,
     listening: Option<&Listening>,
-    growing: Option<&GrowingRow>,
+    growing: Option<&LiveRow>,
 ) -> Option<Press> {
     let mut press = None;
     // The buttons come first, so they stay in place while the line changes.
@@ -2300,7 +2386,7 @@ pub fn status(
         if listening.is_some() && ui.button(STOP_BUTTON).clicked() {
             press = Some(Press::Stop);
         }
-        if growing.is_some_and(GrowingRow::go_live_on) && ui.button(GO_LIVE_BUTTON).clicked() {
+        if growing.is_some_and(LiveRow::go_live_on) && ui.button(GO_LIVE_BUTTON).clicked() {
             press = Some(Press::GoLive);
         }
         ui.label(status_line(listening, growing));
@@ -3446,7 +3532,7 @@ mod tests {
 
     #[test]
     fn the_line_of_a_growing_song_says_what_plays() {
-        let playing = GrowingRow {
+        let playing = CaptureRow {
             live: (2 * 60 + 41) * 44_100,
             // The block in the worklet: the music is 1 s past the live edge.
             music: (2 * 60 + 42) * 44_100,
@@ -3465,7 +3551,7 @@ mod tests {
             "Captured 2:41.  Stems ready to 2:27.  Playing 2:22, 19 s behind the music."
         );
         assert!(playing.go_live_on());
-        let first = GrowingRow {
+        let first = CaptureRow {
             live: 12 * 44_100,
             edge: 0,
             head: 0,
@@ -3478,7 +3564,7 @@ mod tests {
             "Captured 0:12.  Separating the first part.  The stems start in about 9 s."
         );
         assert!(!first.go_live_on());
-        let paused = GrowingRow {
+        let paused = CaptureRow {
             playing: false,
             ..playing.clone()
         };
@@ -3487,7 +3573,7 @@ mod tests {
             "Captured 2:41.  Stems ready to 2:27.  Paused at 2:22."
         );
         assert!(!paused.go_live_on());
-        let failed = GrowingRow {
+        let failed = CaptureRow {
             failed: true,
             playing: false,
             ..playing.clone()
@@ -3497,13 +3583,13 @@ mod tests {
             format!("Captured 2:41.  {STEMS_FAILED_TEXT}")
         );
         assert!(!failed.go_live_on());
-        let ended = GrowingRow {
+        let ended = CaptureRow {
             growing: false,
             ..playing.clone()
         };
         assert!(!ended.go_live_on(), "after done the song does not grow");
         // The maintainer's decision in review round 3 of M4.
-        let no_live = GrowingRow {
+        let no_live = CaptureRow {
             no_live: true,
             ..playing.clone()
         };
@@ -3517,13 +3603,14 @@ mod tests {
             waiting: true,
             ..Listening::default()
         };
-        let row = GrowingRow {
+        let row = CaptureRow {
             live: 44_100,
             armed: true,
             growing: true,
             step: S,
-            ..GrowingRow::default()
+            ..CaptureRow::default()
         };
+        let row = LiveRow::Capture(row);
         assert_eq!(status_line(Some(&waiting), Some(&row)), WAITING_TEXT);
         let sound = Listening {
             frames: 44_100,
@@ -3532,6 +3619,74 @@ mod tests {
         assert_eq!(status_line(Some(&sound), Some(&row)), row.line());
         assert_eq!(status_line(None, Some(&row)), row.line(), "after the stop");
         assert_eq!(status_line(Some(&sound), None), sound.line());
+    }
+
+    /// D8 of M4 of play-while-stemming-files: the row of the growing song
+    /// of a file says how far the stems are ready.  While the player waits
+    /// at the playable edge, it says so.  It has no "Go live".
+    #[test]
+    fn the_row_of_a_file_says_how_far_the_stems_are_ready_and_when_it_waits() {
+        let row = FileRow {
+            edge: (2 * 60 + 27) * 44_100 + 100,
+            waits: false,
+        };
+        assert_eq!(row.line(), "Stems ready to 2:27.");
+        let waits = FileRow { waits: true, ..row };
+        assert_eq!(
+            waits.line(),
+            "Stems ready to 2:27.  Waiting for the next stems."
+        );
+        let live = LiveRow::File(waits.clone());
+        assert_eq!(live.line(), waits.line());
+        assert!(!live.go_live_on(), "a file has no live edge");
+        assert_eq!(status_line(None, Some(&live)), waits.line());
+    }
+
+    /// D8: a player that plays waits when its playhead is within the bound
+    /// of the playable edge, while the song grows.
+    #[test]
+    fn a_player_waits_within_the_bound_of_the_playable_edge() {
+        let (rate, edge) = (44_100, 100_000);
+        let bound = 13_230;
+        let waits = |head: u64| waits_at_edge(true, true, head, edge, rate);
+        assert!(!waits(0), "far under the edge");
+        assert!(!waits(edge - bound - 1), "one frame more than the bound");
+        assert!(waits(edge - bound), "at the bound");
+        assert!(waits(edge - 1), "past the bound");
+        assert!(waits(edge), "at the edge");
+        assert!(
+            !waits_at_edge(true, false, edge - 1, edge, rate),
+            "a paused player does not wait"
+        );
+        assert!(
+            !waits_at_edge(false, true, edge - 1, edge, rate),
+            "after the growth ended, the player plays to the end"
+        );
+        assert!(
+            waits_at_edge(true, true, 48_000 - 14_400, 48_000, 48_000),
+            "the bound follows the rate"
+        );
+    }
+
+    /// D8: the bound covers one read of the web output at the highest
+    /// tempo, and the latency of the playhead.  570 frames is the latency
+    /// of the stretcher at that tempo (`engine/src/stretch/wsola_adapter.rs`).
+    #[test]
+    fn the_hold_bound_covers_one_read_of_the_web_output() {
+        let cfg = engine::PlayerConfig::default();
+        let tempo = f64::from(engine::params::MAX_TEMPO);
+        let out = f64::from(engine::slot::WEB_BUFFER_FRAMES);
+        let latency = 570.0;
+        let read = 2.0 * out * tempo + (2 * cfg.hop + cfg.crossfade) as f64 + latency;
+        let under_the_edge = read + latency * tempo;
+        assert_eq!(under_the_edge, 11_409.0);
+        for rate in [44_100.0, 48_000.0] {
+            assert!(HOLD_BOUND_SECS * rate >= under_the_edge, "{rate} Hz");
+        }
+        assert!(
+            START_BOUND_SECS * 44_100.0 < under_the_edge,
+            "the bound of the start is too small"
+        );
     }
 
     #[test]
@@ -3678,13 +3833,13 @@ mod tests {
         let run = start_model::run(chunks, S);
         let c = start_model::chunk(&run).expect("chunk 0's time");
         let delay = start_delay(Some(c), S, first_edge(S));
-        let row = GrowingRow {
+        let row = CaptureRow {
             live: (run.t1 * start_model::RATE) as u64,
             armed: true,
             growing: true,
             step: S,
             first_part: Some(starts_in_secs(first_part_estimate(c, 0.0, delay))),
-            ..GrowingRow::default()
+            ..CaptureRow::default()
         };
         (row.starts_in(), start_model::start(&run, S) - run.t1)
     }
@@ -3765,11 +3920,11 @@ mod tests {
         assert_eq!(chunk_secs(Some(3_000.0), None), None);
         assert_eq!(chunk_secs(Some(1_000.0), Some(6_400.0)), Some(5.4));
         assert_eq!(start_delay(None, S, first_edge(S)), 0.0, "M3's start");
-        let row = GrowingRow {
+        let row = CaptureRow {
             live: 12 * 44_100,
             armed: true,
             step: S,
-            ..GrowingRow::default()
+            ..CaptureRow::default()
         };
         assert_eq!(row.starts_in(), first_part_secs(S, 12 * 44_100));
         assert_eq!(row.starts_in(), 9);

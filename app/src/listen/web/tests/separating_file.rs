@@ -589,3 +589,111 @@ async fn a_new_song_drops_the_live_state_and_done_keeps_the_stems() {
     );
     assert!(end.2.contains("kept them in this browser"), "{}", end.2);
 }
+
+/// Plays `app` through its silent output, 20 ms at a time, until `done`
+/// holds, at most 10 s.  The reader fills its blocks between the steps.
+async fn play_until(app: &mut StemApp, done: impl Fn(&StemApp) -> bool) -> bool {
+    for _ in 0..1_000 {
+        if done(app) {
+            return true;
+        }
+        app.pump_silent(0.02);
+        sep::sleep(10).await;
+    }
+    false
+}
+
+/// D8: the status row of a live song shows from the open to the drop of
+/// the live state, with the time of the playable edge.  The player plays
+/// into the edge, and holds with its playhead under it.  The row then says
+/// that the player waits.  After the next `stored`, the player plays on,
+/// and the row has only its first sentence.
+#[wasm_bindgen_test]
+async fn the_player_holds_at_the_edge_and_the_row_says_so_then_plays_on() {
+    let file =
+        |edge: u64, waits: bool| Some(listen::LiveRow::File(listen::FileRow { edge, waits }));
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let before = app.live_row();
+    let core = open(&mut app).expect("the core of the job");
+    let params = std::sync::Arc::clone(&core.params);
+    let at_open = app.live_row();
+    let first_block = until_held(&app, 0).await;
+    params.playing.store(true, Relaxed);
+    // The playhead stays in place while the player holds.
+    let mut steps_in_place = 0;
+    let mut last = u64::MAX;
+    for _ in 0..1_000 {
+        app.pump_silent(0.02);
+        sep::sleep(10).await;
+        let head = params.playhead();
+        steps_in_place = if head == last { steps_in_place + 1 } else { 0 };
+        last = head;
+        if steps_in_place == 5 {
+            break;
+        }
+    }
+    let holds = steps_in_place == 5;
+    let held_before = params.held_frames.load(Relaxed);
+    app.pump_silent(0.02);
+    let held_rose = params.held_frames.load(Relaxed) > held_before;
+    let (head, still_playing) = (params.playhead(), params.playing.load(Relaxed));
+    let at_hold = app.live_row();
+    let line_at_hold = at_hold.as_ref().map(listen::LiveRow::line);
+    let more = 2 * LIVE_EDGE as usize + 1_000;
+    sep::deliver_stored_with(
+        &app,
+        more,
+        sep::preview_peaks(LIVE_STORED / 256, more / 256),
+    );
+    let after_stored = app.live_row();
+    let line_after = after_stored.as_ref().map(listen::LiveRow::line);
+    let plays_on = play_until(&mut app, |app| {
+        app.params.as_ref().expect("params").playhead() > LIVE_EDGE
+    })
+    .await;
+    app.open_memory_song(Song {
+        sample_rate: 44_100,
+        frames: sep::FRAMES,
+        stems: vec![tone_stem("beachape")],
+    });
+    let after_drop = app.live_row();
+    sep::finish(app, &id).await;
+    assert_eq!(before, None, "no row before the open");
+    assert_eq!(at_open, file(LIVE_EDGE, false), "the row at the open");
+    assert!(first_block, "the control: the reader holds the first block");
+    assert!(holds, "the playhead stays in place");
+    assert!(held_rose, "the player holds: `held_frames` rose");
+    assert!(still_playing, "a hold keeps the play state");
+    assert!(
+        head < LIVE_EDGE && head + 13_230 >= LIVE_EDGE,
+        "the playhead holds under the edge, within the bound: {head}"
+    );
+    assert_eq!(at_hold, file(LIVE_EDGE, true), "the row at the hold");
+    assert_eq!(
+        line_at_hold.as_deref(),
+        Some("Stems ready to 0:00.  Waiting for the next stems.")
+    );
+    assert_eq!(after_stored, file(2 * LIVE_EDGE, false), "after the stored");
+    assert_eq!(line_after.as_deref(), Some("Stems ready to 0:01."));
+    assert!(plays_on, "the player plays on past the old edge");
+    assert_eq!(after_drop, None, "no row after the drop of the live state");
+}
+
+/// D4, a pin: mute, solo and the master of the page reach the controls of
+/// the core, which the player of the live song reads.
+#[wasm_bindgen_test]
+async fn mute_solo_and_the_master_reach_the_controls_of_the_core() {
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let core = open(&mut app).expect("the core of the job");
+    let page = app.params.clone().expect("params");
+    page.set_muted(0, true);
+    page.set_soloed(1, true);
+    page.master.set(0.5);
+    let of_core = (
+        core.params.is_muted(0),
+        core.params.is_soloed(1),
+        core.params.master.get(),
+    );
+    sep::finish(app, &id).await;
+    assert_eq!(of_core, (true, true, 0.5));
+}

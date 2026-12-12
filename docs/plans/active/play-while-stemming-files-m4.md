@@ -262,7 +262,18 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The tempo, in `the_open_keeps_the_play_state_the_tempo_and_a_clamped_loop`.  Shown to fail with a `load_song_with` that sets no tempo: "assertion `left == right` failed: the tempo stays", left `Some(1.0)`, right `Some(1.2)`.
     * `song_changes` and a capture: the 150 wasm tests of `listen::` passed in Chrome with the new `song_changes`.  One was shown to fail, with a `begin_capture_separation` that calls `song_changes` after it sets `growing`.  `the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems` then fails with "assertion `left == right` failed", left "Starting the separation…", right "Wait for the end of listening.".
   * With the code of the commit, the 10 tests of `separating_file` passed in Chrome.
-* [ ] Step 6: the status row and the controls.
+* [x] Step 6: the status row and the controls.  Done 2026-12-12.
+  * `listen::GrowingRow` is `listen::CaptureRow`.  `listen::FileRow` is the row of a file: the playable edge, and whether the player waits.  `listen::LiveRow` is the one value with two cases that `listen::status` and `listen::status_line` take.  `StemApp::live_row` makes it.  `grep -rn "GrowingRow" app docs/ARCHITECTURE.md` finds nothing.
+  * The bound.  `Player::read_bound(3,072)` at the highest tempo is 2 x 3,072 x 1.5 + 2 x 256 + 256 + 570 = 10,554 frames.  The playhead is the read position less the latency at the tempo, at most 570 x 1.5 = 855 frames.  So a player that holds has its playhead less than 11,409 frames under the edge.  `START_BOUND_SECS` is 11,025 frames at 44,100 Hz, so it does not cover the hold.  The function takes `listen::HOLD_BOUND_SECS`, 0.3 s: 13,230 frames at 44,100 Hz, and 14,400 at 48,000 Hz.  The latency of the stretcher is in frames, and does not follow the rate.
+  * Native tests of `app/src/listen.rs`, each failed first with a `waits_at_edge` that gave `false` and a `FileRow::line` that gave an empty text:
+    * `the_row_of_a_file_says_how_far_the_stems_are_ready_and_when_it_waits`: "assertion `left == right` failed", left "", right "Stems ready to 2:27.".
+    * `a_player_waits_within_the_bound_of_the_playable_edge`: "at the bound", from its `assert!`.
+  * `the_hold_bound_covers_one_read_of_the_web_output` (`app/src/listen.rs`): a pin of the constant.  Shown to fail with `HOLD_BOUND_SECS = START_BOUND_SECS`: "44100 Hz", from its `assert!`.
+  * `the_player_holds_at_the_edge_and_the_row_says_so_then_plays_on` (`separating_file.rs`): failed first with the same stubs.  The text is "assertion `left == right` failed: the row at the hold".  Left is `Some(File(FileRow { edge: 32768, waits: false }))`, and right has `waits: true`.  It plays through `pump_silent`, reads that `held_frames` rose, and reads the two texts of the row.
+  * Pins:
+    * A seek past the edge clamps: the existing `a_click_on_a_lane_of_a_separating_file_seeks_and_clamps_at_the_edge`.  Shown to fail with a seek of the lanes view that has no `clamp_seek`: "assertion `left == right` failed: a stem lane", left `Some(98304)`, right `Some(65536)`.
+    * `mute_solo_and_the_master_reach_the_controls_of_the_core` (`separating_file.rs`).  Shown to fail with a `growing_parts` that makes new `SharedParams`: "assertion `left == right` failed", left `(false, false, 1.0)`, right `(true, true, 0.5)`.
+  * With the code of the commit, the 12 tests of `separating_file` passed in Chrome, and `cargo test -p app --test listen` passed with no changed PNG.
 * [ ] Step 7: the ends.
 * [ ] Step 8: the check of the open.
 * [ ] Step 9: memory.
@@ -275,6 +286,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12 (the team leader, and the plan review): no real input gives the open a song whose lane count differs from that of the core.  Each writer of `self.song` or `self.session` calls `song_changes`, or cannot run while a job of a file is in the slot.  `open_song`, `close_song` and the demo song call it.  `begin_capture_separation` is refused while a job runs.  Classic drums and a separation are each off while the other runs.  `keep_growing` and `follow_capture` need the link of a capture.  "Forget" is off for the session of a job of the storage path.  A rename changes neither.  The parent asks for a check of the count at the open.
 * 2026-12-12 (the plan review): the player holds with its playhead under the playable edge, by up to the bound of one read (`Player::read_bound`).  `SharedParams::held_frames` rises one time for each buffer of the output, and also for a reader that is late.  So the page reads the wait from a bound under the edge (D8).
 * 2026-12-12 (the plan review): each other claim of the parent's M4 section that the review checked is true in the code at `4ef67de`.  The separator calls `fail` for an `error`, for `unstored` and in `onerror`, and `Separator::stop` fails no sink.  `StemGrowth::fail` pauses and sets the ready count to 0.  Between `done` and `stored_stems_arrived`, the player plays on, and the user can start no separation, save or capture.
+* 2026-12-12 (the implementer): `listen::START_BOUND_SECS` does not cover the hold of a player at 44,100 Hz.  The read bound of the web output is 10,554 frames, and the playhead is up to 855 frames behind the read position.  The sum, 11,409 frames, is more than the 11,025 frames of 0.25 s.  D8 named 48 kHz, where 0.25 s is 12,000 frames; a song that separates is at 44,100 Hz.
+* 2026-12-12 (the implementer): the silent output of a page with no audio device can call the player with up to 8,192 frames, in a frame of more than 70 ms.  Its read bound is then more than `HOLD_BOUND_SECS`.  So the sentence of the wait can be absent there during a hold.  Such a page plays no sound.
 * 2026-12-12 (the team leader): `job_core()` gives none after each change of the song, since `song_changes` drops the stem graphs of the job.  So the condition "the song of the job is the open song" of the parent needs no code of its own (D5).
 
 ## Decision log
@@ -297,6 +310,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): `open_live_song` takes the core as a parameter (D4).  The check of the open gives it the core of `job_core()`, and the open clears `job.graphs`.  Reason: the check reads the playable edge of the same core, so the open needs no second match on the stem graphs.
 * 2026-12-12, agent (the implementer): the tests of M4 are in `separating_file.rs`, and use the helpers of `separation_tests` (`app/src/lib.rs`) as `pub(super)`.  Reason: that file is the file of the growing song of a file, and a new test file needs a new line in `.cargo/mutants.toml`.
 * 2026-12-12, agent (the implementer): the test of the lane count has a fourth kind of source, two stored lanes with no mix overview.  Reason: it is the one kind that the fake worker can give with no "original", so it also gives the status note of that song.
+
+* 2026-12-12, agent (the implementer): the wait reads `listen::HOLD_BOUND_SECS`, 0.3 s, not `START_BOUND_SECS` (D8).  Reason: 0.25 s is 11,025 frames at 44,100 Hz, and a player that holds can have its playhead 11,409 frames under the edge (Progress, step 6).  D8 allows the larger bound with its own constant.  The sentence can show for at most 0.3 s before the hold starts.
+* 2026-12-12, agent (the implementer): the names of D8 are `listen::FileRow`, `listen::LiveRow` and `listen::waits_at_edge(growing, playing, head, edge, rate)`.  `StemApp::capture_row` stays, since the tests of a capture read it, and `StemApp::live_row` wraps it.
+* 2026-12-12, agent (the implementer): no new snapshot.  Reason: the row of a file is one label of `listen::status`, which the snapshots of a capture cover, and native tests read its two texts.
 
 ## Outcomes and retrospective
 

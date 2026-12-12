@@ -4,13 +4,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use app::listen::{
-    BACK_BUTTON, BEHIND_TEXT, Device, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, INPUT_CHOICE,
-    INPUT_OPTION, Listening, MAC_NO_SINK_TEXT, MAC_TEXT, MULTI_OUTPUT_TEXT, NO_LOOPBACK_TEXT,
-    NO_SINK_TEXT, NO_TAB_AUDIO_BEFORE, NOT_LOOPBACK_TEXT, NOT_MUTED_TEXT, NOTICE, OUTPUT_CHOICE,
-    Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT, SETUP_TITLE,
-    SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION, VOICE_PROCESSING_TEXT,
-    WAITING_TEXT, WINDOWS_NO_SINK_TEXT, WINDOWS_TEXT, dialog, lane_span, paint_growing_lane, setup,
-    status, unstored_text, view_frames, wave_pixels,
+    BACK_BUTTON, BEHIND_TEXT, CaptureRow, Device, DialogOutcome, GO_LIVE_BUTTON, INPUT_CHOICE,
+    INPUT_OPTION, Listening, LiveRow, MAC_NO_SINK_TEXT, MAC_TEXT, MULTI_OUTPUT_TEXT,
+    NO_LOOPBACK_TEXT, NO_SINK_TEXT, NO_TAB_AUDIO_BEFORE, NOT_LOOPBACK_TEXT, NOT_MUTED_TEXT, NOTICE,
+    OUTPUT_CHOICE, Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT,
+    SETUP_TITLE, SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION,
+    VOICE_PROCESSING_TEXT, WAITING_TEXT, WINDOWS_NO_SINK_TEXT, WINDOWS_TEXT, dialog, lane_span,
+    paint_growing_lane, setup, status, unstored_text, view_frames, wave_pixels,
 };
 use app::listen::{Grows, LaneSpan, LaneWave, growing_lane_span};
 use eframe::egui::accesskit::Role;
@@ -190,7 +190,7 @@ fn original_wave(wave: Wave) -> Waves {
 /// last press.
 fn growing_harness(
     listening: Option<Listening>,
-    row: GrowingRow,
+    row: CaptureRow,
     waves: Waves,
 ) -> Harness<'static, Option<Press>> {
     let mut h = Harness::builder()
@@ -200,7 +200,9 @@ fn growing_harness(
             move |ui, pressed: &mut Option<Press>| {
                 eframe::egui::Frame::central_panel(ui.style()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    if let Some(press) = status(ui, listening.as_ref(), Some(&row)) {
+                    if let Some(press) =
+                        status(ui, listening.as_ref(), Some(&LiveRow::Capture(row.clone())))
+                    {
                         *pressed = Some(press);
                     }
                     ui.add_space(8.0);
@@ -242,8 +244,8 @@ fn growing_harness(
 }
 
 /// A growing song 2:41 into its capture, whose stems play 18 s behind.
-fn playing_row() -> GrowingRow {
-    GrowingRow {
+fn playing_row() -> CaptureRow {
+    CaptureRow {
         live: 161 * 44_100,
         music: 161 * 44_100,
         edge: 147 * 44_100,
@@ -260,8 +262,8 @@ fn playing_row() -> GrowingRow {
 
 /// A growing input capture in a browser with no `setSinkId`: its stems
 /// wait for the stop (the maintainer's decision in review round 3 of M4).
-fn no_live_row() -> GrowingRow {
-    GrowingRow {
+fn no_live_row() -> CaptureRow {
+    CaptureRow {
         head: 0,
         playing: false,
         no_live: true,
@@ -270,8 +272,8 @@ fn no_live_row() -> GrowingRow {
 }
 
 /// A growing song 12 s into its capture, before its first `stored`.
-fn first_part_row() -> GrowingRow {
-    GrowingRow {
+fn first_part_row() -> CaptureRow {
+    CaptureRow {
         live: 12 * 44_100,
         edge: 0,
         head: 0,
