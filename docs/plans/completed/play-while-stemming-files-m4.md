@@ -328,7 +328,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The sentence of the wait on a page with no audio device and slow frames (Surprises).
     * The memory of the tab on an iPhone (MEM-4).  The measure of the open ran only in Chrome on the M2 Pro.
     * The capture scenarios in Safari, and the perf gate.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-13, in 4 rounds.  The log is `docs/reviews/play-while-stemming-files-m4.md`.
   * 2026-12-12, round 1 at `ac8d955`: 14 findings.  3 are confirmed should-fix (1-1, 1-2, 1-3); 1-1 and 1-2 are significant.  9 are nits.  2 are missed mutants, refuted as code for wasm32 only.  Mutants: full, tested 41, caught 38, missed 2, unviable 1.
   * 1-1: `load_song_with` sets `self.song = None` after the old player and the old reader go, before it makes the new lanes.  So a restore drops the live song, with its mix, before `make_lanes` makes the mix of the song of before.  No code reads `self.song` between that point and the new song.  `a_restore_drops_the_mix_of_the_live_song` reads `Samples::handles` of each channel of the live mix at the start of `make_lanes`, through `probe_lanes_for_test`, a probe for wasm tests only.  It failed first with "assertion `left == right` failed: only the test holds the mix while the lanes of the song of before are made", left `Some((2, 2))`, right `Some((1, 1))`.
   * 1-2: `listen::waits_at_edge` takes the loop region and the crossfade.  It is false when a loop in force and its crossfade end at or under the edge, and the playhead is before the end of the loop.  A playhead at or past the end of the loop keeps the rule with no loop, since the player then reads a crossfade from its place.  The native test `a_player_that_loops_under_the_playable_edge_does_not_wait` failed first with "in a loop under the edge", from its `assert!`.  The loop case of `the_player_holds_at_the_edge_and_the_row_says_so_then_plays_on` failed first with "the row of a player that loops under the edge has no sentence".  Its controls passed: the player wraps in the loop, and `held_frames` does not rise.
@@ -362,6 +362,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 3-4: the three places say "For several lanes that are not all in memory, its "original" is the session's mix file, or it has none."
   * 3-5: the parent plan; the team leader gave the split to the orchestrator.
   * 2026-12-13, the checks of round 3 at `04802ee`, on the M2 Pro.  `check --tier push`: 12 passed; the perf gate did not run.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 460 passed in each.  `e2e separate`, `e2e capture-separate` and `e2e capture-play` in Chrome, with the f16 model file: each passed.  `e2e separate --browser safari`: passed.
+  * 2026-12-13, round 4 at `9634dc1`, a late round: 1 finding, a nit, reported and not fixed (4-1).  The reviewer and the memory reviewer had no finding.  Mutants: none, since the diff has no mutant.  No fix commit.  Round 4 meets the stop rule of decision 0024.
+  * 4-1: one sentence of D8 of this plan has 26 words.
+  * The browser checks of `04802ee` stand: after it, only plan text changed.
 
 ## Surprises and discoveries
 
@@ -423,4 +426,37 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Outcomes and retrospective
 
-To be written at the end.
+Written on 2026-12-13.
+
+Achieved:
+
+* The page opens the live song of a file when the playable edge of the job's core is above 0 and no save runs (`StemApp::open_live_song`, from the last check of `poll_separator`).  The stems play while the separation runs, with mute, solo, tempo, loop and the master.
+* The open moves the core out of the job into `StemApp::growing`, as `LiveSong::File { core, before }`.  No flag hides the preview lanes.
+* One function carries the state of the player across a load: `listen::Carried` with `StemApp::carry_across`.  The open, the restore, the end and classic drums use it.
+* The status row of a file's live song says "Stems ready to <time>.", and "Waiting for the next stems." while the player waits (`listen::FileRow`, `listen::waits_at_edge`, `listen::HOLD_BOUND_SECS`).  `listen::GrowingRow` is `listen::CaptureRow`.
+* At `done`, the stems move with the reader paused, through the one paused move.  The separated song then opens with `load_song`, with the play state, the playhead and the loop carried.  The sound stops for a moment; M5 removes the stop.
+* One check in each frame restores the song of before after each failure of the job (`StemApp::restore_before`).  A reset fails the core, and no restore runs after a reset started.
+* `load_song_with` drops the shown song before it makes the lanes of the next one, so a restore holds no second mix.
+* The start of a capture takes a new open token, so an open in flight cannot replace the growing song of a capture.
+* The repairs of M3: two comments, one source of the paths of the lanes that are not stems (`Growth::paths`), and one helper for the preview sink.
+* No message changed (PROTO-1), and `engine/src` got one test only.  No snapshot changed.
+* The checks at `04802ee`: `web-test` passed in Chrome and in Safari.  `e2e separate`, `capture-separate` and `capture-play` passed in Chrome, and `e2e separate` in Safari.  The maintainer did a check by hand in Safari on the build of `ac8d955`.
+
+Not achieved, and left for M5:
+
+* The end on the same player: the sound stops for a moment at `done`, and mute and solo start new there.
+* The two ends of a growing song stay apart: `keep_growing_stems` for a capture, and `separation_stored` for a file.  `take_growing_end`, `keep_growing` and `CAPTURE_LANES` did not change.
+* No e2e scenario checks a block of a stem that plays before the end of the separation.
+* No test reads the off texts at the controls (TD-122).
+* The page copies the engine's read bound as a number in a test: the engine cannot give it to the page while `engine/src` takes only test code (finding 2-7).
+* Finding 4-1, a sentence of 26 words in D8, is reported and not fixed.
+
+The review: 4 rounds, 22 agents, 1,658,161 tokens, 46.8 wall minutes, 0 interventions.  29 findings.  7 were confirmed should-fix, and 2 of them were significant (1-1 and 1-2).  3 were refuted: missed mutants in code for wasm32 only.  19 were nits.  Round 4 was a late round with one nit and no fix.
+
+To do differently:
+
+* The hold took three forms before the code: the playhead at the edge, a rise of `held_frames`, and a bound under the edge.  Each failed for a fact of the engine that one read of `Player::at_edge` and of the output's buffer size gives.  Before a plan names how the page reads a state of the engine, read the engine code that makes that state.
+* Round 2 moved a guard with no real path from a function to its caller, and round 3 removed it.  When a finding asks for a term or a call, first ask which input the page can give it.  With no such input, remove the term and say why in the doc.
+* The parent's M4 section had five places that the code or the DRY rules did not support.  The plan review found each before the code, and the owner answered in one checkpoint.  Keep that step: tell the plan reviewer to check each claim of the parent section against the code.
+* A reviewer's "not checked" note named the open in flight at the click of a capture, and it was a real fault of the change.  Read the "not checked" notes of each reviewer as candidates, and prove or refute each one.
+* `song_changes` got a wider rule (it drops each `LiveSong`) on the strength of four callers read by hand.  A wider rule needs a search for each input that reaches it, not only its direct callers.
