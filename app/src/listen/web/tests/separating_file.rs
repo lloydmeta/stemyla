@@ -1260,3 +1260,59 @@ async fn a_song_opened_during_the_job_gets_no_live_lane() {
         "the same session again: the stems show at done"
     );
 }
+
+/// D9 (MEM-4): the live song replaces the read-ahead buffer of the song of
+/// before, and each end replaces the buffer of the live song.  The old
+/// player and the old reader go before the new buffer is made, so two
+/// buffers never live at once.  The source is one stored lane, so the song
+/// of before has a buffer too.
+#[wasm_bindgen_test]
+async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
+    use engine::readahead::ReadAhead;
+    let (mut app, id) = job_with_stems(Source::OneStored).await;
+    // The decode client of the page: the stems get their overviews.
+    app.decoder = crate::decoder::DecodeClient::new(crate::decoder::LOADER);
+    let before = app.playback.as_ref().map(|playback| playback.watch());
+    // Other tests can leave a buffer alive: count from those alive now.
+    let alive = ReadAhead::live();
+    ReadAhead::take_high_water();
+    let core = open(&mut app);
+    let at_open = ReadAhead::take_high_water();
+    let live = app.playback.as_ref().map(|playback| playback.watch());
+    let opened = grows_with(&app, core.as_ref());
+    let before_gone = before.is_some_and(|watch| watch.ahead.upgrade().is_none());
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let at_end = ReadAhead::take_high_water();
+    let ended = (app.grows(), lane_names(&app), app.playback.is_some());
+    let live_gone = live.is_some_and(|watch| watch.ahead.upgrade().is_none());
+    sep::finish(app, &id).await;
+    assert!(opened, "the control: the live song opened");
+    assert_eq!(at_open, alive, "the open: one read-ahead buffer at a time");
+    assert!(before_gone, "the buffer of the song of before is gone");
+    assert_eq!(
+        ended,
+        (listen::Grows::No, live_names(), true),
+        "the control: the separated song plays from browser storage"
+    );
+    assert_eq!(at_end, alive, "the end: one read-ahead buffer at a time");
+    assert!(live_gone, "the buffer of the live song is gone");
+
+    let (mut app, id, core) = live_app(Source::OneStored).await;
+    let live = app.playback.as_ref().map(|playback| playback.watch());
+    let alive = ReadAhead::live();
+    ReadAhead::take_high_water();
+    core.fail();
+    frame(&mut app);
+    let at_restore = ReadAhead::take_high_water();
+    let restored = (app.grows(), lane_names(&app), app.playback.is_some());
+    let live_gone = live.is_some_and(|watch| watch.ahead.upgrade().is_none());
+    sep::finish(app, &id).await;
+    assert_eq!(
+        restored,
+        (listen::Grows::No, vec!["acme".to_string()], true),
+        "the control: the song of before plays from browser storage"
+    );
+    assert_eq!(at_restore, alive, "the restore: one buffer at a time");
+    assert!(live_gone, "the buffer of the live song is gone");
+}

@@ -299,8 +299,19 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `a_job_of_the_memory_path_opens_no_live_song`.  The mutation gives each job a core in `begin_job_sink`, with the `debug_assert!` of `Separator::separate` made neutral.  It then fails with "assertion `left == right` failed: the preview lanes of the job", left `(false, 6)`, right `(true, 6)`.  No mutation of the check can open a live song for that job, since the open needs a core.
   * `cargo run -p xtask -- web-test --browser chrome`, the whole run, with the code of the commit: each crate passed, and `app` had 457 passed.
   * The docs of step 10 are in this commit, since this step makes them wrong: `README.md`, `docs/ARCHITECTURE.md`, the module docs of `growing.rs` and `separating_file.rs`, and the doc of `listen::separating_shown`.
-* [ ] Step 9: memory.
-* [ ] Step 10: the docs.
+* [x] Step 9: memory.  Done 2026-12-12.
+  * `the_live_song_holds_one_read_ahead_buffer_at_a_time` (`separating_file.rs`): a pin, since it passed with no new code.  Its means are those of `a_new_song_frees_the_old_read_ahead`: `ReadAhead::live`, `ReadAhead::take_high_water` and `Playback::watch`.  The source is one stored lane, so the song of before has a buffer too.  It reads the high water at the open, at the end and at a restore.
+  * Shown to fail with a `load_song_with` that keeps the old player and the old reader until the new ones are made.  The text is "assertion `left == right` failed: the open: one read-ahead buffer at a time", left 2, right 1.  The end and the restore go through the same `load_song_with`; the test stops at its first assert.
+  * The sharing tests of D9 are in step 7: `the_separated_song_shares_the_mix_of_the_live_song` and `a_restore_drops_the_mix_of_the_live_song`.
+  * The measure of the frame of the open.  The method: a wasm test that is not kept, in Chrome 158 on the M2 Pro, through `xtask web-test` with `CARGO_PROFILE_TEST_OPT_LEVEL=3`.  The song has N equal lanes in memory, and `memory_path_frames(MEMORY_PATH_MAX_FRAMES, lanes_of(song))` frames, the limit of the open.  The job runs on the storage path, with one `stored` of 40,000 frames.  The test reads `performance.now()` before and after the one frame (`poll_separator`, then `apply_inbox`) that opens the live song.  Two runs:
+    * 1 lane in memory, 4,410,000 frames (100 s): 25.9 ms and 26.2 ms.
+    * 2 lanes in memory, 3,430,000 frames (77.8 s): 34.5 ms and 34.0 ms.
+    * 8 lanes in memory, 2,058,000 frames (46.7 s): 34.5 ms and 34.8 ms.
+  * Each time is under 100 ms.  So the two scans of the "original" of a source of one lane in memory stay (D9).
+* [x] Step 10: the docs.  Done 2026-12-12, in the commits of the steps that made them wrong.
+  * Step 2: `docs/ARCHITECTURE.md`, the paths of the paused move.  Step 5: the growing state and `song_changes`.  Step 6: the name `CaptureRow`.
+  * Step 8: `README.md` says when the stems play.  `docs/ARCHITECTURE.md` has the open, the carry function, the status row, the end and the restore, in "The waveforms of the stems while a separation runs" and "A growing song".  The module docs of `growing.rs` and of `separating_file.rs` name M4.  The doc of `listen::separating_shown` says which mix stays.
+  * `cargo run -p xtask -- docs-check` passes.
 * [ ] Step 11: the checks.
 * [ ] The review rounds.
 
@@ -346,6 +357,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 * 2026-12-12, agent (the implementer): the check of the open asks `playable_edge(u64::MAX)` of the core, as `Link::stored` does.  Reason: while the song grows, the edge is the ready count rounded down to a block, so the song's frames change no result of "above 0".
 * 2026-12-12, agent (the implementer): the test of the save ends the save with `app.saving = None`, as `prepare_reset` does.  Reason: the check reads only `saving`, and the real end of a save clicks a download link.
+
+* 2026-12-12, agent (the implementer): the measure of step 9 uses a test build with `opt-level` 3, and the test is not kept.  Reason: `xtask web-test` has no release build, and a test build with no optimisation says nothing of the page.  The test build keeps its debug assertions, so the page is not slower.
 
 ## Outcomes and retrospective
 
