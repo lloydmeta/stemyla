@@ -167,6 +167,11 @@ Each step is one signed commit, or more.  Each leaves `cargo test -p app` and th
    * `cargo run -p xtask -- e2e memory-budget` one time in Chrome, with its numbers in Progress: it measures the page's growth to show the stems, through the changed end.
    * `cargo run -p xtask -- e2e separate-play --browser safari` one time.
    * The steps for the maintainer's check by hand, as text for the team leader.
+9. `e2e memory-budget` follows the live song (option A of the orchestrator), and the scenarios that did not run.
+   * First, account for each MB of the page's growth, from the code and from byte lines of a build that is not committed.  Stop if a part of more than 1 MB has no cause, or grows with the song.
+   * `memory-budget` judges the page's growth in one window: from "as the separation starts" to "with the stems shown".  The 4-minute song grows at most `MAX_GROWTH_MB` more than the 1-minute song.  Each song has a fixed bound, with its proof from 3 whole runs.
+   * Native tests first of each changed function, each failing with a stub.  No product file changes.
+   * Run each scenario of `SCENARIOS` that did not run since M3, one time in Chrome.
 
 ### Acceptance
 
@@ -304,6 +309,51 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The commands of "Acceptance": `git diff e6e88aa --stat -- worker decoder writer protocol engine` is empty.  `grep -c "fn keep_growing_stems\|fn take_live_end" app/src/lib.rs` gives 0.  The diff of `app/src` adds no line with `set_ready`, and no `bool` field.  `git diff e6e88aa --stat -- app/tests/snapshots` is empty.
   * The steps of the maintainer's check by hand went to the team leader as text.
   * Not verified: the song of 4 minutes of `e2e memory-budget`, with its check of the growth to show the stems.  The perf gate.  The sound itself: no automated check listens.
+* [x] Step 9: `e2e memory-budget` follows the live song.  Done 2026-12-13.  The page's code does not change.
+  * The buffers, from the code (`engine/src/readahead.rs`, `app/src/playback.rs`).  A block is 32,768 frames.  An f32 lane takes 262,144 bytes of a slot, and a 16-bit lane 131,072 bytes.  Each buffer has 24 slots: 16 ahead and 8 for the loop.
+    * The song before the click has 1 f32 lane (`mix.f32`): 262,144 bytes a slot, 6,291,456 bytes in all (6.29 MB, 6 MiB).
+    * The live song has 6 16-bit stems and the f32 "original": 1,048,576 bytes a slot, 25,165,824 bytes in all (25.17 MB, 24 MiB).
+    * The page's "MB" is 10^6 bytes (`separator::page_wasm_mb`).  The lines show whole MB.
+  * The code alone left 3 MB with no cause: 25.17 - 6.29 = 18.87 MB against the 22 MB measured.  So a build with byte lines measured each part (Chrome 158, M2 Pro, f16 weights).  The lines were in the working tree only, at HEAD and in a worktree of `4ef67de`.
+  * The account at HEAD, the 1-minute song, in bytes.  The start of the separation: 15,466,496.  The end: 36,962,304.  The growth: 21,495,808 (21.50 MB), which the lines show as 22 MB.
+    * The drop of the old player and of the old reader: 0.  WebAssembly memory does not shrink.
+    * `make_lanes`: 0.
+    * The new read-ahead buffer: 16,449,536.  That is 25,165,824 less 8,716,288 of free heap: the 6,291,456 of the old buffer, and 2,424,832 more.
+    * `Player::with_sources`: 1,310,720.
+    * The first frame of the 7 lanes: 1,179,648.
+    * The frames from there to the end of the separation: 2,555,904, in 4 steps.
+    * `keep_on_player` with its `make_lanes`, and the overviews at the end: 0.
+    * The sum is 21,495,808.  No byte has no place.
+  * The account of before M4 (`4ef67de`), the 1-minute song.  The start: 15,466,496.
+    * The frames of the separation: 2,490,368.  The lines show it as 3 MB (2 MB in the run of step 8).
+    * The new read-ahead buffer, after the end: 14,417,920.  That is 25,165,824 less 10,747,904 of free heap.
+    * `Player::with_sources`: 1,310,720.  The line "with the stems shown" comes here, at 33,685,504 (34 MB).  So the lines gave 18 MB: 2 or 3 during the separation, and 16 to show the stems.
+    * The first frame after that line: 3,473,408.  The page then holds 37,158,912 bytes.  No line of the scenario showed this part.
+    * The sum is 21,692,416 (21.69 MB).
+  * The 3 MB between the totals of the lines (37 MB against 34 MB) is that first frame.  Before M4 it came after the last line.  Now the live song draws its first frame inside the window.  The real totals are 36,962,304 bytes at HEAD and 37,158,912 before M4: 196,608 bytes less at HEAD.
+  * Nothing grows with the song.  The 4-minute song at HEAD: from 15,269,888 to 37,027,840, a growth of 21,757,952 bytes, 262,144 more than for 1 minute.  Its frames of the separation gave 2,949,120 bytes, and the page stayed flat for the last 14 s.  Before M4, the 4-minute song ended at the same 37,158,912 bytes as the 1-minute song.
+  * Not named: which data takes the 2.5 MB of the frames of the separation, and the first frame.  Both are in the page of before M4, with almost the same sizes, and neither follows the song's length.
+  * The changed check (`xtask/src/e2e.rs`).  `page_growth` gives the growth from the start of the separation to the stems shown.  `page_growth_check` holds it to `PAGE_GROWTH_MB`, 25 MB.  `page_song_growth_check` holds the 4-minute song to `MAX_GROWTH_MB` more than the 1-minute song.  `growth_check`, `shown_growth` and `shown_growth_check` left.  `MAX_GROWTH_MB`, `TAB_BUDGET_MB` and each check of the worker did not change.
+  * The bound of 25 MB: the measured 22 MB, plus half of the sum of the noise (1 MB, since the lines show whole MB) and the smallest fault (6.29 MB, a buffer of one f32 lane that stays).  22 + 3.65 = 25.65, rounded down.  The doc of `PAGE_GROWTH_MB` has the proof.
+  * No other scenario called `growth_check`, `page_growth`, `shown_growth` or `shown_growth_check`.  `separate` and `perf` read no growth of the page: `separate` calls `no_mix_write_check`, and `perf` waits for the line "with the stems shown".  `old-session` keeps its own check with `MAX_GROWTH_MB`.
+  * Native tests of `xtask`, each failed first.
+    * `the_page_growth_is_the_stems_shown_less_the_start`, with the window of before: "assertion `left == right` failed: no mix write: from the start", left `Some(2.0)`, right `Some(600.0)`.
+    * `the_worker_growth_is_its_end_less_its_start`, with the window of before: "assertion `left == right` failed: from before the mix write", left `Some(12.0)`, right `Some(610.0)`.
+    * `the_page_growth_to_the_stems_shown_has_a_fixed_bound`, with a stub that passes each growth: "assertion failed: !page_growth_check(Some(PAGE_GROWTH_MB + 0.1)).0".
+    * `the_page_does_not_grow_with_the_song_to_the_stems_shown`, with the window of before: "assertion `left == right` failed", left `(Some(21.0), Some(25.0))`, right `(Some(22.0), Some(26.0))`.  With the new window and a stub that passes each pair: "assertion failed: !page_song_growth_check(short, read_back).0".
+    * `cargo test -p xtask` passed with the code of the commit: 883 tests of the lib.
+  * What each check of the page catches.  `page_song_growth_check`: a read-back of the stems, or each buffer that follows the song's length, such as a mix made at the end.  `page_growth_check`: a second read-ahead buffer, for example a new buffer at the end beside that of the live song.  That fault is the same for each song, so the first check does not see it.
+  * Three whole runs of `e2e memory-budget` in Chrome 158 on the M2 Pro, with the f16 model file.  Each passed, with each check.  The page values are in MB, for the 1-minute song and then the 4-minute song.
+
+    | Run | Start | End | Shown | Growth of the window | Peak of the page | Tab total |
+    | - | - | - | - | - | - | - |
+    | 1 | 15, 15 | 37, 37 | 37, 37 | 22, 22 | 37, 37 | 760, 760 |
+    | 2 | 15, 15 | 37, 37 | 37, 37 | 22, 22 | 37, 37 | 760, 760 |
+    | 3 | 16, 15 | 37, 37 | 37, 37 | 21, 22 | 37, 37 | 760, 760 |
+
+  * In each run, for each song: the worker grew by 55 MB, with a peak of 86 MB.  The decoder's peak was 6 MB, and the GPU held 630 MB.  The tab total had a margin of 183 MB under 943 MB.  The page and the decode worker grew by 0 MB during the open.
+  * The runs used the functions of the commit.  The doc comments changed after them.
+  * `docs/invariants.md` (MEM-4, "Enforced by") and the module doc of `xtask/src/e2e.rs` state the new window and the bound.  No other doc stated the old check.  `CLAUDE.md` and `.claude/` do not state it.
 
 ## Surprises and discoveries
 
@@ -319,6 +369,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13 (the implementer, step 6): egui draws a new tooltip one pass after the pass that opens it.  The first pass of its area only gives its size.  So a test reads a hover text in the third pass: the place of the control, the pointer event, the tooltip.
 * 2026-12-13 (the implementer, step 6): `run_ui` with a function of `StemApp` draws one part of the page in a wasm test, with no change of visibility.  The texts of the output give the place of a control and its hover text.
 * 2026-12-13 (the implementer, step 1): the task sets `placing_graphs` for a capture's job too.  A capture's job has no stem graphs, so the value is none, as before.
+* 2026-12-13 (the implementer, step 9): M4's acceptance did not list `e2e memory-budget`, so M4's checks did not run it.  The scenario failed from M4 to step 9.
+* 2026-12-13 (the implementer, step 9): the line "with the stems shown" of before M4 came before the first frame of the 7 lanes.  That frame grew the page by 3.47 MB, which no check of the scenario read.  At HEAD, that frame is inside the window.
 
 ## Decision log
 
@@ -350,6 +402,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's implementer): the test of the off texts landed with three egui passes for each control, one more than the rule of "small" of D6.  Reason: the third pass is egui's own, the test has no production change and runs in 0.1 s, and it closes a gap of VERIFY-1.  The team leader can remove the test and the change of TD-122 if the rule is strict.
 * 2026-12-13, agent (M5's implementer): the test of the off texts does not read Play.  Reason: its off state needs an input capture with a fake device, which is not small.  TD-122 keeps that part.
 * 2026-12-13, agent (M5's implementer): `e2e memory-budget` stays as it is, and fails.  Reason: its bound of 4 MB is a sensor of MEM-4 (strict), and a change of it is not in the plan.  A fix that the data supports: judge the sum of the growth during the separation and the growth to show the stems, the song of 4 minutes against the song of 1 minute, as `shown_growth_check` does.
+* 2026-12-13, the orchestrator: option A for `e2e memory-budget`.  The scenario judges the page's growth in one window, from the start of the separation to the stems shown.  Reason: the check guards that the page does not grow with the song (MEM-4).  The live song moves a buffer of fixed size from "show" into the separation, by the design of M4.  The check follows the product, and stays as strict on what it guards.
+* 2026-12-13, agent (the implementer of step 9): the fixed bound is 25 MB, by the rule of `WORKER_HEADROOM_MB`: midway between the taken noise and the smallest fault.  Reason: a bound at the measured value plus the noise alone can fail for a change of the allocator's layout, and the next fault is 6.29 MB away.
+* 2026-12-13, agent (the implementer of step 9): the window starts at the line before a write of the mix, if there is one, as before.  Reason: `page_growth` had that start, and `no_mix_write_check` guards the write itself.
+* 2026-12-13, agent (the implementer of step 9): the names are `page_growth`, `page_growth_check`, `page_song_growth_check` and `PAGE_GROWTH_MB`.  The two old checks took a part's name or the word "shown", which the one window does not have.
 
 ## Outcomes and retrospective
 

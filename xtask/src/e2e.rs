@@ -91,22 +91,23 @@
 //!   browser, and print the peak memory of each and the difference
 //!   (`--weights`).  M2 of `docs/plans/completed/stream-from-storage.md`.
 //! * `memory-budget` runs at the default chunk, with no query unless
-//!   `--query` gives one.  It prints how much the page's and the worker's
-//!   WebAssembly memory grew during each separation.  It fails if the
-//!   page's is more than 4 MB (D9 of M3 in
-//!   `docs/plans/completed/stream-from-storage-m3.md`, step 4 of M4).  The
-//!   page's growth includes its write of the mix.  The worker grows by
-//!   one chunk's working set, so it has four checks (M1 of
-//!   `docs/plans/completed/gpu-speed.md`).  It stays flat after chunk 2.  It
-//!   grows by at most 4 MB more for the 4-minute song than for the
+//!   `--query` gives one.  It prints how much the worker's WebAssembly
+//!   memory grew during each separation.  It prints how much the page's
+//!   grew from the start of each separation to the stems shown.  That
+//!   window holds the open of the live song, with its read-ahead buffer
+//!   (step 9 of M5 of play-while-stemming-files).  It fails if the page's
+//!   growth is more than 25 MB, or more than 4 MB more for the 4-minute
+//!   song than for the 1-minute song: the stems show as stored lanes, with
+//!   no read-back (M7).  The page's growth includes a write of the mix.
+//!   The worker grows by one chunk's working set, so it has four checks
+//!   (M1 of `docs/plans/completed/gpu-speed.md`).  It stays flat after
+//!   chunk 2.  It grows by at most 4 MB more for the 4-minute song than for the
 //!   1-minute song.  Its growth fits the working set's peak plus a
 //!   measured headroom.  The tab total fits the iPhone's budget (MEM-4).
 //!   A fallback to the memory path fails it.  It also checks that the
 //!   page and the decode worker grow by at most 4 MB while the song opens,
 //!   and that Separate writes no second mix (M5); `separate` checks that
-//!   too.  Since M7, the page's growth from the separation's end to the
-//!   stems shown must be at most 4 MB more for the 4-minute song than for
-//!   the 1-minute song: the stems show as stored lanes, with no read-back.
+//!   too.
 //! * `stored-stems`: one worker separates 3 seconds of the synthetic mix on the
 //!   memory path, then on the storage path into a session folder, from a mix
 //!   file there (`--weights`).  Each stem file equals the memory path's stem as
@@ -1965,19 +1966,45 @@ fn long_song(out: &Path, minutes: u32) -> Result<PathBuf> {
 
 /// The tolerance of M10 for memory that must not grow with the song, in
 /// MB.  The checks that use it:
-/// * the page's growth during a separation (D9 of M3, step 4 of M4:
-///   [`growth_check`]);
+/// * the page's growth from the start of a separation to the stems
+///   shown, the 4-minute song against the 1-minute song (M7, and step 9 of
+///   M5 of play-while-stemming-files: [`page_song_growth_check`]);
 /// * the worker's growth after chunk 2 of a separation (M1 of the GPU
 ///   speed plan: [`flat_after_warm_up_check`]);
 /// * the worker's growth during the separation of the 4-minute song
 ///   against the 1-minute song (M1: [`song_growth_check`]);
 /// * the page's and the decode worker's growth during an open (D12 of M5:
 ///   [`open_growth_check`]);
-/// * the page's growth to show the stems, the 4-minute song against the
-///   1-minute song (M7: [`shown_growth_check`]);
 /// * the page's memory after the restore of the 5-minute session against
 ///   the 1-minute session (M7: `old_session::old_session_checks`).
 pub(super) const MAX_GROWTH_MB: f64 = 4.0;
+
+/// The most that the page's WebAssembly memory grows from the start of a
+/// separation to the stems shown ([`page_growth`]), in MB, for a song of
+/// each length.
+///
+/// The proof (step 9 of M5 of play-while-stemming-files, 2026-12-13,
+/// Chrome 158 on the M2 Pro, f16 weights).  The window holds the open of
+/// the live song (M4).  There, the read-ahead buffer of one f32 lane goes:
+/// 24 slots of 262,144 bytes, 6.29 MB.  That of six 16-bit stems and the
+/// f32 "original" comes: 24 slots of 1,048,576 bytes, 25.17 MB.  Three
+/// whole runs gave 6 growths, 3 for each song: 22 MB five times, and 21 MB
+/// one time.  A page with byte lines grew by 21,495,808 bytes for the
+/// 1-minute song, and by 21,757,952 bytes for the 4-minute song.  The page
+/// of before M4 (`4ef67de`) grew by 21,692,416 bytes, to the first frame
+/// after the stems shown.  The page logs whole MB, so a growth has an
+/// error of up to 1 MB: that is the taken noise.  The smallest fault to
+/// catch is a second read-ahead buffer.  The smallest one is the buffer of
+/// one f32 lane, 6.29 MB, when it stays while the next is made.  The
+/// margin above the measured growth is midway between the taken noise and
+/// that rise: 22 + (1 + 6.29) / 2 = 25.65, rounded down to 25 MB.  The
+/// taken noise (22 + 1 MB) does not fail it.  A buffer of one lane that
+/// stays (22 + 6.29 = 28.29 MB) fails it, also less the taken noise
+/// (27.29 MB).
+///
+/// Before M4, the buffer came after the separation's end.  The check of
+/// that time judged the growth to the separation's end against 4 MB.
+const PAGE_GROWTH_MB: f64 = 25.0;
 
 /// Whether `line` ends the wait of `memory-budget` for a separation: its
 /// stems are shown, or the page reports an error.
@@ -1985,13 +2012,14 @@ fn separation_shown(line: &str) -> bool {
     line.contains("with the stems shown") || is_page_error(line)
 }
 
-/// The check of D9 of M3 on the growth of `part` (the page) during a
-/// separation.  The worker has the checks of M1 of the GPU speed plan.
-fn growth_check(part: &str, growth: Option<f64>) -> (bool, String) {
+/// The check of the fixed bound on a growth of [`page_growth`]: at most
+/// [`PAGE_GROWTH_MB`].  The worker has the checks of M1 of the GPU speed
+/// plan.
+fn page_growth_check(growth: Option<f64>) -> (bool, String) {
     (
-        growth.is_some_and(|g| g <= MAX_GROWTH_MB),
+        growth.is_some_and(|g| g <= PAGE_GROWTH_MB),
         format!(
-            "the {part} grew by {growth:?} MB during the separation, at most {MAX_GROWTH_MB} MB"
+            "the page grew by {growth:?} MB from the separation's start to the stems shown, at most {PAGE_GROWTH_MB} MB"
         ),
     )
 }
@@ -2347,8 +2375,10 @@ fn no_fallback_check(log: &[String]) -> (bool, String) {
 }
 
 /// How much the page's WebAssembly memory grew from the start of a
-/// separation to its end, from the page's log lines.  The start is the
-/// line before the page writes the mix (step 3 of M4), if it wrote one.
+/// separation to the stems shown, from the page's log lines.  The start
+/// is the line before the page writes the mix (step 3 of M4), if it wrote
+/// one.  The window holds the open of the live song, with its read-ahead
+/// buffer of seven lanes after one, and the end on the same player.
 fn page_growth(log: &[String]) -> Option<f64> {
     let at = |when: &str| {
         log.iter()
@@ -2356,31 +2386,18 @@ fn page_growth(log: &[String]) -> Option<f64> {
             .and_then(|l| number_after(l, "page wasm "))
     };
     let start = at("before the mix is written").or_else(|| at("as the separation starts"))?;
-    Some(at("as the separation ends")? - start)
+    Some(at("with the stems shown")? - start)
 }
 
-/// How much the page's WebAssembly memory grew from the end of a
-/// separation to the stems shown, from the page's log lines (step 9 of
-/// the M7 plan).  The stems show as stored lanes, so the growth is the
-/// read-ahead buffer and the overviews, not the song.
-fn shown_growth(log: &[String]) -> Option<f64> {
-    let at = |when: &str| {
-        log.iter()
-            .find(|l| l.contains(when))
-            .and_then(|l| number_after(l, "page wasm "))
-    };
-    Some(at("with the stems shown")? - at("as the separation ends")?)
-}
-
-/// The check of M7 on the growths of [`shown_growth`]: the long song's is
-/// at most [`MAX_GROWTH_MB`] above the short song's.  Each holds about 18
-/// MiB of a larger read-ahead buffer, seven lanes after one, whatever the
+/// The check that the page does not grow with the song, on the growths
+/// of [`page_growth`]: the long song's is at most [`MAX_GROWTH_MB`] above
+/// the short song's.  Each holds the same read-ahead buffer, whatever the
 /// song's length.
-fn shown_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
+fn page_song_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
     (
         short.zip(long).is_some_and(|(s, l)| l <= s + MAX_GROWTH_MB),
         format!(
-            "the page grows by {long:?} MB to show the stems of the long song, and by {short:?} MB for the short one: at most {MAX_GROWTH_MB} MB more"
+            "the page grows by {long:?} MB from the separation's start to the stems shown for the long song, and by {short:?} MB for the short one: at most {MAX_GROWTH_MB} MB more"
         ),
     )
 }
@@ -2388,13 +2405,13 @@ fn shown_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
 /// Separates songs of 1 and 4 minutes, each in a new browser, so that each
 /// starts with empty WebAssembly memory.  Prints the peak of page wasm,
 /// worker wasm, decoder wasm and GPU live bytes for each, and their
-/// difference.  It also prints how much the page and the worker grew during
-/// each separation.  It runs at the default chunk, the chunk that users
-/// run.  It fails if the song does not open, the model does not load, the
+/// difference.  It also prints how much the worker grew during each
+/// separation, and the page from the start of each to the stems shown.  It
+/// runs at the default chunk, the chunk that users run.  It fails if the song does not open, the model does not load, the
 /// song does not separate, or the memory lines are missing.  The growth,
 /// memory and path checks fail it too:
-/// * if the page grows by more than [`MAX_GROWTH_MB`] during a separation
-///   ([`growth_check`]);
+/// * if the page grows by more than [`PAGE_GROWTH_MB`] from the start of
+///   a separation to the stems shown ([`page_growth_check`]);
 /// * if the worker grows by more than that after chunk 2
 ///   ([`flat_after_warm_up_check`]);
 /// * if the worker grows by more than that more for the 4-minute song than
@@ -2410,8 +2427,9 @@ fn shown_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
 /// * if the page decodes the song on the main thread
 ///   ([`open_on_the_worker_check`]);
 /// * if Separate writes a second mix ([`no_mix_write_check`]);
-/// * if the 4-minute song's growth to show the stems is more than that
-///   above the 1-minute song's ([`shown_growth_check`]);
+/// * if the page's growth in that window is more than [`MAX_GROWTH_MB`]
+///   more for the 4-minute song than for the 1-minute song
+///   ([`page_song_growth_check`]);
 /// * if a separation falls back to the memory path ([`no_fallback_check`]).
 fn memory_budget(o: &Opts) -> Result<()> {
     let mut mounts = Vec::new();
@@ -2423,7 +2441,7 @@ fn memory_budget(o: &Opts) -> Result<()> {
     // Users run the defaults, so the scenario does too.
     let q = query(o, "");
     let mut peaks = Vec::new();
-    let mut shown_growths = Vec::new();
+    let mut page_growths = Vec::new();
     let mut worker_growths = Vec::new();
     for minutes in BUDGET_MINUTES {
         let mut p = Page::open(o, base.clone(), &GPU_AUDIO_ARGS, &format!("index.html?{q}"))?;
@@ -2460,14 +2478,17 @@ fn memory_budget(o: &Opts) -> Result<()> {
         p.check(ok, &what);
         let (ok, what) = no_mix_write_check(&p.log[from..]);
         p.check(ok, &what);
+        // Step 9 of M5 of play-while-stemming-files: the live song opens
+        // during the separation, so one window holds its read-ahead buffer.
         let growth = page_growth(&p.log[from..]);
-        let (ok, what) = growth_check("page", growth);
+        let (ok, what) = page_growth_check(growth);
         p.check(ok, &what);
         if let Some(g) = growth {
             p.note(&format!(
-                "memory-budget: the {minutes}-minute song: page wasm grew by {g:.0} MB during the separation"
+                "memory-budget: the {minutes}-minute song: page wasm grew by {g:.0} MB from the separation's start to the stems shown"
             ));
         }
+        page_growths.push(growth);
         // M1 of `plans/completed/gpu-speed.md`: the worker grows by one
         // chunk's working set, then stays flat.
         let growth = worker_growth(&p.log[from..]);
@@ -2484,11 +2505,6 @@ fn memory_budget(o: &Opts) -> Result<()> {
             Some(ok) => p.check(ok, &what),
             None => p.note(&what),
         }
-        let growth = shown_growth(&p.log[from..]);
-        p.note(&format!(
-            "memory-budget: the {minutes}-minute song: page wasm grew by {growth:?} MB to show the stems"
-        ));
-        shown_growths.push(growth);
         let peak = memory_peak(&p.log);
         p.check(peak.is_some(), "the memory lines");
         if let Some(peak) = peak {
@@ -2515,12 +2531,12 @@ fn memory_budget(o: &Opts) -> Result<()> {
             b.total() - a.total()
         );
     }
-    // M7: the stems show with no read-back, so showing them does not grow
-    // with the song.  M1 of the GPU speed plan: nor does the worker.
+    // M7: the stems show with no read-back, so the page does not grow with
+    // the song.  M1 of the GPU speed plan: nor does the worker.
     let checks = [
-        shown_growth_check(
-            shown_growths.first().copied().flatten(),
-            shown_growths.last().copied().flatten(),
+        page_song_growth_check(
+            page_growths.first().copied().flatten(),
+            page_growths.last().copied().flatten(),
         ),
         song_growth_check(
             worker_growths.first().copied().flatten(),
@@ -3955,34 +3971,60 @@ mod tests {
     }
 
     #[test]
-    fn showing_the_stems_does_not_grow_with_the_song() {
-        let log = |ends: f64, shown: f64| {
+    fn the_page_does_not_grow_with_the_song_to_the_stems_shown() {
+        let log = |starts: f64, shown: f64| {
             vec![
                 format!(
-                    "[9.0s] console.info: separator: memory: page wasm {ends} MB as the separation ends"
+                    "[1.0s] console.info: separator: memory: page wasm {starts} MB as the separation starts"
+                ),
+                format!(
+                    "[9.0s] console.info: separator: memory: page wasm {} MB as the separation ends",
+                    shown - 1.0
                 ),
                 format!(
                     "[9.5s] console.info: separator: memory: page wasm {shown} MB with the stems shown"
                 ),
             ]
         };
-        let (short, long) = (
-            shown_growth(&log(300.0, 320.0)),
-            shown_growth(&log(302.0, 324.0)),
-        );
-        assert_eq!((short, long), (Some(20.0), Some(22.0)));
-        assert!(shown_growth_check(short, long).0);
+        let (short, long) = (page_growth(&log(15.0, 37.0)), page_growth(&log(15.0, 41.0)));
+        assert_eq!((short, long), (Some(22.0), Some(26.0)));
+        assert!(page_song_growth_check(short, short).0, "the same growth");
+        assert!(page_song_growth_check(short, long).0, "at the limit");
         // The read-back of the stems of 4 minutes: about 600 MB more.
-        let read_back = shown_growth(&log(302.0, 922.0));
-        assert!(!shown_growth_check(short, read_back).0);
-        assert!(!shown_growth_check(short, Some(24.1)).0, "over 4 MB more");
-        assert!(!shown_growth_check(None, long).0);
-        assert!(!shown_growth_check(short, None).0);
-        assert_eq!(shown_growth(&log(300.0, 320.0)[..1]), None, "no shown line");
+        let read_back = page_growth(&log(15.0, 637.0));
+        assert!(!page_song_growth_check(short, read_back).0);
+        assert!(
+            !page_song_growth_check(short, Some(26.1)).0,
+            "over 4 MB more"
+        );
+        assert!(!page_song_growth_check(None, long).0);
+        assert!(!page_song_growth_check(short, None).0);
+        assert_eq!(
+            page_song_growth_check(short, long).1,
+            "the page grows by Some(26.0) MB from the separation's start to the stems shown for the long song, and by Some(22.0) MB for the short one: at most 4 MB more"
+        );
     }
 
     #[test]
-    fn memory_budget_waits_for_the_stems_shown_and_checks_the_growth() {
+    fn the_page_growth_to_the_stems_shown_has_a_fixed_bound() {
+        assert!(page_growth_check(Some(0.0)).0);
+        assert!(page_growth_check(Some(22.0)).0, "the measured growth");
+        assert!(page_growth_check(Some(23.0)).0, "with the taken noise");
+        assert!(page_growth_check(Some(PAGE_GROWTH_MB)).0, "at the limit");
+        assert!(!page_growth_check(Some(PAGE_GROWTH_MB + 0.1)).0);
+        // A second read-ahead buffer of the smallest size, that of one f32
+        // lane, also less the taken noise.
+        assert!(!page_growth_check(Some(22.0 + 6.29)).0);
+        assert!(!page_growth_check(Some(22.0 + 6.29 - 1.0)).0);
+        assert!(!page_growth_check(None).0, "no lines");
+        assert_eq!(
+            page_growth_check(Some(22.0)).1,
+            "the page grew by Some(22.0) MB from the separation's start to the stems shown, at most 25 MB"
+        );
+    }
+
+    #[test]
+    fn memory_budget_waits_for_the_stems_shown() {
         assert!(separation_shown(
             "[9.5s] console.info: separator: memory: page wasm 900 MB with the stems shown"
         ));
@@ -3990,14 +4032,6 @@ mod tests {
         assert!(!separation_shown(
             "[9.0s] console.info: separator: memory: page wasm 302 MB as the separation ends"
         ));
-        assert!(growth_check("page", Some(0.0)).0);
-        assert!(growth_check("page", Some(4.0)).0, "at the limit");
-        assert!(!growth_check("page", Some(4.5)).0);
-        assert!(!growth_check("worker", None).0, "no lines");
-        assert_eq!(
-            growth_check("worker", Some(2.0)).1,
-            "the worker grew by Some(2.0) MB during the separation, at most 4 MB"
-        );
     }
 
     /// The page's and the worker's lines of one separation on the storage
@@ -4022,7 +4056,7 @@ mod tests {
     fn the_worker_growth_is_its_end_less_its_start() {
         let log = separation_log();
         assert_eq!(worker_growth(&log), Some(3.0));
-        assert_eq!(page_growth(&log), Some(12.0), "from before the mix write");
+        assert_eq!(page_growth(&log), Some(610.0), "from before the mix write");
         assert_eq!(worker_growth(&log[4..]), None, "no start");
         assert_eq!(worker_growth(&log[..5]), None, "no end");
         let pages: Vec<String> = log
@@ -4236,7 +4270,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_growth_is_the_end_less_the_start() {
+    fn the_page_growth_is_the_stems_shown_less_the_start() {
         let log: Vec<String> = [
             "[1.0s] console.info: separator: memory: page wasm 300 MB as the separation starts",
             "[9.0s] console.info: separator: memory: page wasm 302 MB as the separation ends",
@@ -4244,9 +4278,13 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(page_growth(&log), Some(2.0), "no mix write: from the start");
+        assert_eq!(
+            page_growth(&log),
+            Some(600.0),
+            "no mix write: from the start"
+        );
         assert_eq!(page_growth(&log[1..]), None, "no start");
-        assert_eq!(page_growth(&log[..1]), None, "no end");
+        assert_eq!(page_growth(&log[..2]), None, "no stems shown");
     }
 
     #[test]
