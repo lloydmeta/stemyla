@@ -274,7 +274,20 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * A seek past the edge clamps: the existing `a_click_on_a_lane_of_a_separating_file_seeks_and_clamps_at_the_edge`.  Shown to fail with a seek of the lanes view that has no `clamp_seek`: "assertion `left == right` failed: a stem lane", left `Some(98304)`, right `Some(65536)`.
     * `mute_solo_and_the_master_reach_the_controls_of_the_core` (`separating_file.rs`).  Shown to fail with a `growing_parts` that makes new `SharedParams`: "assertion `left == right` failed", left `(false, false, 1.0)`, right `(true, true, 0.5)`.
   * With the code of the commit, the 12 tests of `separating_file` passed in Chrome, and `cargo test -p app --test listen` passed with no changed PNG.
-* [ ] Step 7: the ends.
+* [x] Step 7: the ends.  Done 2026-12-12.
+  * The separator calls `fail` on the sink for an `error` and for `unstored` in `onmessage`, and in the `onerror` closure (`app/src/separator.rs`).  The implementer read each of the three before the tests.
+  * `separation_stored` gives the `Growth` of the live core to `store::keep_stored_stems_paused`, with no cut.  `show_separated` asks `StemApp::take_live_end` what to carry: the end of a live song drops the live state, and carries the whole state.  `StemApp::restore_before` is the one check and the one restore.  `StemApp::fail_live_file` fails the core of a file's live song, for `stop_separation` and for the arm of the stems that cannot be opened.  `StemApp::reset_started` is the test of the reset stage, for `handle_drops` and the restore.
+  * The tests are in `app/src/listen/web/tests/separating_file.rs`.  Each new test failed first on the code of before this step, with the tests in place.
+    * `done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state`: "assertion `left == right` failed: the reader pauses for each move", left 6 times `Some(false)`, right 6 times `Some(true)`.  A spy on `FileSystemFileHandle.move` reads `Growth::reads_held` at each move.
+    * `each_failure_of_the_job_shows_the_song_of_before_paused`: "assertion `left == right` failed: an error: the song of before shows", left `(File, [the 6 stems and "original"])`, right `(No, ["acme"])`.  It runs an `error`, `unstored` and the worker's `onerror`.  After `unstored`, it reads the stage `Memory`, a preview and 6 preview lanes.
+    * `a_reset_pauses_the_live_song_and_no_restore_runs`: "assertion `left == right` failed: the reset pauses the live player", left `(false, true)`, right `(true, false)`.  It also runs a failed reset, and a failed core with `ResetStage::Asking`.
+    * `done_with_stems_that_do_not_open_shows_the_song_of_before`: "assertion `left == right` failed: the arm fails the core, and requests one repaint", left `(false, true, true, 0)`, right `(true, false, true, 1)`.  The piano's file is short, and the memory limit is 1 s, so `store::stem_lanes` gives an error.
+    * `a_restore_drops_the_mix_of_the_live_song`: "assertion `left == right` failed: the song of before shows", left the 6 stems and "original", right `["acme", "lloyd"]`.  It also reads `Samples::shares` for each lane, and `Samples::handles` of the mix, which is 1.
+  * Pins, each shown to fail:
+    * `the_separated_song_shares_the_mix_of_the_live_song`: with `before` as the source of `with_original_files` in `show_separated`, it fails with "the original of the separated song is the mix of the live song", from its `assert!`.
+    * `the_end_with_no_live_song_keeps_only_the_playhead`: with a `take_live_end` that carries the whole state for each end, it fails with "assertion `left == right` failed: only the playhead", left `(Some(12345), true, Some((1000, 2000)))`, right `(Some(12345), false, None)`.
+    * `a_reset_does_not_fail_the_core_of_a_capture`: with a `fail_live_file` that fails the core of each growing song, it fails with "the core of the capture did not fail", from its `assert!`.
+  * With the code of the commit, the 131 wasm tests of `app` whose name holds "separat" passed in Chrome.
 * [ ] Step 8: the check of the open.
 * [ ] Step 9: memory.
 * [ ] Step 10: the docs.
@@ -314,6 +327,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): the wait reads `listen::HOLD_BOUND_SECS`, 0.3 s, not `START_BOUND_SECS` (D8).  Reason: 0.25 s is 11,025 frames at 44,100 Hz, and a player that holds can have its playhead 11,409 frames under the edge (Progress, step 6).  D8 allows the larger bound with its own constant.  The sentence can show for at most 0.3 s before the hold starts.
 * 2026-12-12, agent (the implementer): the names of D8 are `listen::FileRow`, `listen::LiveRow` and `listen::waits_at_edge(growing, playing, head, edge, rate)`.  `StemApp::capture_row` stays, since the tests of a capture read it, and `StemApp::live_row` wraps it.
 * 2026-12-12, agent (the implementer): no new snapshot.  Reason: the row of a file is one label of `listen::status`, which the snapshots of a capture cover, and native tests read its two texts.
+
+* 2026-12-12, agent (the implementer): the restore carries with `Carried::paused` (D7).  The failure pauses the player, so the state that the restore reads is paused in almost each case.  One input is not: a press of Play in the frame of the arm of the stems that cannot be opened, after the arm and before the check of the next frame.  So the choice has a real path.
+* 2026-12-12, agent (the implementer): the end of a live song drops the live state in `StemApp::take_live_end`, which `show_separated` calls, not in the arm of `stored_stems_arrived` (D6).  Reason: `show_separated` must read the kind of growth before the drop, and one more parameter passes the argument limit of clippy.  The drop runs only where the stems show, which is each case of a live song (D6).
+* 2026-12-12, agent (the implementer): `restore_before` holds the check and the restore in one function, with one call in `poll_separator` (D7).  Reason: a restore function with its own `let … else` on the live state has a branch with no input.
+* 2026-12-12, agent (the implementer): the test of `done` reads the pause at each move with a spy on `FileSystemFileHandle.move`.  The tests of `keep_stored_stems_paused` read it at each header write, and a move with no cut writes no header.
 
 ## Outcomes and retrospective
 

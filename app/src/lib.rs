@@ -3009,9 +3009,27 @@ impl StemApp {
         song_name(name)
     }
 
+    /// What the end of a separation carries of the state of the player.
+    /// The end of the live song of a file drops the live state, and
+    /// carries the whole state: the playhead, the play state and the loop
+    /// (D6 of M4 of play-while-stemming-files).  Each other end carries
+    /// only the playhead.
+    fn take_live_end(&mut self) -> fn(listen::Carried) -> listen::Carried {
+        if self.grows() != listen::Grows::File {
+            return listen::Carried::head_only;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.growing = None;
+        }
+        |carried| carried
+    }
+
     /// Shows separated stems on the song they belong to, if it is shown.
     /// Both paths end here.  `kept_status` is the status line when that
     /// song is not shown but kept, and `note` is added to the status line.
+    /// The stems of the live song of a file take its "original" lane, so
+    /// the end makes no second mix (MEM-1).
     fn show_separated(
         &mut self,
         job: SeparationJob,
@@ -3072,7 +3090,8 @@ impl StemApp {
         let (mut separated, original_note) = with_original_files(&song, stems, mix);
         // The stems' mix overview (D7 of the M7 plan).
         separated.mix_overview = mix_overview;
-        self.carry_across(listen::Carried::head_only, |app| app.load_song(separated));
+        let carry = self.take_live_end();
+        self.carry_across(carry, |app| app.load_song(separated));
         self.status = format!("Separated into {n} stems in {secs:.0} s.  {}", self.status);
         for note in [note, original_note].into_iter().flatten() {
             self.status = format!("{}  {note}", self.status);
@@ -3088,7 +3107,7 @@ impl StemApp {
     /// lanes for a song shown or being opened (D11 of the M7 plan).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn stored_stems_arrived(&mut self, stored: StoredSeparation) {
+    fn stored_stems_arrived(&mut self, stored: StoredSeparation, ctx: &egui::Context) {
         let StoredSeparation {
             job,
             stems,
@@ -3117,6 +3136,13 @@ impl StemApp {
                 if let Some(not_kept) = not_kept {
                     self.status = format!("{}.  {not_kept}", self.status);
                 }
+                // D7 of M4 of play-while-stemming-files: the live song of
+                // a file has no stems to show.  The check of the restore
+                // shows the song of before in the next frame, and keeps
+                // this text.  The failure pauses the player, so the page
+                // asks for that frame.
+                self.fail_live_file();
+                ctx.request_repaint();
             }
             Some(Ok((stems, mix_overview))) => {
                 let name = self.job_name(&job);
@@ -3949,9 +3975,7 @@ impl StemApp {
         // Nothing new is opened or stored while a reset runs, or while a
         // song grows.
         #[cfg(target_arch = "wasm32")]
-        if matches!(self.reset, ResetStage::Running | ResetStage::Failed(..))
-            || !self.allowed().open
-        {
+        if self.reset_started() || !self.allowed().open {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -5105,8 +5129,24 @@ impl StemApp {
         let decoder = self.decoder.clone();
         // D10 of M6: the read protects the session until the stems show.
         let guard = read.then(|| store::OpenGuard::new(&id));
+        // D6 of M4 of play-while-stemming-files: the job that ends while
+        // the live song of a file shows is the job of that song.  Its
+        // reader reads the `.part` files, so it pauses for the moves.
+        let live = match &self.growing {
+            Some(listen::growing::LiveSong::File { core, .. }) => Some(std::rc::Rc::clone(core)),
+            _ => None,
+        };
         wasm_bindgen_futures::spawn_local(async move {
-            let stored = store::keep_stored_stems(&id, &names).await;
+            let stored = match &live {
+                Some(core) => {
+                    let reader = store::PausedReader {
+                        growth: &core.growth,
+                        cut: None,
+                    };
+                    store::keep_stored_stems_paused(&id, &names, reader).await
+                }
+                None => store::keep_stored_stems(&id, &names).await,
+            };
             let kept = stored.kept.is_ok();
             let not_kept = stored
                 .kept
@@ -6031,15 +6071,70 @@ impl StemApp {
         }
     }
 
+    /// Whether a reset started: it runs, or it failed.  From its start,
+    /// the page has no output, and the reset deletes files.  A dialog that
+    /// only asks is no start.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn reset_started(&self) -> bool {
+        matches!(self.reset, ResetStage::Running | ResetStage::Failed(..))
+    }
+
+    /// Fails the core of the live song of a file, if one shows: its player
+    /// pauses and reads no more.  It is for an end of the job that the
+    /// separator's `onmessage` does not see.  The check of the restore
+    /// then shows the song of before ([`Self::restore_before`]).
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn fail_live_file(&self) {
+        if let Some(listen::growing::LiveSong::File { core, .. }) = &self.growing {
+            core.fail();
+        }
+    }
+
+    /// Shows the song of before again, if the live song of a file failed
+    /// (D7 of M4 of play-while-stemming-files).  It is the one check of
+    /// each restore, in each frame.  The separator fails the core for an
+    /// `error`, for `unstored` and for the worker's `onerror`.  The page
+    /// fails it for a reset and for stems that cannot be opened.  The
+    /// song of before shows paused, at the playhead and with the loop of
+    /// the live song.  The status that the check finds stays: it is the
+    /// failure text.  The song is the same one, with the same session and
+    /// serial, so the load is [`Self::load_song`].
+    ///
+    /// No restore runs after a reset started ([`Self::reset_started`]):
+    /// the live song stays, paused.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn restore_before(&mut self) {
+        if self.reset_started() {
+            return;
+        }
+        let before = match &self.growing {
+            Some(listen::growing::LiveSong::File { core, before }) if core.failed() => {
+                std::rc::Rc::clone(before)
+            }
+            _ => return,
+        };
+        self.growing = None;
+        let status = std::mem::take(&mut self.status);
+        self.carry_across(listen::Carried::paused, |app| {
+            app.load_song(Shown::clone(&before));
+        });
+        self.status = status;
+    }
+
     /// Ends the worker at once, and with it any separation, so that Forget
     /// comes back if a reset fails.  Separate stays hidden until a reload,
-    /// because the worker stopped (`Separator::stopped`).
+    /// because the worker stopped (`Separator::stopped`).  The stop fails
+    /// no sink, so the page fails the core of the live song of a file.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn stop_separation(&mut self) {
         if let Some(sep) = &mut self.separator {
             sep.stop();
         }
+        self.fail_live_file();
         self.separating = None;
         self.placing_graphs = None;
         self.reading_stems = false;
@@ -6287,11 +6382,16 @@ impl StemApp {
         if let Some(stored) = inbox.stored {
             self.reading_stems = false;
             self.placing_graphs = None;
-            self.stored_stems_arrived(stored);
+            self.stored_stems_arrived(stored, ctx);
         }
     }
 
-    /// Applies messages from the separation worker.
+    /// Applies messages from the separation worker.  The order is: the
+    /// event loop; the check of the restore of a live song that failed;
+    /// the stems of `done`, on the memory path or the storage path; the
+    /// retry after `unstored`.  So a failure text of the event loop is the
+    /// status that the restore keeps, and the retry after `unstored` reads
+    /// the song of before.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn poll_separator(&mut self, ctx: &egui::Context) {
@@ -6464,6 +6564,7 @@ impl StemApp {
         if worker_stopped {
             self.forget_posted_saves();
         }
+        self.restore_before();
         if let Some((stems, secs)) = finished {
             let stems = stems
                 .into_iter()

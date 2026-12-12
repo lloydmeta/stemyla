@@ -13,8 +13,33 @@ use eframe::egui;
 use engine::{Song, Stem};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use stem_protocol::Peaks;
+use stem_protocol::{Peaks, Reply};
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
+
+#[wasm_bindgen(inline_js = r#"
+// Calls `probe` at each move of a file in browser storage, and keeps what
+// it gives, until `sf_moves_probed`.
+let sf_real_move = null;
+let sf_probed = [];
+export function sf_spy_moves(probe) {
+  const proto = FileSystemFileHandle.prototype;
+  sf_real_move = proto.move;
+  sf_probed = [];
+  proto.move = function () {
+    sf_probed.push(probe());
+    return sf_real_move.apply(this, arguments);
+  };
+}
+export function sf_moves_probed() {
+  FileSystemFileHandle.prototype.move = sf_real_move;
+  return sf_probed;
+}
+"#)]
+extern "C" {
+    fn sf_spy_moves(probe: &js_sys::Function);
+    fn sf_moves_probed() -> js_sys::Array;
+}
 
 /// The frames of the song: 4 blocks of the reader.
 const FRAMES: usize = 4 * engine::source::BLOCK_FRAMES as usize;
@@ -472,8 +497,6 @@ async fn the_open_shows_the_stems_as_live_lanes_that_the_reader_reads() {
 /// to 0:00.  A loop wholly past the edge is off.
 #[wasm_bindgen_test]
 async fn the_open_keeps_the_play_state_the_tempo_and_a_clamped_loop() {
-    /// The seek that waits, the play state and the loop.
-    type Controls = (Option<u64>, bool, Option<(u64, u64)>);
     let last = LIVE_EDGE - engine::PlayerConfig::default().crossfade as u64;
     let cases: [(u64, bool, (u64, u64), Controls); 3] = [
         (
@@ -696,4 +719,404 @@ async fn mute_solo_and_the_master_reach_the_controls_of_the_core() {
     );
     sep::finish(app, &id).await;
     assert_eq!(of_core, (true, true, 0.5));
+}
+
+/// The seek that waits, the play state and the loop of a player.
+type Controls = (Option<u64>, bool, Option<(u64, u64)>);
+
+/// The state of the player of a live song in the tests of its ends: the
+/// playhead at frame 10,000, the song playing, and a loop under the edge.
+const LIVE_STATE: Controls = (Some(10_000), true, Some((2_000, 20_000)));
+
+/// Gives the player of the live song of `core` the state [`LIVE_STATE`].
+fn set_live_state(core: &StemGrowth) {
+    core.params.request_seek(10_000);
+    core.params.take_seek();
+    core.params.playing.store(true, Relaxed);
+    core.params.set_loop(2_000, 20_000);
+}
+
+/// An app whose live song is open, with the state [`LIVE_STATE`].
+async fn live_app(source: Source) -> (StemApp, String, Rc<StemGrowth>) {
+    let (mut app, id) = job_with_stems(source).await;
+    let core = open(&mut app).expect("the core of the job");
+    set_live_state(&core);
+    (app, id, core)
+}
+
+/// One frame of the page's work on the separation worker and the inbox.
+fn frame(app: &mut StemApp) {
+    let ctx = egui::Context::default();
+    app.poll_separator(&ctx);
+    app.apply_inbox(&ctx);
+}
+
+/// The left samples of the "original" lane of the shown song of `app`.
+fn original_samples(app: &StemApp) -> Option<engine::Samples> {
+    let song = app.song.as_ref()?;
+    let lane = song.lanes.iter().find(|lane| lane.name == "original")?;
+    match &lane.audio {
+        crate::lanes::LaneAudio::Memory { left, .. } => Some(left.clone()),
+        crate::lanes::LaneAudio::Stored { .. } => None,
+    }
+}
+
+/// D6: at `done` with the live song open, the stems move with the reader
+/// paused for each move.  The live song stays until the stems are in
+/// place, and its reader has the new path of each stem.  Then the
+/// separated song shows, with the play state, the playhead and the loop of
+/// the live player, and the song grows no more.
+#[wasm_bindgen_test]
+async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state() {
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    let probe = {
+        let core = Rc::clone(&core);
+        Closure::<dyn FnMut() -> bool>::new(move || core.growth.reads_held())
+    };
+    sf_spy_moves(probe.as_ref().unchecked_ref());
+    sep::deliver_stored_and_done(&mut app);
+    let at_done = (
+        grows_with(&app, Some(&core)),
+        app.reading_stems,
+        lane_names(&app) == live_names(),
+        sep::preview_rows(&mut app),
+    );
+    sep::settle(&mut app).await;
+    let held_at_each_move: Vec<Option<bool>> = sf_moves_probed()
+        .iter()
+        .map(|held| held.as_bool())
+        .collect();
+    let paths = core.growth.paths();
+    let resumed = !core.growth.reads_held();
+    let after = (app.grows(), lane_names(&app));
+    let state = crate::tests::player_state(&app);
+    let new_player = match &app.params {
+        Some(params) => !std::sync::Arc::ptr_eq(params, &core.params),
+        None => false,
+    };
+    let status = app.status.clone();
+    sep::finish(app, &id).await;
+    assert_eq!(
+        at_done,
+        (true, true, true, 0),
+        "the live song stays while the stems move, with no preview lane"
+    );
+    assert_eq!(
+        held_at_each_move,
+        vec![Some(true); 6],
+        "the reader pauses for each move"
+    );
+    assert!(resumed, "the reads resume");
+    let folder = format!("sessions/{id}/stems");
+    let wavs: Vec<String> = sep::NAMES
+        .iter()
+        .map(|name| format!("{folder}/{name}.wav"))
+        .collect();
+    assert_eq!(paths, wavs, "the reader has the new path of each stem");
+    assert_eq!(
+        after,
+        (listen::Grows::No, live_names()),
+        "the separated song"
+    );
+    assert!(new_player, "the separated song has a new player");
+    assert_eq!(state, LIVE_STATE, "the state of the live player");
+    assert!(status.starts_with("Separated into 6 stems"), "{status}");
+}
+
+/// D7: an `error`, `unstored` and the worker's `onerror` each pause the
+/// live player at once, with no frame.  After one frame, the song of
+/// before shows, paused, at the playhead and with the loop of the live
+/// song, and with the failure text.  The song grows no more.  After
+/// `unstored`, the song goes again on the memory path, with preview lanes.
+#[wasm_bindgen_test]
+async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
+    /// A failure of the job, by its name, with the status after one frame
+    /// and the preview lanes that then draw.
+    type Failure = (&'static str, fn(&StemApp), &'static str, usize);
+    let failures: [Failure; 3] = [
+        (
+            "an error",
+            |app| {
+                let (reply, _) = Reply::Error {
+                    of: stem_protocol::kind::SEPARATE.into(),
+                    text: "the GPU is lost".into(),
+                }
+                .to_js();
+                sep::deliver(
+                    app.separator.as_ref().expect("a separator").worker(),
+                    &reply,
+                );
+            },
+            "Separation failed: the GPU is lost",
+            0,
+        ),
+        (
+            "unstored",
+            |app| {
+                let (reply, _) = Reply::Unstored {
+                    text: "QuotaExceededError: the disk is full".into(),
+                }
+                .to_js();
+                sep::deliver(
+                    app.separator.as_ref().expect("a separator").worker(),
+                    &reply,
+                );
+            },
+            "Separating in memory: browser storage failed (QuotaExceededError: the disk is full), so the stems will not be kept…",
+            6,
+        ),
+        (
+            "the worker's onerror",
+            |app| {
+                let sep = app.separator.as_ref().expect("a separator");
+                let error = web_sys::Event::new("error").expect("an event");
+                let _ = sep.onerror_for_test().call1(&JsValue::NULL, &error);
+            },
+            "The separation worker stopped (its script did not load).  Reload the page; if that does not help, press Reset…",
+            0,
+        ),
+    ];
+    for (cause, fail, text, previews) in failures {
+        let (mut app, id, core) = live_app(Source::OneInMemory).await;
+        fail(&app);
+        let at_once = (
+            core.failed(),
+            core.params.playing.load(Relaxed),
+            grows_with(&app, Some(&core)),
+        );
+        frame(&mut app);
+        let after = (app.grows(), lane_names(&app));
+        let state = crate::tests::player_state(&app);
+        let status = app.status.clone();
+        let stage = app.separating.as_ref().map(|job| job.stage);
+        let preview = crate::tests::preview_in(app.stem_graphs()).is_some();
+        let rows = sep::preview_rows(&mut app);
+        sep::finish(app, &id).await;
+        assert_eq!(
+            at_once,
+            (true, false, true),
+            "{cause}: the live player pauses with no frame"
+        );
+        assert_eq!(
+            after,
+            (listen::Grows::No, vec!["acme".to_string()]),
+            "{cause}: the song of before shows"
+        );
+        assert_eq!(
+            state,
+            (Some(10_000), false, Some((2_000, 20_000))),
+            "{cause}: paused, at the playhead and with the loop of the live song"
+        );
+        assert_eq!(status, text, "{cause}: the failure text");
+        let retry = previews > 0;
+        assert_eq!(
+            (stage, preview, rows),
+            (retry.then_some(crate::JobStage::Memory), retry, previews),
+            "{cause}: the job and the preview lanes after the frame"
+        );
+    }
+}
+
+/// D7: a reset pauses the live player, and no restore runs, also after the
+/// reset failed.  A dialog that only asks does not stop the restore.
+#[wasm_bindgen_test]
+async fn a_reset_pauses_the_live_song_and_no_restore_runs() {
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    app.prepare_reset();
+    let at_once = (core.failed(), core.params.playing.load(Relaxed));
+    frame(&mut app);
+    let while_it_runs = (
+        grows_with(&app, Some(&core)),
+        lane_names(&app) == live_names(),
+    );
+    app.reset = crate::ResetStage::Failed(crate::reset::Reset::RefreshFiles, "refused".into());
+    frame(&mut app);
+    let after_it_failed = (
+        grows_with(&app, Some(&core)),
+        lane_names(&app) == live_names(),
+    );
+    sep::finish(app, &id).await;
+    assert_eq!(at_once, (true, false), "the reset pauses the live player");
+    assert_eq!(while_it_runs, (true, true), "no restore while a reset runs");
+    assert_eq!(after_it_failed, (true, true), "no restore after it failed");
+
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    app.reset = crate::ResetStage::Asking;
+    core.fail();
+    frame(&mut app);
+    let asking = (app.grows(), lane_names(&app));
+    sep::finish(app, &id).await;
+    assert_eq!(
+        asking,
+        (listen::Grows::No, vec!["acme".to_string()]),
+        "a dialog that only asks does not stop the restore"
+    );
+}
+
+/// D7, a pin: the reset's stop of the worker does not fail the core of a
+/// capture, as before M4.  Its growing song stays.
+#[wasm_bindgen_test]
+fn a_reset_does_not_fail_the_core_of_a_capture() {
+    let (mut app, _posts) = ready_app();
+    let feed = app.begin_capture_separation(NAME, listen::Source::Tab);
+    let link = app.capture_link().cloned().expect("a link");
+    app.stop_separation();
+    assert!(feed.is_some(), "the control: the capture separates");
+    assert!(!link.core.failed(), "the core of the capture did not fail");
+    assert_eq!(app.grows(), listen::Grows::Capture, "its song stays");
+}
+
+/// D7: `done` whose stems cannot be opened fails the core of the live
+/// song, and requests a repaint, since the failure pauses the player.
+/// After the next frame, the song of before shows, with the text of that
+/// failure.  The piano's file is short, and the song is too long to read
+/// it into memory.
+#[wasm_bindgen_test]
+async fn done_with_stems_that_do_not_open_shows_the_song_of_before() {
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    app.memory_limit = 44_100;
+    let half = sep::tone(sep::FRAMES / 2);
+    crate::store::test_write(
+        &format!("sessions/{id}/stems/piano.wav.part"),
+        &engine::wav::encode_pcm16(&half, &half, 44_100),
+    )
+    .await
+    .expect("planted");
+    let core = open(&mut app).expect("the core of the job");
+    set_live_state(&core);
+    sep::deliver_stored_and_done(&mut app);
+    for _ in 0..250 {
+        if app.pending.borrow().stored.is_some() {
+            break;
+        }
+        sep::sleep(20).await;
+    }
+    let repaints = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let ctx = egui::Context::default();
+    {
+        let repaints = std::sync::Arc::clone(&repaints);
+        ctx.set_request_repaint_callback(move |_| {
+            repaints.fetch_add(1, Relaxed);
+        });
+    }
+    app.apply_inbox(&ctx);
+    let at_once = (
+        core.failed(),
+        core.params.playing.load(Relaxed),
+        grows_with(&app, Some(&core)),
+        repaints.load(Relaxed),
+    );
+    let text = app.status.clone();
+    frame(&mut app);
+    let after = (app.grows(), lane_names(&app), app.status.clone());
+    let state = crate::tests::player_state(&app);
+    sep::finish(app, &id).await;
+    assert!(
+        text.starts_with("Separated, but could not open the stems: the stem piano is not complete"),
+        "{text}"
+    );
+    assert_eq!(
+        at_once,
+        (true, false, true, 1),
+        "the arm fails the core, and requests one repaint"
+    );
+    assert_eq!(
+        after,
+        (listen::Grows::No, vec!["acme".to_string()], text),
+        "the song of before shows, with the text of the failure"
+    );
+    assert_eq!(state, (Some(10_000), false, Some((2_000, 20_000))));
+}
+
+/// D9 (MEM-1, MEM-4): for a source of several lanes in memory, the
+/// "original" of the live song is one new mix.  After a restore, no lane
+/// of the shown song is that mix, and the page holds it no more.  The
+/// cause is `unstored`: the live song and its player leave before the page
+/// makes the input of the memory path.
+#[wasm_bindgen_test]
+async fn a_restore_drops_the_mix_of_the_live_song() {
+    let (mut app, id, core) = live_app(Source::TwoInMemory).await;
+    let mix = original_samples(&app).expect("the mix of the live song");
+    let held_live = mix.handles();
+    let (reply, _) = Reply::Unstored {
+        text: "QuotaExceededError: the disk is full".into(),
+    }
+    .to_js();
+    sep::deliver(
+        app.separator.as_ref().expect("a separator").worker(),
+        &reply,
+    );
+    frame(&mut app);
+    let names = lane_names(&app);
+    let song = app.song.clone().expect("a song");
+    let shared: Vec<bool> = song
+        .lanes
+        .iter()
+        .map(|lane| match &lane.audio {
+            crate::lanes::LaneAudio::Memory { left, right } => {
+                left.shares(&mix) || right.shares(&mix)
+            }
+            crate::lanes::LaneAudio::Stored { .. } => false,
+        })
+        .collect();
+    let stage = app.separating.as_ref().map(|job| job.stage);
+    let held = mix.handles();
+    sep::finish(app, &id).await;
+    assert!(core.failed(), "the control: the job failed");
+    assert!(held_live > 1, "the control: the live song held the mix");
+    assert_eq!(names, ["acme", "lloyd"], "the song of before shows");
+    assert_eq!(
+        shared,
+        [false, false],
+        "no lane is the mix of the live song"
+    );
+    assert_eq!(stage, Some(crate::JobStage::Memory), "the retry runs");
+    assert_eq!(held, 1, "only the test holds the mix of the live song");
+}
+
+/// D9 (MEM-1), a pin: for a source of several lanes in memory, the
+/// "original" of the separated song shares the samples of the "original"
+/// of the live song.  So the end makes no second mix.
+#[wasm_bindgen_test]
+async fn the_separated_song_shares_the_mix_of_the_live_song() {
+    let (mut app, id, _core) = live_app(Source::TwoInMemory).await;
+    let mix = original_samples(&app).expect("the mix of the live song");
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let after = (app.grows(), lane_names(&app));
+    let original = original_samples(&app);
+    sep::finish(app, &id).await;
+    assert_eq!(
+        after,
+        (listen::Grows::No, live_names()),
+        "the separated song"
+    );
+    assert!(
+        original.is_some_and(|original| original.shares(&mix)),
+        "the original of the separated song is the mix of the live song"
+    );
+}
+
+/// D6, a pin: the end of a separation with no live song keeps only the
+/// playhead, as before M4.  The `stored` and the `done` come in one frame,
+/// so no live song opens.
+#[wasm_bindgen_test]
+async fn the_end_with_no_live_song_keeps_only_the_playhead() {
+    let (mut app, _posts, id) = sep::app_with_a_stored_song().await;
+    sep::plant_parts(&id, &sep::NAMES).await;
+    sep::press_separate(&mut app).await;
+    crate::tests::set_player_state(&app);
+    sep::deliver_stored_and_done(&mut app);
+    let live = app.growing_now();
+    sep::settle(&mut app).await;
+    let after = (app.grows(), lane_names(&app));
+    let state = crate::tests::player_state(&app);
+    sep::finish(app, &id).await;
+    assert!(!live, "no live song opened");
+    assert_eq!(
+        after,
+        (listen::Grows::No, live_names()),
+        "the separated song"
+    );
+    assert_eq!(state, (Some(12_345), false, None), "only the playhead");
 }
