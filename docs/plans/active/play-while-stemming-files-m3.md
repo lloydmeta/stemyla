@@ -1,0 +1,217 @@
+# Play the stems of a file while it separates, M3: the job of an open song has the core
+
+## Purpose
+
+This is the milestone plan for M3 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M3 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+
+After M3, a separation of the open song on the storage path gives its `stored` replies to a core of M1 (`listen::growing::StemGrowth`).  The separator's `onmessage` sets the ready count of that core and takes its peaks, also in a hidden tab.  The preview lanes draw from that core.  M3 also makes each other thing that the open of M4 needs.  No live song opens in M3, so the user sees no change.  No message changes (PROTO-1), and no behaviour of a capture changes.
+
+## Context and orientation
+
+The state at the start, on 2026-12-12, at commit `9f0e7ee` on the branch `play-while-stemming-files`.  The parent plan's terms apply.  `plans/completed/play-while-stemming-files-m1.md` and `plans/completed/play-while-stemming-files-m2.md` tell what M1 and M2 give.
+
+* `app/src/listen/growing.rs` and `app/src/playback.rs` compile for wasm32 only.  `app/src/listen.rs`, `app/src/store_meta.rs` and most of `app/src/lib.rs` also compile for the native target.
+* `StemGrowth::new(lanes)` makes a core whose `Growth` has `Start::Armed` (`playback::Growth::new`).  `Link::new` calls `core.growth.cancel_start()` for a capture with no live stems.  That is a cancel after the fact.
+* `StemApp::load_song_with` (`app/src/lib.rs`) sets the status of a growing song to `self.growing_source.growing_status()`, a capture's text.  After that text, it can add the note `PLAYS_SILENT`, and a text of the output: ", playing on" with the device, ", audio failed" or ", no audio device".  `report_save_queue` can then replace the whole status with the report of a save.  `growing_source` has one writer, `begin_capture_separation`, and that one reader.
+* `StemApp::growing_row` and `StemApp::follow_growing` read only `capture_link()`.  `listen::GROWING_STATUS` is the text "Stems of the captured tab".
+* `growing::capture_lane_paths(id)` gives the 6 `.part` paths (`store_meta::stem_part_paths`), then the capture file.  `listen::kept_lane_paths(names, paths, unmoved, capture)` gives the reader's paths after the move, with one last path, the capture file.  `store::keep_stored_now` (`app/src/store.rs`) makes that path with `stem_protocol::capture_path`, so the paused move assumes a capture.
+* `StemApp::start_separation` starts a task that gets the free storage and `store::stored_mix_frames(id)`.  `separation_ready` posts on the storage path when the session has a usable mix of the song's frames, or the input is the mix file.  Else `write_mix_first` writes the mix, and `mix_written` posts.
+* `post_separation` gives the job a preview (`StemApp::begin_stem_preview`, a `listen::StemPreview`), and calls `Separator::separate(mix, session, preview)`.  `SeparationJob::preview` owns the preview.  The separator's sink holds a `Weak`.  `StemApp::stem_preview` gives the preview of the job, or `placing_preview` after `done` on the storage path.  The lanes view draws 6 preview lanes from it.
+* `SeparationJob`, `begin_stem_preview` and `stem_preview` compile for the native target, and `app/tests/ui.rs` uses them.  A `StemGrowth` does not exist there.
+* The separator (`app/src/separator.rs`) has the private `Sink`: `None`, `Growing(Rc<dyn JobSink>)` and `Preview(Weak<..>)`.  `separate_capture` takes a growing sink.  The `Stored` arm of `onmessage` requests a repaint only for a preview.  `stored_at_done` makes an error of a `done` with fewer frames than the song.  `poll_separator` then drops the job, and its preview with it.
+* `listen::separating_shown(source, mix, store)` makes the song of M2.  It calls `with_original_files`, which makes a new mix for a source of several lanes in memory.
+* `store_meta::fits_read_ahead(formats)` is the fit check, over `ReadAhead::slot_counts`.  The song of M2 has at most 6 lanes of 16 bits and one f32 lane.  The buffer takes 20 f32 lanes (`store_meta::lane_tests`), so the song of M2 fits with the constants of today.
+* `playback::refuse_for_test` makes `Playback::start` give no reader in a test build, as for lanes that do not fit.
+* The snapshot harness `separating_file_harness` of `app/tests/listen.rs` has a `match` on `growing_lane_span` that copies the choice of the painter of `StemApp::lanes_view`.
+* The helper `separated_names` of the tests of `app/src/lib.rs` calls `with_original_files`, which `separating_shown` also calls.  So its 5 asserts compare one function with itself.
+* `protocol/src/lib.rs` has one comment that says "A sink is the link of a growing song, or the preview of a separation of the open song".
+
+## Plan of work
+
+### How the team works
+
+The team leader wrote this plan, has it reviewed, and runs the review rounds.  One implementer (a `general-purpose` subagent) does the steps and the review fixes.  It starts no other agent.  Before each commit it runs `cargo run -p xtask -- check --tier commit` (GIT-2).  It commits signed (`git commit -S`), with the attribution lines that the team leader gives.  It never pushes.
+
+Each new test fails first, on an assert.  For a test of a function that does not exist yet, first add the function with a body that gives an empty or default value.  A pin is a test of a behaviour that M3 keeps: it passes before and after.  For each pin, change the code in the working tree to show that the pin can fail.  Record the failure text in Progress.  Then restore the file.
+
+No expected value of an existing assert changes.  The text of an assert can change where a name, a receiver or a parameter changed.
+
+The DRY rules of the parent plan apply ("Plan of work").  For M3:
+
+* One paths function serves the reader of a capture and of a file.
+* M3 adds no second fit check.
+* The post makes no song and no mix.
+* No caller cancels the automatic start after the fact.
+* No state has no user, unless the parent's M4 or M5 section names its user.
+* A name that serves a capture and a file does not name a capture.  A part that only a capture uses says so.
+
+A doc that a step makes wrong changes in that step's commit (DOC-1).  The implementer does not edit `CLAUDE.md`, `.claude/**` or the parent plan.  It gives each such change to the team leader as text.
+
+No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` changes.  If an existing snapshot fails, the implementer stops and reports.
+
+Each new function that compiles for wasm32 only gets `#[cfg_attr(mutants, mutants::skip)]`, as `.cargo/mutants.toml` asks.
+
+### The design
+
+* D1, the three repairs of M2.
+  * The painter.  Reason: the harness holds a copy of the choice between the painter of a growing lane and the painter of a kept lane, so a change of the view does not reach the snapshot.  One public function of `app` paints the waveform of one lane: with a span of `listen::growing_lane_span`, it calls `listen::paint_growing_lane`; else it calls `draw_wave`.  `StemApp::lanes_view` and the harness call it.  The spectrogram branch of the view stays in the view: the harness has no spectrogram.  The harness then has no `match` on `growing_lane_span`.  The snapshot `separating_file_half.png` stays as it is.
+  * `separated_names`.  Reason: the helper calls the function under test, so its asserts prove nothing.  The helper leaves.  Each of its 5 asserts leaves, or becomes a literal name list where the test has none.
+  * The two sources of the kind of growth.  Reason: the two values are two facts.  `StemApp::grows` says what makes the stems of the shown song.  `params.growing()` says whether the song still grows.  After `done` of a capture's job, the link still shows, and the song grows no more: no clamp applies.  So the simple fix is a comment in `lanes_view` that says so.  No code changes.
+* D2, the automatic start.  `playback::Growth::new` and `StemGrowth::new` take the start state: `StemGrowth::new(lanes: usize, start: playback::Start)`.
+  * A capture with live stems gives `Start::Armed`.  A capture with no live stems gives `Start::Cancelled`.  The core of a file gives `Start::Cancelled`.
+  * `begin_capture_separation` knows `listen::live_stems(..)` before it makes the core.  `Link::new` no longer calls `cancel_start`.
+  * One fact has one place: `Link::new` takes no `live_stems`.  It reads the fact from the start state of its core, when it is made.  So the core and the link cannot disagree.
+  * The doc of `Start::Cancelled` says: no automatic start comes; a press of Play or Pause came first, or the song has none.  The doc of `StemGrowth::new` names no capture.
+  * The press of Play in the transport keeps its `cancel_start`: it is the user's press, not a cancel after the fact.
+  * The line "listen: the stems start" logs only at an automatic start, so it stays.
+* D3, the status and the names of a capture.
+  * `load_song_with` names no capture and reads no `growing_source`.  The caller of a growing song gives the head of the status with the core: the parameter `growing` holds the core and that text.  A song that does not grow gets `song_text`, as today.  The notes after the head stay as today (`PLAYS_SILENT`, the output, the report of a save).
+  * `begin_capture_separation` gives `source.growing_status()`.  The open of M4 gives the text of a file.  So the parameter has a second user that the parent names.
+  * This form differs from the words of the parent ("the caller sets its status after the open").  It keeps the parent's goal: `load_song_with` sets no status of a capture.  Reason: a text set after the open must find and keep each note, and it has a failure case when the report of a save replaced the status.  The team leader gives the orchestrator the change of the parent's sentence.
+  * The field `StemApp::growing_source` leaves: it has no reader.
+  * `growing_row` becomes `capture_row`, and `follow_growing` becomes `follow_capture`.  `listen::GROWING_STATUS` becomes `TAB_GROWING_STATUS`, beside `INPUT_GROWING_STATUS`.
+  * `listen::GrowingRow` keeps its name in M3.  Reason: the parent's M4 says that the status row says when the player holds at the edge.  That row has the edge, the head and the play state.  So M4 gives it its second user, or a capture's name.
+* D4, the paths of the reader.
+  * `store_meta::growing_lane_paths(folder: &str, others: impl IntoIterator<Item = String>) -> Vec<String>`, for each target: `stem_part_paths(folder)`, then `others`.  `others` holds the path of each stored lane that is not a stem, in the order of the lanes.
+  * `growing::capture_lane_paths` calls it with the capture file.
+  * For a file, `others` is the path of each lane with a file after the stem lanes of `listen::separating_shown`: the stored "original", or nothing.  One function of `app/src/listen.rs`, for each target, gives the paths of the reader of the song of a file: it takes the session's folder and the `Shown` of `separating_shown`, and calls `growing_lane_paths` with those paths.  Its caller is the open of M4 ("The paths function of M3 gives the reader its lane files").  In M3, the tests call it.
+  * `listen::kept_lane_paths(names, paths, unmoved, others)` takes the same list `others` in the place of `capture`.
+  * The paused move takes that list from its caller.  `store::keep_stored_stems_paused` and the growing case of `store::keep_stored_now` get it as a parameter, and `keep_stored_now` no longer calls `stem_protocol::capture_path`.  `keep_growing_stems` gives the capture file.  The implementer picks the form: one more parameter, or one struct for the `Growth`, the cut and the list.
+* D5, the lanes of the song of M2, with no song made.
+  * One function of `app/src/listen.rs`, for each target, gives the lane count of the song of `separating_shown(source, mix, ..)` and the format of each of its stored lanes.  It makes no song, no mix and no overview.  The team names it; this plan calls it `separating_lanes`.
+  * One source: `with_original_files` and `separating_lanes` call one private function that chooses the "original" of a source.  It gives an enum that holds no samples: the index of a lane of the source, the mix of the lanes in memory, the mix file, or none.  `with_original_files` makes the mix only from the case of the mix in memory.  So the type proves that `separating_lanes` makes no mix.  `growing_stem_lanes` and `separating_lanes` take the stem format from one place.  So `separating_shown` and the check cannot disagree, and no test ties two copies.
+  * The mix file.  At the post of the storage path, the session has a usable mix of the song's frames, or the input is the mix file (`separation_ready`, `mix_written`).  So the page makes the `LaneFile` with `store_meta::mix_lane_file(folder, song.frames)`, with no async call.  The task of `start_separation` already gets the one fact that a frame cannot get: the frames of the usable mix.  `store::stored_mix_frames` and `store::mix_lane_now` accept the same mix: each asks `meta.usable_mix()` and a file of 8 bytes for each frame.
+  * One private function of `StemApp` gives that optional `LaneFile` for the open song at the post.  It gives one only when the chooser takes the mix file: the source has no lane that is the "original", and its lanes are not all in memory.  When the input is the mix file, the source has one lane, which is the "original", so no usable mix is needed.  The implementer checks that claim in `input_is_the_mix_file`, and records it.  A test covers the function for each case.
+  * M3 uses the function for the check.  M4 uses it for the open.  The job holds no copy.  `store::mix_lane_now` stays at `done` for the stems of a song with no live song: a song that is being opened, and each case that keeps preview lanes.  M4 and M5 decide whether the end of a live song uses it.
+  * The lane count of the core is the count at the post.  The shown song is an immutable `Rc<Shown>`, and classic drums cannot add a lane while a separation runs.  M4 asks `separating_lanes` again at the open, and opens no live song if the count differs from that of the core.
+* D6, the fit check and the choice of the sink.
+  * At the post of a job with `JobStage::Storage` and a session, the page asks `store_meta::fits_read_ahead` with the formats of `separating_lanes`.  With lanes that fit, the job gets a core.  Else it gets a preview, as today.  The memory path gets a preview, as today.
+  * With the constants of today, the lanes of the song of M2 always fit ("Context and orientation").  The check stays, since the parent asks for it, and since a change of the lanes or of the buffer would else go unseen.  It is one call of the function that exists.
+  * One pure function, for each target, chooses a core or a preview from the storage path and the formats.  It holds the one call of `fits_read_ahead`.  A native test gives it 21 f32 lanes on the storage path, and gets a preview.  It gives it the formats of `separating_lanes`, and gets a core.  It gives it the memory path, and gets a preview.  So a removed call, or a call with the wrong formats, fails a test.
+  * The wasm test of the case that does not fit, which the parent asks for: `post_separation` reads the test hook of `playback::refuse_for_test` in a test build, as `Playback::start` does, and then gives the pure function 21 f32 lanes.  It is no second check: the hook compiles for tests only.
+* D7, the separator.
+  * `Separator::separate(mix, session, sink)` takes the sink of the job: nothing, a preview or a growing sink.  `separator::Sink` becomes public, with a constructor for a preview that keeps the `Weak`.  `separate_capture` keeps its parameter, an optional growing sink.  Reason: a capture's job never has a preview, so its type allows none.
+  * A job of the memory path never has a growing sink.  `separate` has a `debug_assert!` for it.
+  * The `Stored` arm requests a repaint for each sink that took the reply: a growing sink, or a preview that the app still owns.  For a capture, this is one more repaint request at each `stored`.  It is the one exception to "no behaviour of a capture changes": the parent asks for it, and no text and no sound of a capture changes.
+  * The core is the sink through its `JobSink` impl of M1.  It logs "separator: the stem lanes at", which `e2e separate` reads.  The line logs on after a change of the song; the parent accepts that.
+  * No message changes.  The comment of `protocol/src/lib.rs` on the sinks says: a sink is the sink of a growing song's job, or the preview of a separation of the open song.
+* D8, the job holds the core.
+  * `SeparationJob::preview` and `StemApp::placing_preview` hold one value of a new enum for each target (the team names it; this plan calls it `StemGraphs`).  Its cases are a preview (`Rc<RefCell<StemPreview>>`) and, for wasm32 only, a core with the song's frames.
+  * `StemGraphs` gives the lanes view what it draws: the song's frames, the span, and the wave of a stem.  For a core, the stored frames are `core.params.ready()`, not the playable edge.  The span is `lane_span(false, frames, ready)`.  The wave is `core.stem_wave(name, ready, ..)`.  The lanes view has one loop of preview lanes, with one call of `paint_growing_lane`.
+  * `listen::StemPreview` stays for the memory path and for a job whose lanes do not fit.  Reason: a core is for wasm32 only, and makes the controls and the reader state of a player.  A job of the memory path has no reader, and the native UI tests draw a preview.  The two share `listen::StemOverviews`, the one type that holds the columns.
+  * `post_separation` makes the core with `StemGrowth::new(count, Start::Cancelled)`, where `count` is the lane count of `separating_lanes`.  It gives one `Rc` to the separator as the sink, and one to the job.
+  * `StemApp::song_changes` drops the job's value and `placing_preview`, as today.  The sink holds the core to the end of the job.
+  * `separation_stored` moves the job's value to `placing_preview` for the open song, as today.  After `done`, the ready count of the core is the song's frames, so each lane draws whole, with no band.
+  * Each end of the job drops the job, and the page's hold of the core with it: an `error`, `unstored`, the stop of the worker and the reset.  The code of these paths does not change.
+  * One private accessor of `StemApp` gives the core of the job that runs.  Its users are the tests of M3 and the open of M4 ("the playable edge of the job's core").
+  * `growing::LiveSong` does not change.  M3 sets no `LiveSong::File`, and `song_changes` drops no live state: the parent's M4 does both.
+  * The page adds no call of `SharedParams::set_ready`.  It calls no `stored`, `done`, `fail` or `limit_ready` of a core.
+  * MEM-4: a core holds the controls of 7 lanes and 6 overviews, about 200 kB, as a preview does.  It makes no read-ahead buffer.
+
+Each simpler form that this design does not take, with the proof:
+
+* No `StemGraphs`, with one `StemPreview` that wraps a core.  It fails: `SeparationJob` and `StemPreview` compile for the native target, where no core exists, and the sink of a growing song must be an `Rc<dyn JobSink>` that outlives the page's hold.
+* A core for the memory path too.  It fails by decision 3 of the parent: the memory path keeps its preview lanes, and a core is for wasm32 only.
+* The call of `separating_shown` at the post for the formats.  It fails by the parent: it makes a mix of the song's length for a source of several lanes in memory.
+* An overwrite of the status after the open of a capture.  It loses the note `PLAYS_SILENT` of a capture whose lanes get no reader, which the user sees today.  A replace of only the head after the open keeps the notes, but fails when the report of a save replaced the whole status.  So the head is a parameter (D3).
+
+### Steps
+
+Each step is one signed commit, or more.  Each leaves `cargo test -p app` and the wasm32 clippy line of `CLAUDE.md` green.  The wasm tests run with `cargo run -p xtask -- web-test --browser chrome <filter>` (`docs/references/local-browser-testing.md`).  The tests of the separation worker use the fake worker of `app/src/listen/web/tests/separate.rs` and `app/src/decode_tests.rs`.
+
+1. The repairs (D1).
+   * The painter: the snapshot test `separating_file_half` passes with no change of the PNG.  It is a pin.  To show that the harness now follows the view, give the new function the kept painter for each lane in the working tree.  The snapshot test then fails.
+   * `separated_names` leaves.  `cargo test -p app` passes.
+   * The comment in `lanes_view`.
+2. The automatic start (D2).
+   * A wasm test first, beside the tests of the automatic start (`app/src/playback_tests/growing.rs`, or `app/src/listen/web/tests/stem_growth.rs`): a core made with `Start::Cancelled` has `growth.start() == Start::Cancelled`.  Its reader holds the first block after a `stored`, and `playing` stays false.  It fails first with a `StemGrowth::new` that ignores the parameter.
+   * A wasm pin first, through `begin_capture_separation`: a capture of a source with no live stems has a core that is `Start::Cancelled`, and its link gives `live_stems()` false.  A capture with live stems has `Start::Armed`.  Show that it fails with `Start::Armed` for each source in `begin_capture_separation`.
+   * Then change each caller.
+3. The status and the names (D3).
+   * A wasm pin first: with `playback::refuse_for_test(true)`, the status after the click of a capture is the capture's text, then `PLAYS_SILENT`, as today.  Show that it fails with a head of `song_text` for each song.
+   * Then the change of `load_song_with` and `begin_capture_separation`, and the renames.  The acceptance grep of the old names finds nothing.
+4. The paths (D4).
+   * Native tests of `store_meta::growing_lane_paths` first, for the folder `sessions/7`:
+     * a capture: the 6 `.part` paths, then `stem_protocol::capture_path` of the folder;
+     * a file with a stored "original", through the function of a file's song: the 6 `.part` paths, then the path of the "original" of `separating_shown`, for a source of one stored lane, and for a source of several stored lanes with a mix file;
+     * a file with no stored lane after the stems, through the same function: the 6 `.part` paths, for a source of one lane in memory, and for a source of several stored lanes with no mix.
+   * The tests of `kept_lane_paths` pass with the list in the place of the capture path, and get one case with an empty list.
+   * Then the paused move takes the list.  The tests of `store::keep_stored_stems_paused` pass with no change of an expected value.
+5. The lanes of the song of M2 (D5).  Native tests of `separating_lanes` first, with a literal count and literal formats, for each source of the tests of `separating_shown`: one lane in memory; one stored lane; several stored lanes with a mix file; several stored lanes with no mix; several lanes in memory.  A native test of the chooser asserts the case of the mix in memory for a source of several lanes in memory; the enum holds no samples.  Native tests of the pure function of D6, and of the function that gives the mix `LaneFile`, where it compiles.
+6. The separator (D7).
+   * A wasm test of `app/src/separator.rs` first: a `stored` of a job with a growing sink requests a repaint.  It fails first on the count of repaints.
+   * Then `separate` takes the sink, and each caller and test changes its argument.  The comment of `protocol/src/lib.rs` changes in this step.
+7. The job holds the core (D6, D8).  Wasm tests first, with the fake worker, in a new file `app/src/listen/web/tests/separating_job.rs` or beside the tests of the preview:
+   * A pin, before any change of this step: a `done` with fewer frames than the song ends the job.  After one frame, `preview_rects` is empty, and the status is the failure text of today.
+   * A `stored` that comes with no egui frame sets the ready count of the job's core to its frames.  The test runs no frame between the post and the assert.
+   * After a `stored` and one frame, `preview_rects` has 6 lanes.  The value that the lanes view draws gives the columns of the core for each stem.  Its span fills to the ready count, for a ready count that is not a block boundary.
+   * The core of the job has `Start::Cancelled`.
+   * With the hook of `playback::refuse_for_test`, the job gets a preview, and the accessor gives no core.  A `stored` fills the preview.  It is a pin with the accessor's first body: show that it fails with a core for each job of the storage path.
+   * A job of the memory path gets a preview, and the accessor gives no core.  A pin: show that it fails with a core for each job.
+   * An open of another song drops the page's hold: no preview lane draws.  A late `stored` still sets the ready count of the core that the test holds.  The first part is a pin: show that it fails with a `song_changes` that keeps the job's value.
+   * After `done` on the storage path, the preview lanes stay until the stems show, each to the song's end.  A pin: show that it fails when `separation_stored` drops the job's value.
+   * For each of an `error` of `separate`, `unstored` and the stop of the worker, on a job with a core: after one frame, no preview lane draws, and the core that the test holds has `failed()`.  For the reset: no preview lane draws.  Name an existing test in the place of a new one where it covers the same end on the storage path.
+8. The docs (DOC-1), in the step that makes them wrong, or here.
+   * `docs/ARCHITECTURE.md`: "The waveforms of the stems while a separation runs" (the job holds a preview or a core; the sinks; the repaint), and "A growing song" (the start state of a core, the paths function).
+   * The comment of `listen::separating_shown` that names "the M3 section" names the M4 section.
+   * The module doc of `app/src/listen/growing.rs`, where it says who makes a core.
+9. The checks.  Record each result in Progress.
+   * `cargo run -p xtask -- check --tier push`.
+   * `cargo run -p xtask -- web-test` in Chrome and in Safari.
+   * `cargo run -p xtask -- e2e capture-separate`, `capture-play` and `separate` in Chrome, with `--weights third_party/models/bs_roformer_sw.f16.safetensors`.
+
+### Acceptance
+
+* `cargo test -p app` passes, with the new native tests of steps 4 and 5, and with no changed PNG.
+* `cargo run -p xtask -- web-test` passes in Chrome and in Safari, with the wasm tests of steps 2, 3, 6 and 7.
+* `e2e capture-separate`, `capture-play` and `separate` pass in Chrome on this Mac's GPU.
+* Each new test failed first on an assert, or is a pin that was shown to fail.  Progress names the failure text of each.
+* No message changes: `git diff 9f0e7ee --stat -- worker decoder writer xtask/e2e xtask/src/e2e` is empty, and `git diff 9f0e7ee -- protocol` shows only comment lines.
+* No old name: `grep -rnE "growing_source|growing_row|follow_growing|\bGROWING_STATUS|separated_names" app docs/ARCHITECTURE.md | grep -v TAB_GROWING_STATUS | grep -v INPUT_GROWING_STATUS` finds nothing.
+* No cancel after the fact: `grep -rn "cancel_start" app/src --include='*.rs' | grep -v test` finds only `playback.rs` and the press of Play in `lib.rs`.
+* No capture in the move: `grep -n "capture_path" app/src/store.rs` finds no line between `async fn keep_stored_now` and the next `fn`; lines of other functions and of tests stay.
+* No new call of `set_ready`: `git diff 9f0e7ee -- app/src | grep '^+' | grep set_ready` finds nothing outside test code and comments.
+* `git diff 9f0e7ee --stat -- app/tests/snapshots engine` is empty.
+* `cargo run -p xtask -- check --tier push` passes.
+
+## Validation and acceptance
+
+The commands of "Acceptance" above.  The review rounds follow decision 0024, through `/review-rounds 9f0e7ee <round> "<criteria>"`.  The criteria are the M3 section and the DRY rules of the parent plan, and this plan.
+
+## Idempotence and recovery
+
+Each step is a signed commit on `play-while-stemming-files`.  A session that resumes reads Progress below, then `git log 9f0e7ee..HEAD`.  M3 changes no message and no stored file.  A revert of its commits gives the tree of `9f0e7ee`.
+
+## Progress
+
+* [ ] Step 1: the repairs.
+* [ ] Step 2: the automatic start.
+* [ ] Step 3: the status and the names.
+* [ ] Step 4: the paths.
+* [ ] Step 5: the lanes of the song of M2.
+* [ ] Step 6: the separator.
+* [ ] Step 7: the job holds the core.
+* [ ] Step 8: the docs.
+* [ ] Step 9: the checks.
+* [ ] The review rounds.
+
+## Surprises and discoveries
+
+* 2026-12-12: with the constants of today, the lanes of the song of M2 always fit the read-ahead buffer: at most 6 lanes of 16 bits and one f32 lane, and the buffer takes 20 f32 lanes.  So no real song reaches the case "the lanes do not fit".  The test of that case uses the hook of `playback::refuse_for_test`.
+* 2026-12-12: the task of `start_separation` already gets the frames of the usable mix.  At the post of the storage path the mix file is there, so `store_meta::mix_lane_file` makes the `LaneFile` with no async call (D5).
+* 2026-12-12: `SeparationJob` and the preview compile for the native target, and a core does not.  So the job holds an enum of the two (D8).
+
+## Decision log
+
+* 2026-12-12, agent (the team leader): `listen::StemPreview` stays, for the memory path and for a job whose lanes do not fit (D8).  Reason: a core is for wasm32 only and makes the state of a player; the two share `listen::StemOverviews`.
+* 2026-12-12, agent (the team leader): the start state is a parameter of `StemGrowth::new` (D2).  Reason: each caller knows it before it makes the core, and a second constructor would be a copy with a small change.
+* 2026-12-12, agent (the team leader): the caller of a growing song gives the head of the status to `load_song_with` with the core (D3).  The parent says "after the open".  Reason: a text set after the open loses `PLAYS_SILENT` and the text of the output, or must find them again; the parent's goal holds.
+* 2026-12-12, agent (the team leader): the plan review ran 1 round (a `Plan` agent): no blocker, 7 should-fix and 8 nits, each one fixed in this text.  The fixes: the function of a file's reader paths (D4); the head of the status as a parameter (D3); the mix `LaneFile` only when the chooser takes it (D5); one place for the live stems (D2); the pure choice of a core or a preview, with a native test (D6); the pin through `begin_capture_separation` (step 2); the chooser enum as the proof of no mix (D5).
+* 2026-12-12, agent (the team leader): `listen::GrowingRow` keeps its name (D3).  Reason: the parent's M4 gives the status row of a file, and decides its second user.
+* 2026-12-12, agent (the team leader): the kind of growth keeps its two sources, with a comment (D1).  Reason: they are two facts, and they differ after `done` of a capture's job.
+* 2026-12-12, agent (the team leader): the job holds no mix file (D5).  Reason: one function gives it from the session and the song's frames, for the check of M3 and the open of M4.
+* 2026-12-12, agent (the team leader): the case "the lanes do not fit" has a test through the hook of `playback::refuse_for_test` (D6).  Reason: no real song reaches it with the constants of today, and the parent asks for the test.
+
+## Outcomes and retrospective
+
+To be written at the end.

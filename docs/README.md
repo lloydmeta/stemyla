@@ -33,6 +33,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `plans/completed/gpu-speed-m2.md`: M2 of `plans/completed/gpu-speed.md`, done on 2026-11-12: the scenario `e2e perf`, its baselines on the M2 Pro, and its gate in `check --tier push`.
 * `plans/completed/gpu-speed-m1.md`: M1 of `plans/completed/gpu-speed.md`, done on 2026-11-12: `memory-budget` at the default chunk, with four checks for MEM-4, and cuts of the worker's working set.
 * `plans/active/play-while-stemming-files.md`: the stems of an open song play while its separation runs, on the storage path, with the player and the reader of a growing song.
+* `plans/active/play-while-stemming-files-m3.md`: M3 of `plans/active/play-while-stemming-files.md`.  The job of an open song on the storage path gets a core of a growing song as its sink.  No live song opens yet.
 * `plans/completed/play-while-stemming-files-m2.md`: M2 of `plans/active/play-while-stemming-files.md`, done on 2026-12-12.  It gives the shown song, the lanes view, the clamps and the controls of a file's growing song.  A capture and a file share one builder of the stem lanes.
 * `plans/completed/play-while-stemming-files-m1.md`: M1 of `plans/active/play-while-stemming-files.md`, done on 2026-12-12: one core, `listen::growing::StemGrowth`, for each growing song, and one sink of the separator for a capture and a file.
 * `plans/completed/graphs-while-live.md`: done on 2026-12-10: waveforms of the original and of each stem while a capture grows, and of each stem while a separation runs.
