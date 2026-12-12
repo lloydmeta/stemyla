@@ -237,7 +237,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `(cd app && trunk build --release)`: passed.
   * `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with `--weights third_party/models/bs_roformer_sw.f16.safetensors`: each passed.  The adapter is "apple metal-3, fallback adapter no".
   * The acceptance greps pass.  No message changes, and no old name stays.  No caller cancels after the fact, and `keep_stored_now` has no `capture_path`.  No call of `set_ready` is new, and `app/tests/snapshots` and `engine` did not change.
-* [ ] The review rounds.
+* [x] The review rounds.  Done 2026-12-12, in 5 rounds.  The log is `docs/reviews/play-while-stemming-files-m3.md`.
   * 2026-12-12, round 1 at `23cb44b`: 14 findings.  3 are confirmed should-fix (1-1, 1-3, 1-4), none significant.  1 should-fix is refuted (1-2).  8 are nits.  2 are missed mutants, refuted as code for wasm32 only.  Mutants: full, tested 50, caught 32, missed 2, unviable 16.
   * 1-1: `the_preview_lanes_draw_the_columns_of_the_core_to_the_ready_count` reads the wave of each stem through `StemGraphs::wave_of`, and asserts its frames.  It failed first with `core.params.playable_edge(u64::MAX)` in the place of `core.params.ready()` in `StemGraphs::wave_of`.  The text is "assertion `left == right` failed: each wave draws to the columns before the ready count".  Left is 6 times `Some(0)`, and right is 6 times `Some(512)`.  With the code restored, it passed in Chrome.
   * 1-2: refuted, no change.
@@ -299,6 +299,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 2026-12-12, the whole checks again at `b91983a`, after the fixes of round 3.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 437 passed in each.  `(cd app && trunk build --release)` passed.  `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with the f16 model file: each passed.
   * 2026-12-12, round 4 at `65768bf`, a late round: 5 findings.  3 are confirmed should-fix, none significant.  4-3 is on VERIFY-1, and is fixed.  4-1 and 4-2 are on docs, reported and not fixed.  2 are nits, reported and not fixed.  Mutants: full, tested 7, caught 6, missed 0, unviable 1.
   * 4-3: the new wasm test `a_sink_fits_only_the_path_of_its_kind` (`app/src/separator.rs`) asserts the six pairs of a sink and a session.  It failed first with `Sink::Preview(_) => true` in `Sink::fits`.  The text is "assertion `left == right` failed: a preview", left `(true, true)`, right `(false, true)`.  With the code restored, it passed in Chrome.
+  * 2026-12-12, round 5 at `c8b1739`, a late round: 1 finding, a nit, reported and not fixed (5-1).  The reviewer and the wire reviewer had no finding.  Mutants: none, since the diff has no mutant.  No fix commit.  Round 5 meets the stop rule of decision 0024.
+  * 5-1: no test pins that `Separator::separate` calls `Sink::fits`; its one caller is a `debug_assert!`.  No path of M3 posts a sink that does not fit.  It is a note for M4.
+  * The orchestrator put findings 4-1 and 4-2 in the parent plan as repairs of M4, so this PR fixes them.
+  * The browser checks of `b91983a` stand: after it, only a test, plan text and this Progress changed.
 
 ## Surprises and discoveries
 
@@ -348,4 +352,36 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Outcomes and retrospective
 
-To be written at the end.
+Written on 2026-12-12.
+
+Achieved:
+
+* Each job of the storage path of an open song has a core, `listen::growing::StemGrowth`, as its sink.  `StemApp::begin_job_sink` makes it at the post.  The separator's `onmessage` sets its ready count and takes its peaks, also in a hidden tab.
+* The preview lanes draw from one value, `listen::StemGraphs`: the core of a job of the storage path, or the preview of a job of the memory path.  The user sees no change.
+* A core gets its automatic start when it is made (`StemGrowth::new(lanes, start)`).  The core of a file has none.  No caller cancels after the fact.
+* `load_song_with` names no capture.  The caller of a growing song gives the head of its status with the core.
+* One paths function, `store_meta::growing_lane_paths`, serves the reader of a capture and of a file.  `listen::separating_lane_paths` gives the paths of a file's song.  The paused move takes its other paths from its caller (`store::PausedReader`).
+* One chooser of the "original", `original_of`, serves `with_original_files` and `listen::separating_lane_count`.  The post makes no song and no mix.
+* A sink fits one path: a growing sink only with a session, a preview only with no session (`Sink::fits`).  A preview takes no `stored`.
+* A native test pins that the stored lanes of each song of `listen::separating_shown` fit the read-ahead buffer.  No code has a fit guard.
+* The three repairs of M2: one painter for the view and the harness (`app::paint_lane_wave`), no `separated_names`, and a comment on the two sources of the kind of growth.
+* No message changed (PROTO-1), no call of `SharedParams::set_ready` is new, and no existing snapshot changed.
+* The checks at `b91983a`: `web-test` passed in Chrome and in Safari, and `e2e capture-separate`, `capture-play` and `separate` passed in Chrome.
+
+Not achieved, and left for later milestones:
+
+* No production code opens the live song of a file, sets `LiveSong::File`, or reads `StemApp::job_core`.  M4 does that.
+* Two comments still name a preview as a taker of a `stored` (findings 4-1 and 4-2).  They are repairs of M4 in the parent plan.
+* No test pins that `Separator::separate` calls `Sink::fits` (finding 5-1).
+* `listen::GrowingRow` keeps its general name.  M4 gives the status row of a file, and decides it.
+* No test reads the off texts at the controls themselves (TD-122).
+
+The review: 5 rounds, 31 agents, 2,238,064 tokens, 52.3 wall minutes, 0 interventions.  40 findings.  11 were confirmed should-fix, and 2 of them were significant (2-1 and 3-4).  3 were refuted: 1-2 and the 2 missed mutants.  26 were nits.  Rounds 4 and 5 were late rounds; round 4 fixed one finding on VERIFY-1, and round 5 fixed nothing.
+
+To do differently:
+
+* The parent asked for a fit check with a branch that no real song reaches.  This plan found that fact before the code, and kept the branch with a test hook.  Three rounds then removed it step by step: at the post, at the open, and in the separator.  When a plan asks for a branch, ask first which input reaches it.  With no real input, pin the fact with a test and write no branch.
+* The team leader decided finding 2-1 against the plan's owner, and the orchestrator reversed it after the fix commit.  That cost one more cycle of fixes and browser runs.  When a finding is a conflict in the parent plan, give the two forms to the orchestrator before the fix commit.  Round 3 did so for finding 3-4.
+* Each removal left docs and comments of the removed path: rounds 3 and 4 found six such texts.  After a removal, search each doc and comment for the names and the words of the removed path, in the same commit.
+* A removal of a branch also removes the tests that only it reached.  Say for each such test where its real behaviour is pinned, in the same commit, so the next round does not ask.
+* The hold on browser runs came while step 7 was in work, so its code came before its failing runs.  The patches of the stub kept the proof.  Keep each stub as a patch file from the start of a step.
