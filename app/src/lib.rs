@@ -7055,20 +7055,13 @@ impl StemApp {
                             Color32::from_rgba_unmultiplied(255, 210, 0, 40),
                         );
                     }
-                    // A lane that grows draws to its edge, then its band.
-                    // Each other lane draws as the lane of a kept song.
-                    if let Some(span) = listen::growing_lane_span(grows, &l.name, end, edge) {
-                        self.growing_wave_of(lane, edge, |wave| {
-                            listen::paint_growing_lane(
-                                &painter,
-                                rect,
-                                frames as u64,
-                                &span,
-                                wave,
-                                color,
-                            );
-                        });
-                    } else if spectrograms {
+                    // The kind of growth has two sources, since it is two
+                    // facts.  `grows` says what makes the stems of the shown
+                    // song.  `growing` says whether the song still grows.
+                    // After `done` of a capture's job, the link still shows,
+                    // and the song grows no more: no clamp applies.
+                    let span = listen::growing_lane_span(grows, &l.name, end, edge);
+                    if span.is_none() && spectrograms {
                         if let Some(tex) = &l.spectrogram {
                             painter.image(
                                 tex.id(),
@@ -7082,7 +7075,10 @@ impl StemApp {
                             );
                         }
                     } else {
-                        draw_wave(&painter, rect, l, color);
+                        self.growing_wave_of(lane, edge, |wave| {
+                            let growing = span.as_ref().map(|span| (frames as u64, span, wave));
+                            paint_lane_wave(&painter, rect, l, color, growing);
+                        });
                     }
                 });
             }
@@ -7129,8 +7125,27 @@ impl StemApp {
     }
 }
 
+/// Paints the waveform of `lane` in `rect`.  `growing` is the view's frames,
+/// the span of [`listen::growing_lane_span`] and the waveform of a lane that
+/// grows: the lane draws to its edge, then its band.  With no `growing`, the
+/// lane draws its whole waveform, as the lane of a kept song.
+pub fn paint_lane_wave(
+    painter: &egui::Painter,
+    rect: Rect,
+    lane: &Lane,
+    color: Color32,
+    growing: Option<(u64, &listen::LaneSpan, Option<&listen::LaneWave>)>,
+) {
+    match growing {
+        Some((view, span, wave)) => {
+            listen::paint_growing_lane(painter, rect, view, span, wave, color);
+        }
+        None => draw_wave(painter, rect, lane, color),
+    }
+}
+
 /// Paints the whole waveform of `lane` in `rect`: the lane of a kept song.
-pub fn draw_wave(painter: &egui::Painter, rect: Rect, lane: &Lane, color: Color32) {
+fn draw_wave(painter: &egui::Painter, rect: Rect, lane: &Lane, color: Color32) {
     let n = lane.columns.len();
     if n == 0 {
         return;
@@ -9740,21 +9755,6 @@ mod tests {
         (song, note, store)
     }
 
-    /// The lane names of the song that `show_separated` makes of `source`
-    /// and `mix`, with kept stem lanes.
-    fn separated_names(source: &Shown, mix: Option<store_meta::LaneFile>) -> Vec<String> {
-        let kept = Song {
-            sample_rate: 44_100,
-            frames: 4,
-            stems: stem_protocol::STEMS
-                .iter()
-                .map(|name| stem(name, 0.1))
-                .collect(),
-        };
-        let (song, _) = with_original_files(source, Shown::in_memory(kept).lanes, mix);
-        song.names().into_iter().map(String::from).collect()
-    }
-
     /// The first 6 lanes of `song` are the stem lanes of a growing song of
     /// 4 frames, which read through `store`.
     fn assert_the_stems_grow(song: &Shown, store: &std::rc::Rc<dyn lane_store::LaneStore>) {
@@ -9805,7 +9805,6 @@ mod tests {
                 "bass", "drums", "other", "vocals", "guitar", "piano", "original"
             ]
         );
-        assert_eq!(song.names(), separated_names(&source, None));
         assert_eq!((song.frames, song.sample_rate), (4, 48_000));
         assert_the_stems_grow(&song, &store);
         let (left, right) = song.lanes[6].audio.samples().expect("in memory");
@@ -9833,7 +9832,6 @@ mod tests {
         let (mix_left, mix_right) = mix_of_sources(&several);
         let source = Shown::in_memory(several);
         let (song, note, store) = separating(&source, None);
-        assert_eq!(song.names(), separated_names(&source, None));
         assert_eq!(song.names()[6..], ["original"]);
         assert_eq!((song.frames, song.sample_rate), (4, 44_100));
         assert_the_stems_grow(&song, &store);
@@ -9859,7 +9857,6 @@ mod tests {
         };
         let bare = with_test_files(one, vec![file("s/mix.f32")]);
         let (song, note, store) = separating(&bare, file("s/other.f32"));
-        assert_eq!(song.names(), separated_names(&bare, None));
         assert_eq!(song.names()[6..], ["original"]);
         assert_eq!((song.frames, song.sample_rate), (4, 44_100));
         assert_the_stems_grow(&song, &store);
@@ -9903,7 +9900,6 @@ mod tests {
         };
 
         let (song, note, store) = separating(&source, file("s/mix.f32"));
-        assert_eq!(song.names(), separated_names(&source, file("s/mix.f32")));
         assert_eq!(song.names()[6..], ["original"]);
         assert_eq!((song.frames, song.sample_rate), (4, 44_100));
         assert_the_stems_grow(&song, &store);
@@ -9917,7 +9913,6 @@ mod tests {
 
         let (song, note, store) = separating(&source, None);
         assert_eq!(song.names(), stem_protocol::STEMS, "no original");
-        assert_eq!(song.names(), separated_names(&source, None));
         assert_eq!((song.frames, song.sample_rate), (4, 44_100));
         assert_the_stems_grow(&song, &store);
         assert!(has_the_mix_overview(&song), "with no mix file");

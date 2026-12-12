@@ -587,9 +587,8 @@ fn kept_lane(name: &str, color: eframe::egui::Color32) -> app::Lane {
 
 /// The lanes of the song of a file that separates (M2 of
 /// play-while-stemming-files), with the stems playable to `FILE_EDGE`.  It
-/// paints each lane with the functions that the lanes view of the app
-/// calls: a lane with a span of `growing_lane_span` as a growing lane, and
-/// each other lane as the lane of a kept song.
+/// paints each lane with the function that the lanes view of the app calls
+/// (`app::paint_lane_wave`).
 fn separating_file_harness() -> Harness<'static, ()> {
     use eframe::egui;
     let mut h = Harness::builder()
@@ -612,28 +611,20 @@ fn separating_file_harness() -> Harness<'static, ()> {
                                 "original" => egui::Color32::from_gray(90),
                                 stem => app::stem_color(stem),
                             };
-                            match growing_lane_span(Grows::File, name, FILE_FRAMES, FILE_EDGE) {
-                                Some(span) => {
-                                    let stem = SEPARATING_LANES[1..7]
-                                        .iter()
-                                        .position(|stem| *stem == name)
-                                        .expect("only a stem lane grows");
-                                    paint_growing_lane(
-                                        &painter,
-                                        resp.rect,
-                                        view_frames(FILE_FRAMES),
-                                        &span,
-                                        Some(&stem_wave(stem, FILE_EDGE).lane()),
-                                        color,
-                                    );
-                                }
-                                None => app::draw_wave(
-                                    &painter,
-                                    resp.rect,
-                                    &kept_lane(name, color),
-                                    color,
-                                ),
-                            }
+                            let span = growing_lane_span(Grows::File, name, FILE_FRAMES, FILE_EDGE);
+                            let stem = SEPARATING_LANES[1..7]
+                                .iter()
+                                .position(|stem| *stem == name)
+                                .map(|stem| stem_wave(stem, FILE_EDGE));
+                            let wave = stem.as_ref().map(Wave::lane);
+                            app::paint_lane_wave(
+                                &painter,
+                                resp.rect,
+                                &kept_lane(name, color),
+                                color,
+                                span.as_ref()
+                                    .map(|span| (view_frames(FILE_FRAMES), span, wave.as_ref())),
+                            );
                         });
                     }
                 });

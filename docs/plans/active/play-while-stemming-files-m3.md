@@ -184,7 +184,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Progress
 
-* [ ] Step 1: the repairs.
+* [x] Step 1: the repairs.  Done 2026-12-12.
+  * The painter: `app::paint_lane_wave` paints the waveform of one lane, for `StemApp::lanes_view` and for `separating_file_harness`.  `draw_wave` is private.
+  * `separating_file_half`: pin, shown to fail.  With `draw_wave` for each lane in `paint_lane_wave`, it fails with "'separating_file_half' Image did not match snapshot. Diff: 201988".  The PNG did not change.
+  * `separated_names` and its 5 asserts left.  `cargo test -p app` passes.
+  * The comment on the two sources of the kind of growth is in `lanes_view`.
 * [ ] Step 2: the automatic start.
 * [ ] Step 3: the status and the names.
 * [ ] Step 4: the paths.
@@ -211,6 +215,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the team leader): the kind of growth keeps its two sources, with a comment (D1).  Reason: they are two facts, and they differ after `done` of a capture's job.
 * 2026-12-12, agent (the team leader): the job holds no mix file (D5).  Reason: one function gives it from the session and the song's frames, for the check of M3 and the open of M4.
 * 2026-12-12, agent (the team leader): the case "the lanes do not fit" has a test through the hook of `playback::refuse_for_test` (D6).  Reason: no real song reaches it with the constants of today, and the parent asks for the test.
+* 2026-12-12, agent (the implementer): the one painter is `app::paint_lane_wave(painter, rect, lane, color, growing)` (D1).  `growing` holds the view's frames, the span and the waveform of a lane that grows.  Reason: the caller asks `growing_lane_span` one time, and the lanes view needs the span for its spectrogram branch.  The function has no `mutants::skip`: it compiles for each target, and the snapshot covers it.
+* 2026-12-12, agent (the implementer): each of the 5 asserts of `separated_names` leaves, and no literal list is new (D1).  Reason: each test already has its names: one literal list of 7, or `names()[6..]` with `assert_the_stems_grow`, which compares `names()[..6]` with `stem_protocol::STEMS`, or `names()` with `STEMS`.
 
 ## Outcomes and retrospective
 
