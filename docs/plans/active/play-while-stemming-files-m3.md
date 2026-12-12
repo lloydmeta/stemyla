@@ -271,6 +271,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The joined test, shown to fail two times.  With a `song_changes` that keeps the job's value: "assertion `left == right` failed: no preview after a new song".  Left is the columns and 6, and right is `(None, 0)`.  With a `job_core` that gives `None`: "assertion `left == right` failed: the late stored reaches the core", left `None`, right `Some(1200)`.
     * `a_job_of_the_memory_path_gets_a_preview_and_no_core` did not change.  With a core for each job in `begin_job_sink`, it fails with "a growing sink only on the storage path", the `debug_assert!` of `Separator::separate`.
     * With the code of the fix, the 51 tests of `separation_tests` passed in Chrome.
+  * 2026-12-12, the whole checks again at `140f2ce`, after the second fix of round 2.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 442 passed in each.  `(cd app && trunk build --release)` passed.  `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with the f16 model file: each passed.
 
 ## Surprises and discoveries
 
