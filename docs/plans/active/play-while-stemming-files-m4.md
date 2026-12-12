@@ -234,7 +234,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The first pin, shown to fail.  The change: `keep_stored_now` skips each path of the reader (`.skip(usize::MAX)`), so the reader gets no other path.  The text is "assertion `left == right` failed: the reader's paths".  Left is the 6 `.wav` paths.  Right is the 6 `.wav` paths, then "sessions/1792640000002/src/0.wav".
   * `PausedReader::others` left.  `keep_stored_now` takes the other paths from `growth.paths()`, after the first `stem_protocol::STEMS.len()`.  `keep_growing_stems` names no capture file.  `grep -n "others" app/src/store.rs` finds no field of `PausedReader`.
   * With the code of the commit, each wasm test of `app` whose name holds "growing" passed in Chrome: 67 passed.  The two pins passed.
-* [ ] Step 3: the preview sink and the song of `begin_job_sink`.
+* [x] Step 3: the preview sink and the song of `begin_job_sink`.  Done 2026-12-12.
+  * `StemApp::begin_preview_sink` makes the sink of a preview, for `begin_job_sink` and `memory_input_read`.  `begin_job_sink(to_storage)` reads `self.song`.  `grep -c "Sink::preview_of" app/src/lib.rs` gives 1.
+  * `a_segment_fills_the_preview_on_the_memory_path` and `a_stored_input_on_the_memory_path_gets_a_preview` (`app/src/lib.rs`, `separation_tests`): pins, shown to fail.  The change: `begin_preview_sink` makes the preview, and gives `Sink::None`.  Each then fails with "assertion `left == right` failed: the columns of the wire".  Left is 6 empty lists.  Right has the 3 columns of the bass.
+  * With the code of the commit, the 51 tests of `separation_tests` passed in Chrome.
 * [ ] Step 4: the carry function.
 * [ ] Step 5: the state and the open function.
 * [ ] Step 6: the status row and the controls.

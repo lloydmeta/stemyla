@@ -2818,6 +2818,16 @@ impl StemApp {
         listen::separating_mix_file(song, &store::session_folder(id))
     }
 
+    /// The sink of a job of the memory path that the page posts now: a new
+    /// preview of the open song, which the job also gets as its stem
+    /// graphs.  No sink when the job gets no preview
+    /// ([`Self::begin_stem_preview`]).
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn begin_preview_sink(&mut self) -> separator::Sink {
+        separator::Sink::preview_of(self.begin_stem_preview().as_ref())
+    }
+
     /// The sink of the job of the open song that the page posts now.  It
     /// also gives the job its stem graphs.  A job of the storage path gets
     /// a new core, with the lane count of the song of
@@ -2827,12 +2837,15 @@ impl StemApp {
     /// with no job, or for a capture's job.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn begin_job_sink(&mut self, song: &Shown, to_storage: bool) -> separator::Sink {
+    fn begin_job_sink(&mut self, to_storage: bool) -> separator::Sink {
         if !to_storage {
-            return separator::Sink::preview_of(self.begin_stem_preview().as_ref());
+            return self.begin_preview_sink();
         }
-        let lanes = listen::separating_lane_count(song, self.separating_mix());
-        match self.begin_stem_growth(lanes) {
+        let lanes = self
+            .song
+            .as_deref()
+            .map(|song| listen::separating_lane_count(song, self.separating_mix()));
+        match lanes.and_then(|lanes| self.begin_stem_growth(lanes)) {
             Some(core) => separator::Sink::Growing(core),
             None => separator::Sink::None,
         }
@@ -4757,7 +4770,7 @@ impl StemApp {
         }
         // The job of the open song gets the stem graphs that the
         // separator's sink fills (M5 of graphs-while-live).
-        let sink = self.begin_job_sink(&song, to_storage);
+        let sink = self.begin_job_sink(to_storage);
         let Some(sep) = &mut self.separator else {
             self.separating = None;
             return;
@@ -4859,7 +4872,7 @@ impl StemApp {
                 return;
             }
         };
-        let sink = separator::Sink::preview_of(self.begin_stem_preview().as_ref());
+        let sink = self.begin_preview_sink();
         let Some(sep) = &mut self.separator else {
             self.separating = None;
             return;
