@@ -15,6 +15,10 @@
 //! of the page draw from it until its stems can play.  Then the live song
 //! of the file opens with it (M4 of that plan, `StemApp::open_live_song`).
 //!
+//! Each growing song ends for its kept song through one function
+//! (`StemApp::take_growing_end`).  The lanes of the kept song go on the
+//! same player when they can (`StemApp::keep_on_player`, M5 of that plan).
+//!
 //! A capture whose separation starts at the click of "A browser tab" is
 //! the open song from the click: a growing song (M3 of
 //! `docs/plans/completed/listen-along.md`).  The link ([`Link`]) is the

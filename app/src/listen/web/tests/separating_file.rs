@@ -1,4 +1,4 @@
-//! Browser tests of the growing song of a file (M2 and M4 of
+//! Browser tests of the growing song of a file (M2, M4 and M5 of
 //! `plans/active/play-while-stemming-files.md`).
 //!
 //! The tests of M2 read its controls and its lanes view, on a song that
@@ -11,6 +11,10 @@
 //! files and gives one `stored`.  [`open`] runs the frame whose check
 //! opens the live song.  The tests then read the open, the status row,
 //! the hold at the playable edge, and each end of the job.
+//!
+//! The tests of M5 read the end of the job on the player of the live song:
+//! the controls, the reader, the mix follower and the status.  They also
+//! read each end that makes a new player.
 
 use super::growing::{stem_names, stem_peaks};
 use super::separate::{NAME, STEMS, ready_app};
@@ -28,15 +32,19 @@ use wasm_bindgen_test::*;
 
 #[wasm_bindgen(inline_js = r#"
 // Calls `probe` at each move of a file in browser storage, and keeps what
-// it gives, until `sf_moves_probed`.
+// it gives, until `sf_moves_probed`.  It rejects the move of each file
+// whose name is in `rejected`, so that file stays.
 let sf_real_move = null;
 let sf_probed = [];
-export function sf_spy_moves(probe) {
+export function sf_spy_moves(probe, rejected) {
   const proto = FileSystemFileHandle.prototype;
   sf_real_move = proto.move;
   sf_probed = [];
   proto.move = function () {
     sf_probed.push(probe());
+    if (rejected.includes(this.name)) {
+      return Promise.reject(new DOMException("refused by the test", "NoModificationAllowedError"));
+    }
     return sf_real_move.apply(this, arguments);
   };
 }
@@ -46,7 +54,7 @@ export function sf_moves_probed() {
 }
 "#)]
 extern "C" {
-    fn sf_spy_moves(probe: &js_sys::Function);
+    fn sf_spy_moves(probe: &js_sys::Function, rejected: &js_sys::Array);
     fn sf_moves_probed() -> js_sys::Array;
 }
 
@@ -429,16 +437,16 @@ async fn until_held(app: &StemApp, block: u64) -> bool {
     false
 }
 
-/// The first 256 frames of each stored lane of `app`, as its reader holds
-/// them.
-fn first_frames(app: &StemApp) -> Vec<(Vec<f32>, Vec<f32>)> {
+/// The 256 frames from the frame `at` of each stored lane of `app`, as its
+/// reader holds them.
+fn frames_at(app: &StemApp, at: u64) -> Vec<(Vec<f32>, Vec<f32>)> {
     let Some(playback) = &app.playback else {
         return Vec::new();
     };
     let sources = std::sync::Arc::clone(&playback.ahead).sources();
     let read = |source: &std::sync::Arc<dyn engine::source::StemSource>| {
         let (mut left, mut right) = (vec![9.0; 256], vec![9.0; 256]);
-        source.read(0, &mut left, &mut right);
+        source.read(at, &mut left, &mut right);
         (left, right)
     };
     sources.iter().map(read).collect()
@@ -468,7 +476,7 @@ async fn the_open_shows_the_stems_as_live_lanes_that_the_reader_reads() {
         None => Vec::new(),
     };
     let held = until_held(&app, 0).await;
-    let read = first_frames(&app);
+    let read = frames_at(&app, 0);
     let paths = core.as_ref().map(|core| core.growth.paths());
     sep::finish(app, &id).await;
     assert_eq!(before, (vec!["acme".to_string()], 6), "the control");
@@ -811,11 +819,11 @@ fn original_samples(app: &StemApp) -> Option<(engine::Samples, engine::Samples)>
     }
 }
 
-/// D6: at `done` with the live song open, the stems move with the reader
-/// paused for each move.  The live song stays until the stems are in
-/// place, and its reader has the new path of each stem.  Then the
-/// separated song shows, with the play state, the playhead and the loop of
-/// the live player, and the song grows no more.
+/// D6 of M4: at `done` with the live song open, the stems move with the
+/// reader paused for each move.  The live song stays until the stems are
+/// in place, and its reader has the new path of each stem.  Then the
+/// separated song shows on the player of the live song (M5), and the song
+/// grows no more.
 #[wasm_bindgen_test]
 async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state() {
     let (mut app, id, core) = live_app(Source::OneInMemory).await;
@@ -823,7 +831,7 @@ async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state(
         let core = Rc::clone(&core);
         Closure::<dyn FnMut() -> bool>::new(move || core.growth.reads_held())
     };
-    sf_spy_moves(probe.as_ref().unchecked_ref());
+    sf_spy_moves(probe.as_ref().unchecked_ref(), &js_sys::Array::new());
     sep::deliver_stored_and_done(&mut app);
     let at_done = (
         grows_with(&app, Some(&core)),
@@ -839,11 +847,7 @@ async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state(
     let paths = core.growth.paths();
     let resumed = !core.growth.reads_held();
     let after = (app.grows(), sep::song_names(&app));
-    let state = crate::tests::player_state(&app);
-    let new_player = match &app.params {
-        Some(params) => !std::sync::Arc::ptr_eq(params, &core.params),
-        None => false,
-    };
+    let same_player = has_the_player_of(&app, &core);
     let status = app.status.clone();
     sep::finish(app, &id).await;
     assert_eq!(
@@ -868,9 +872,342 @@ async fn done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state(
         (listen::Grows::No, live_names()),
         "the separated song"
     );
-    assert!(new_player, "the separated song has a new player");
-    assert_eq!(state, LIVE_STATE, "the state of the live player");
+    assert!(
+        same_player,
+        "the separated song has the player of the live song"
+    );
     assert!(status.starts_with("Separated into 6 stems"), "{status}");
+}
+
+/// Spies on the moves of browser storage, and rejects the move of the
+/// `.part` file of each stem of `stems`.  [`sf_moves_probed`] ends it.
+/// The caller holds the probe of the spy until then.
+fn reject_moves_of(stems: &[&str]) -> Closure<dyn FnMut() -> bool> {
+    let no_probe = Closure::<dyn FnMut() -> bool>::new(|| false);
+    let rejected: js_sys::Array = stems
+        .iter()
+        .map(|name| JsValue::from(format!("{name}.wav.part")))
+        .collect();
+    sf_spy_moves(no_probe.as_ref().unchecked_ref(), &rejected);
+    no_probe
+}
+
+/// The columns of the mix lane of the stems of [`sep::plant_parts`] at the
+/// gains `gains`, as `lane_columns` makes them.
+fn mix_columns(gains: &[f32; 6]) -> Vec<(f32, f32)> {
+    let lefts: Vec<Vec<f32>> = (0..6)
+        .map(|k| sep::as_16_bits(&sep::stem_wave(k)))
+        .collect();
+    let rights: Vec<Vec<f32>> = lefts
+        .iter()
+        .map(|left| left.iter().map(|v| -v).collect())
+        .collect();
+    let sides = |lanes: &[Vec<f32>]| {
+        let lanes: Vec<&[f32]> = lanes.iter().map(Vec::as_slice).collect();
+        dsp::mix(&lanes, gains)
+    };
+    engine::overview::lane_columns(&sides(&lefts), &sides(&rights)).0
+}
+
+/// The gains of the recipe that the mix follower of `app` shows.
+fn shown_gains(app: &StemApp) -> Option<Vec<f32>> {
+    let follower = app.mix_follower.as_ref()?;
+    follower.shown().map(|recipe| Vec::from(recipe.gains()))
+}
+
+/// Whether `app` has the controls of `core`: the player of the live song.
+fn has_the_player_of(app: &StemApp, core: &StemGrowth) -> bool {
+    let now = app.params.as_ref();
+    now.is_some_and(|now| std::sync::Arc::ptr_eq(now, &core.params))
+}
+
+/// M5 of `plans/active/play-while-stemming-files.md` (D4): after `done`,
+/// the lanes of the separated song are on the player, the `SharedParams`
+/// and the reader of the live song.  The song grows no more.  Mute, solo,
+/// the tempo, the loop, the playhead and the play state stay, and the
+/// "original" stays muted.  Each stem lane has the columns of its final
+/// overview.  After a seek past the old edge, the reader fills a block
+/// with the bytes of the `.wav` files.
+#[wasm_bindgen_test]
+async fn done_keeps_the_player_and_the_reader_of_the_live_song() {
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    let params = std::sync::Arc::clone(&core.params);
+    params.set_tempo(1.2);
+    params.set_muted(0, true);
+    params.set_soloed(1, true);
+    let reader = app
+        .playback
+        .as_ref()
+        .map(|playback| std::sync::Arc::clone(&playback.ahead));
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let same_player = has_the_player_of(&app, &core);
+    let same_reader = match (&app.playback, &reader) {
+        (Some(playback), Some(reader)) => std::sync::Arc::ptr_eq(&playback.ahead, reader),
+        _ => false,
+    };
+    let ended = (
+        app.grows(),
+        sep::song_names(&app),
+        params.growing(),
+        params.ready(),
+    );
+    let state = (
+        params.take_seek(),
+        params.playhead(),
+        params.playing.load(Relaxed),
+        params.loop_region(),
+    );
+    let controls = (
+        params.tempo(),
+        params.is_muted(0),
+        params.is_soloed(1),
+        params.is_muted(6),
+    );
+    let columns: Vec<Vec<(f32, f32)>> = app
+        .lanes
+        .iter()
+        .skip(1)
+        .take(6)
+        .map(|lane| lane.columns.clone())
+        .collect();
+    // A seek past the old edge, with no loop in the way.
+    let third_block = 2 * LIVE_EDGE;
+    params.clear_loop();
+    params.request_seek(third_block + 1_000);
+    let held = play_until(&mut app, |app| {
+        let playback = app.playback.as_ref();
+        playback.is_some_and(|playback| playback.ahead.holds(2))
+    })
+    .await;
+    let read = frames_at(&app, third_block);
+    let paths = core.growth.paths();
+    let failed_lanes = reader.as_ref().map(|reader| reader.failed_lanes());
+    sep::finish(app, &id).await;
+    assert!(same_player, "the SharedParams of before done");
+    assert!(same_reader, "the reader of before done");
+    assert_eq!(
+        ended,
+        (listen::Grows::No, live_names(), false, sep::FRAMES as u64),
+        "the separated song shows, and the growth ended at the song's frames"
+    );
+    assert_eq!(
+        state,
+        (None, 10_000, true, Some((2_000, 20_000))),
+        "no seek, and the playhead, the play state and the loop of before done"
+    );
+    assert_eq!(
+        controls,
+        (1.2, true, true, true),
+        "the tempo, the mute and the solo of before done, and the original stays muted"
+    );
+    assert_eq!(columns.len(), 6, "the 6 stem lanes");
+    for (k, got) in columns.iter().enumerate() {
+        let left = sep::as_16_bits(&sep::stem_wave(k));
+        let right: Vec<f32> = left.iter().map(|v| -v).collect();
+        let (want, _) = engine::overview::lane_columns(&left, &right);
+        assert!(
+            *got == want,
+            "{}: the columns of its final overview",
+            sep::NAMES[k]
+        );
+    }
+    assert!(held, "the reader holds the block past the old edge");
+    let folder = format!("sessions/{id}/stems");
+    let wavs: Vec<String> = sep::NAMES
+        .iter()
+        .map(|name| format!("{folder}/{name}.wav"))
+        .collect();
+    assert_eq!(paths, wavs, "the reader reads the wav file of each stem");
+    assert_eq!(failed_lanes, Some(0), "no lane of the reader failed");
+    assert_eq!(read.len(), 6, "the 6 stems play from browser storage");
+    for (k, (left, right)) in read.iter().enumerate() {
+        let at = third_block as usize;
+        let want = sep::as_16_bits(&sep::stem_wave(k)[at..at + 256]);
+        let negated: Vec<f32> = want.iter().map(|v| -v).collect();
+        assert!(
+            *left == want,
+            "{}: the bytes of its wav file",
+            sep::NAMES[k]
+        );
+        assert!(*right == negated, "{}: the right channel", sep::NAMES[k]);
+    }
+}
+
+/// D3: the status of the end on the same player is "Separated into 6 stems
+/// in S s.", then the text of the song, then the notes.  A song with no
+/// "original" has the note of that.
+#[wasm_bindgen_test]
+async fn the_status_of_the_end_on_the_same_player_names_the_stems_and_the_song() {
+    let no_original = format!("  {}", crate::NO_ORIGINAL);
+    for (source, notes) in [
+        (Source::OneInMemory, ""),
+        (Source::TwoStoredNoMix, no_original.as_str()),
+    ] {
+        let (mut app, id, core) = live_app(source).await;
+        sep::deliver_stored_and_done(&mut app);
+        sep::settle(&mut app).await;
+        let same_player = has_the_player_of(&app, &core);
+        let song = app.song.as_deref().map(crate::song_text);
+        let status = app.status.clone();
+        sep::finish(app, &id).await;
+        assert!(same_player, "{source:?}: the control: the same player");
+        let song = song.expect("a song");
+        assert_eq!(
+            status,
+            format!("Separated into 6 stems in 2 s.  {song}{notes}"),
+            "{source:?}"
+        );
+    }
+}
+
+/// D3: a stem that is muted before `done` stays muted on the same player.
+/// The mix lane of the separated song first shows the mix of the sources,
+/// from the mix overview.  The follower starts with that recipe, so it
+/// then makes the mix as heard, with no piano.
+#[wasm_bindgen_test]
+async fn the_mix_lane_follows_a_mute_of_before_done() {
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    core.params.set_muted(5, true);
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let ended = (app.grows(), sep::song_names(&app));
+    let shown_first = shown_gains(&app);
+    let columns_first = app.lanes[0].columns.clone();
+    crate::playback_tests::follow_to_the_end(&mut app).await;
+    let shown = shown_gains(&app);
+    let columns = app.lanes[0].columns.clone();
+    sep::finish(app, &id).await;
+    assert_eq!(
+        ended,
+        (listen::Grows::No, live_names()),
+        "the control: the separated song shows"
+    );
+    assert!(
+        columns_first == mix_columns(&[1.0; 6]),
+        "the control: the mix lane first shows the mix of the 6 stems"
+    );
+    assert_eq!(
+        shown_first,
+        Some(vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]),
+        "the follower starts with the mix of the sources"
+    );
+    assert_eq!(
+        shown,
+        Some(vec![1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]),
+        "the follower shows the mix as heard"
+    );
+    assert!(
+        columns == mix_columns(&[1.0, 1.0, 1.0, 1.0, 1.0, 0.0]),
+        "the mix lane has the columns of the mix as heard"
+    );
+}
+
+/// D4, a pin: a move that failed leaves the `.part` file of its stem.  The
+/// song is within the memory limit, so that stem comes in memory.  The
+/// separated song then opens with `load_song`, and takes the play state,
+/// the playhead and the loop of the live player.
+#[wasm_bindgen_test]
+async fn a_failed_move_opens_the_separated_song_with_a_new_player() {
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    let _probe = reject_moves_of(&["piano"]);
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let moves = sf_moves_probed().length();
+    let ended = (app.grows(), sep::song_names(&app));
+    let in_memory: Vec<bool> = match &app.song {
+        Some(song) => song
+            .lanes
+            .iter()
+            .map(|lane| lane.audio.samples().is_some())
+            .collect(),
+        None => Vec::new(),
+    };
+    let same_player = has_the_player_of(&app, &core);
+    let state = crate::tests::player_state(&app);
+    let status = app.status.clone();
+    let part = format!("sessions/{id}/stems/piano.wav.part");
+    let part_stays = crate::store::test_read(&part).await.is_some();
+    sep::finish(app, &id).await;
+    assert_eq!(moves, 6, "the control: the page tried each move");
+    assert!(part_stays, "the control: the part file of the piano stays");
+    assert_eq!(
+        ended,
+        (listen::Grows::No, live_names()),
+        "the separated song shows"
+    );
+    assert_eq!(
+        in_memory,
+        [false, false, false, false, false, true, true],
+        "the piano comes in memory, beside the original"
+    );
+    assert!(!same_player, "the song has a new player");
+    assert_eq!(state, LIVE_STATE, "the state of the live player is carried");
+    assert!(
+        status.contains("Stems not kept in browser storage"),
+        "{status}"
+    );
+}
+
+/// D3: with no mix overview of the separated song, the mix lane starts
+/// empty on the same player, and the follower makes it.  The decode worker
+/// makes no overviews, and the read of the page fails: the file of the
+/// bass is away for that time.
+#[wasm_bindgen_test]
+async fn the_follower_makes_the_mix_lane_when_the_kept_song_has_no_mix_overview() {
+    use stem_protocol::decode::DecodeReply;
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let fake = crate::decode_tests::Fake::new();
+    app.decoder = fake.client.clone();
+    let core = open(&mut app).expect("the core of the job");
+    sep::deliver_stored_and_done(&mut app);
+    for _ in 0..250 {
+        if fake.posts.length() > 0 {
+            break;
+        }
+        sep::sleep(20).await;
+    }
+    let asked = fake.posts.length();
+    let folder = format!("sessions/{id}/stems");
+    let away = crate::store::test_move(&folder, "bass.wav", "bass.away").await;
+    fake.reply(DecodeReply::Unstored {
+        text: "no overviews".into(),
+    });
+    for _ in 0..250 {
+        if app.pending.borrow().stored.is_some() {
+            break;
+        }
+        sep::sleep(20).await;
+    }
+    let back = crate::store::test_move(&folder, "bass.away", "bass.wav").await;
+    app.apply_inbox(&egui::Context::default());
+    let same_player = has_the_player_of(&app, &core);
+    let ended = (app.grows(), sep::song_names(&app));
+    let no_overview = app.song.as_ref().map(|song| song.mix_overview.is_none());
+    let first = (shown_gains(&app), app.lanes[0].columns.len());
+    crate::playback_tests::follow_to_the_end(&mut app).await;
+    let shown = shown_gains(&app);
+    let columns = app.lanes[0].columns.clone();
+    sep::finish(app, &id).await;
+    assert_eq!(asked, 1, "the control: the page asked for the overviews");
+    assert!(away && back, "the control: the file of the bass moved");
+    assert_eq!(
+        ended,
+        (listen::Grows::No, live_names()),
+        "the control: the separated song shows"
+    );
+    assert!(same_player, "the control: the same player");
+    assert_eq!(no_overview, Some(true), "the control: no mix overview");
+    assert_eq!(first, (None, 0), "the mix lane starts empty and unshown");
+    assert_eq!(
+        shown,
+        Some(vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]),
+        "the follower shows the mix as heard"
+    );
+    assert!(
+        columns == mix_columns(&[1.0; 6]),
+        "the follower made the mix lane"
+    );
 }
 
 /// D7: an `error`, `unstored`, the worker's `onerror` and a `done` with
@@ -1344,11 +1681,12 @@ async fn a_song_opened_during_the_job_gets_no_live_lane() {
     );
 }
 
-/// D9 (MEM-4): the live song replaces the read-ahead buffer of the song of
-/// before, and each end replaces the buffer of the live song.  The old
-/// player and the old reader go before the new buffer is made, so two
-/// buffers never live at once.  The source is one stored lane, so the song
-/// of before has a buffer too.
+/// D9 of M4 (MEM-4): the live song replaces the read-ahead buffer of the
+/// song of before.  The old player and the old reader go before the new
+/// buffer is made, so two buffers never live at once.  The end on the same
+/// player keeps the buffer of the live song, and makes no other (M5).  A
+/// restore replaces it.  The source is one stored lane, so the song of
+/// before has a buffer too.
 #[wasm_bindgen_test]
 async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
     use engine::readahead::ReadAhead;
@@ -1368,7 +1706,7 @@ async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
     sep::settle(&mut app).await;
     let at_end = ReadAhead::take_high_water();
     let ended = (app.grows(), sep::song_names(&app), app.playback.is_some());
-    let live_gone = live.is_some_and(|watch| watch.ahead.upgrade().is_none());
+    let live_stays = live.is_some_and(|watch| watch.ahead.upgrade().is_some());
     sep::finish(app, &id).await;
     assert!(opened, "the control: the live song opened");
     assert_eq!(at_open, alive, "the open: one read-ahead buffer at a time");
@@ -1379,7 +1717,7 @@ async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
         "the control: the separated song plays from browser storage"
     );
     assert_eq!(at_end, alive, "the end: one read-ahead buffer at a time");
-    assert!(live_gone, "the buffer of the live song is gone");
+    assert!(live_stays, "the end keeps the buffer of the live song");
 
     let (mut app, id, core) = live_app(Source::OneStored).await;
     let live = app.playback.as_ref().map(|playback| playback.watch());

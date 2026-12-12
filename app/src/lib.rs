@@ -3025,27 +3025,15 @@ impl StemApp {
         song_name(name)
     }
 
-    /// What the end of a separation carries of the state of the player.
-    /// The end of the live song of a file drops the live state, and
-    /// carries the whole state: the playhead, the play state and the loop
-    /// (D6 of M4 of play-while-stemming-files).  Each other end carries
-    /// only the playhead.
-    fn take_live_end(&mut self) -> fn(listen::Carried) -> listen::Carried {
-        if self.grows() != listen::Grows::File {
-            return listen::Carried::head_only;
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.growing = None;
-        }
-        |carried| carried
-    }
-
     /// Shows separated stems on the song they belong to, if it is shown.
     /// Both paths end here.  `kept_status` is the status line when that
     /// song is not shown but kept, and `note` is added to the status line.
     /// The stems of the live song of a file take its "original" lane, so
-    /// the end makes no second mix (MEM-1).
+    /// the end makes no second mix (MEM-1).  They go on the player of the
+    /// live song, so the sound does not stop (M5 of
+    /// play-while-stemming-files).  When the same player cannot stay, the
+    /// song opens with a new player, and takes the whole state of the live
+    /// player.  The end with no live song keeps only the playhead.
     fn show_separated(
         &mut self,
         job: SeparationJob,
@@ -3106,8 +3094,18 @@ impl StemApp {
         let (mut separated, original_note) = with_original_files(&song, stems, mix);
         // The stems' mix overview (D7 of the M7 plan).
         separated.mix_overview = mix_overview;
-        let carry = self.take_live_end();
-        self.carry_across(carry, |app| app.load_song(separated));
+        match self.take_growing_end(listen::Grows::File, &separated) {
+            #[cfg(target_arch = "wasm32")]
+            listen::GrowingEnd::SamePlayer => self.keep_on_player(separated),
+            listen::GrowingEnd::NotTheEnd => {
+                self.carry_across(listen::Carried::head_only, |app| {
+                    app.load_song(separated);
+                });
+            }
+            // A new player, with the state of the live player.  A native
+            // build has no growing song, so it never comes here.
+            _ => self.carry_across(|carried| carried, |app| app.load_song(separated)),
+        }
         self.status = format!("Separated into {n} stems in {secs:.0} s.  {}", self.status);
         for note in [note, original_note].into_iter().flatten() {
             self.status = format!("{}  {note}", self.status);
@@ -5959,21 +5957,29 @@ impl StemApp {
     }
 
     /// Ends the growing song for its kept song `kept`, and says how
-    /// ([`listen::GrowingEnd`]).  The open of the session of a capture is
-    /// the end of its growing song.  The growing state leaves then.
-    #[cfg(target_arch = "wasm32")]
-    #[cfg_attr(mutants, mutants::skip)]
-    fn take_growing_end(&mut self, kept: &Shown) -> listen::GrowingEnd {
-        let Some(link) = self.capture_link() else {
-            return listen::GrowingEnd::NotTheEnd;
-        };
-        if link.session() != self.session {
-            return listen::GrowingEnd::NotTheEnd;
+    /// ([`listen::GrowingEnd`]).  `kind` is the kind of the end that the
+    /// caller is.  The open of the inbox is the end of a capture, when it
+    /// opens the session of the capture.  The stems of a separation are
+    /// the end of the live song of a file.  With a growing song of another
+    /// kind, or with none, `kept` is not the end.  Reason: an open of
+    /// another session can come while the live song of a file shows.  The
+    /// growing state leaves at the end.  A native build has no growing
+    /// song.
+    fn take_growing_end(&mut self, kind: listen::Grows, kept: &Shown) -> listen::GrowingEnd {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(live) = self.growing.as_ref().filter(|live| live.grows() == kind) {
+            let other_session =
+                |link: &std::rc::Rc<listen::growing::Link>| link.session() != self.session;
+            if live.capture().is_some_and(other_session) {
+                return listen::GrowingEnd::NotTheEnd;
+            }
+            let shown = self.song.as_deref().map(Shown::names).unwrap_or_default();
+            let end = listen::GrowingEnd::of(live.core().failed(), &shown, kept);
+            self.growing = None;
+            return end;
         }
-        let shown = self.song.as_deref().map(Shown::names).unwrap_or_default();
-        let end = listen::GrowingEnd::of(link.core.failed(), &shown, kept);
-        self.growing = None;
-        end
+        let _ = (kind, kept);
+        listen::GrowingEnd::NotTheEnd
     }
 
     /// Puts the lanes of `song`, the kept song of the growing song that
@@ -6280,7 +6286,7 @@ impl StemApp {
                     if self.name_offer != self.session {
                         self.name_offer = None;
                     }
-                    match self.take_growing_end(&song) {
+                    match self.take_growing_end(listen::Grows::Capture, &song) {
                         listen::GrowingEnd::SamePlayer => self.keep_on_player(song),
                         listen::GrowingEnd::NotTheEnd | listen::GrowingEnd::NewPlayer => {
                             self.open_song(song);
