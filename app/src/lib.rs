@@ -5884,6 +5884,13 @@ impl StemApp {
         // M5: "Save" names the song that shows, so the capture's name.
         let earlier_name = self.song_name.replace(name.to_string());
         self.session = None;
+        // The opens are off while the song of a capture grows.  An open
+        // that runs now is the one way past that rule: a drop and "Open
+        // song…" hold no "Listen…" back.  A new token makes it stale, so
+        // its song does not show, and its files are kept all the same.
+        // The growing song opens here, before the pick of the source, so
+        // the token is taken here too.
+        self.next_open();
         self.song_changes();
         self.drop_save_sources();
         let shown = listen::growing::capture_shown(&store);

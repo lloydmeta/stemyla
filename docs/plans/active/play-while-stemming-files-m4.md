@@ -341,6 +341,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 1-10: `docs/ARCHITECTURE.md` and the doc of `LiveSong::File` say that the song of before adds no copy.
   * 1-11: the doc of `restore_before` names a `done` with fewer frames than the song.
   * 1-12: the two long sentences of `docs/ARCHITECTURE.md` are split.
+  * The open in flight at the click of a capture (Surprises): `begin_capture_separation` takes a new open token before it opens the growing song.  `an_open_in_flight_at_the_click_of_a_capture_does_not_show` (`separating_file.rs`) failed first with "the link of the capture stays", from its `assert!`.  With the fix, the 165 wasm tests of `listen::` passed in Chrome.  They hold the tests of the end's open of a capture and of a pick that fails.
   * After the fixes: `cargo test -p app --lib` passed, 305 tests.  `cargo run -p xtask -- web-test --browser chrome` passed in each crate, with 458 tests of `app`.  The check of the commit ran each line of tier `push`: 12 passed.  The Safari run and the three scenarios did not run again: the implementer stopped at the capture question (Surprises).
 
 ## Surprises and discoveries
@@ -352,6 +353,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12 (the implementer): the silent output of a page with no audio device can call the player with up to 8,192 frames, in a frame of more than 70 ms.  Its read bound is then more than `HOLD_BOUND_SECS`.  So the sentence of the wait can be absent there during a hold.  Such a page plays no sound.
 * 2026-12-12 (the implementer): with a `song_changes` that keeps the stem graphs of the job, a song with no session reaches the `let … else` of `open_live_song`, and the open returns.  No input of the real code reaches it (D4).
 * 2026-12-12 (the implementer, review round 1): an open that was in flight before the click of "Listen…" can land while a capture grows.  A drop and "Open song…" take a token, and set no `StemApp::opening`.  So `listen::listen_waits` does not hold "Listen…" for them, and the click of a capture takes no new token.  A probe that is not kept ran it in Chrome: a token, then `begin_capture_separation`, then the song of that token in the inbox.  Before `apply_inbox`, the link showed.  After it, `capture_link()` gave none, `grows()` gave `No`, the song of the open showed, and the job of the capture was still in the slot.  Before M4, the same open replaced the song too, and the link stayed in `StemApp::growing` beside a song that does not grow.  With M4, `song_changes` drops the link.  The implementer did not fix it; it went to the team leader.
+* 2026-12-12 (the implementer, review round 1): the team leader chose the fix of the open in flight.  The start of a capture takes a new open token, so the older open is stale.  The page logs "open: an older open ended; its song is not shown" when that open ends, as for each older open.  The status line does not change then: it is that of the capture.  The song of that open stays in the Storage menu when browser storage keeps it.  After a pick that fails or is cancelled, the song of before shows, and the older open stays stale.
 * 2026-12-12 (the team leader): `job_core()` gives none after each change of the song, since `song_changes` drops the stem graphs of the job.  So the condition "the song of the job is the open song" of the parent needs no code of its own (D5).
 
 ## Decision log
@@ -392,6 +394,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer), finding 1-1: the drop of the old song is in `load_song_with`, for each load, not in `restore_before`.  Reason: one line with no branch, and each load then frees the old song before it makes new lanes.  A caller that holds the old song keeps it, as `show_separated` does for the shared "original".
 * 2026-12-12, agent (the implementer), finding 1-1: the test means is `probe_lanes_for_test`, a thread-local probe that compiles only for wasm tests.  `make_lanes` calls it at its start.  Reason: `Samples` gives no weak handle, so only a read at that point sees the transient.
 * 2026-12-12, agent (the implementer), finding 1-2: the loop cases are in their own native test.  Reason: the name says the rule, and the test of the bound keeps its form.
+
+* 2026-12-12, agent (the team leader): the click of a capture takes a new open token, so an open in flight goes stale and its song does not show.  Reason: the opens are off while the song of a capture grows, and an open in flight is the one way past that rule.  The token is taken in `begin_capture_separation`, where the growing song opens.  That is before the pick of the source: the growing song shows from the click, so an open that lands during the pick replaces it too.  A cancelled pick then leaves the older open stale; its files are kept.
 
 ## Outcomes and retrospective
 

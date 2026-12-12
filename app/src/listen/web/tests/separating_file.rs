@@ -1411,3 +1411,40 @@ async fn the_live_song_holds_one_read_ahead_buffer_at_a_time() {
     assert_eq!(at_restore, alive, "the restore: one buffer at a time");
     assert!(live_gone, "the buffer of the live song is gone");
 }
+
+/// Review round 1 of M4: an open that was in flight at the click of a
+/// capture does not show its song while the capture grows.  A drop and
+/// "Open song…" take a token, and "Listen…" does not wait for them.  The
+/// click of the capture takes a new token, so the older open is stale.
+/// The link of the capture stays, and its growing song still shows.
+#[wasm_bindgen_test]
+fn an_open_in_flight_at_the_click_of_a_capture_does_not_show() {
+    let (mut app, _posts) = ready_app();
+    // A drop starts an open: it takes a token.
+    let token = app.next_open();
+    let feed = app.begin_capture_separation(NAME, listen::Source::Tab);
+    let link = app.capture_link().cloned();
+    let status = app.status.clone();
+    let song = Song {
+        sample_rate: 44_100,
+        frames: sep::FRAMES,
+        stems: vec![tone_stem("acme")],
+    };
+    let opened = crate::Opened::in_memory(song, None, Some("acme".into()));
+    app.pending.borrow_mut().put_song(token, Ok(opened));
+    app.apply_inbox(&egui::Context::default());
+    let same_link = match (&link, app.capture_link()) {
+        (Some(before), Some(after)) => Rc::ptr_eq(before, after),
+        _ => false,
+    };
+    assert!(feed.is_some(), "the control: the capture separates");
+    assert!(same_link, "the link of the capture stays");
+    assert_eq!(app.grows(), listen::Grows::Capture, "the song still grows");
+    assert_eq!(
+        lane_names(&app),
+        listen::growing::CAPTURE_LANES,
+        "the growing song of the capture still shows"
+    );
+    assert_eq!(app.status, status, "the status is that of the capture");
+    assert_eq!(app.song_name.as_deref(), Some(NAME), "the name too");
+}
