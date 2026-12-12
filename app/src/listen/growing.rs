@@ -44,7 +44,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use stem_protocol::STEMS;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
@@ -70,16 +69,10 @@ extern "C" {
 
 /// The name of the original lane, as `with_original_files` gives it.
 const ORIGINAL: &str = "original";
-/// The lane names of the growing song of a capture, in the order of
-/// `with_original_files`: the stems in the worker's order
-/// (`stem_protocol::STEMS`), then the original.
-pub const CAPTURE_LANES: [&str; 7] = {
-    let s = STEMS;
-    [s[0], s[1], s[2], s[3], s[4], s[5], ORIGINAL]
-};
 
 /// The path of each lane file of the capture of session `id`, in the order
-/// of [`CAPTURE_LANES`]: each stem's `.part` file, then the capture file.
+/// of the lanes of [`capture_shown`]: each stem's `.part` file, then the
+/// capture file.
 pub fn capture_lane_paths(id: &str) -> Vec<String> {
     let folder = crate::store::session_folder(id);
     crate::store_meta::growing_lane_paths(&folder, [stem_protocol::capture_path(&folder)])
@@ -300,7 +293,7 @@ pub trait JobSink {
 /// The columns of each stem of `STEMS` in `core`, for a test.
 #[cfg(test)]
 pub fn stem_columns(core: &StemGrowth) -> Vec<Vec<(f32, f32)>> {
-    STEMS
+    stem_protocol::STEMS
         .iter()
         .map(|name| {
             core.stem_wave(name, u64::MAX, |wave| {

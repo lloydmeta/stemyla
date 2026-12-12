@@ -205,7 +205,22 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The pin of the arm of `stored_stems_arrived`: `a_failed_cut_says_so_also_after_the_end`.  With the arm removed (`None if false`), it fails with "the status keeps the end's text "1 stems, 2.0 s at 44100 Hz" first: Stems not kept in browser storage: browser storage could not cut bass.wav to the kept song", from its `assert!`.
   * The pin of the paused move of a file: `done_moves_the_stems_with_the_reader_paused_and_keeps_the_player_state`.  With an `ending_reader` that gives none for a file: "assertion `left == right` failed: the reader pauses for each move", left 6 times `Some(false)`, right 6 times `Some(true)`.
   * With the code of the commit, in Chrome: the 167 wasm tests of `listen::` passed, the 52 tests of `separation_tests` passed, and the 40 tests of `store::tests` passed.
-* [ ] Step 2: the decision of the end and the same player, for a capture.
+* [x] Step 2: the decision of the end and the same player, for a capture.  Done 2026-12-13.
+  * `listen::GrowingEnd` is the result of three cases, for each target.  `GrowingEnd::of(failed, shown, kept)` is the pure condition, and gives the last two cases.  `StemApp::take_growing_end(kept)` serves the open of the inbox, reads the link of the capture, and takes no kind yet.  `keep_growing` is `StemApp::keep_on_player`, and logs "song: kept with the same player, N lanes".  `end_growing_if_due` is `open_capture_if_due`.
+  * Native tests of the condition (`app/src/listen.rs`).  Each failed first with a stub body of `GrowingEnd::of`.
+    * `the_same_player_stays_for_equal_names_with_each_stem_stored`, with a stub that gives `NewPlayer`: "assertion `left == right` failed", left `NewPlayer`, right `SamePlayer`.
+    * With a stub that gives `SamePlayer`, each of the next three: "assertion `left == right` failed", left `SamePlayer`, right `NewPlayer`.  `other_lane_names_give_a_new_player` adds ": the kept song has one lane more".  `a_stem_in_memory_gives_a_new_player` adds ": bass in memory".  `a_failed_core_gives_a_new_player` adds no text.
+    * Each term of the real condition was removed in turn.  With no failed term, `a_failed_core_gives_a_new_player` fails.  With no names term, `other_lane_names_give_a_new_player` fails.  With no stored term, `a_stem_in_memory_gives_a_new_player` fails.  Each text is that of the stub `SamePlayer`.
+  * The recipe function is `sources_recipe(song)` (`app/src/lib.rs`).  `load_song_with` and `keep_on_player` call it.  `separation_input` and `classic_read_first` had the same rule inline, and each calls it now.
+    * `the_follower_of_a_loaded_song_shows_the_mix_as_heard` (`app/src/lib.rs`, native) failed first with a stub that gives 1.0 for each lane: "assertion `left == right` failed", left `Some(MixRecipe { gains: [1.0, 1.0, 1.0] })`, right `Some(MixRecipe { gains: [1.0, 0.0, 0.0] })`.
+  * `the_mix_lane_follows_a_mute_of_before_the_end` (`app/src/listen/web/tests/growing.rs`, wasm).  The `between` hook mutes the piano.  The harness of a capture gives the kept song a mix overview, so the test is written.  Its controls: the same `SharedParams`, the mute stays, the mix lane has columns before the follower runs, and the columns change.  It failed first with the recipe of before (`MixRecipe::as_heard` of the kept controls): "assertion `left == right` failed: the follower starts with the mix of the sources", left `Some([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0])`, right `Some([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0])`.  With the code of the commit, the mix lane has the exact columns of the mix of the 5 other stems.
+  * Pins:
+    * The capture tests of the same player and of the fallback pass with no change of an assert: no wasm test of `app` reads the log line.  `the_end_keeps_the_same_player_in_each_order` was shown to fail with a condition that is always false: "assertion `left == right` failed: StopThenDone: no open after the click", left 2, right 1.
+    * `an_open_of_another_session_is_not_the_end_of_the_live_song` (`app/src/listen/web/tests/separating_file.rs`): new, and passes.  Step 3 shows that it fails with a function that takes no kind.
+  * `xtask/src/e2e/capture.rs`: `ends_the_keep` matches "song: kept with the same player".  The text of its check is "the song is kept with the same player".  The lines of the tests have the new text.  With the new lines and the matcher of before, `the_checks_of_capture_play_pass_only_a_clean_run` failed with "assertion failed: ends_the_keep("song: kept with the same player, 7 lanes")".
+  * `growing::CAPTURE_LANES` is a constant of `app/src/listen/web/tests/growing.rs`.  `grep -rn "CAPTURE_LANES" app/src` finds only lines of `app/src/listen/web/tests/`.
+  * `docs/ARCHITECTURE.md`, "A growing song": the paragraph of the end of a capture has the one condition, `keep_on_player`, the recipe of the follower and the new log line.
+  * With the code of the commit: `cargo test -p app --lib` passed, 310 tests.  In Chrome, the 169 wasm tests of `listen::` passed, the 52 tests of `separation_tests`, the 7 tests whose name holds "classic", and the 30 tests of `playback_tests`.
 * [ ] Step 3: the end of a file on the same player.
 * [ ] Step 4: memory at the end on the same player.
 * [ ] Step 5: `e2e separate-play`.
@@ -234,6 +249,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's team leader): the test of the off texts has a limit of 60 minutes and the rule of "small" of D6.
 * 2026-12-13, agent (M5's implementer): `ending_reader` keeps the condition that the link of a capture has the session of the job.  Reason: D1 states it, and the code of before had it.  The implementer found no real input where the two differ.  A removal changes a guard of a capture, which is not in the plan.
 * 2026-12-13, agent (M5's implementer): `end_growing_if_due` keeps its name in step 1.  D2 gives it a capture's name in the commit of step 2.
+* 2026-12-13, agent (M5's implementer): the names of D2 and D3 are `listen::GrowingEnd`, `GrowingEnd::of`, `StemApp::take_growing_end`, `StemApp::keep_on_player`, `sources_recipe` and `open_capture_if_due`.
+* 2026-12-13, agent (M5's implementer): `GrowingEnd::of` takes the lane names of the shown song and the kept song as a `Shown`.  Reason: the types allow a pure function for each target, and a native test makes a kept song with stored lanes.
+* 2026-12-13, agent (M5's implementer): `CAPTURE_LANES` of the tests is a list of 7 literal names.  Reason: only tests use it, and a literal list is a statement that does not follow the code.
+* 2026-12-13, agent (M5's implementer): `playback_tests::follow_to_the_end` is `pub(crate)`, and the tests of the same player call it.  Reason: one helper steps the mix follower to its end.
+* 2026-12-13, agent (M5's implementer): the test of the mix follower compares the exact columns of the mix lane with those of the mix of the 5 stems that are heard.  Reason: the follower gives the columns of `lane_columns` of the mix, as a native test of `app` asserts.
 
 ## Outcomes and retrospective
 

@@ -81,6 +81,20 @@ fn sources_in_memory(song: &Shown) -> Option<Song> {
     })
 }
 
+/// The recipe of the mix that the mix lane of `song` shows after a load:
+/// each lane at full volume, and each [`DERIVED`] lane off.  It is the mix
+/// of [`mix_of_sources`], and the mix of a mix overview of the song.
+pub fn sources_recipe(song: &Shown) -> MixRecipe {
+    let gain = |lane: &ShownLane| {
+        if DERIVED.contains(&lane.name.as_str()) {
+            0.0
+        } else {
+            1.0
+        }
+    };
+    MixRecipe::new(song.lanes.iter().map(gain).collect())
+}
+
 /// The memory path's input of `song` (D9 of the M7 plan): the lane that
 /// holds the original recording, as it is, else the mix of its sources at
 /// volume 1, clamped, as `mix_of_sources` makes it.  It reads `audio`, the
@@ -97,22 +111,11 @@ pub fn separation_input(
             (Box::new(lanes::LanePcm::new(lane, frames, rate)), stored)
         }
         None => {
-            let gains: Vec<f32> = song
-                .lanes
-                .iter()
-                .map(|lane| {
-                    if DERIVED.contains(&lane.name.as_str()) {
-                        0.0
-                    } else {
-                        1.0
-                    }
-                })
-                .collect();
+            let recipe = sources_recipe(song);
             let stored = audio
                 .iter()
-                .zip(&gains)
+                .zip(recipe.gains())
                 .any(|(lane, gain)| *gain > 0.0 && lane.samples().is_none());
-            let recipe = MixRecipe::new(gains);
             (
                 Box::new(lanes::LanesMix::new(&audio, frames, rate, &recipe)),
                 stored,
@@ -1091,7 +1094,7 @@ async fn decode_capture(id: &str, decoder: &decoder::DecodeClient) -> Result<(),
 /// current, and the page logs that it is kept.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
-fn end_growing_if_due(
+fn open_capture_if_due(
     link: &listen::growing::Link,
     decoder: &decoder::DecodeClient,
     pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
@@ -3300,7 +3303,7 @@ impl StemApp {
         // files (M3).
         self.mix_follower = growing.is_none().then(|| {
             if mix_shown {
-                MixFollower::new(MixRecipe::as_heard(&params))
+                MixFollower::new(sources_recipe(&song))
             } else {
                 MixFollower::unshown()
             }
@@ -3779,22 +3782,11 @@ impl StemApp {
         let (serial, generation) = (self.song_serial, self.lanes_generation);
         self.classic_request = Some((serial, generation));
         self.status = "Reading the song from browser storage for classic drums…".into();
-        let gains: Vec<f32> = song
-            .lanes
-            .iter()
-            .map(|lane| {
-                if DERIVED.contains(&lane.name.as_str()) {
-                    0.0
-                } else {
-                    1.0
-                }
-            })
-            .collect();
         let input = lanes::LanesMix::new(
             &song.audio(),
             song.frames,
             song.sample_rate,
-            &MixRecipe::new(gains),
+            &sources_recipe(song),
         );
         let (pending, ctx, frames) = (self.pending.clone(), self.ctx.clone(), song.frames);
         wasm_bindgen_futures::spawn_local(async move {
@@ -5202,7 +5194,7 @@ impl StemApp {
             });
             ctx.request_repaint();
             if let Some(link) = &capture {
-                end_growing_if_due(link, &decoder, &pending, &ctx, &opens, memory_limit);
+                open_capture_if_due(link, &decoder, &pending, &ctx, &opens, memory_limit);
             }
             refresh_storage(&pending).await;
         });
@@ -5922,7 +5914,7 @@ impl StemApp {
         // A failure after the stop comes from `onmessage`: the end may be
         // due in a frame.
         if let Some(link) = self.capture_link() {
-            end_growing_if_due(
+            open_capture_if_due(
                 link,
                 &self.decoder,
                 &self.pending,
@@ -5961,51 +5953,54 @@ impl StemApp {
                 Err(e) => log::warn!("listen: the stop could not decode session {id}: {e}"),
             }
             link.set_decoded();
-            end_growing_if_due(&link, &decoder, &pending, &ctx, &opens, memory_limit);
+            open_capture_if_due(&link, &decoder, &pending, &ctx, &opens, memory_limit);
             refresh_storage(&pending).await;
         });
     }
 
-    /// Whether the open of `song` is the end of the growing song with the
-    /// same player: its lane names are those of the click's song, and its
-    /// stems were not lost.  An open of the growing session ends the
-    /// growing song either way.
+    /// Ends the growing song for its kept song `kept`, and says how
+    /// ([`listen::GrowingEnd`]).  The open of the session of a capture is
+    /// the end of its growing song.  The growing state leaves then.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn take_growing_end(&mut self, song: &Shown) -> bool {
+    fn take_growing_end(&mut self, kept: &Shown) -> listen::GrowingEnd {
         let Some(link) = self.capture_link() else {
-            return false;
+            return listen::GrowingEnd::NotTheEnd;
         };
         if link.session() != self.session {
-            return false;
+            return listen::GrowingEnd::NotTheEnd;
         }
-        let same = !link.core.failed() && song.names() == listen::growing::CAPTURE_LANES;
+        let shown = self.song.as_deref().map(Shown::names).unwrap_or_default();
+        let end = listen::GrowingEnd::of(link.core.failed(), &shown, kept);
         self.growing = None;
-        same
+        end
     }
 
-    /// The end of a growing song (M3 of listen-along): the kept song's
-    /// lanes, with their waveforms, go on the same player, `SharedParams`
-    /// and reader.  Only the lanes part of `load_song` runs.
+    /// Puts the lanes of `song`, the kept song of the growing song that
+    /// ends, on the same player, `SharedParams` and reader, with their
+    /// waveforms.  Only the lanes part of `load_song` runs.  So mute, solo,
+    /// the tempo, the loop, the playhead and the play state stay.
+    ///
+    /// The mix lane shows the mix of the sources, which a mute or a solo
+    /// of before the end did not change.  So the follower starts with that
+    /// recipe, and then makes the mix as heard.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn keep_growing(&mut self, song: Shown) {
+    fn keep_on_player(&mut self, song: Shown) {
         let mut song = song;
         if let Some(store) = &self.lane_store {
             song.set_store(store);
         }
         self.lanes_generation += 1;
-        let mix_shown = self.make_lanes(&song);
-        if let Some(params) = &self.params {
-            self.mix_follower = Some(if mix_shown {
-                MixFollower::new(MixRecipe::as_heard(params))
-            } else {
-                MixFollower::unshown()
-            });
-        }
+        self.mix_follower = Some(if self.make_lanes(&song) {
+            MixFollower::new(sources_recipe(&song))
+        } else {
+            MixFollower::unshown()
+        });
         self.status = song_text(&song);
+        // `e2e capture-separate` and `e2e capture-play` read this line.
         log::info!(
-            "listen: the capture is kept with the same player, {} lanes",
+            "song: kept with the same player, {} lanes",
             song.lanes.len()
         );
         self.song = Some(std::rc::Rc::new(song));
@@ -6285,10 +6280,11 @@ impl StemApp {
                     if self.name_offer != self.session {
                         self.name_offer = None;
                     }
-                    if self.take_growing_end(&song) {
-                        self.keep_growing(song);
-                    } else {
-                        self.open_song(song);
+                    match self.take_growing_end(&song) {
+                        listen::GrowingEnd::SamePlayer => self.keep_on_player(song),
+                        listen::GrowingEnd::NotTheEnd | listen::GrowingEnd::NewPlayer => {
+                            self.open_song(song);
+                        }
                     }
                     // The song plays from its session now (D10 of M6).
                     drop(guard);
@@ -8289,6 +8285,35 @@ mod tests {
         let after = app.params.as_ref().expect("params");
         assert!(!Arc::ptr_eq(&before, after), "the stems have a new player");
         assert_eq!(player_state(&app), (Some(12_345), false, None));
+    }
+
+    /// M5 of play-while-stemming-files (D3): after a load, the mix lane
+    /// shows the mix of the sources, which is the mix as heard of the new
+    /// controls.  The song has a derived lane, which is off in that mix.
+    #[test]
+    fn the_follower_of_a_loaded_song_shows_the_mix_as_heard() {
+        let mut app = StemApp {
+            want_device: false,
+            ..StemApp::default()
+        };
+        let lane = |name: &str| Stem {
+            name: name.into(),
+            left: vec![0.25; 1_000].into(),
+            right: vec![0.25; 1_000].into(),
+        };
+        app.load_song(Shown::in_memory(Song {
+            sample_rate: 44_100,
+            frames: 1_000,
+            stems: vec![lane("bass"), lane("original"), lane("classic drums")],
+        }));
+        let params = app.params.as_ref().expect("params");
+        let shown = app.mix_follower.as_ref().and_then(MixFollower::shown);
+        assert_eq!(shown, Some(&MixRecipe::as_heard(params)));
+        assert_eq!(
+            shown.map(MixRecipe::gains),
+            Some(&[1.0, 0.0, 0.0][..]),
+            "the control: each derived lane is off"
+        );
     }
 
     /// D2: classic drums that end on a thread keep the playhead, and keep

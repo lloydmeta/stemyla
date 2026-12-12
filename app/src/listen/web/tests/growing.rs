@@ -9,7 +9,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::{CAPTURE_LANES, Link, StemGrowth};
+use crate::listen::growing::{Link, StemGrowth};
 use crate::listen::tests::{noise, reference};
 use crate::{ListenStage, Output, StemApp, listen};
 use engine::overview::GrowingOverview;
@@ -27,6 +27,13 @@ extern "C" {
     fn gt_error_event() -> JsValue;
     fn gt_now() -> f64;
 }
+
+/// The lane names of the growing song of a capture, in the order of
+/// `with_original_files`: the stems in the worker's order, then the
+/// original.
+pub(super) const CAPTURE_LANES: [&str; 7] = [
+    "bass", "drums", "other", "vocals", "guitar", "piano", "original",
+];
 
 pub(super) fn link(app: &StemApp) -> Rc<Link> {
     app.capture_link().cloned().expect("a growing song")
@@ -1556,6 +1563,86 @@ async fn done_of_a_trimmed_capture_makes_the_overviews_of_the_kept_frames() {
         "the overviews of the kept frames: {:?}",
         meta.stem_overviews
     );
+}
+
+/// M5 of `plans/active/play-while-stemming-files.md` (D3): a stem that is
+/// muted before the end stays muted on the same player.  The mix lane of
+/// the kept song first shows the mix of the sources, from the overviews.
+/// The follower starts with that recipe, so it then makes the mix as
+/// heard, with no piano.
+#[wasm_bindgen_test]
+async fn the_mix_lane_follows_a_mute_of_before_the_end() {
+    const PIANO: usize = 5;
+    let mute = |app: &mut StemApp, _: &str| {
+        app.params.as_ref().expect("params").set_muted(PIANO, true);
+    };
+    let Some(end) = end_around(
+        Order::StopThenDone,
+        6,
+        (false, false),
+        false,
+        None,
+        Tail::Sound,
+        Some(&mute),
+    )
+    .await
+    else {
+        return;
+    };
+    let Ended {
+        mut app,
+        params,
+        frames,
+        ..
+    } = end;
+    let now = app.params.clone().expect("params");
+    assert!(Arc::ptr_eq(&now, &params), "the control: the same player");
+    assert!(params.is_muted(PIANO), "the control: the mute stays");
+    let shown_first = app
+        .mix_follower
+        .as_ref()
+        .and_then(|follower| follower.shown().cloned());
+    let columns_first = app.lanes[0].columns.clone();
+    crate::playback_tests::follow_to_the_end(&mut app).await;
+    let shown = app
+        .mix_follower
+        .as_ref()
+        .and_then(|follower| follower.shown().cloned());
+    let columns = app.lanes[0].columns.clone();
+    store::test_wipe().await;
+    assert!(
+        !columns_first.is_empty(),
+        "the control: the mix lane shows a mix before the follower runs"
+    );
+    assert_eq!(
+        shown_first.as_ref().map(|recipe| recipe.gains()),
+        Some(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0][..]),
+        "the follower starts with the mix of the sources"
+    );
+    assert_eq!(
+        shown.as_ref().map(|recipe| recipe.gains()),
+        Some(&[1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0][..]),
+        "the follower shows the mix as heard"
+    );
+    // The stems of `plant_parts`, as their 16-bit files hold them, less
+    // the piano.
+    let heard: Vec<Vec<f32>> = (0..PIANO)
+        .map(|k| {
+            let level = 0.05 * (k + 1) as f32;
+            let wave: Vec<f32> = (0..frames)
+                .map(|i| level * (0.01 * i as f32).sin())
+                .collect();
+            crate::separation_tests::as_16_bits(&wave)
+        })
+        .collect();
+    let sides: Vec<&[f32]> = heard.iter().map(Vec::as_slice).collect();
+    let mix = dsp::mix(&sides, &[1.0; PIANO]);
+    let (want, _) = engine::overview::lane_columns(&mix, &mix);
+    assert!(
+        columns == want,
+        "the mix lane has the columns of the mix as heard"
+    );
+    assert!(columns != columns_first, "the control: the columns changed");
 }
 
 /// Test 7 of M2 of graphs-while-live, in the page: a `usize` has 32 bits

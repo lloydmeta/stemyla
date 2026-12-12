@@ -1348,7 +1348,7 @@ pub(super) fn starts_in_time(start: Option<f64>) -> bool {
 /// Whether `line` ends the wait for the end with the same player: the kept
 /// line, or a page error.
 pub(super) fn ends_the_keep(line: &str) -> bool {
-    line.contains("listen: the capture is kept with the same player") || super::is_page_error(line)
+    line.contains("song: kept with the same player") || super::is_page_error(line)
 }
 
 /// Whether "Go live" left a lag from [`LEAST_GO_LIVE_LAG_SECS`] to
@@ -1600,7 +1600,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
     p.check(
         kept.as_deref()
             .is_some_and(|l| l.contains("the same player, 7 lanes")),
-        &format!("the capture is kept with the same player: {kept:?}"),
+        &format!("the song is kept with the same player: {kept:?}"),
     );
     let ended = p.wait_for(stop, 120, "the end of playback", |l| {
         stopped_at(l).is_some()
@@ -2181,11 +2181,9 @@ mod tests {
         assert!(!a_memory_line_of_a_separation("at the separation's end"));
         assert!(shows_six_stems("song: 7 lanes shown"));
         assert!(shows_six_stems(
-            "console.info: listen: the capture is kept with the same player, 7 lanes"
+            "console.info: song: kept with the same player, 7 lanes"
         ));
-        assert!(!shows_six_stems(
-            "listen: the capture is kept with the same player, 1 lanes"
-        ));
+        assert!(!shows_six_stems("song: kept with the same player, 1 lanes"));
         assert!(!shows_six_stems("song: 7 frames"), "not a lanes line");
         assert!(newer_stems(&json!({"generation": 2}), 1.0));
         assert!(!newer_stems(&json!({"generation": 1}), 1.0));
@@ -2388,9 +2386,8 @@ mod tests {
         assert!(!lag_in_band(Some(MOST_GO_LIVE_LAG_SECS + 0.1)));
         assert!(!lag_in_band(None));
 
-        assert!(ends_the_keep(
-            "listen: the capture is kept with the same player, 7 lanes"
-        ));
+        assert!(ends_the_keep("song: kept with the same player, 7 lanes"));
+        assert!(!ends_the_keep("song: 7 lanes shown"));
         assert!(ends_the_keep("PAGE ERROR: lloyd"));
         assert!(!ends_the_keep("listen: stored 294400 frames"));
 

@@ -1430,11 +1430,72 @@ fn an_open_in_flight_at_the_click_of_a_capture_does_not_show() {
     assert_eq!(app.grows(), listen::Grows::Capture, "the song still grows");
     assert_eq!(
         sep::song_names(&app),
-        listen::growing::CAPTURE_LANES,
+        super::growing::CAPTURE_LANES,
         "the growing song of the capture still shows"
     );
     assert_eq!(app.status, status, "the status is that of the capture");
     assert_eq!(app.song_name.as_deref(), Some(NAME), "the name too");
+}
+
+/// M5 (D2), a pin: an open of another session is not the end of the live
+/// song of a file.  The song of that session has the lane names of the
+/// live song, and each of its lanes is a stored lane.  The live state
+/// drops, and the song opens with a new player.
+#[wasm_bindgen_test]
+async fn an_open_of_another_session_is_not_the_end_of_the_live_song() {
+    let (mut app, id, core) = live_app(Source::OneInMemory).await;
+    let other = "1792640000777";
+    let store = app.lane_store.clone().expect("a lane store");
+    let stems = live_names().iter().map(|name| tone_stem(name)).collect();
+    let files = live_names()
+        .iter()
+        .map(|name| {
+            let path = format!("sessions/{other}/decoded/{name}.f32");
+            Some(crate::store_meta::LaneFile::f32(path, sep::FRAMES))
+        })
+        .collect();
+    let song = Song {
+        sample_rate: 44_100,
+        frames: sep::FRAMES,
+        stems,
+    };
+    let song = Shown::with_files(song, files, &store);
+    let stored = song.lanes.iter().all(|lane| lane.audio.file().is_some());
+    let serial = app.song_serial;
+    let token = app.next_open();
+    let opened = crate::Opened {
+        song,
+        session: Some(other.into()),
+        ..crate::Opened::in_memory(
+            Song {
+                sample_rate: 44_100,
+                frames: 0,
+                stems: Vec::new(),
+            },
+            None,
+            Some("beachape".into()),
+        )
+    };
+    app.pending.borrow_mut().put_song(token, Ok(opened));
+    app.apply_inbox(&egui::Context::default());
+    let after = (app.grows(), sep::song_names(&app), app.session.clone());
+    let new_player = match &app.params {
+        Some(params) => !std::sync::Arc::ptr_eq(params, &core.params),
+        None => false,
+    };
+    let opened_anew = app.song_serial != serial;
+    // The open makes its session current in a task.
+    sep::sleep(100).await;
+    sep::finish(app, &id).await;
+    crate::store::test_wipe().await;
+    assert!(stored, "the control: each lane of the song is stored");
+    assert_eq!(
+        after,
+        (listen::Grows::No, live_names(), Some(other.to_string())),
+        "the song of the other session shows, and does not grow"
+    );
+    assert!(new_player, "the song has a new player");
+    assert!(opened_anew, "the song opened as another song");
 }
 
 /// D5, a pin (review round 3 of M4, finding 3-2): the live song opens only

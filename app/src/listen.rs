@@ -1413,6 +1413,43 @@ impl Carried {
     }
 }
 
+/// How the growing song ends for a kept song (M5 of
+/// `docs/plans/active/play-while-stemming-files.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrowingEnd {
+    /// The song is not the end of the growing song.
+    NotTheEnd,
+    /// The lanes of the kept song go on the player of the growing song.
+    SamePlayer,
+    /// The kept song opens with a new player.
+    NewPlayer,
+}
+
+impl GrowingEnd {
+    /// The end of a growing song that shows the lanes `shown`, for its
+    /// kept song `kept`.  `failed` says that the core of the growing song
+    /// failed.  The same player stays on one condition.  The core did not
+    /// fail.  The lane names of `kept` are `shown`.  Each stem lane of
+    /// `kept` is a stored lane.  The stem lanes are those with a name of
+    /// `stem_protocol::STEMS`.
+    ///
+    /// Reason for the stored part: the reader of the growing song keeps
+    /// the `.part` path of a stem that did not move, and that stem comes
+    /// in memory.  The shown lane and the reader would then differ.
+    pub fn of(failed: bool, shown: &[&str], kept: &Shown) -> Self {
+        let stems_stored = kept
+            .lanes
+            .iter()
+            .filter(|lane| stem_protocol::STEMS.contains(&lane.name.as_str()))
+            .all(|lane| lane.audio.file().is_some());
+        if !failed && kept.names() == shown && stems_stored {
+            GrowingEnd::SamePlayer
+        } else {
+            GrowingEnd::NewPlayer
+        }
+    }
+}
+
 /// The frames that a lanes view that ends at the frame `end` spans: at
 /// least 1.  The view of a capture's growing song ends at the live edge.
 pub fn view_frames(end: u64) -> u64 {
@@ -2456,6 +2493,110 @@ mod tests {
         assert_eq!(kept[..5], want[..5]);
         // With no stored lane after the stems, the reader has only stems.
         assert_eq!(kept_lane_paths(&names, &paths, part, []), want[..6]);
+    }
+
+    /// The names of the lanes of a growing song with an "original".
+    const LIVE_LANES: [&str; 7] = [
+        "bass", "drums", "other", "vocals", "guitar", "piano", "original",
+    ];
+
+    /// A kept song of 1,000 frames: the 6 stems as stored lanes, then each
+    /// lane of `others` in memory.
+    fn kept_song(others: &[&str]) -> Shown {
+        let store: Rc<dyn LaneStore> = crate::lane_store::MemoryStore::new();
+        let in_memory = |name: &&str| ShownLane {
+            name: name.to_string(),
+            audio: LaneAudio::Memory {
+                left: vec![0.0; 1_000].into(),
+                right: vec![0.0; 1_000].into(),
+            },
+        };
+        Shown {
+            sample_rate: 44_100,
+            frames: 1_000,
+            lanes: growing_stem_lanes(1_000, &store)
+                .into_iter()
+                .chain(others.iter().map(in_memory))
+                .collect(),
+            mix_overview: None,
+        }
+    }
+
+    /// M5 of `plans/active/play-while-stemming-files.md` (D2): the same
+    /// player stays for equal lane names with each stem stored.  An
+    /// "original" in memory does not change that.
+    #[test]
+    fn the_same_player_stays_for_equal_names_with_each_stem_stored() {
+        let kept = kept_song(&["original"]);
+        assert_eq!(kept.names(), LIVE_LANES, "the control");
+        assert_eq!(
+            GrowingEnd::of(false, &LIVE_LANES, &kept),
+            GrowingEnd::SamePlayer
+        );
+        let no_original = kept_song(&[]);
+        assert_eq!(
+            GrowingEnd::of(false, &LIVE_LANES[..6], &no_original),
+            GrowingEnd::SamePlayer,
+            "a song with no original"
+        );
+    }
+
+    /// D2: a kept song with other lane names opens with a new player.
+    #[test]
+    fn other_lane_names_give_a_new_player() {
+        let kept = kept_song(&["original"]);
+        assert_eq!(
+            GrowingEnd::of(false, &LIVE_LANES[..6], &kept),
+            GrowingEnd::NewPlayer,
+            "the kept song has one lane more"
+        );
+        assert_eq!(
+            GrowingEnd::of(false, &LIVE_LANES, &kept_song(&["acme"])),
+            GrowingEnd::NewPlayer,
+            "another name"
+        );
+        let mut swapped = kept_song(&["original"]);
+        swapped.lanes.swap(0, 1);
+        assert_eq!(
+            GrowingEnd::of(false, &LIVE_LANES, &swapped),
+            GrowingEnd::NewPlayer,
+            "another order"
+        );
+        assert_eq!(
+            GrowingEnd::of(false, &[], &kept),
+            GrowingEnd::NewPlayer,
+            "no shown lane"
+        );
+    }
+
+    /// D2: a stem lane in memory is a stem that did not move.  The kept
+    /// song then opens with a new player.
+    #[test]
+    fn a_stem_in_memory_gives_a_new_player() {
+        for stem in 0..6 {
+            let mut kept = kept_song(&["original"]);
+            kept.lanes[stem].audio = LaneAudio::Memory {
+                left: vec![0.0; 1_000].into(),
+                right: vec![0.0; 1_000].into(),
+            };
+            assert_eq!(kept.names(), LIVE_LANES, "the control");
+            assert_eq!(
+                GrowingEnd::of(false, &LIVE_LANES, &kept),
+                GrowingEnd::NewPlayer,
+                "{} in memory",
+                LIVE_LANES[stem]
+            );
+        }
+    }
+
+    /// D2: a core that failed gives a new player.
+    #[test]
+    fn a_failed_core_gives_a_new_player() {
+        let kept = kept_song(&["original"]);
+        assert_eq!(
+            GrowingEnd::of(true, &LIVE_LANES, &kept),
+            GrowingEnd::NewPlayer
+        );
     }
 
     /// M2 of `plans/active/play-while-stemming-files.md`: one builder makes
