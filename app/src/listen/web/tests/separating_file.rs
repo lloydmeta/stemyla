@@ -46,7 +46,11 @@ fn separating_app() -> (StemApp, Rc<StemGrowth>) {
         &stem_names(),
         &Peaks::Columns(stem_peaks(0, STORED / 256)),
     );
-    app.load_song_with(shown, Some(Rc::clone(&core)));
+    let growing = crate::Growing {
+        core: Rc::clone(&core),
+        status: "The stems grow".into(),
+    };
+    app.load_song_with(shown, Some(growing));
     app.growing = Some(LiveSong::File {
         core: Rc::clone(&core),
     });

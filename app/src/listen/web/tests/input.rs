@@ -472,7 +472,7 @@ async fn with_no_set_sink_id_the_stems_wait_for_the_stop() {
     let play_before_the_stop = app.play_enabled();
     let off_text_before_the_stop = app.play_off_text();
     let playing_before_the_stop = params.playing.load(Relaxed);
-    let row = app.growing_row().expect("the row of the growing song");
+    let row = app.capture_row().expect("the row of the growing song");
     let capture_warnings = app
         .listening_row()
         .map(|row| row.warnings())

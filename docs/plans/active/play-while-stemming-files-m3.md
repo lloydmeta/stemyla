@@ -194,7 +194,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `the_core_of_a_capture_is_armed_only_with_live_stems` (`app/src/listen/web/tests/input.rs`): pin, shown to fail.  It passed before the change.  With `Start::Armed` for each source in `begin_capture_separation`, it fails with "assertion `left == right` failed: an input, no setSinkId", left `(Armed, true)`, right `(Cancelled, false)`.
   * `playback::Growth::new` and `StemGrowth::new` take the start state.  `Link::new` takes no `live_stems` and calls no `cancel_start`.
   * After the change, each wasm test of `app` whose name holds an "a" passed in Chrome: 431 passed, 4 filtered out.
-* [ ] Step 3: the status and the names.
+* [x] Step 3: the status and the names.  Done 2026-12-12.
+  * `the_status_of_a_capture_with_no_reader_keeps_its_text_and_its_note` (`app/src/listen/web/tests/growing.rs`): pin, shown to fail.  It passed before the change.  With a head of `song_text` for each song in `load_song_with`, it fails with "assertion `left == right` failed", left "7 stems, 3043.5 s at 44100 Hz.  Its stored lanes play silent: they do not fit the read-ahead buffer.", right "Stems of the captured tab.  Its stored lanes play silent: they do not fit the read-ahead buffer.".
+  * `load_song_with` takes the head of the status with the core, in the struct `Growing`.  The field `growing_source` left.  The new names are `capture_row`, `follow_capture` and `TAB_GROWING_STATUS`.
+  * After the change, each wasm test of `listen::` passed in Chrome: 145 passed.  The acceptance grep of the old names finds nothing.
 * [ ] Step 4: the paths.
 * [ ] Step 5: the lanes of the song of M2.
 * [ ] Step 6: the separator.
@@ -223,6 +226,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): each of the 5 asserts of `separated_names` leaves, and no literal list is new (D1).  Reason: each test already has its names: one literal list of 7, or `names()[6..]` with `assert_the_stems_grow`, which compares `names()[..6]` with `stem_protocol::STEMS`, or `names()` with `STEMS`.
 * 2026-12-12, agent (the implementer): `Link::new` sets its `live_stems` to `core.growth.start() != Start::Cancelled` (D2).  Reason: the link keeps the fact of the time when it is made, since a later press of Play also gives `Start::Cancelled`.
 * 2026-12-12, agent (the implementer): each test that made a core with no capture's choice gives `Start::Armed`, the state of before.  The helper of `separating_file.rs` gives `Start::Cancelled`, since its core is that of a file.
+* 2026-12-12, agent (the implementer): the parameter `growing` of `load_song_with` is the private struct `Growing { core, status }` of `app/src/lib.rs` (D3).  Reason: two named fields say what each part is, and a native build keeps its empty type.  One function, `growing_parts`, gives the controls and the head of the status for each target.
+* 2026-12-12, agent (the implementer): `listen::Source::growing_status` keeps its name (D3).  Reason: it is a method of the route of a capture, so its receiver names the capture.
 
 ## Outcomes and retrospective
 

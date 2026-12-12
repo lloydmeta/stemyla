@@ -494,23 +494,31 @@ struct MemoryInput {
 #[cfg(target_arch = "wasm32")]
 type StemLanes = (Vec<ShownLane>, Option<std::rc::Rc<lanes::Overview>>);
 
-/// The core of a growing song (M1 of
-/// `docs/plans/active/play-while-stemming-files.md`), with its controls and
-/// the state of its reader.  Web only: a native build has no growing song.
+/// What the open of a growing song takes.  Web only: a native build has
+/// no growing song.
 #[cfg(target_arch = "wasm32")]
-type Growing = std::rc::Rc<listen::growing::StemGrowth>;
+struct Growing {
+    /// The core of the song (M1 of
+    /// `docs/plans/active/play-while-stemming-files.md`), with its controls
+    /// and the state of its reader.
+    core: std::rc::Rc<listen::growing::StemGrowth>,
+    /// The head of the status line of the song.  The notes of the open
+    /// follow it.
+    status: String,
+}
 #[cfg(not(target_arch = "wasm32"))]
 type Growing = std::convert::Infallible;
 
-/// The controls of the growing song of `growing`: those of its core.
+/// The controls of the growing song of `growing`, which are those of its
+/// core, and the head of its status line.
 #[cfg(target_arch = "wasm32")]
-fn growing_params(growing: &Growing) -> Arc<SharedParams> {
-    Arc::clone(&growing.params)
+fn growing_parts(growing: &Growing) -> (Arc<SharedParams>, String) {
+    (Arc::clone(&growing.core.params), growing.status.clone())
 }
 
 /// A native build has no growing song, so it has no value to give.
 #[cfg(not(target_arch = "wasm32"))]
-fn growing_params(growing: &Growing) -> Arc<SharedParams> {
+fn growing_parts(growing: &Growing) -> (Arc<SharedParams>, String) {
     match *growing {}
 }
 
@@ -1741,8 +1749,6 @@ pub struct StemApp {
     /// end (M3 of listen-along).
     #[cfg(target_arch = "wasm32")]
     growing: Option<listen::growing::LiveSong>,
-    /// The route of the growing song, for its status line (M4).
-    growing_source: listen::Source,
     /// The label of the device that the live output plays on, after a
     /// capture set its sink (M4).  `None` for the default device.  The
     /// status line names it.
@@ -2520,7 +2526,6 @@ impl Default for StemApp {
             capture_unstored: None,
             #[cfg(target_arch = "wasm32")]
             growing: None,
-            growing_source: listen::Source::Tab,
             sink_label: None,
             #[cfg(target_arch = "wasm32")]
             saving: None,
@@ -2988,8 +2993,9 @@ impl StemApp {
 
     /// [`Self::load_song`], as a growing song when `growing` is given (M3
     /// of listen-along).  The player and the reader then take the controls
-    /// and the reader state of that core, which set `growing` and the
+    /// and the reader state of its core, which set `growing` and the
     /// ready count.  The caller makes the core with the lanes of `song`.
+    /// The status line starts with the text that the caller gives.
     fn load_song_with(&mut self, song: Shown, growing: Option<Growing>) {
         // `e2e capture-separate` reads the lanes of the shown song here.
         log::info!("song: {} lanes shown", song.lanes.len());
@@ -3012,9 +3018,14 @@ impl StemApp {
         }
         let song = std::rc::Rc::new(song);
         let mix_shown = self.make_lanes(&song);
-        let params = growing.as_ref().map_or_else(
-            || Arc::new(SharedParams::new(song.lanes.len())),
-            growing_params,
+        // A growing song says its state in the status row, not the length
+        // of the song (M3).
+        let (params, status) = growing.as_ref().map_or_else(
+            || {
+                let params = Arc::new(SharedParams::new(song.lanes.len()));
+                (params, song_text(&song))
+            },
+            growing_parts,
         );
         debug_assert_eq!(
             params.stems.len(),
@@ -3044,13 +3055,7 @@ impl StemApp {
         {
             self.saving = None;
         }
-        // A growing song says its state in the status row, not the length
-        // of the capture's limit (M3).
-        self.status = if growing.is_some() {
-            self.growing_source.growing_status().to_string()
-        } else {
-            song_text(&song)
-        };
+        self.status = status;
         let sources = self.lane_sources(&song, &params, growing);
         let player = Player::with_sources(
             song.sample_rate,
@@ -3104,7 +3109,7 @@ impl StemApp {
                 Arc::clone(params),
                 self.pending.clone(),
                 self.ctx.clone(),
-                growing.map(|core| std::rc::Rc::clone(&core.growth)),
+                growing.map(|growing| std::rc::Rc::clone(&growing.core.growth)),
             );
             let Some((playback, stored)) = started else {
                 let protected = song.has_stored_lane().then(|| self.session.clone());
@@ -5156,7 +5161,7 @@ impl StemApp {
         };
         let listening = self.listening_row();
         // A growing song keeps its row after the stop, until its end (M3).
-        let growing = self.growing_row();
+        let growing = self.capture_row();
         if listening.is_none() && growing.is_none() {
             return;
         }
@@ -5198,10 +5203,11 @@ impl StemApp {
         })
     }
 
-    /// What the status row says of the growing song, if one grows.
+    /// What the status row says of the growing song of a capture, if one
+    /// grows.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn growing_row(&self) -> Option<listen::GrowingRow> {
+    fn capture_row(&self) -> Option<listen::GrowingRow> {
         let (link, params, song) = (
             self.capture_link()?,
             self.params.as_ref()?,
@@ -5270,7 +5276,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn listen_dialog(&mut self, ctx: &egui::Context) {
-        self.follow_growing(ctx);
+        self.follow_capture(ctx);
         match &mut self.listen {
             ListenStage::Asking => match listen::dialog(ctx, Self::listen_offer()) {
                 listen::DialogOutcome::Open => {}
@@ -5590,7 +5596,6 @@ impl StemApp {
         self.session = None;
         self.song_changes();
         self.drop_save_sources();
-        self.growing_source = source;
         let shown = listen::growing::capture_shown(&store);
         let start = if listen::live_stems(source, listen::devices::has_sink_id()) {
             playback::Start::Armed
@@ -5598,7 +5603,11 @@ impl StemApp {
             playback::Start::Cancelled
         };
         let core = listen::growing::StemGrowth::new(shown.lanes.len(), start);
-        self.load_song_with(shown, Some(std::rc::Rc::clone(&core)));
+        let growing = Growing {
+            core: std::rc::Rc::clone(&core),
+            status: source.growing_status().to_string(),
+        };
+        self.load_song_with(shown, Some(growing));
         let link = std::rc::Rc::new(listen::growing::Link::new(
             core,
             earlier,
@@ -5622,11 +5631,12 @@ impl StemApp {
         Some(feed)
     }
 
-    /// The frame after the first sound of a growing song: the page names
-    /// its session, so Forget is off for it (`store::protected`).
+    /// The frame after the first sound of the growing song of a capture:
+    /// the page names its session, so Forget is off for it
+    /// (`store::protected`).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn follow_growing(&mut self, ctx: &egui::Context) {
+    fn follow_capture(&mut self, ctx: &egui::Context) {
         // A failure after the stop comes from `onmessage`: the end may be
         // due in a frame.
         if let Some(link) = self.capture_link() {

@@ -156,6 +156,21 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     assert!(app.playback.as_ref().is_some_and(|p| p.growth.is_some()));
 }
 
+/// M3 of `plans/active/play-while-stemming-files.md` (D3): the status of a
+/// capture whose lanes get no reader is the text of the capture, then the
+/// note that its stored lanes play silent.
+#[wasm_bindgen_test]
+fn the_status_of_a_capture_with_no_reader_keeps_its_text_and_its_note() {
+    let (mut app, _posts) = ready_app();
+    crate::playback::refuse_for_test(true);
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    crate::playback::refuse_for_test(false);
+    assert_eq!(
+        app.status,
+        format!("Stems of the captured tab.  {}", crate::PLAYS_SILENT)
+    );
+}
+
 /// M1 of `plans/active/play-while-stemming-files.md`: the open of a growing
 /// song takes the controls and the reader state of its core.  A core that
 /// has a `stored` before the open keeps its ready count through the open.
@@ -171,7 +186,11 @@ fn the_open_of_a_growing_song_takes_the_controls_of_its_core() {
         &stem_names(),
         &Peaks::Columns(Vec::new()),
     );
-    app.load_song_with(shown, Some(Rc::clone(&core)));
+    let growing = crate::Growing {
+        core: Rc::clone(&core),
+        status: "The stems grow".into(),
+    };
+    app.load_song_with(shown, Some(growing));
     let params = app.params.clone().expect("params");
     assert!(Arc::ptr_eq(&params, &core.params), "the core's params");
     assert_eq!(
@@ -288,7 +307,7 @@ async fn the_link_sets_the_start_from_the_time_of_chunk_0() {
     const TOLERANCE_MS: f64 = 15.0;
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
-    let step = app.growing_row().expect("a row").step;
+    let step = app.capture_row().expect("a row").step;
     let progress = |done| Reply::Progress {
         done,
         total: 9,
@@ -369,22 +388,22 @@ fn the_status_row_of_a_growing_song_follows_its_edges() {
     let (mut app, _posts) = ready_app();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     link(&app).grow(441_000);
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     assert_eq!(row.live, 441_000);
     assert_eq!(row.edge, 0);
     assert!(row.armed && row.growing && !row.playing && !row.failed);
     assert_eq!(row.step, 294_400, "the default chunk and overlap");
     assert_eq!(app.capture_live(), Some(441_000), "the lanes view spans it");
     deliver(&app, stored(300_000, usize::MAX));
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     assert_eq!(row.edge, 294_912, "the ready count in whole blocks");
     assert_eq!(
         app.status,
-        listen::GROWING_STATUS,
+        listen::TAB_GROWING_STATUS,
         "the status row says the state, not the limit"
     );
     link(&app).fail();
-    assert!(app.growing_row().expect("a row").failed);
+    assert!(app.capture_row().expect("a row").failed);
 }
 
 /// The session of the first sound in the tests of the music.
@@ -399,12 +418,12 @@ fn the_status_row_counts_the_music_from_the_first_sound() {
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let link = link(&app);
     link.grow(441_000);
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     assert_eq!(row.music, 441_000, "the live edge before the first sound");
     let at = crate::listen::growing::now_ms() - 20_000.0;
     link.first_sound(MUSIC_SESSION, Some(at));
     let least = listen::music_frames(crate::listen::growing::now_ms() - at);
-    let row = app.growing_row().expect("a row");
+    let row = app.capture_row().expect("a row");
     let most = listen::music_frames(crate::listen::growing::now_ms() - at);
     assert!(
         (least..=most).contains(&row.music),
@@ -434,7 +453,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
     );
     late.stop();
     assert_eq!(
-        app.growing_row().expect("a row").music,
+        app.capture_row().expect("a row").music,
         441_000,
         "the music after a late stop: the captured part"
     );
@@ -448,7 +467,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
         Some(crate::listen::growing::now_ms() - 5_000.0),
     );
     link.stop();
-    let at_stop = app.growing_row().expect("a row").music;
+    let at_stop = app.capture_row().expect("a row").music;
     assert!(
         (220_000..441_000).contains(&at_stop),
         "the music at the stop: {at_stop}"
@@ -457,7 +476,7 @@ async fn the_music_stops_at_the_stop_of_the_capture() {
     let passed = wait_until(|| crate::listen::growing::now_ms() - stopped >= 50.0, 1_000).await;
     assert!(passed, "50 ms passed");
     assert_eq!(
-        app.growing_row().expect("a row").music,
+        app.capture_row().expect("a row").music,
         at_stop,
         "the music 50 ms after the stop"
     );

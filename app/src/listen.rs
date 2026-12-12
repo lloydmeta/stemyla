@@ -240,10 +240,10 @@ impl Source {
         }
     }
 
-    /// The status line of a growing song.
+    /// The status line of the growing song of a capture from this route.
     pub fn growing_status(self) -> &'static str {
         match self {
-            Source::Tab => GROWING_STATUS,
+            Source::Tab => TAB_GROWING_STATUS,
             Source::Input => INPUT_GROWING_STATUS,
         }
     }
@@ -1277,9 +1277,9 @@ pub const GO_LIVE_BUTTON: &str = "Go live";
 /// The label of the band of a stem lane between the playable edge and the
 /// live edge.
 pub const SEPARATING_LABEL: &str = "separating";
-/// The status line of a growing song, before ", playing on" and the
-/// output.  The status row says its state.
-pub const GROWING_STATUS: &str = "Stems of the captured tab";
+/// The status line of the growing song of a tab capture, before
+/// ", playing on" and the output.  The status row says its state.
+pub const TAB_GROWING_STATUS: &str = "Stems of the captured tab";
 /// The text of a growing song after its stems failed.
 pub const STEMS_FAILED_TEXT: &str = "The separation stopped, so this capture keeps no stems.";
 
@@ -3318,7 +3318,7 @@ mod tests {
     #[test]
     fn the_growing_texts() {
         assert_eq!(GO_LIVE_BUTTON, "Go live");
-        assert_eq!(GROWING_STATUS, "Stems of the captured tab");
+        assert_eq!(TAB_GROWING_STATUS, "Stems of the captured tab");
         assert_eq!(SEPARATING_LABEL, "separating");
         assert_eq!(
             STEMS_FAILED_TEXT,
@@ -3640,7 +3640,7 @@ mod tests {
         assert_eq!(tab.silent_text(), SILENT_TEXT);
         assert_eq!(tab.voice_processing_text(), VOICE_PROCESSING_TEXT);
         assert_eq!(tab.nothing_captured_text(), NOTHING_CAPTURED_TEXT);
-        assert_eq!(tab.growing_status(), GROWING_STATUS);
+        assert_eq!(tab.growing_status(), TAB_GROWING_STATUS);
     }
 
     /// M4: the texts of a tab with no sound name no browser.
