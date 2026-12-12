@@ -229,7 +229,13 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_preview_stays_from_done_until_the_stems_show`, an existing test that now runs with a core: when `separation_stored` drops the job's value, it fails with "assertion `left == right` failed: the preview stays after done", left `(None, 0)`, right the 345 columns of each stem and 6.
   * Existing tests in the place of new ones, each now with a core on the storage path: `a_failed_separation_leaves_no_preview` (an error), `unstored_starts_a_new_preview_on_the_memory_path` (`unstored`), `a_stop_of_the_worker_leaves_no_preview` (the reset and the stop of the worker), `a_new_song_or_a_stop_after_done_leaves_no_preview`.
 * [x] Step 8: the docs.  Done 2026-12-12, in the commits of the steps that made them wrong.  `docs/ARCHITECTURE.md` has the stem graphs, the sinks, the repaint, the start state and the paths function.  The comment of `listen::separating_shown` names the M4 section.  The module doc of `app/src/listen/growing.rs` says who makes a core.  `cargo run -p xtask -- docs-check` passes.
-* [ ] Step 9: the checks.
+* [x] Step 9: the checks.  Done 2026-12-12, on the M2 Pro, at `a8bbe85`.
+  * `cargo run -p xtask -- check --tier push`: 12 passed.  It ran at `94ff1b9`; the commit after it changes only this plan.  `STEMYLA_PERF_WEIGHTS` was not set, so the perf gate did not run.
+  * `cargo run -p xtask -- web-test --browser chrome`: each crate passed.  `app`: 444 passed.
+  * `cargo run -p xtask -- web-test --browser safari`: each crate passed.  `app`: 444 passed.
+  * `(cd app && trunk build --release)`: passed.
+  * `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with `--weights third_party/models/bs_roformer_sw.f16.safetensors`: each passed.  The adapter is "apple metal-3, fallback adapter no".
+  * The acceptance greps: no message changes, no old name, no cancel after the fact, no `capture_path` in `keep_stored_now`, no new call of `set_ready`, and no change of `app/tests/snapshots` or `engine`.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
