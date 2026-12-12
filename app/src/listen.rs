@@ -2248,9 +2248,10 @@ pub fn separating_mix_file(source: &Shown, folder: &str) -> Option<LaneFile> {
 /// For a source of several lanes in memory, the "original" is a new mix of
 /// the song's length in memory (MEM-1).  Reason: it is the "original" of
 /// `with_original_files`, which makes a new mix at each call.
-/// `show_separated` makes an equal mix at the end of each separation of
-/// such a song.  The M4 section of
-/// `docs/plans/active/play-while-stemming-files.md` says which one stays.
+/// The live song keeps that one mix.  At `done`, the separated song takes
+/// the "original" lane of the live song, so `show_separated` makes no
+/// second mix.  A restore drops the live song with its mix (M4 of
+/// `docs/plans/active/play-while-stemming-files.md`).
 ///
 /// The mix of the song is the mix of `source`, so the song has the mix
 /// overview of `source`.  When `source` has none and the "original" lane is

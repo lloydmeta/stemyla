@@ -2857,16 +2857,10 @@ impl StemApp {
         }
     }
 
-    /// The core of the job that runs, if the job has one.
+    /// The core of the job that runs, if the job has one.  A change of the
+    /// song and the open of the live song each take it out of the job.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the open of M4 of play-while-stemming-files reads the playable edge of this core"
-        )
-    )]
     fn job_core(&self) -> Option<&std::rc::Rc<listen::growing::StemGrowth>> {
         match self.separating.as_ref()?.graphs.as_ref()? {
             listen::StemGraphs::Core { core, .. } => Some(core),
@@ -2889,16 +2883,10 @@ impl StemApp {
     ///
     /// The lane count of the song is that of `core`: no change of the song
     /// keeps the core in the job ([`Self::song_changes`]).  A job with a
-    /// core has a song and a session, and the page has a lane store.
+    /// core has a song and a session, and the page has a lane store.  The
+    /// one caller is the check of the open in [`Self::poll_separator`].
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the check of the open of step 8 of M4 of play-while-stemming-files calls it"
-        )
-    )]
     fn open_live_song(&mut self, core: std::rc::Rc<listen::growing::StemGrowth>) {
         let (Some(before), Some(id), Some(store)) = (
             self.song.clone(),
@@ -6389,9 +6377,13 @@ impl StemApp {
     /// Applies messages from the separation worker.  The order is: the
     /// event loop; the check of the restore of a live song that failed;
     /// the stems of `done`, on the memory path or the storage path; the
-    /// retry after `unstored`.  So a failure text of the event loop is the
-    /// status that the restore keeps, and the retry after `unstored` reads
-    /// the song of before.
+    /// retry after `unstored`; the check of the open of the live song.  So
+    /// a failure text of the event loop is the status that the restore
+    /// keeps, and the retry after `unstored` reads the song of before.  A
+    /// `done` of this frame takes the job before the check of the open, so
+    /// no live song opens for it, as in a hidden tab.  The job of the open
+    /// song has a core only while that song shows
+    /// ([`Self::song_changes`]).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn poll_separator(&mut self, ctx: &egui::Context) {
@@ -6584,6 +6576,17 @@ impl StemApp {
         }
         if let Some(text) = unstored {
             self.separation_unstored(text);
+        }
+        // The check of the open of the live song (D5 of M4 of
+        // play-while-stemming-files).  The stems of the job can play: its
+        // core has a playable edge above 0.  An open ends a save, so the
+        // open waits for a save that runs.
+        let playable = self
+            .job_core()
+            .filter(|core| core.params.playable_edge(u64::MAX) > 0)
+            .cloned();
+        if let Some(core) = playable.filter(|_| self.saving.is_none()) {
+            self.open_live_song(core);
         }
     }
 

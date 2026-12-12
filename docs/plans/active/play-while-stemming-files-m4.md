@@ -288,7 +288,17 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_end_with_no_live_song_keeps_only_the_playhead`: with a `take_live_end` that carries the whole state for each end, it fails with "assertion `left == right` failed: only the playhead", left `(Some(12345), true, Some((1000, 2000)))`, right `(Some(12345), false, None)`.
     * `a_reset_does_not_fail_the_core_of_a_capture`: with a `fail_live_file` that fails the core of each growing song, it fails with "the core of the capture did not fail", from its `assert!`.
   * With the code of the commit, the 131 wasm tests of `app` whose name holds "separat" passed in Chrome.
-* [ ] Step 8: the check of the open.
+* [x] Step 8: the check of the open.  Done 2026-12-12.  From this commit, the page opens the live song.
+  * The check is last in `poll_separator`: the job has a core whose playable edge is above 0, and no save runs.  `job_core` and `open_live_song` have no `expect(dead_code)`.  The doc comment of `poll_separator` states the order one time.
+  * The helper `open` of `separating_file.rs` runs one frame (`poll_separator`, then `apply_inbox`), and calls no `open_live_song`.  So each test of steps 5 to 7 goes through the check.
+  * With the helper through a frame and no check of the open, 14 tests of `separating_file` failed, each on an assert or on an `expect` of its setup.  `the_open_shows_the_stems_as_live_lanes_that_the_reader_reads` is the test "after a `stored` and one frame, the live song is open".  It failed with "assertion `left == right` failed: the stems, then the original", left `["acme"]`, right the 6 stems and "original".
+  * `the_open_waits_for_a_save_that_runs`: failed first, with no check, with "assertion `left == right` failed: the open after the save ended", left `(false, ["acme"])`, right `(true, [the 6 stems and "original"])`.  With a check that does not read `saving`, it fails with "assertion `left == right` failed: no open while the save runs, and the save goes on", left `(File, false, false)`, right `(No, true, true)`.
+  * Pins, each shown to fail:
+    * A `stored` and a `done` in the queue of one frame open no live song: `the_end_with_no_live_song_keeps_only_the_playhead`.  With the check before the event loop, it fails with "no live song opened", from its `assert!`.
+    * `a_song_opened_during_the_job_gets_no_live_lane`, for another song and for the same session again.  With a `song_changes` that keeps the stem graphs of the job, it fails with "assertion `left == right` failed: another song: no preview lane", left 6, right 0.
+    * `a_job_of_the_memory_path_opens_no_live_song`.  The mutation gives each job a core in `begin_job_sink`, with the `debug_assert!` of `Separator::separate` made neutral.  It then fails with "assertion `left == right` failed: the preview lanes of the job", left `(false, 6)`, right `(true, 6)`.  No mutation of the check can open a live song for that job, since the open needs a core.
+  * `cargo run -p xtask -- web-test --browser chrome`, the whole run, with the code of the commit: each crate passed, and `app` had 457 passed.
+  * The docs of step 10 are in this commit, since this step makes them wrong: `README.md`, `docs/ARCHITECTURE.md`, the module docs of `growing.rs` and `separating_file.rs`, and the doc of `listen::separating_shown`.
 * [ ] Step 9: memory.
 * [ ] Step 10: the docs.
 * [ ] Step 11: the checks.
@@ -301,6 +311,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12 (the plan review): each other claim of the parent's M4 section that the review checked is true in the code at `4ef67de`.  The separator calls `fail` for an `error`, for `unstored` and in `onerror`, and `Separator::stop` fails no sink.  `StemGrowth::fail` pauses and sets the ready count to 0.  Between `done` and `stored_stems_arrived`, the player plays on, and the user can start no separation, save or capture.
 * 2026-12-12 (the implementer): `listen::START_BOUND_SECS` does not cover the hold of a player at 44,100 Hz.  The read bound of the web output is 10,554 frames, and the playhead is up to 855 frames behind the read position.  The sum, 11,409 frames, is more than the 11,025 frames of 0.25 s.  D8 named 48 kHz, where 0.25 s is 12,000 frames; a song that separates is at 44,100 Hz.
 * 2026-12-12 (the implementer): the silent output of a page with no audio device can call the player with up to 8,192 frames, in a frame of more than 70 ms.  Its read bound is then more than `HOLD_BOUND_SECS`.  So the sentence of the wait can be absent there during a hold.  Such a page plays no sound.
+* 2026-12-12 (the implementer): with a `song_changes` that keeps the stem graphs of the job, a song with no session reaches the `let … else` of `open_live_song`, and the open returns.  No input of the real code reaches it (D4).
 * 2026-12-12 (the team leader): `job_core()` gives none after each change of the song, since `song_changes` drops the stem graphs of the job.  So the condition "the song of the job is the open song" of the parent needs no code of its own (D5).
 
 ## Decision log
@@ -332,6 +343,9 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): the end of a live song drops the live state in `StemApp::take_live_end`, which `show_separated` calls, not in the arm of `stored_stems_arrived` (D6).  Reason: `show_separated` must read the kind of growth before the drop, and one more parameter passes the argument limit of clippy.  The drop runs only where the stems show, which is each case of a live song (D6).
 * 2026-12-12, agent (the implementer): `restore_before` holds the check and the restore in one function, with one call in `poll_separator` (D7).  Reason: a restore function with its own `let … else` on the live state has a branch with no input.
 * 2026-12-12, agent (the implementer): the test of `done` reads the pause at each move with a spy on `FileSystemFileHandle.move`.  The tests of `keep_stored_stems_paused` read it at each header write, and a move with no cut writes no header.
+
+* 2026-12-12, agent (the implementer): the check of the open asks `playable_edge(u64::MAX)` of the core, as `Link::stored` does.  Reason: while the song grows, the edge is the ready count rounded down to a block, so the song's frames change no result of "above 0".
+* 2026-12-12, agent (the implementer): the test of the save ends the save with `app.saving = None`, as `prepare_reset` does.  Reason: the check reads only `saving`, and the real end of a save clicks a download link.
 
 ## Outcomes and retrospective
 

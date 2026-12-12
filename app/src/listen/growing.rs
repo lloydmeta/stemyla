@@ -12,7 +12,8 @@
 //! link.  The post of a separation of the open song on the storage path
 //! makes one, with no automatic start, as the sink of the job (M3 of
 //! `docs/plans/active/play-while-stemming-files.md`).  The preview lanes
-//! of the page draw from it.  No song of a file opens with it before M4.
+//! of the page draw from it until its stems can play.  Then the live song
+//! of the file opens with it (M4 of that plan, `StemApp::open_live_song`).
 //!
 //! A capture whose separation starts at the click of "A browser tab" is
 //! the open song from the click: a growing song (M3 of
@@ -30,7 +31,9 @@
 //!
 //! `StemApp` holds the growing state of the shown song as one value
 //! ([`LiveSong`]): the link of a capture, or the core of a file that
-//! separates (M2 of `docs/plans/active/play-while-stemming-files.md`).
+//! separates, with the song of before (M2 and M4 of
+//! `docs/plans/active/play-while-stemming-files.md`).  A failure of the
+//! job shows the song of before again.
 
 use crate::lane_store::LaneStore;
 use crate::lanes::Shown;

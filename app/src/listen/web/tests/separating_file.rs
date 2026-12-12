@@ -1,7 +1,16 @@
-//! Browser tests of the growing song of a file (M2 of
-//! `plans/active/play-while-stemming-files.md`): its controls and its lanes
-//! view.  No production code opens such a song before M4, so the test
-//! opens it.
+//! Browser tests of the growing song of a file (M2 and M4 of
+//! `plans/active/play-while-stemming-files.md`).
+//!
+//! The tests of M2 read its controls and its lanes view, on a song that
+//! the test opens ([`separating_app`]).
+//!
+//! The tests of M4 read the live song that the page opens while a job of
+//! the storage path runs.  They use the fake separation worker of
+//! `crate::separation_tests`: a spy keeps the posts, and the test delivers
+//! the replies.  [`job_with_stems`] posts the job, writes the `.part`
+//! files and gives one `stored`.  [`open`] runs the frame whose check
+//! opens the live song.  The tests then read the open, the status row,
+//! the hold at the playable edge, and each end of the job.
 
 use super::growing::{stem_names, stem_peaks};
 use super::separate::{NAME, STEMS, ready_app};
@@ -378,10 +387,18 @@ async fn job_with_stems(source: Source) -> (StemApp, String) {
     (app, id)
 }
 
-/// Opens the live song of the job of `app`.  Gives the core of the job.
+/// One frame of the page's work on the separation worker and the inbox.
+fn frame(app: &mut StemApp) {
+    let ctx = egui::Context::default();
+    app.poll_separator(&ctx);
+    app.apply_inbox(&ctx);
+}
+
+/// Runs one frame of `app`, in which the check of the open opens the live
+/// song of the job.  Gives the core that the job had before the frame.
 fn open(app: &mut StemApp) -> Option<Rc<StemGrowth>> {
     let core = app.job_core().cloned()?;
-    app.open_live_song(Rc::clone(&core));
+    frame(app);
     Some(core)
 }
 
@@ -591,6 +608,7 @@ async fn a_new_song_drops_the_live_state_and_done_keeps_the_stems() {
         stems: vec![tone_stem("beachape")],
     });
     app.session = None;
+    frame(&mut app);
     let after = (app.grows(), lane_names(&app), app.separating.is_some());
     let previews = sep::preview_rows(&mut app);
     sep::deliver_stored_and_done(&mut app);
@@ -742,13 +760,6 @@ async fn live_app(source: Source) -> (StemApp, String, Rc<StemGrowth>) {
     let core = open(&mut app).expect("the core of the job");
     set_live_state(&core);
     (app, id, core)
-}
-
-/// One frame of the page's work on the separation worker and the inbox.
-fn frame(app: &mut StemApp) {
-    let ctx = egui::Context::default();
-    app.poll_separator(&ctx);
-    app.apply_inbox(&ctx);
 }
 
 /// The left samples of the "original" lane of the shown song of `app`.
@@ -1119,4 +1130,133 @@ async fn the_end_with_no_live_song_keeps_only_the_playhead() {
         "the separated song"
     );
     assert_eq!(state, (Some(12_345), false, None), "only the playhead");
+}
+
+/// D5: the open waits for a save that runs, since an open ends a save.  It
+/// comes in the frame after the save ends.
+#[wasm_bindgen_test]
+async fn the_open_waits_for_a_save_that_runs() {
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let core = app.job_core().cloned();
+    app.start_save(None, crate::export::Format::Wav);
+    let saving = app.saving.is_some();
+    frame(&mut app);
+    let while_it_saves = (app.grows(), app.saving.is_some(), app.job_core().is_some());
+    frame(&mut app);
+    let still = app.grows();
+    app.saving = None;
+    frame(&mut app);
+    let after = (grows_with(&app, core.as_ref()), lane_names(&app));
+    sep::finish(app, &id).await;
+    assert!(saving, "the control: a save runs");
+    assert_eq!(
+        while_it_saves,
+        (listen::Grows::No, true, true),
+        "no open while the save runs, and the save goes on"
+    );
+    assert_eq!(still, listen::Grows::No, "nor in the next frame");
+    assert_eq!(after, (true, live_names()), "the open after the save ended");
+}
+
+/// D5: a job of the memory path opens no live song, and shows preview
+/// lanes.  Its stems come in `segment` replies.
+#[wasm_bindgen_test]
+async fn a_job_of_the_memory_path_opens_no_live_song() {
+    let (mut app, _posts, id) = sep::app_with_a_stored_song().await;
+    app.session = None;
+    sep::press_separate(&mut app).await;
+    let stage = app.separating.as_ref().map(|job| job.stage);
+    let stems = sep::NAMES
+        .iter()
+        .map(|name| stem_protocol::SegmentStem {
+            name: name.to_string(),
+            left: js_sys::Float32Array::from(&[0.25f32; LIVE_STORED][..]),
+            right: js_sys::Float32Array::from(&[0.25f32; LIVE_STORED][..]),
+        })
+        .collect();
+    let (segment, _) = Reply::Segment {
+        start: 0,
+        len: sep::FRAMES,
+        stems,
+        peaks: Peaks::Columns(sep::preview_peaks(0, LIVE_STORED / 256)),
+    }
+    .to_js();
+    sep::deliver(
+        app.separator.as_ref().expect("a separator").worker(),
+        &segment,
+    );
+    frame(&mut app);
+    frame(&mut app);
+    let after = (app.grows(), lane_names(&app));
+    let preview = crate::tests::preview_in(app.stem_graphs()).is_some();
+    let rows = sep::preview_rows(&mut app);
+    sep::finish(app, &id).await;
+    assert_eq!(stage, Some(crate::JobStage::Memory), "the control");
+    assert_eq!(
+        after,
+        (listen::Grows::No, vec!["acme".to_string()]),
+        "no live song"
+    );
+    assert_eq!((preview, rows), (true, 6), "the preview lanes of the job");
+}
+
+/// D5: the song of the job is the open song with no condition of its own.
+/// An open of another song during the job, before the stems can play,
+/// leaves that song with no live lane, and the stems are kept at `done`.
+/// An open of the same session again shows no live lane, and the stems
+/// show at `done`.
+#[wasm_bindgen_test]
+async fn a_song_opened_during_the_job_gets_no_live_lane() {
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    app.open_memory_song(Song {
+        sample_rate: 44_100,
+        frames: sep::FRAMES,
+        stems: vec![tone_stem("beachape")],
+    });
+    app.session = None;
+    frame(&mut app);
+    frame(&mut app);
+    let other = (app.grows(), lane_names(&app), app.separating.is_some());
+    let other_rows = sep::preview_rows(&mut app);
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let kept = sep::stem_lines(&id).await;
+    let other_end = (lane_names(&app), app.status.clone());
+    sep::finish(app, &id).await;
+    assert_eq!(
+        other,
+        (listen::Grows::No, vec!["beachape".to_string()], true),
+        "another song: no live lane, and the job goes on"
+    );
+    assert_eq!(other_rows, 0, "another song: no preview lane");
+    assert_eq!(kept, sep::NAMES, "another song: the stems are kept at done");
+    assert_eq!(other_end.0, ["beachape"], "another song still shows");
+    assert!(
+        other_end.1.contains("kept them in this browser"),
+        "{}",
+        other_end.1
+    );
+
+    let (mut app, id) = job_with_stems(Source::OneInMemory).await;
+    let again = Shown::clone(app.song.as_ref().expect("a song"));
+    app.open_song(again);
+    frame(&mut app);
+    frame(&mut app);
+    let same = (app.grows(), lane_names(&app), app.separating.is_some());
+    let same_rows = sep::preview_rows(&mut app);
+    sep::deliver_stored_and_done(&mut app);
+    sep::settle(&mut app).await;
+    let same_end = (app.grows(), lane_names(&app));
+    sep::finish(app, &id).await;
+    assert_eq!(
+        same,
+        (listen::Grows::No, vec!["acme".to_string()], true),
+        "the same session again: no live lane, and the job goes on"
+    );
+    assert_eq!(same_rows, 0, "the same session again: no preview lane");
+    assert_eq!(
+        same_end,
+        (listen::Grows::No, live_names()),
+        "the same session again: the stems show at done"
+    );
 }
