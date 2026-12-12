@@ -262,6 +262,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 2-7: `the_reader_of_a_separating_file_reads_the_parts_then_the_stored_original` has the case "one stored lane, no mix" again, which is the input of production.  Pin, shown to fail, with an `original_of` that takes a lane only with a mix file.  The text is "assertion `left == right` failed: one stored lane, no mix".  Left is the 6 `.part` paths.  Right is the 6 `.part` paths, then "sessions/7/decoded/0.f32".
   * 2-8: the quoted panic line names `23cb44b`.
   * 2-9: no change.  One form asks `separating_lanes` only for the storage path, and then gives `job_gets_core` an option or an empty list.  The function then gets a second sign of the storage path beside its parameter.  The other form changes what the pure function gives, and so the expected values of its native test.  The cost of today is a few small allocations for each post of the memory path.
+  * 2026-12-12, the whole checks again at `c406bdb`, after the fixes of round 2.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 444 passed in each.  `(cd app && trunk build --release)` passed.  `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with the f16 model file: each passed.
 
 ## Surprises and discoveries
 
