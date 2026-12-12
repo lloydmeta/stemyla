@@ -81,6 +81,30 @@ fn seek_of_a_click(app: &mut StemApp, ctx: &egui::Context, pos: egui::Pos2) -> O
     app.params.as_ref().and_then(|params| params.take_seek())
 }
 
+/// A drag from `from` to `to`: the loop region of the song after it.
+fn loop_of_a_drag(
+    app: &mut StemApp,
+    ctx: &egui::Context,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> Option<(u64, u64)> {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    view(
+        app,
+        ctx,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    view(app, ctx, vec![egui::Event::PointerMoved(to)]);
+    view(app, ctx, vec![egui::Event::PointerMoved(to)]);
+    view(app, ctx, vec![button(to, false)]);
+    app.params.as_ref().and_then(|params| params.loop_region())
+}
+
 /// The point at the part `at` of the width of `rect`, at its middle height.
 fn point_at(rect: egui::Rect, at: f32) -> egui::Pos2 {
     egui::pos2(rect.left() + at * rect.width(), rect.center().y)
@@ -137,8 +161,9 @@ fn the_off_text_of_separate_and_of_the_save_names_what_makes_the_stems() {
 }
 
 /// The lanes view of the song of a file spans the song.  A click seeks, and
-/// a seek past the playable edge clamps to it.  The playhead crosses each
-/// lane of `lane_rects`.
+/// a seek past the playable edge clamps to it.  The count of `lane_rects`
+/// is the pin of the playhead: the page draws one playhead from the first
+/// rect to the last.
 #[wasm_bindgen_test]
 fn a_click_on_a_lane_of_a_separating_file_seeks_and_clamps_at_the_edge() {
     let (mut app, core) = separating_app();
@@ -170,6 +195,36 @@ fn a_click_on_a_lane_of_a_separating_file_seeks_and_clamps_at_the_edge() {
         Some(edge),
         "the original lane"
     );
+}
+
+/// Finding 3-1 of review round 3 of M2: a drag over the loop bar of the
+/// song of a file sets the loop.  A loop under the playable edge keeps its
+/// two ends.  A drag past the edge ends the loop one crossfade before it.
+#[wasm_bindgen_test]
+fn a_loop_of_a_separating_file_ends_one_crossfade_before_the_edge() {
+    let (mut app, core) = separating_app();
+    let ctx = egui::Context::default();
+    view(&mut app, &ctx, Vec::new());
+    let bar = app.loop_bar_rect.expect("a loop bar");
+    let edge = core.params.playable_edge(FRAMES as u64);
+    let last = edge - engine::PlayerConfig::default().crossfade as u64;
+    let pixel = FRAMES as u64 / bar.width() as u64 + 1;
+    let frames = FRAMES as u64;
+
+    let under = loop_of_a_drag(&mut app, &ctx, point_at(bar, 0.125), point_at(bar, 0.25));
+    let (start, end) = under.expect("a loop under the edge");
+    assert!(
+        start.abs_diff(frames / 8) <= pixel && end.abs_diff(frames / 4) <= pixel,
+        "a loop under the edge keeps its ends: {start}..{end}"
+    );
+
+    let past = loop_of_a_drag(&mut app, &ctx, point_at(bar, 0.25), point_at(bar, 0.75));
+    let (start, end) = past.expect("a loop to the edge");
+    assert!(
+        start.abs_diff(frames / 4) <= pixel,
+        "the start stays: {start}"
+    );
+    assert_eq!(end, last, "the loop ends one crossfade before the edge");
 }
 
 /// Each stem lane of the song of a file draws its waveform to the playable

@@ -70,7 +70,7 @@ No existing PNG of `app/tests/snapshots/`, no `threshold` and no `kittest.toml` 
   * Each reader of `StemApp::growing` that needs a part of a capture reads `capture()`: one private accessor of `StemApp` gives it.  At `e490ed5`, `app/src/lib.rs` has about 20 readers.  The implementer reads each one, and records the list in Progress:
     * `core()`: the `stem_wave` of `growing_wave_of`, and the `cancel_start` of the transport.
     * `grows()`: `StemApp::allowed`.
-    * `capture()`: each other reader.  These include `growing_live`, `play_enabled`, `play_off_text`, the status row, "Go live", the end of a capture and `keep_growing`.  Two of them test `is_none()`: the `of_growing` arm of the stems' arrival, and `no_sink` of the status row.  With `capture()`, they keep their meaning for a file.
+    * `capture()`: each other reader.  These include `capture_live`, `play_enabled`, `play_off_text`, the status row, "Go live", the end of a capture and `keep_growing`.  Two of them test `is_none()`: the `of_growing` arm of the stems' arrival, and `no_sink` of the status row.  With `capture()`, they keep their meaning for a file.
   * `growing_now` stays true for each case.
   * `song_changes` does not drop the value in M2: the parent's M3 bullet does that.  No M2 test opens another song while `LiveSong::File` is set.
   * In M2, production code makes only `LiveSong::Capture`.  The tests make `LiveSong::File`.  No behaviour of a capture changes.
@@ -160,7 +160,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The readers of `StemApp::growing` in `app/src/lib.rs`, after the change:
     * `core()`: `growing_wave_of` (the `stem_wave`), and the `cancel_start` of the transport.
     * `grows()`: `StemApp::grows`, which `StemApp::allowed`, `play_off_text`, the four hover texts and the lanes view read.
-    * `capture()`, through the private `StemApp::capture_link`: `stored_stems_arrived` (the `of_growing` arm, `is_none`), `growing_live`, `growing_wave_of` (the wave of the original), `play_enabled`, `separation_stored` (the link of the session), `listening_row` (`no_sink`, `is_none`), `growing_row`, `go_live`, the end of a capture in `listen_dialog`, `start_listening` and `start_input` (the monitor), `follow_growing` (two reads), `take_growing_end`, the end's open in `apply_inbox`, and the failed pick in `apply_inbox`.
+    * `capture()`, through the private `StemApp::capture_link`: `stored_stems_arrived` (the `of_growing` arm, `is_none`), `capture_live`, `growing_wave_of` (the wave of the original), `play_enabled`, `separation_stored` (the link of the session), `listening_row` (`no_sink`, `is_none`), `growing_row`, `go_live`, the end of a capture in `listen_dialog`, `start_listening` and `start_input` (the monitor), `follow_growing` (two reads), `take_growing_end`, the end's open in `apply_inbox`, and the failed pick in `apply_inbox`.
     * `is_some()` of the value: `growing_now`.
     * The writes: `begin_capture_separation` sets `LiveSong::Capture`; five places set `None`, as before.
   * The wasm tests of `app/src/listen/web/tests/separating_file.rs`, in Chrome (`web-test --browser chrome separating_file`):
@@ -203,6 +203,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 2-7: the three comment sentences of more than 25 words are split.
   * 2-8: TD-122 of `docs/tech-debt.md` also covers the calls of the off texts of a growing song.
   * 2-9: `StemApp::growing_live` is `capture_live`, with each user.  D7 says why.
+  * 2026-12-12, round 3 at `d053208`: 6 findings.  They are 1 pre-existing should-fix on VERIFY-1 (3-1), and 5 nits.  Finding 3-4 is on the sentence lengths of the parent plan, which the orchestrator fixes.  Mutants: full, tested 2, caught 2, missed 0.  A usage limit stopped the round one time.
+  * 3-1: the wasm test `a_loop_of_a_separating_file_ends_one_crossfade_before_the_edge` drags over the loop bar of the song of a file.  It passed at once.  With `params.set_loop(a.min(b), a.max(b))` in the place of the clamped call in the working tree, it failed in Chrome: "the loop ends one crossfade before the edge", `left: 98304`, `right: 65280`.  The file was restored.
+  * 3-2: D6 and the list of the readers after the change name `capture_live`.
+  * 3-3: the comment of the length in `transport` names the song of a capture.
+  * 3-6: the doc of the click test says that the count of `lane_rects` is the pin of the playhead.
 
 ## Surprises and discoveries
 
@@ -212,6 +217,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 
 ## Decision log
 
+* 2026-12-12, agent (the team leader): no change for finding 3-5 of review round 3: `growing_source`, `growing_row` and `follow_growing` keep their names.  Reason: M3 decides the status row of a file's growing song, since the parent says that the row says so while the player holds at the edge.  So M3 either makes these parts general or gives them a capture's name, and a rename in M2 could be reversed there.
 * 2026-12-12, agent (the team leader): no change for finding 1-12 of review round 1 (`CAPTURE_LANES` beside `capture_shown`).  Reason: M4 replaces the compare of `take_growing_end` with the names of the live song, so the list leaves there.
 * 2026-12-12, agent (the team leader): no change for finding 1-13 of review round 1 (the two scans of the "original").  Reason: it is a note for M3.
 * 2026-12-12, agent (the implementer): finding 1-1 is fixed with two functions of `StemApp` that give the off text, and a wasm test that reads them.  Reason: the wasm tests of the hover of Play read `StemApp::play_off_text` in the same way, and the two controls read state of `StemApp`.

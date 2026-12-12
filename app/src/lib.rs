@@ -4263,7 +4263,7 @@ impl StemApp {
             if let Some(song) = &self.song {
                 let rate = song.sample_rate as f64;
                 let t = params.playhead() as f64 / rate;
-                // A growing song's length is the live edge (M3).
+                // The length of the song of a capture is its live edge (M3).
                 let length = self
                     .capture_live()
                     .map_or(song.duration_s(), |live| live as f64 / rate);
