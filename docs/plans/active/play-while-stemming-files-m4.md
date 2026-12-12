@@ -312,7 +312,21 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * Step 2: `docs/ARCHITECTURE.md`, the paths of the paused move.  Step 5: the growing state and `song_changes`.  Step 6: the name `CaptureRow`.
   * Step 8: `README.md` says when the stems play.  `docs/ARCHITECTURE.md` has the open, the carry function, the status row, the end and the restore, in "The waveforms of the stems while a separation runs" and "A growing song".  The module docs of `growing.rs` and of `separating_file.rs` name M4.  The doc of `listen::separating_shown` says which mix stays.
   * `cargo run -p xtask -- docs-check` passes.
-* [ ] Step 11: the checks.
+* [x] Step 11: the checks.  Done 2026-12-12, on the M2 Pro.  Each check ran at `2364dc0`; the commit after it changes one test and this plan.
+  * `cargo run -p xtask -- check --tier push`: 12 passed, with `(cd app && trunk build --release)`.  `STEMYLA_PERF_WEIGHTS` was not set, so the perf gate did not run.
+  * `cargo run -p xtask -- web-test --browser chrome`: each crate passed.  `app`: 458 passed.
+  * `cargo run -p xtask -- web-test --browser safari`: each crate passed.  `app`: 458 passed.
+  * `e2e separate`, `e2e capture-separate` and `e2e capture-play` in Chrome, with `--weights third_party/models/bs_roformer_sw.f16.safetensors`: each passed.  The adapter is "apple metal-3, fallback adapter no".  In `e2e separate`, the page logged "song: 7 lanes shown" at the `stored` of 32,768 frames, 0.6 s before the end: the live song opened with the real model.
+  * `e2e separate --browser safari`, with the same model file: passed.  The live song opened 4.4 s before the end.
+  * The acceptance greps pass.  `git diff 4ef67de --stat -- worker decoder writer xtask` is empty.  `git diff 4ef67de -- protocol` shows 5 comment lines.  `git diff 4ef67de --stat -- engine/src` is empty.  `grep -c "fn keep_growing_stems" app/src/lib.rs` gives 1, and `app/src/store.rs` has no new function.  `SeparationJob` and `StemApp` have no new `bool` field.  No `GrowingRow` stays in `app` or `docs/ARCHITECTURE.md`.  No call of `set_ready` is new.  `app/tests/snapshots` did not change, and no PNG is new.
+  * After the checks: `done_with_stems_that_do_not_open_shows_the_song_of_before` also sets the play state after the failure, as a press of Play in that frame does.  It is a pin of `Carried::paused` at the restore.  Shown to fail with a whole carry in `restore_before`.  The text is "assertion `left == right` failed: paused, at the playhead and with the loop of the live song".  Left is `(Some(10000), true, Some((2000, 20000)))`, and right has `false`.  With the code of the commit, the 24 tests of `separating_file` passed in Chrome.
+  * The steps of the maintainer's check by hand went to the team leader as text.
+  * Not verified:
+    * The sound itself: no person heard the stems, the hold or the end.  The tests read the controls, the reader's blocks and the silent output.
+    * A song of some minutes with the real model.  The clip of `e2e separate` has 2 s, so its live song lasts under 5 s.
+    * The sentence of the wait on a page with no audio device and slow frames (Surprises).
+    * The memory of the tab on an iPhone (MEM-4).  The measure of the open ran only in Chrome on the M2 Pro.
+    * The capture scenarios in Safari, and the perf gate.
 * [ ] The review rounds.
 
 ## Surprises and discoveries

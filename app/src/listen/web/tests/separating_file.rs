@@ -979,9 +979,10 @@ fn a_reset_does_not_fail_the_core_of_a_capture() {
 
 /// D7: `done` whose stems cannot be opened fails the core of the live
 /// song, and requests a repaint, since the failure pauses the player.
-/// After the next frame, the song of before shows, with the text of that
-/// failure.  The piano's file is short, and the song is too long to read
-/// it into memory.
+/// After the next frame, the song of before shows, paused, with the text
+/// of that failure.  It is paused also after a press of Play in the frame
+/// of the failure.  The piano's file is short, and the song is too long
+/// to read it into memory.
 #[wasm_bindgen_test]
 async fn done_with_stems_that_do_not_open_shows_the_song_of_before() {
     let (mut app, id) = job_with_stems(Source::OneInMemory).await;
@@ -1018,6 +1019,9 @@ async fn done_with_stems_that_do_not_open_shows_the_song_of_before() {
         repaints.load(Relaxed),
     );
     let text = app.status.clone();
+    // A press of Play in the frame of the arm, after the failure paused
+    // the player: the restore still shows the song paused.
+    core.params.playing.store(true, Relaxed);
     frame(&mut app);
     let after = (app.grows(), lane_names(&app), app.status.clone());
     let state = crate::tests::player_state(&app);
@@ -1036,7 +1040,11 @@ async fn done_with_stems_that_do_not_open_shows_the_song_of_before() {
         (listen::Grows::No, vec!["acme".to_string()], text),
         "the song of before shows, with the text of the failure"
     );
-    assert_eq!(state, (Some(10_000), false, Some((2_000, 20_000))));
+    assert_eq!(
+        state,
+        (Some(10_000), false, Some((2_000, 20_000))),
+        "paused, at the playhead and with the loop of the live song"
+    );
 }
 
 /// D9 (MEM-1, MEM-4): for a source of several lanes in memory, the
