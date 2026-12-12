@@ -107,6 +107,7 @@ M3 makes each thing that the open of M4 needs.  No live song opens in M3, so the
 
 ### M4: the stems of an open song play while its separation runs
 
+* Repairs of M3, from its review round 4, which the late rule did not fix: the doc comment of `StemPreview::stored` (`app/src/listen.rs`) and the comment of `protocol/src/lib.rs` on the sinks of a `stored` each name a preview as a taker of a `stored` of the storage path.  Each says what the code does: a core takes it there, and a preview takes the peaks of a `segment`.
 * `poll_separator` opens the live song in the first frame in which each of these holds: the playable edge of the job's core is above 0, the job is still in `separating`, the song of the job is the open song, and no save runs.  A hidden tab opens it in its first frame after it shows.  An open of the live song ends a save (`load_song_with`), so the open waits for the save; from the open, the save is off (M2).
 * If `done` comes first, as for a short song or a hidden tab, no live song opens, and the end is today's.
 * The open makes the song of M2 (`listen::separating_shown`), and is `load_song_with` of it, with the core.  The paths function of M3 gives the reader its lane files (`core.growth.set_paths`).  The open has no fit check: the stored lanes of the song of M2 always fit the read-ahead buffer.  The native test of M3 pins it.  A change of the lanes or of the buffer fails that test.  The team then adds a guard that has a real path.
