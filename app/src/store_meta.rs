@@ -998,6 +998,26 @@ mod tests {
         }
     }
 
+    /// M3 of `plans/active/play-while-stemming-files.md` (D4): the reader
+    /// of the growing song of a capture reads the `.part` file of each
+    /// stem, then the capture file.
+    #[test]
+    fn the_reader_of_a_growing_capture_reads_the_parts_then_the_capture_file() {
+        let folder = "sessions/7";
+        assert_eq!(
+            growing_lane_paths(folder, [stem_protocol::capture_path(folder)]),
+            [
+                "sessions/7/stems/bass.wav.part",
+                "sessions/7/stems/drums.wav.part",
+                "sessions/7/stems/other.wav.part",
+                "sessions/7/stems/vocals.wav.part",
+                "sessions/7/stems/guitar.wav.part",
+                "sessions/7/stems/piano.wav.part",
+                "sessions/7/src/0.wav",
+            ]
+        );
+    }
+
     /// D2 of the M7 plan: the lanes shown, with one 16-bit lane for
     /// classic drums, must fit the read-ahead buffer at its minimum slots.
     /// An f32 lane takes 256 KiB a slot and a 16-bit lane 128 KiB; at 4
@@ -1319,6 +1339,14 @@ pub fn stem_part_paths(folder: &str) -> Vec<String> {
         .iter()
         .map(|stem| stem_part_path(folder, stem))
         .collect()
+}
+
+/// The path of each lane file that the reader of a growing song reads, for
+/// a session in `folder`: the `.part` path of each stem
+/// ([`stem_part_paths`]), then `others`.  `others` holds the path of each
+/// stored lane that is not a stem, in the order of the lanes.
+pub fn growing_lane_paths(folder: &str, others: impl IntoIterator<Item = String>) -> Vec<String> {
+    stem_part_paths(folder).into_iter().chain(others).collect()
 }
 
 /// Where the samples of a WAV file are, from its first bytes `head`: the

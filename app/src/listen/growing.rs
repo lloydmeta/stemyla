@@ -73,10 +73,7 @@ pub const CAPTURE_LANES: [&str; 7] = {
 /// of [`CAPTURE_LANES`]: each stem's `.part` file, then the capture file.
 pub fn capture_lane_paths(id: &str) -> Vec<String> {
     let folder = crate::store::session_folder(id);
-    crate::store_meta::stem_part_paths(&folder)
-        .into_iter()
-        .chain(std::iter::once(stem_protocol::capture_path(&folder)))
-        .collect()
+    crate::store_meta::growing_lane_paths(&folder, [stem_protocol::capture_path(&folder)])
 }
 
 /// The shown song of a growing capture, at the click: the stem lanes of a

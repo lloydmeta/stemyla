@@ -4967,7 +4967,12 @@ impl StemApp {
         let frames = link.limit().map_or(len, |limit| limit.min(len));
         let cut = (frames < len).then_some(store::StemCut { frames, len });
         wasm_bindgen_futures::spawn_local(async move {
-            let stored = store::keep_stored_stems_paused(&id, &names, &link.core.growth, cut).await;
+            let reader = store::PausedReader {
+                growth: &link.core.growth,
+                others: vec![stem_protocol::capture_path(&store::session_folder(&id))],
+                cut,
+            };
+            let stored = store::keep_stored_stems_paused(&id, &names, reader).await;
             let not_kept = stored
                 .kept
                 .err()
@@ -9929,6 +9934,95 @@ mod tests {
         assert_the_stems_grow(&song, &store);
         assert!(has_the_mix_overview(&song), "with no mix file");
         assert_eq!(note.as_deref(), Some(NO_ORIGINAL));
+    }
+
+    /// The `.part` path of each stem of the session folder `sessions/7`.
+    const PARTS_OF_7: [&str; 6] = [
+        "sessions/7/stems/bass.wav.part",
+        "sessions/7/stems/drums.wav.part",
+        "sessions/7/stems/other.wav.part",
+        "sessions/7/stems/vocals.wav.part",
+        "sessions/7/stems/guitar.wav.part",
+        "sessions/7/stems/piano.wav.part",
+    ];
+
+    /// The paths of the reader of the song of [`listen::separating_shown`]
+    /// of `source` and `mix`, for the session folder `sessions/7`.
+    fn reader_paths_of(source: &Shown, mix: Option<store_meta::LaneFile>) -> Vec<String> {
+        let (song, _, _) = separating(source, mix);
+        listen::separating_lane_paths("sessions/7", &song)
+    }
+
+    /// M3 of `plans/active/play-while-stemming-files.md` (D4): the reader
+    /// of a file's growing song reads the `.part` file of each stem, then
+    /// the file of the stored "original".
+    #[test]
+    fn the_reader_of_a_separating_file_reads_the_parts_then_the_stored_original() {
+        let one = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("acme", 0.25)],
+        };
+        let one = with_test_files(one, vec![file("sessions/7/decoded/0.f32")]);
+        let mut want = Vec::from(PARTS_OF_7.map(String::from));
+        want.push("sessions/7/decoded/0.f32".to_string());
+        assert_eq!(reader_paths_of(&one, None), want, "one stored lane");
+
+        let several = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
+        };
+        let files = vec![
+            file("sessions/7/decoded/0.f32"),
+            file("sessions/7/decoded/1.f32"),
+        ];
+        let several = Shown {
+            mix_overview: Some(mix_overview()),
+            ..with_test_files(several, files)
+        };
+        let mut want = Vec::from(PARTS_OF_7.map(String::from));
+        want.push("sessions/7/mix.f32".to_string());
+        assert_eq!(
+            reader_paths_of(&several, file("sessions/7/mix.f32")),
+            want,
+            "several stored lanes with a mix file"
+        );
+    }
+
+    /// D4: with no stored lane after the stems, the reader of a file's
+    /// growing song reads only the `.part` file of each stem.
+    #[test]
+    fn the_reader_of_a_separating_file_with_no_stored_original_reads_only_the_parts() {
+        let in_memory = Shown::in_memory(Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("acme", 0.25)],
+        });
+        assert_eq!(
+            reader_paths_of(&in_memory, None),
+            PARTS_OF_7,
+            "one lane in memory"
+        );
+
+        let several = Song {
+            sample_rate: 44_100,
+            frames: 4,
+            stems: vec![stem("lloyd", 0.25), stem("beachape", 0.5)],
+        };
+        let files = vec![
+            file("sessions/7/decoded/0.f32"),
+            file("sessions/7/decoded/1.f32"),
+        ];
+        let several = Shown {
+            mix_overview: Some(mix_overview()),
+            ..with_test_files(several, files)
+        };
+        assert_eq!(
+            reader_paths_of(&several, None),
+            PARTS_OF_7,
+            "several stored lanes with no mix"
+        );
     }
 
     #[test]

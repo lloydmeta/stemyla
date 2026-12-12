@@ -198,7 +198,12 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `the_status_of_a_capture_with_no_reader_keeps_its_text_and_its_note` (`app/src/listen/web/tests/growing.rs`): pin, shown to fail.  It passed before the change.  With a head of `song_text` for each song in `load_song_with`, it fails with "assertion `left == right` failed", left "7 stems, 3043.5 s at 44100 Hz.  Its stored lanes play silent: they do not fit the read-ahead buffer.", right "Stems of the captured tab.  Its stored lanes play silent: they do not fit the read-ahead buffer.".
   * `load_song_with` takes the head of the status with the core, in the struct `Growing`.  The field `growing_source` left.  The new names are `capture_row`, `follow_capture` and `TAB_GROWING_STATUS`.
   * After the change, each wasm test of `listen::` passed in Chrome: 145 passed.  The acceptance grep of the old names finds nothing.
-* [ ] Step 4: the paths.
+* [x] Step 4: the paths.  Done 2026-12-12.
+  * `the_reader_of_a_growing_capture_reads_the_parts_then_the_capture_file` (`app/src/store_meta.rs`): failed first, with a `growing_lane_paths` that gave no path: "assertion `left == right` failed", left `[]`, right the 6 `.part` paths, then "sessions/7/src/0.wav".
+  * `the_reader_of_a_separating_file_reads_the_parts_then_the_stored_original` (`app/src/lib.rs`): failed first, with a `listen::separating_lane_paths` that gave no path: "assertion `left == right` failed: one stored lane", left `[]`, right the 6 `.part` paths, then "sessions/7/decoded/0.f32".
+  * `the_reader_of_a_separating_file_with_no_stored_original_reads_only_the_parts` (`app/src/lib.rs`): failed first, with the same body: "assertion `left == right` failed: one lane in memory", left `[]`, right the 6 `.part` paths.
+  * `the_reader_takes_each_kept_stem_by_its_name` (`app/src/listen.rs`): the existing test, with the list in the place of the capture path, and one new assert with an empty list.  Pin, shown to fail: with a `kept_lane_paths` that also adds "s/src/0.wav", it fails with "assertion `left == right` failed", left 6 `.wav` paths and two "s/src/0.wav", right 6 `.wav` paths and one "s/src/0.wav".
+  * The paused move takes the list: `store::PausedReader { growth, others, cut }`.  `the_paused_keep_gives_the_reader_each_stem_by_its_name` and `the_cut_writes_each_stem_header_whole_while_the_reader_pauses` passed in Chrome, with no change of an expected value.  Each wasm test of `tests::growing::` passed in Chrome.
 * [ ] Step 5: the lanes of the song of M2.
 * [ ] Step 6: the separator.
 * [ ] Step 7: the job holds the core.
@@ -228,6 +233,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): each test that made a core with no capture's choice gives `Start::Armed`, the state of before.  The helper of `separating_file.rs` gives `Start::Cancelled`, since its core is that of a file.
 * 2026-12-12, agent (the implementer): the parameter `growing` of `load_song_with` is the private struct `Growing { core, status }` of `app/src/lib.rs` (D3).  Reason: two named fields say what each part is, and a native build keeps its empty type.  One function, `growing_parts`, gives the controls and the head of the status for each target.
 * 2026-12-12, agent (the implementer): `listen::Source::growing_status` keeps its name (D3).  Reason: it is a method of the route of a capture, so its receiver names the capture.
+* 2026-12-12, agent (the implementer): the function of a file's reader paths is `listen::separating_lane_paths(folder, song)` (D4).  It gives `growing_lane_paths` the path of each lane after the 6 stem lanes that has a file.
+* 2026-12-12, agent (the implementer): the paused move takes one struct, `store::PausedReader { growth, others, cut }` (D4).  Reason: the three values are one fact, the reader of a growing song at the move, and a tuple of three has no names.  `keep_stored_now` takes it as its option.
 
 ## Outcomes and retrospective
 

@@ -2044,15 +2044,33 @@ pub fn separating_shown(
     (song, note)
 }
 
+/// The path of each lane file that the reader of the growing song of a
+/// file reads.  `folder` is the folder of the song's session.  `song` is
+/// the song of [`separating_shown`].  The paths are those of
+/// [`crate::store_meta::growing_lane_paths`]: the `.part` path of each
+/// stem, then the path of each lane after the stem lanes that has a file.
+/// That lane is the stored "original", if the song has one.
+pub fn separating_lane_paths(folder: &str, song: &Shown) -> Vec<String> {
+    let others = song
+        .lanes
+        .iter()
+        .skip(stem_protocol::STEMS.len())
+        .filter_map(|lane| lane.audio.file())
+        .map(|file| file.path.clone());
+    crate::store_meta::growing_lane_paths(folder, others)
+}
+
 /// The reader's lane paths of a growing song after the move of its stems.
 /// They follow the reader's lane order: each stem of `stem_protocol::STEMS`,
-/// then `capture`.  A stem takes the path at its name's index in `names`,
-/// else its path from `unmoved`.
+/// then `others`.  A stem takes the path at its name's index in `names`,
+/// else its path from `unmoved`.  `others` holds the path of each stored
+/// lane that is not a stem, in the order of the lanes, as for
+/// [`crate::store_meta::growing_lane_paths`].
 pub fn kept_lane_paths(
     names: &[String],
     paths: &[String],
     unmoved: impl Fn(&str) -> String,
-    capture: String,
+    others: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
     stem_protocol::STEMS
         .iter()
@@ -2063,7 +2081,7 @@ pub fn kept_lane_paths(
                 .and_then(|i| paths.get(i).cloned())
                 .unwrap_or_else(|| unmoved(stem))
         })
-        .chain(std::iter::once(capture))
+        .chain(others)
         .collect()
 }
 
@@ -2170,14 +2188,14 @@ mod tests {
             .map(|n| format!("s/stems/{n}.wav"))
             .chain(["s/src/0.wav".to_string()])
             .collect();
-        assert_eq!(
-            kept_lane_paths(&names, &paths, part, "s/src/0.wav".into()),
-            want
-        );
+        let capture = || ["s/src/0.wav".to_string()];
+        assert_eq!(kept_lane_paths(&names, &paths, part, capture()), want);
         // "piano", first in `names`, is left out: it keeps its `.part` path.
-        let kept = kept_lane_paths(&names[1..], &paths[1..], part, "s/src/0.wav".into());
+        let kept = kept_lane_paths(&names[1..], &paths[1..], part, capture());
         assert_eq!(kept[5], "s/stems/piano.wav.part");
         assert_eq!(kept[..5], want[..5]);
+        // With no stored lane after the stems, the reader has only stems.
+        assert_eq!(kept_lane_paths(&names, &paths, part, []), want[..6]);
     }
 
     /// M2 of `plans/active/play-while-stemming-files.md`: one builder makes
