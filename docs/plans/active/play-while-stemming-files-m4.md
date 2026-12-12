@@ -342,7 +342,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * 1-11: the doc of `restore_before` names a `done` with fewer frames than the song.
   * 1-12: the two long sentences of `docs/ARCHITECTURE.md` are split.
   * The open in flight at the click of a capture (Surprises): `begin_capture_separation` takes a new open token before it opens the growing song.  `an_open_in_flight_at_the_click_of_a_capture_does_not_show` (`separating_file.rs`) failed first with "the link of the capture stays", from its `assert!`.  With the fix, the 165 wasm tests of `listen::` passed in Chrome.  They hold the tests of the end's open of a capture and of a pick that fails.
-  * After the fixes: `cargo test -p app --lib` passed, 305 tests.  `cargo run -p xtask -- web-test --browser chrome` passed in each crate, with 458 tests of `app`.  The check of the commit ran each line of tier `push`: 12 passed.  The Safari run and the three scenarios did not run again: the implementer stopped at the capture question (Surprises).
+  * After the fixes: `cargo test -p app --lib` passed, 305 tests.  `cargo run -p xtask -- web-test --browser chrome` passed in each crate, with 458 tests of `app`.  The check of the commit ran each line of tier `push`: 12 passed.  The Safari run and the three scenarios did not run at `acbb4d9`: the implementer stopped at the capture question (Surprises).
+  * 2026-12-12, the whole checks at `466f472`, on the M2 Pro.  `check --tier push`: 12 passed; the perf gate did not run.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 459 passed in each.  `e2e separate`, `e2e capture-separate` and `e2e capture-play` in Chrome, with the f16 model file: each passed.
 
 ## Surprises and discoveries
 
