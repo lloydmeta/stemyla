@@ -2144,6 +2144,27 @@ export function spy_on_post(worker) {
         assert_eq!(stored, Some((600, 600)), "the stems at done");
     }
 
+    /// Review finding 4-3 of M3 of play-while-stemming-files: no sink fits
+    /// each path.  A growing sink fits only a job with a session.  A
+    /// preview fits only a job with no session.
+    #[wasm_bindgen_test]
+    fn a_sink_fits_only_the_path_of_its_kind() {
+        let core = StemGrowth::new(7, crate::playback::Start::Cancelled);
+        let preview = new_preview(600);
+        let fits = |sink: Sink| (sink.fits(Some(SESSION)), sink.fits(None));
+        assert_eq!(fits(Sink::None), (true, true), "no sink");
+        assert_eq!(
+            fits(Sink::Growing(sink_of(&core))),
+            (true, false),
+            "a growing sink"
+        );
+        assert_eq!(
+            fits(Sink::preview_of(Some(&preview))),
+            (false, true),
+            "a preview"
+        );
+    }
+
     /// M3 of `plans/active/play-while-stemming-files.md` (D7): a `stored`
     /// of a job with a growing sink requests a repaint, since it gives no
     /// event.  A `stored` of a job with no sink requests none.

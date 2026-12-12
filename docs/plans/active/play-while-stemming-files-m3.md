@@ -297,6 +297,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_lanes_of_a_separating_song_have_their_count_and_their_formats` keeps its asserts of the count, with the same expected values.  Its asserts of the formats of `separating_lanes` left.  The same test already had them on the song of `separating_shown`, and that assert stays.  One new assert ties the count to the lane count of that song.
     * `the_mix_file_of_a_separating_song_is_made_only_for_several_stored_lanes` reads the format of the last lane from the song of `separating_shown`.
   * 2026-12-12, the whole checks again at `b91983a`, after the fixes of round 3.  `web-test --browser chrome` and `web-test --browser safari`: each crate passed, and `app` had 437 passed in each.  `(cd app && trunk build --release)` passed.  `e2e capture-separate`, `e2e capture-play` and `e2e separate` in Chrome, with the f16 model file: each passed.
+  * 2026-12-12, round 4 at `65768bf`, a late round: 5 findings.  3 are confirmed should-fix, none significant.  4-3 is on VERIFY-1, and is fixed.  4-1 and 4-2 are on docs, reported and not fixed.  2 are nits, reported and not fixed.  Mutants: full, tested 7, caught 6, missed 0, unviable 1.
+  * 4-3: the new wasm test `a_sink_fits_only_the_path_of_its_kind` (`app/src/separator.rs`) asserts the six pairs of a sink and a session.  It failed first with `Sink::Preview(_) => true` in `Sink::fits`.  The text is "assertion `left == right` failed: a preview", left `(true, true)`, right `(false, true)`.  With the code restored, it passed in Chrome.
 
 ## Surprises and discoveries
 
