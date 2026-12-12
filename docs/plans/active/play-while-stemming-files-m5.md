@@ -354,6 +354,32 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * In each run, for each song: the worker grew by 55 MB, with a peak of 86 MB.  The decoder's peak was 6 MB, and the GPU held 630 MB.  The tab total had a margin of 183 MB under 943 MB.  The page and the decode worker grew by 0 MB during the open.
   * The runs used the functions of the commit.  The doc comments changed after them.
   * `docs/invariants.md` (MEM-4, "Enforced by") and the module doc of `xtask/src/e2e.rs` state the new window and the bound.  No other doc stated the old check.  `CLAUDE.md` and `.claude/` do not state it.
+  * The code of step 9 is commit `218557d`.  The checks below ran on it.
+  * The scenarios that did not run since M3, each one time in Chrome 158 on the M2 Pro, with the page of `218557d`.  Each passed at its first run, with no failed check.  The seconds are those of the whole command.
+
+    | Scenario | Options | Result | Seconds |
+    | - | - | - | - |
+    | `smoke` | none | passed | 12 |
+    | `decode` | none | passed | 11 |
+    | `playback` | none | passed | 24 |
+    | `old-session` | none | passed | 18 |
+    | `audio-resume` | none | passed | 10 |
+    | `capture` | none | passed | 26 |
+    | `storage` | `--weights` | passed | 214 |
+    | `flac` | none | passed | 15 |
+    | `touch` | none | passed | 8 |
+    | `save` | none | passed | 230 |
+    | `bench` | none | passed | 53 |
+    | `selftest` | `--weights`, the default `--selftest-dir` | passed | 38 |
+    | `worker-check` | `--weights`, `--reference third_party/roformer/web` | passed | 37 |
+    | `stored-stems` | `--weights` | passed | 11 |
+    | `weights` | `--weights` | passed | 476 |
+    | `perf` | `--weights`, one run | passed | 78 |
+
+  * Notes of those runs.  `worker-check`: the worst stem was 114.6 dB against the mix.  `weights`: the f32 stems had the six hashes of the set "Apple M2 Pro".  `perf`: the chunk lower quartile was 3.44 s against a baseline of 3.43 s, with a bound of 3.77 s.  Its baseline is of Chrome 157.
+  * Not checked in those runs: `stored-stems` ran with no `--hashes`, so it compared its two paths but no known hashes.  No file of this Mac holds hashes for it.  `selftest` ran its default, the stages with `mm=s64`, not the full chunk.
+  * `cargo run -p xtask -- check --tier push` on `218557d`: passed, 12 lines in 540 s.  It ran with no `STEMYLA_PERF_WEIGHTS`, so its perf gate did not run.  `cargo build -p xtask`: passed.
+  * Not verified in step 9: `e2e memory-budget` in Safari.  The bound of 25 MB has its proof from Chrome only.
 
 ## Surprises and discoveries
 
