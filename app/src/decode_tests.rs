@@ -1117,7 +1117,7 @@ fn the_page_names_the_session_of_its_separation_for_d7() {
         lanes: LANE_BUDGET,
         capture_session: None,
         behind: false,
-        preview: None,
+        graphs: None,
     };
     let mut named = Vec::new();
     for stage in [

@@ -215,8 +215,21 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `a_stored_of_a_growing_sink_requests_a_repaint` (`app/src/separator.rs`): failed first, before the change of the `Stored` arm: "assertion `left == right` failed: a repaint for the stored of a growing sink", left 0, right 1.
   * `Separator::separate(mix, session, sink)` takes a `separator::Sink`.  `Sink::preview_of` makes the sink of a preview, with its `Weak`.  `Sink::stored` gives a `stored` to the sink, and the `Stored` arm requests a repaint when a sink took it.
   * Each wasm test of `separator::` passed in Chrome: 38 passed.  The comment of `protocol/src/lib.rs` changed, and no other line of `protocol/`.
-* [ ] Step 7: the job holds the core.
-* [ ] Step 8: the docs.
+* [x] Step 7: the job holds the core.  The code is done, 2026-12-12.  Browser run owed: the team leader held each browser run from the start of this step, since the maintainer used the Mac.  No wasm test of this step ran.  `cargo test -p app` and each clippy line of `CLAUDE.md` pass.  Each owed change is a patch of `app/src/lib.rs` in the folder `owed/` of the implementer's scratch folder; apply it with `git apply`, run the test, then restore the file.  Each test is in `app/src/lib.rs` (`separation_tests`).
+  * Owed, new tests that must fail first with `stub-job-core-none.patch` (the first body of the accessor `job_core`, which gives no core):
+    * `a_stored_with_no_frame_sets_the_ready_count_of_the_core_of_the_job`.  It also asserts that the core has 7 lanes and `Start::Cancelled`.  Expected first failure: left `None`, right `Some((0, true, 7, Cancelled))`.
+    * `the_preview_lanes_draw_the_columns_of_the_core_to_the_ready_count`.  Expected first failure: left `None`, right the columns of `preview_peaks(0, 2)`.
+    * `a_new_song_drops_the_hold_of_the_core_and_a_late_stored_reaches_it`.  Expected first failure: left `None`, right `Some(1200)`.
+    * `each_failure_of_the_job_fails_its_core_and_drops_it`.  Expected first failure: "an error: the core failed", left `None`, right `Some(true)`.
+  * Owed, pins that must pass, each with the patch that must make it fail:
+    * `a_short_done_ends_the_job_and_its_preview_lanes`: `pin-short-done.patch` (the error of `separate` keeps the job).
+    * `a_job_whose_lanes_do_not_fit_gets_a_preview_and_no_core`: `pin-lanes-do-not-fit.patch` (the post does not read the test hook, so each job of the storage path gets a core).
+    * `a_job_of_the_memory_path_gets_a_preview_and_no_core`: `pin-memory-path.patch` (a core for each job).  The failure can be the `debug_assert!` of `Separator::separate`, which guards the same fact, before the assert of the test.
+    * `a_new_song_drops_the_hold_of_the_core_and_a_late_stored_reaches_it`, its first part: `pin-new-song.patch` (`song_changes` keeps the job's value).
+    * `the_preview_stays_from_done_until_the_stems_show`, an existing test that now runs with a core: `pin-done-holds.patch` (`separation_stored` drops the job's value).
+  * Existing tests in the place of new ones, each now with a core on the storage path: `a_failed_separation_leaves_no_preview` (an error), `unstored_starts_a_new_preview_on_the_memory_path` (`unstored`), `a_stop_of_the_worker_leaves_no_preview` (the reset and the stop of the worker), `a_new_song_or_a_stop_after_done_leaves_no_preview`.
+  * Owed, the existing wasm tests whose text changed with the names `stem_graphs` and `placing_graphs`: each test of `separation_tests`, `the_close_of_a_song_removes_a_held_preview` and `a_capture_that_starts_after_done_removes_the_preview_lanes`.
+* [x] Step 8: the docs.  Done 2026-12-12, in the commits of the steps that made them wrong.  `docs/ARCHITECTURE.md` has the stem graphs, the sinks, the repaint, the start state and the paths function.  The comment of `listen::separating_shown` names the M4 section.  The module doc of `app/src/listen/growing.rs` says who makes a core.  `cargo run -p xtask -- docs-check` passes.
 * [ ] Step 9: the checks.
 * [ ] The review rounds.
 
@@ -227,6 +240,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12: `SeparationJob` and the preview compile for the native target, and a core does not.  So the job holds an enum of the two (D8).
 * 2026-12-12 (the implementer): the read-ahead buffer takes 21 f32 lanes, not 20.  21 lanes need 5,376 KiB a slot, and 6 slots of them fit 32 MiB.  22 lanes do not fit.  The test of `store_meta` has 20 f32 lanes and one 16-bit lane, which fit, and 21 with one, which do not.  So the tests of D6 use 22 f32 lanes.
 * 2026-12-12 (the implementer): the claim of D5 on `input_is_the_mix_file` holds.  That function is true only when `original_index_of` finds a lane, and the file of that lane is the mix file.  The chooser then gives that lane, so `separating_mix_file` gives no file.  The source can have more lanes than one: a lane named "original", or one source beside derived lanes.  A test asserts the case of one lane.
+* 2026-12-12 (the implementer): one existing assert cannot hold for a core.  `a_new_song_leaves_no_preview_and_the_old_job_goes_on` asserts that a late `stored` logs no line of the stem lanes.  A core logs its line on, which the parent accepts.  So that test now runs with a job whose lanes do not fit, which has a preview: its expected values stay, and it still covers the `Weak` of a preview.  A new test covers the core.
+* 2026-12-12 (the implementer): after `unstored`, preview lanes draw again at once when the song fits the memory path: they are those of the new job.  So the test of the failures expects 6 preview lanes after `unstored`, and none after an error or a stop of the worker.
 
 ## Decision log
 
@@ -251,6 +266,11 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): the tests of D6 give 22 f32 lanes, not 21.  Reason: 21 f32 lanes fit the buffer (Surprises).
 * 2026-12-12, agent (the implementer): the constructor of the sink of a preview is `Sink::preview_of(Option<&Rc<RefCell<StemPreview>>>)` (D7).  Reason: `begin_stem_preview` gives an option, and no preview gives `Sink::None`, at each of its callers.
 * 2026-12-12, agent (the implementer): the private `Sink::stored` holds the code of a `stored` for each sink, and gives whether a sink took it (D7).  Reason: one `match` says which sinks take the reply, and the arm of `onmessage` has one repaint request.
+* 2026-12-12, agent (the implementer): the enum is `listen::StemGraphs`, with the cases `Preview` and, for wasm32, `Core { core, frames }` (D8).  It gives `frames`, `span` and `wave_of(name, f)`.  The fields are `SeparationJob::graphs` and `StemApp::placing_graphs`, and the accessor is `StemApp::stem_graphs`.  Reason: a name that serves a preview and a core names no preview.  `preview_rects` and `begin_stem_preview` keep their names: the lanes are preview lanes, and that function makes a preview.
+* 2026-12-12, agent (the implementer): `StemApp::begin_job_sink(song, to_storage)` makes the sink of the job and its stem graphs at the post (D6, D8).  `begin_stem_growth` makes the core, `separating_mix` gives the mix file, and `job_core` is the accessor.  `job_for_graphs` holds the part that `begin_stem_preview` and `begin_stem_growth` share.
+* 2026-12-12, agent (the implementer): `job_core` has `expect(dead_code)` outside test builds, with the reason that the open of M4 reads it (D8).  Reason: the plan asks for the accessor in M3, and only tests call it before M4.
+* 2026-12-12, agent (the implementer): `playback::refused_for_test` reads the test hook, for `Playback::start` and for the post (D6).  With the hook, the post gives the pure function 22 f32 lanes.
+* 2026-12-12, agent (the implementer): the test `a_new_song_leaves_no_preview_and_the_old_job_goes_on` runs with the hook of `playback::refuse_for_test` (Surprises).  Reason: no expected value changes, and the simple other form changes the expected value of an existing assert.
 
 ## Outcomes and retrospective
 

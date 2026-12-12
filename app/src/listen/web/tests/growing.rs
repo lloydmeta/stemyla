@@ -2143,13 +2143,13 @@ fn each_lane_of_a_growing_song_has_its_wave() {
 fn the_close_of_a_song_removes_a_held_preview() {
     let (mut app, _posts) = ready_app();
     let preview = std::rc::Rc::new(std::cell::RefCell::new(listen::StemPreview::new(1_000)));
-    app.placing_preview = Some(std::rc::Rc::clone(&preview));
-    let held = app.stem_preview().is_some();
+    app.placing_graphs = Some(listen::StemGraphs::Preview(std::rc::Rc::clone(&preview)));
+    let held = app.stem_graphs().is_some();
     let serial = app.song_serial;
     app.close_song();
     assert!(held, "the control: the page holds the preview");
     assert_eq!(app.song_serial, serial + 1, "a new serial");
-    assert!(app.stem_preview().is_none(), "no preview with no song");
+    assert!(app.stem_graphs().is_none(), "no preview with no song");
     assert_eq!(
         std::rc::Rc::strong_count(&preview),
         1,
@@ -2166,11 +2166,11 @@ fn a_capture_that_starts_after_done_removes_the_preview_lanes() {
     use eframe::egui;
     let (mut app, _posts) = ready_app();
     let preview = std::rc::Rc::new(std::cell::RefCell::new(listen::StemPreview::new(1_000)));
-    app.placing_preview = Some(std::rc::Rc::clone(&preview));
-    let held = app.stem_preview().is_some();
+    app.placing_graphs = Some(listen::StemGraphs::Preview(std::rc::Rc::clone(&preview)));
+    let held = app.stem_graphs().is_some();
     let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
     let growing = app.capture_live().is_some();
-    let shown = app.stem_preview().is_some();
+    let shown = app.stem_graphs().is_some();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,

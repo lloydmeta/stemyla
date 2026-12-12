@@ -1716,6 +1716,55 @@ impl StemPreview {
     }
 }
 
+/// The stem graphs of one separation of the open song: what the preview
+/// lanes draw while the job runs, and until its stems show.
+#[derive(Clone)]
+pub enum StemGraphs {
+    /// The preview of a job of the memory path, or of a job whose lanes do
+    /// not fit the read-ahead buffer.
+    Preview(Rc<std::cell::RefCell<StemPreview>>),
+    /// The core of a job of the storage path, with the frames of the song.
+    /// The core is also the sink of the job.
+    #[cfg(target_arch = "wasm32")]
+    Core {
+        core: Rc<growing::StemGrowth>,
+        frames: u64,
+    },
+}
+
+impl StemGraphs {
+    /// The song's frames: the view of each preview lane.
+    pub fn frames(&self) -> u64 {
+        match self {
+            StemGraphs::Preview(preview) => preview.borrow().frames(),
+            #[cfg(target_arch = "wasm32")]
+            StemGraphs::Core { frames, .. } => *frames,
+        }
+    }
+
+    /// The fill to the stored frames, and the band from there to the
+    /// song's end.  No band when all frames are stored.  For a core, the
+    /// stored frames are the ready count, not the playable edge: a preview
+    /// lane plays nothing.
+    pub fn span(&self) -> LaneSpan {
+        match self {
+            StemGraphs::Preview(preview) => preview.borrow().span(),
+            #[cfg(target_arch = "wasm32")]
+            StemGraphs::Core { core, frames } => lane_span(false, *frames, core.params.ready()),
+        }
+    }
+
+    /// Gives `f` the wave of the stem with the name `name`, to the stored
+    /// frames.  `f` gets `None` for a name that is not a stem.
+    pub fn wave_of<R>(&self, name: &str, f: impl FnOnce(Option<&LaneWave>) -> R) -> R {
+        match self {
+            StemGraphs::Preview(preview) => f(preview.borrow().wave_of(name).as_ref()),
+            #[cfg(target_arch = "wasm32")]
+            StemGraphs::Core { core, .. } => core.stem_wave(name, core.params.ready(), f),
+        }
+    }
+}
+
 /// The index in `stem_protocol::STEMS` of the stem with the name `name`.
 fn stem_index(name: &str) -> Option<usize> {
     stem_protocol::STEMS.iter().position(|stem| *stem == name)

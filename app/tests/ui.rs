@@ -740,7 +740,7 @@ fn stem_preview() {
     }
     assert!(rows[5].bottom() <= TALL[1], "no scroll");
 
-    let preview = h.state().stem_preview().expect("a preview");
+    let graphs = h.state().stem_graphs().expect("the stem graphs");
     let x_of =
         |rect: egui::Rect| rect.left() + (stored as f64 / frames as f64) as f32 * rect.width();
     assert_eq!(
@@ -754,9 +754,10 @@ fn stem_preview() {
             (lanes[0].left(), lanes[0].right(), lanes[0].height()),
             "{name}: under the lanes of the song"
         );
-        let preview = preview.borrow();
-        let wave = preview.wave_of(name).expect("a stem");
-        let pixels = app::listen::wave_pixels(&wave, frames, rect.width() as usize).count();
+        let pixels = graphs.wave_of(name, |wave| {
+            let wave = wave.expect("a stem");
+            app::listen::wave_pixels(wave, frames, rect.width() as usize).count()
+        });
         let segments = segments_in(&h, *rect);
         let vertical: Vec<&[Pos2; 2]> = segments.iter().filter(|s| s[0].x == s[1].x).collect();
         let sloped: Vec<&[Pos2; 2]> = segments.iter().filter(|s| s[0].x != s[1].x).collect();

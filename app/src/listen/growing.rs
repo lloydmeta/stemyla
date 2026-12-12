@@ -8,6 +8,12 @@
 //! each growing song.  The separator's `onmessage` gives it the ready
 //! count and the peaks of each `stored`, `done` and each failure.
 //!
+//! Two callers make a core.  The click of a capture makes one, with its
+//! link.  The post of a separation of the open song on the storage path
+//! makes one, with no automatic start, as the sink of the job (M3 of
+//! `docs/plans/active/play-while-stemming-files.md`).  The preview lanes
+//! of the page draw from it.  No song of a file opens with it before M4.
+//!
 //! A capture whose separation starts at the click of "A browser tab" is
 //! the open song from the click: a growing song (M3 of
 //! `docs/plans/completed/listen-along.md`).  The link ([`Link`]) is the
