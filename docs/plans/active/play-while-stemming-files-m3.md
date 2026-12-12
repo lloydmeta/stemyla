@@ -211,7 +211,10 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * `a_job_gets_a_core_only_on_the_storage_path_with_lanes_that_fit`: "one lane in memory", from `assert!(listen::job_gets_core(true, &formats))`, with a body that gave `false`.
   * `cargo test -p app --lib` passes: 296 tests.
   * The comment of `listen::separating_shown` names the M4 section (step 8).
-* [ ] Step 6: the separator.
+* [x] Step 6: the separator.  Done 2026-12-12.
+  * `a_stored_of_a_growing_sink_requests_a_repaint` (`app/src/separator.rs`): failed first, before the change of the `Stored` arm: "assertion `left == right` failed: a repaint for the stored of a growing sink", left 0, right 1.
+  * `Separator::separate(mix, session, sink)` takes a `separator::Sink`.  `Sink::preview_of` makes the sink of a preview, with its `Weak`.  `Sink::stored` gives a `stored` to the sink, and the `Stored` arm requests a repaint when a sink took it.
+  * Each wasm test of `separator::` passed in Chrome: 38 passed.  The comment of `protocol/src/lib.rs` changed, and no other line of `protocol/`.
 * [ ] Step 7: the job holds the core.
 * [ ] Step 8: the docs.
 * [ ] Step 9: the checks.
@@ -246,6 +249,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-12, agent (the implementer): the names of D5 and D6.  `OriginalOf` and `original_of` (`app/src/lib.rs`, private) are the chooser.  `listen::separating_lanes(source, mix)` gives a `listen::SeparatingLanes { count, stored }`.  `listen::separating_mix_file(source, folder)` gives the optional mix `LaneFile`, for each target, so native tests cover it.  `listen::job_gets_core(storage_path, formats)` is the pure choice, and gives a `bool`.  `GROWING_STEM_FORMAT` is the one place of the stem format.
 * 2026-12-12, agent (the implementer): the case of the mix file of `OriginalOf` holds the file, the mix overview and the store.  Reason: `with_original_files` then takes each part from the chooser, with no second check.  They are no samples.
 * 2026-12-12, agent (the implementer): the tests of D6 give 22 f32 lanes, not 21.  Reason: 21 f32 lanes fit the buffer (Surprises).
+* 2026-12-12, agent (the implementer): the constructor of the sink of a preview is `Sink::preview_of(Option<&Rc<RefCell<StemPreview>>>)` (D7).  Reason: `begin_stem_preview` gives an option, and no preview gives `Sink::None`, at each of its callers.
+* 2026-12-12, agent (the implementer): the private `Sink::stored` holds the code of a `stored` for each sink, and gives whether a sink took it (D7).  Reason: one `match` says which sinks take the reply, and the arm of `onmessage` has one repaint request.
 
 ## Outcomes and retrospective
 

@@ -206,12 +206,13 @@ type StoredSoFar = Option<(usize, usize, Vec<String>)>;
 /// graphs-while-live): those of each `stored`, or of each `segment`.
 /// Unusable peaks suspend the lanes of the sink until the job ends
 /// (`listen::StemOverviews::take`).
-enum Sink {
+pub enum Sink {
     /// The job draws no waveform while it runs.
     None,
     /// The sink of a growing song's job (M3 of listen-along): the link of
     /// a capture, or a core with no capture.  It also takes the progress,
-    /// `done` and each failure of its job.
+    /// `done` and each failure of its job.  The separator holds it to the
+    /// end of the job.
     Growing(Rc<dyn JobSink>),
     /// The preview of a separation of the open song.  The job of the app
     /// owns it.  After the app drops it, the peaks of the job go nowhere.
@@ -219,8 +220,37 @@ enum Sink {
 }
 
 impl Sink {
-    fn of(preview: Option<&Rc<RefCell<StemPreview>>>) -> Sink {
+    /// The sink that `preview` is, with a `Weak` of it.  With no preview,
+    /// the job has no sink.
+    pub fn preview_of(preview: Option<&Rc<RefCell<StemPreview>>>) -> Sink {
         preview.map_or(Sink::None, |preview| Sink::Preview(Rc::downgrade(preview)))
+    }
+
+    /// Gives a `stored` of the job to the sink.  A growing sink logs its
+    /// own line.  For a preview, the separator logs the line of the stem
+    /// lanes, which `e2e separate` reads.  Gives whether a sink took the
+    /// reply: a growing sink, or a preview that the app still owns.
+    fn stored(
+        &self,
+        frames: usize,
+        len: usize,
+        stems: &[String],
+        peaks: &stem_protocol::Peaks,
+    ) -> bool {
+        match self {
+            Sink::None => false,
+            Sink::Growing(growing) => {
+                growing.stored(frames, len, stems, peaks);
+                true
+            }
+            Sink::Preview(preview) => preview.upgrade().is_some_and(|preview| {
+                let line = preview.borrow_mut().stored(frames, len, stems, peaks);
+                if let Some(line) = line {
+                    log::info!("separator: {line}");
+                }
+                true
+            }),
+        }
     }
 
     fn growing(&self) -> Option<&Rc<dyn JobSink>> {
@@ -469,19 +499,9 @@ impl Separator {
                         // At once: a hidden tab runs no egui frame (M3), and
                         // keeps the peaks of each stem.  Unusable peaks
                         // suspend the lanes of the sink, and do not end the
-                        // job.
-                        if let Some(growing) = sink.growing() {
-                            growing.stored(frames, len, &stems, &peaks);
-                        }
-                        if let Some(preview) = sink.preview() {
-                            let line = preview.borrow_mut().stored(frames, len, &stems, &peaks);
-                            if let Some(line) = line {
-                                // `e2e separate` reads the line of the stem
-                                // lanes.
-                                log::info!("separator: {line}");
-                            }
-                            // A `stored` gives no event, so it asks for the
-                            // frame that draws the preview lanes.
+                        // job.  A `stored` gives no event, so it asks for
+                        // the frame that draws the stem graphs of its sink.
+                        if sink.stored(frames, len, &stems, &peaks) {
                             ctx.request_repaint();
                         }
                         *last = Some((frames, len, stems));
@@ -743,16 +763,17 @@ impl Separator {
     /// `session` (`"sessions/<id>"`, the storage path), or back to the page
     /// (`None`, the memory path).  False if it could not be sent.
     ///
-    /// `preview` is the sink of the job's peaks (M5 of graphs-while-live).
-    /// `onmessage` gives it the peaks of each `stored` (the storage path),
-    /// or of each `segment` (the memory path), while the caller owns it.
-    /// The separator holds a `Weak` only.
-    pub fn separate(
-        &mut self,
-        mix: Mix,
-        session: Option<&str>,
-        preview: Option<&Rc<RefCell<StemPreview>>>,
-    ) -> bool {
+    /// `sink` is the sink of the job (M5 of graphs-while-live): nothing, a
+    /// preview or a growing sink.  `onmessage` gives a preview the peaks of
+    /// each `stored` (the storage path), or of each `segment` (the memory
+    /// path), while the caller owns it.  It gives a growing sink the ready
+    /// count, the peaks, `done` and the failures.  A job of the memory path
+    /// never has a growing sink.
+    pub fn separate(&mut self, mix: Mix, session: Option<&str>, sink: Sink) -> bool {
+        debug_assert!(
+            session.is_some() || sink.growing().is_none(),
+            "a growing sink only on the storage path"
+        );
         let request = Request::Separate {
             mix,
             session: session.map(String::from),
@@ -761,7 +782,6 @@ impl Separator {
         if sent {
             // Behind any separation that the worker has not ended: its
             // replies come first.  `Assembly` stays as it is for that one.
-            let sink = Sink::of(preview);
             self.separations.borrow_mut().push_back(match session {
                 Some(_) => Posted::Storage(None, sink),
                 None => Posted::Memory(sink),
@@ -1224,8 +1244,8 @@ export function spy_on_post(worker) {
             path: "sessions/1792640000000/mix.f32".into(),
             frames: 88_200,
         };
-        assert!(sep.separate(stored, Some("sessions/1792640000000"), None));
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), None, None));
+        assert!(sep.separate(stored, Some("sessions/1792640000000"), Sink::None));
+        assert!(sep.separate(arrays(&[0.5], &[0.25]), None, Sink::None));
         sep.stop();
         let sent = posted(&posts);
         assert_eq!(sent.len(), 2, "two messages");
@@ -1291,7 +1311,7 @@ export function spy_on_post(worker) {
         assert!(sep.separate(
             arrays(&[0.5], &[0.25]),
             Some("sessions/1792640000000"),
-            None
+            Sink::None
         ));
         let before = page_wasm_mb();
         for frames in [0, len / 3, 2 * len / 3, len] {
@@ -1314,7 +1334,7 @@ export function spy_on_post(worker) {
         assert!(sep.separate(
             arrays(&[0.5], &[0.25]),
             Some("sessions/1792640000000"),
-            None
+            Sink::None
         ));
         deliver(&sep.worker, &stored(len - 1, len));
         deliver(&sep.worker, &done());
@@ -1482,7 +1502,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         let asked_1 =
             repaints.of(|| deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1))));
@@ -1540,7 +1564,11 @@ export function spy_on_post(worker) {
         let link = link();
         let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&link)));
         let preview = new_preview(2_000);
-        let sent = sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview));
+        let sent = sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview)),
+        );
         deliver(&sep.worker, &stored_with(600, 600, stem_peaks(0, 2)));
         let at_front = (
             stem_columns(&link.core),
@@ -1576,7 +1604,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1)));
         let owned = stem_lines();
@@ -1607,7 +1639,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         let owned = repaints.of(|| deliver(&sep.worker, &segment(0, 300, 600)));
         let stored = stored_of(&preview);
         drop(preview);
@@ -1686,7 +1722,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(len as u64);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         let part = |range: std::ops::Range<usize>, columns: std::ops::Range<usize>| {
             segment_of(
@@ -1753,7 +1793,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         let small = vec![(-0.015_625_f32, 0.031_25_f32), (-0.046_875, 0.062_5)];
         deliver(&sep.worker, &segment_with(0, 600, 600, vec![small.clone()]));
         let (columns, stored) = (columns_of(&preview), stored_of(&preview));
@@ -1774,7 +1818,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         deliver(&sep.worker, &segment(0, 300, 600));
         let lines = stem_lines();
@@ -1795,7 +1843,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         let column = |k: usize| peaks_of_stems(1, k, k + 1);
         deliver(&sep.worker, &segment_with(0, 300, 2_000, column(0)));
         let good = (columns_of(&preview), stored_of(&preview));
@@ -1827,7 +1879,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         deliver(&sep.worker, &stored(600, 2_000));
         let lines = stem_lines();
@@ -1908,7 +1964,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         deliver(
             &sep.worker,
             &with_peaks_field(segment(0, 600, 600), &odd_peaks(1)),
@@ -1943,7 +2003,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview))
+        ));
         deliver(
             &sep.worker,
             &with_peaks_field(stored(600, 600), &odd_peaks(6)),
@@ -1988,7 +2052,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         deliver(
             &sep.worker,
@@ -2008,7 +2076,11 @@ export function spy_on_post(worker) {
         let (suspended, lanes) = (suspended_lines(), stem_lines());
 
         let next = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&next)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&next))
+        ));
         deliver(&sep.worker, &segment_with(0, 600, 600, good.clone()));
         let of_next = (suspended_of(&next), columns_of(&next));
         sep.stop();
@@ -2042,7 +2114,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         deliver(
             &sep.worker,
@@ -2088,7 +2164,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(600);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         crate::decode_tests::start_log();
         deliver(
             &sep.worker,
@@ -2138,7 +2218,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&preview))
+        ));
         deliver(
             &sep.worker,
             &segment_with(0, 868, 2_000, peaks_of_stems(1, 0, 4)),
@@ -2155,7 +2239,11 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let preview = new_preview(2_000);
-        assert!(sep.separate(arrays(&[0.5], &[0.25]), Some(SESSION), Some(&preview)));
+        assert!(sep.separate(
+            arrays(&[0.5], &[0.25]),
+            Some(SESSION),
+            Sink::preview_of(Some(&preview))
+        ));
         deliver(&sep.worker, &stored_with(868, 2_000, stem_peaks(0, 4)));
         let suspended = suspended_of(&preview);
         sep.stop();
@@ -2224,6 +2312,35 @@ export function spy_on_post(worker) {
             "one line for each stored"
         );
         assert_eq!(stored, Some((600, 600)), "the stems at done");
+    }
+
+    /// M3 of `plans/active/play-while-stemming-files.md` (D7): a `stored`
+    /// of a job with a growing sink requests a repaint, since it gives no
+    /// event.  A `stored` of a job with no sink requests none.
+    #[wasm_bindgen_test]
+    fn a_stored_of_a_growing_sink_requests_a_repaint() {
+        let repaints = Repaints::new();
+        let mut sep = Separator::new(repaints.ctx.clone()).expect("a worker");
+        let _posts = spy_on_post(&sep.worker);
+        let core = StemGrowth::new(7, crate::playback::Start::Cancelled);
+        let feed = sep.separate_capture(Rc::new(RefCell::new(None)), Some(sink_of(&core)));
+        let with_sink =
+            repaints.of(|| deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1))));
+        deliver(&sep.worker, &stored_with(2_000, 2_000, stem_peaks(1, 8)));
+        deliver(&sep.worker, &done());
+        drop(feed);
+        let bare = sep.separate_capture(Rc::new(RefCell::new(None)), None);
+        let with_none =
+            repaints.of(|| deliver(&sep.worker, &stored_with(300, 2_000, stem_peaks(0, 1))));
+        drop(bare);
+        sep.stop();
+        assert_eq!(
+            core.params.ready(),
+            2_000,
+            "the control: the core is the sink"
+        );
+        assert_eq!(with_sink, 1, "a repaint for the stored of a growing sink");
+        assert_eq!(with_none, 0, "no repaint with no sink");
     }
 
     /// M1 of `plans/active/play-while-stemming-files.md`: each failure of
@@ -2296,8 +2413,15 @@ export function spy_on_post(worker) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
         let (first, second) = (new_preview(600), new_preview(600));
-        let sent = sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&first))
-            && sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Some(&second));
+        let sent = sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&first)),
+        ) && sep.separate(
+            arrays(&[0.5; 8], &[0.25; 8]),
+            None,
+            Sink::preview_of(Some(&second)),
+        );
         // Each segment is a whole song of 600 frames: 2 whole columns.
         let column = |k: usize| peaks_of_stems(1, 2 * k, 2 * k + 2);
         deliver(&sep.worker, &segment_with(0, 600, 600, column(0)));
@@ -2392,7 +2516,7 @@ export function spy_on_post(worker) {
         let len = 8;
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
         let _posts = spy_on_post(&sep.worker);
-        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, None));
+        assert!(sep.separate(arrays(&[0.5; 8], &[0.25; 8]), None, Sink::None));
         deliver(&sep.worker, &segment(0, 2, len));
         // A gap: it cannot be placed, so the page fails the separation.
         deliver(&sep.worker, &segment(5, 1, len));
@@ -2400,7 +2524,7 @@ export function spy_on_post(worker) {
         assert!(sep.separate(
             arrays(&[0.5; 8], &[0.25; 8]),
             Some("sessions/1792640000000"),
-            None
+            Sink::None
         ));
         if trailing {
             deliver(&sep.worker, &segment(6, 2, len));
@@ -2451,14 +2575,14 @@ export function spy_on_post(worker) {
         assert!(sep.separate(
             arrays(&[0.5; 4], &[0.25; 4]),
             Some("sessions/1792640000000"),
-            None
+            Sink::None
         ));
         let (reply, _) = Reply::Unstored {
             text: "QuotaExceededError: the disk is full".into(),
         }
         .to_js();
         deliver(&sep.worker, &reply);
-        assert!(sep.separate(arrays(&[0.5; 4], &[0.25; 4]), None, None));
+        assert!(sep.separate(arrays(&[0.5; 4], &[0.25; 4]), None, Sink::None));
         deliver(&sep.worker, &segment(0, 4, 4));
         deliver(&sep.worker, &done());
         let events = sep.take_events();
@@ -2489,7 +2613,7 @@ export function spy_on_post(worker) {
         assert!(sep.separate(
             arrays(&[0.5], &[0.25]),
             Some("sessions/1792640000000"),
-            None
+            Sink::None
         ));
         let (reply, _) = Reply::Unstored {
             text: "QuotaExceededError: the disk is full".into(),

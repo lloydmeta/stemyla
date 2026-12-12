@@ -4691,7 +4691,11 @@ impl StemApp {
                     path: store::mix_path(id),
                     frames: song.frames,
                 };
-                sep.separate(mix, Some(&store::session_folder(id)), preview.as_ref())
+                sep.separate(
+                    mix,
+                    Some(&store::session_folder(id)),
+                    separator::Sink::preview_of(preview.as_ref()),
+                )
             }
             _ => {
                 // Borrowed, not cloned: the worker gets its own copy
@@ -4710,7 +4714,7 @@ impl StemApp {
                     left: js_sys::Float32Array::from(l),
                     right: js_sys::Float32Array::from(r),
                 };
-                sep.separate(mix, None, preview.as_ref())
+                sep.separate(mix, None, separator::Sink::preview_of(preview.as_ref()))
             }
         };
         self.separation_posted(sent, stage, reason);
@@ -4788,7 +4792,7 @@ impl StemApp {
             left: channels.left,
             right: channels.right,
         };
-        let sent = sep.separate(mix, None, preview.as_ref());
+        let sent = sep.separate(mix, None, separator::Sink::preview_of(preview.as_ref()));
         self.separation_posted(sent, input.stage, input.reason);
     }
 
