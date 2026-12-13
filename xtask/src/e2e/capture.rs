@@ -1357,8 +1357,14 @@ pub(super) const SAME_PLAYER_LINE: &str = "song: kept with the same player";
 
 /// The count of the lanes in the kept line `line` of an end on the same
 /// player.
-pub(super) fn same_player_lanes(line: &str) -> Option<f64> {
+fn same_player_lanes(line: &str) -> Option<f64> {
     number_after(line, &format!("{SAME_PLAYER_LINE}, "))
+}
+
+/// Whether the kept line `line` of an end on the same player has the
+/// original and six stems, and no other lane.
+pub(super) fn keeps_seven_lanes(line: &str) -> bool {
+    same_player_lanes(line) == Some(7.0)
 }
 
 /// Whether `line` ends the wait for the end with the same player: the kept
@@ -1633,8 +1639,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
         ends_the_keep,
     )?;
     p.check(
-        kept.as_deref()
-            .is_some_and(|l| same_player_lanes(l) == Some(7.0)),
+        kept.as_deref().is_some_and(keeps_seven_lanes),
         &format!("the song is kept with the same player: {kept:?}"),
     );
     let ended = p.wait_for(stop, 120, "the end of playback", |l| {
@@ -2420,6 +2425,18 @@ mod tests {
         assert!(!ends_the_keep("song: 7 lanes shown"));
         assert!(ends_the_keep("PAGE ERROR: lloyd"));
         assert!(!ends_the_keep("listen: stored 294400 frames"));
+
+        assert!(keeps_seven_lanes(
+            "console.info: song: kept with the same player, 7 lanes"
+        ));
+        assert!(!keeps_seven_lanes(
+            "song: kept with the same player, 1 lanes"
+        ));
+        assert!(!keeps_seven_lanes(
+            "song: kept with the same player, 17 lanes"
+        ));
+        assert!(!keeps_seven_lanes("song: 7 lanes shown"));
+        assert!(!keeps_seven_lanes("PAGE ERROR: lloyd"));
 
         assert!(plays_to_the_end(1_000.0, 1_000.0));
         assert!(plays_to_the_end(1_000.0, 1_200.0));

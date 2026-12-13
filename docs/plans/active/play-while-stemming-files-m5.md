@@ -550,6 +550,27 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The rule of a slow run starts at 4,630,500.  So the margin of the Safari run was 201,461 frames, which is 4.6 s.
     * `cargo run -p xtask -- check --tier commit`: passed, 12 lines in 598 s.  The plan text of this entry changed after it.  The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
   * Not verified in round 3: `e2e capture-separate` and `e2e capture-play` in Safari.
+* [x] The checks of round 3 again, by a new team leader.  Done 2026-12-13.  The maintainer stopped the first team leader by accident before its hand-back.
+  * Each check of the round 3 entry ran again on the commit "review round 3 fixes", in Chrome 158 and Safari 27.2 on the M2 Pro.
+  * `check --tier push`: 12 passed.  `web-test` in Chrome and in Safari: each of the 6 crates passed, with 472 tests in the lib of `app`.
+  * `e2e separate-play` in Chrome (11 checks), `capture-separate` (19) and `memory-budget` (26) passed.  `e2e separate-play` in Safari passed, 4.08 s before the rule of a slow run.
+  * `e2e capture-play` in Chrome ran 4 times.  Run 1 failed its check "no held frame", with 6,144 frames held after "Go live".  Runs 2 to 4 passed, 18 checks each.
+  * The cause is a late `stored`, the class of TD-114, which has the data.  The parent plan's Decision log has the choice: no change of the guard in this plan.
+  * Not verified: `e2e capture-play` with no hold in each run.  The cause of the two slow chunks of the failed run.
+* [x] Review round 4, a late round.  Done 2026-12-13.  One commit, "review round 4 fixes", holds each fix.  No product code changed.  No bound changed.
+  * 4-8 and 4-9 (VERIFY-1, cargo-mutants): no test failed with `!=` in the count check of the kept line, in `e2e capture-play` and in `e2e separate-play`.
+    * `keeps_seven_lanes` of `xtask/src/e2e/capture.rs` holds the comparison.  The two scenarios call it, and `same_player_lanes` is private.
+    * Its test cases are in `the_checks_of_capture_play_pass_only_a_clean_run`: 7 lanes pass; 1 lane, 17 lanes, a "lanes shown" line and a page error fail.
+    * The test failed first with `!=` in the function: "assertion failed: keeps_seven_lanes(...7 lanes\")".
+  * Reported, not fixed (the late rule of decision 0024): 4-1 to 4-7.  The entry above this one gives the runs that 4-1 names.
+  * The checks, on the code of the commit, one run each on the M2 Pro.
+    * `web-test` in Chrome and in Safari: each of the 6 crates passed, with 472 tests in the lib of `app`.
+    * `e2e separate-play` in Chrome: passed, 11 checks; 0 of 600 reads differ.  `e2e capture-separate`: passed, 19 checks.
+    * `e2e capture-play` in Chrome: passed, 18 checks; 0 of 742 reads differ; no frame held.
+    * `e2e memory-budget` in Chrome: passed, 26 checks.  The songs grew by 21,495,808 and 21,626,880 bytes, 131,072 more for the long song.
+    * `e2e separate-play` in Safari: passed, 11 checks; 0 of 912 reads differ.  The playhead was 170,485 frames (3.87 s) before the rule of a slow run.
+    * `cargo run -p xtask -- check --tier commit` passed before the commit.  The result of `check --tier push` on the commit goes to the orchestrator.
+  * Not verified in round 4: `e2e capture-separate`, `capture-play` and `memory-budget` in Safari.
 
 ## Surprises and discoveries
 
