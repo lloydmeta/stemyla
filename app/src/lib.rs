@@ -953,14 +953,27 @@ fn opening_text(chosen: &Chosen) -> String {
 #[cfg(target_arch = "wasm32")]
 type Chosen = Vec<(String, web_sys::File)>;
 
-/// Logs the page's WebAssembly memory at `when` (D12 of
+/// The page's memory line of `part` ("separator" or "decoder") at `when`,
+/// for a WebAssembly memory of `bytes`.  It gives whole MB of 10^6 bytes,
+/// and the exact bytes.  `e2e memory-budget` reads the bytes for its checks
+/// of the page's growth (`page_wasm_bytes` of `xtask/src/e2e.rs`).  Each
+/// other reader takes the MB.
+pub fn page_memory_line(part: &str, bytes: u32, when: &str) -> String {
+    format!(
+        "{part}: memory: page wasm {:.0} MB ({bytes} bytes) {when}",
+        f64::from(bytes) / 1e6
+    )
+}
+
+/// Logs the page's WebAssembly memory at `when`, as a line of `part`
+/// ([`page_memory_line`]; D12 of
 /// `plans/completed/stream-from-storage-m5.md`).
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
-fn log_page_memory(when: &str) {
+fn log_page_memory(part: &str, when: &str) {
     log::info!(
-        "decoder: memory: page wasm {:.0} MB {when}",
-        separator::page_wasm_mb()
+        "{}",
+        page_memory_line(part, separator::page_wasm_bytes(), when)
     );
 }
 
@@ -1145,7 +1158,7 @@ fn open_picked(
 ) {
     let token = next_token(opens);
     // D12 of M5: before any read or save.
-    log_page_memory("as the open starts");
+    log_page_memory("decoder", "as the open starts");
     pending.borrow_mut().status = Some(opening_text(&chosen));
     ctx.request_repaint();
     let (decoder, pending, ctx) = (decoder.clone(), pending.clone(), ctx.clone());
@@ -1423,7 +1436,7 @@ async fn decode_session(
             let frames = frames as usize;
             let kept = store::keep_decoded(id, sources, frames, new_mix, &channels).await;
             drop(guard);
-            log_page_memory("as the decode ends");
+            log_page_memory("decoder", "as the decode ends");
             match kept {
                 Ok(()) => {
                     let decoded = store_meta::Decoded {
@@ -3111,10 +3124,7 @@ impl StemApp {
             self.status = format!("{}  {note}", self.status);
         }
         #[cfg(target_arch = "wasm32")]
-        log::info!(
-            "separator: memory: page wasm {:.0} MB with the stems shown",
-            separator::page_wasm_mb()
-        );
+        log_page_memory("separator", "with the stems shown");
     }
 
     /// The stems of a storage-path separation are in place, as stored
@@ -4035,7 +4045,7 @@ impl StemApp {
             let pending = self.pending.clone();
             let ctx = ctx.clone();
             // D12: before any read or save.
-            log_page_memory("as the open starts");
+            log_page_memory("decoder", "as the open starts");
             let mut chosen = Vec::with_capacity(dropped.len());
             for f in &dropped {
                 let name = f.path().to_string_lossy().into_owned();
@@ -4803,10 +4813,7 @@ impl StemApp {
         job.stage = JobStage::WritingMix;
         let serial = job.serial;
         self.status = "Writing the song's mix to browser storage for the separation…".into();
-        log::info!(
-            "separator: memory: page wasm {:.0} MB before the mix is written",
-            separator::page_wasm_mb()
-        );
+        log_page_memory("separator", "before the mix is written");
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let written = store::write_mix(&id, input)
@@ -5013,10 +5020,7 @@ impl StemApp {
             "memory"
         };
         log::info!("separator: separating on the {path} path");
-        log::info!(
-            "separator: memory: page wasm {:.0} MB as the separation starts",
-            separator::page_wasm_mb()
-        );
+        log_page_memory("separator", "as the separation starts");
         self.status = match reason {
             None => "Separating; the stems go to browser storage as they are made…".into(),
             Some(reason) => format!("Separating in memory: {reason}…"),
@@ -7709,10 +7713,7 @@ pub fn classic_too_long_text(song: &Shown, memory_limit: usize) -> String {
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 fn log_separation_end() {
-    log::info!(
-        "separator: memory: page wasm {:.0} MB as the separation ends",
-        separator::page_wasm_mb()
-    );
+    log_page_memory("separator", "as the separation ends");
 }
 
 /// Whether eframe calls `preventDefault` on the web event that gave
@@ -8873,6 +8874,20 @@ mod tests {
     /// `names` of the sources `lloyd 0` to `lloyd <n - 1>`.
     fn sources(n: usize) -> Vec<String> {
         (0..n).map(|k| format!("lloyd {k}")).collect()
+    }
+
+    /// Each memory line of the page has one form: the part, whole MB of
+    /// 10^6 bytes, the exact bytes and the moment.
+    #[test]
+    fn the_memory_line_of_the_page_gives_whole_mb_and_the_exact_bytes() {
+        assert_eq!(
+            page_memory_line("separator", 36_962_304, "with the stems shown"),
+            "separator: memory: page wasm 37 MB (36962304 bytes) with the stems shown"
+        );
+        assert_eq!(
+            page_memory_line("decoder", 15_466_496, "as the open starts"),
+            "decoder: memory: page wasm 15 MB (15466496 bytes) as the open starts"
+        );
     }
 
     /// D3 of the catch-up plan: a separation of one source on the memory

@@ -516,7 +516,7 @@ mod tests {
             "separator: 6 stems in 61.0 s".to_string(),
             stats(2_050_000),
             "song: kept with the same player, 7 lanes".to_string(),
-            "separator: memory: page wasm 37 MB with the stems shown".to_string(),
+            "separator: memory: page wasm 37 MB (36962304 bytes) with the stems shown".to_string(),
             "decoder: an overview".to_string(),
             stats(2_090_000),
             stats(2_200_000),

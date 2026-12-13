@@ -172,6 +172,13 @@ Each step is one signed commit, or more.  Each leaves `cargo test -p app` and th
    * `memory-budget` judges the page's growth in one window: from "as the separation starts" to "with the stems shown".  The 4-minute song grows at most `MAX_GROWTH_MB` more than the 1-minute song.  Each song has a fixed bound, with its proof from 3 whole runs.
    * Native tests first of each changed function, each failing with a stub.  No product file changes.
    * Run each scenario of `SCENARIOS` that did not run since M3, one time in Chrome.
+10. The page's memory line gives the bytes, and `e2e memory-budget` reads them for the page's growth (the orchestrator, after review round 1).
+   * One function of `app/src/lib.rs` writes each memory line of the page: whole MB, then the exact bytes in brackets.  No other product code changes.
+   * One function of `xtask/src/e2e.rs` reads the bytes, and only `page_growth` calls it.  Each other reader of the line keeps the MB.
+   * Set the fixed bound and the rule of the song length again, in bytes, from at least 3 whole runs.  Each has a proof and about 1.51 MB of headroom.
+   * A faulty page with a second read-ahead buffer fails the fixed bound two times.
+   * Native tests first, each failing with a stub: the line, its parser, each bound at its limit and the fault case.
+   * The 3 mutants of `reads_that_differ` of review round 1 get their entries of `KNOWN_MISSED`.
 
 ### Acceptance
 
@@ -179,7 +186,7 @@ Each step is one signed commit, or more.  Each leaves `cargo test -p app` and th
 * `cargo run -p xtask -- web-test` passes in Chrome and in Safari, with the wasm tests of steps 1 to 4.  They cover the two wasm tests of "Acceptance" of the parent's M5 section.
 * `e2e separate-play` passes in Chrome on this Mac's GPU.  The Safari run passes, or "Not verified" has its reason.
 * `e2e separate`, `capture-separate`, `capture-play` and `capture-input` pass in Chrome.
-* `e2e memory-budget` passes in Chrome with the model (step 9).
+* `e2e memory-budget` passes in Chrome with the model (step 9).  The page grows by at most 23,265,280 bytes to the stems shown, and by at most 1,769,472 bytes more for the 4-minute song (step 10).
 * Each new test failed first on an assert, or is a pin that was shown to fail.  Progress names the failure text of each.
 * No message and no engine change: `git diff e6e88aa --stat -- worker decoder writer protocol engine` is empty.
 * One end: `grep -c "fn keep_growing_stems\|fn take_live_end" app/src/lib.rs` gives 0.
@@ -412,8 +419,8 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * With the measure, `keep_on_player` grew the page by 262,144 bytes, the size of the final columns of the lanes.  Without it, step 9 measured 0 there.  The tables of the measure took the free heap.
     * The patch of the measure is not in the repo.  The team leader has its path.
   * 1-2 and 1-3: the sentences of step 9 above say what the data shows.  "Nothing grows with the song" and "almost the same sizes" left.
-  * 1-4 (significant): no text says that the check stays as strict.  The doc of `PAGE_GROWTH_MB`, MEM-4's "Enforced by" and a Decision log line state the loss.  The line of the orchestrator in the Decision log points to it.  The parent plan has the same claim: the team leader has a diff for it.
-  * 1-5: the doc of `PAGE_GROWTH_MB` says that the proof is of Chrome on the M2 Pro only.  It states the 2.03 MB of free heap that the noise term does not count, and what follows for the fault case.  MEM-4 says that the bound is measured in Chrome only.
+  * 1-4 (significant): no text says that the check stays as strict.  The doc of `PAGE_GROWTH_MB`, MEM-4's "Enforced by" and a Decision log line state the loss.  The line of the orchestrator in the Decision log points to it.  The parent plan has the same claim: the team leader has a diff for it.  Step 10 closed the band, so those texts now state the bounds in bytes.
+  * 1-5: the doc of `PAGE_GROWTH_MB` says that the proof is of Chrome on the M2 Pro only.  It states the 2.03 MB of free heap that the noise term does not count, and what follows for the fault case.  MEM-4 says that the bound is measured in Chrome only.  Step 10 removed the limit of the free heap: the fault fails also with 2.03 MB more of free heap.  The limit of Chrome on the M2 Pro stays.
   * 1-6: a faulty page ran two times.  In a worktree, `load_song_with` kept the read-ahead buffer of the old reader when a growing song loads (`std::mem::forget` of a clone of `old.ahead`).  `e2e memory-budget` of this commit ran against that page in Chrome 158, with the f16 weights.  Each run failed on the 1-minute song, so the 4-minute song did not run.
 
     | Run | Start | End | Shown | Growth of the window | Tab total | The failure |
@@ -421,7 +428,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     | 1 | 16 | 43 | 43 | 27 | 766 | "memory-budget-1 FAILED: the page grew by Some(27.0) MB from the separation's start to the stems shown, at most 25 MB" |
     | 2 | 15 | 43 | 43 | 28 | 766 | "memory-budget-1 FAILED: the page grew by Some(28.0) MB from the separation's start to the stems shown, at most 25 MB" |
 
-    * The doc of `PAGE_GROWTH_MB` and MEM-4's "Enforced by" record the two runs.
+    * The doc of `PAGE_GROWTH_MB` and MEM-4's "Enforced by" recorded the two runs.  Step 10 ran the faulty page again, and they record the runs of step 10 now.
   * 1-7: `docs/ARCHITECTURE.md` lists `separate-play` and `perf` with the scenarios that need a GPU and the model.  `perf` has the limit of a model run in `scenario_limit_secs`, and takes `--weights`.
   * 1-8: the two bullets of the worker in the doc of `memory_budget` name `MAX_GROWTH_MB`.
   * 1-9: the comment at the log line of `keep_on_player` names the three scenarios and `SAME_PLAYER_LINE`.
@@ -439,7 +446,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `the_verdict_on_the_play_puts_a_stop_before_or_after_the_open`, with the same stub: "assertion `left == right` failed", left `Ok("")`, right `Err("the song ended before the stems could play: playback stopped at frame 5292000 before the open of the live song")`.
     * The log of those tests has lines before the click of Play, and lines between the parts.
     * `cargo mutants --file xtask/src/e2e/separate_play.rs` ran in a copy, with the lib tests of `xtask`: 56 mutants in 9 minutes.  53 were caught, 2 were unviable, and 1 was missed.  The file has no mutant of arithmetic in `run`.  The missed one is `replace run -> Result<()> with Ok(())`.  No lib test can catch it.  `separate_play_with_no_driver_fails_before_a_browser_starts` of `xtask/tests/e2e_cli.rs` is its test, and the whole run of the round did not list it as missed.
-  * 1-16, 1-20 and 1-28: `reads_that_differ` needs a `Page`, so the mutants go to TD-39, with what guards the function.  The entry of `KNOWN_MISSED` comes in the last commit of the milestone.
+  * 1-16, 1-20 and 1-28: `reads_that_differ` needs a `Page`, so the mutants go to TD-39, with what guards the function.  The 3 entries of `KNOWN_MISSED` came in step 10.
   * 1-19, 1-22, 1-27, 1-29, 1-31 and 1-33: refuted in the round, and not fixed.  The lines of 1-19, 1-29 and 1-31 left `run` with the move of the arithmetic.
   * The checks, on the code of the commit.  `cargo test -p xtask` passed: 888 tests of the lib, and 24 of `e2e_cli`.  `cargo run -p xtask -- docs-check` passed.  The page was built with `(cd app && trunk build --release)`.  Each scenario ran one time in Chrome 158 on the M2 Pro, with the f16 model file.
     * `separate-play`: passed, 11 checks.  600 reads compared, 0 differ.  The separation took 70.0 s.  The playhead went from 2,782,703 to 2,871,791 across the end.
@@ -448,6 +455,51 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `memory-budget`, with both songs: passed, with each check.  For the 1-minute song, the page went from 16 MB to 37 MB, a growth of 21 MB.  For the 4-minute song, it went from 15 MB to 37 MB, a growth of 22 MB.  For each song, the worker grew by 55 MB, and the tab total was 760 MB of at most 943 MB.
   * The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
   * Not verified in round 1: the data of the two parts in the page of before M4.  `e2e memory-budget` in Safari, with the correct page and with the faulty page.
+* [x] Step 10: the page's memory line gives the bytes, and `e2e memory-budget` reads them.  Done 2026-12-13.
+  * The line.  `page_memory_line(part, bytes, when)` of `app/src/lib.rs` writes each memory line of the page.  The form is `<part>: memory: page wasm <N> MB (<B> bytes) <when>`.  An example: "separator: memory: page wasm 37 MB (36962304 bytes) with the stems shown".  `log_page_memory` logs it, for the two lines of an open ("decoder") and the four lines of a separation ("separator").  `separator::page_wasm_bytes` reads the memory, and `page_wasm_mb` divides it.  No other product code changes.
+  * The parser.  `page_wasm_bytes(line)` of `xtask/src/e2e.rs` reads the bytes in the brackets.  It gives none for a line with no bytes.  Only `page_growth` calls it.  `page_growth`, `page_growth_check` and `page_song_growth_check` take bytes.
+  * Each other reader keeps its parser and its value.  `memory_peak` and `open_page_growth` read the MB with `number_after`, which stops at the space after the number.  `separation_shown`, `perf` and `separate-play` only look for "with the stems shown".  `old-session` and `capture` read the memory with a script, not from a line.  The test lines of `memory_peak`, `open_page_growth`, `separation_shown`, `perf` and `separate-play` have the new form, and each test passes.
+  * Five whole runs of `e2e memory-budget` in Chrome 158 on the M2 Pro, with the f16 model file, and a bound of 25,000,000 bytes.  Each passed, with each check.  The values are bytes.
+
+    | Run | 1 minute: start | Shown | Growth | 4 minutes: start | Shown | Growth | Difference |
+    | - | - | - | - | - | - | - | - |
+    | 1 | 15,335,424 | 36,962,304 | 21,626,880 | 15,269,888 | 36,962,304 | 21,692,416 | 65,536 |
+    | 2 | 15,532,032 | 36,896,768 | 21,364,736 | 15,400,960 | 37,027,840 | 21,626,880 | 262,144 |
+    | 3 | 15,532,032 | 36,962,304 | 21,430,272 | 15,400,960 | 36,831,232 | 21,430,272 | 0 |
+    | 4 | 15,532,032 | 36,896,768 | 21,364,736 | 15,400,960 | 36,896,768 | 21,495,808 | 131,072 |
+    | 5 | 15,466,496 | 37,027,840 | 21,561,344 | 15,466,496 | 36,896,768 | 21,430,272 | -131,072 |
+
+  * The spread.  The 10 growths go from 21,364,736 to 21,692,416 bytes.  With the run of step 9 (21,495,808 and 21,757,952), the spread is 393,216 bytes, 6 pages of 64 KiB.  The start has 5 values, 262,144 bytes apart.  The value with the stems shown has 4 values, 196,608 bytes apart.  The growth does not follow the song: the differences have both signs.  The cause is the layout of the allocator.
+  * The taken noise is each pair of a start and a value with the stems shown: a growth from 21,299,200 to 21,757,952 bytes.
+  * The fixed bound.  Old: `PAGE_GROWTH_MB`, 25 MB, on whole MB.  New: `PAGE_GROWTH_BYTES`, 23,265,280 bytes.  It is the largest growth of the taken noise plus 23 pages, 1,507,328 bytes.  The headroom above the largest growth is 1.51 MB, as before M4.  Above the smallest measured growth, it is 1,900,544 bytes.  The smallest buffer that stays gives at least 27,590,656 bytes, 4,325,376 above the bound.  With 2,031,616 bytes more of free heap, it is 2,293,760 above the bound.
+  * The rule of the song length.  Old: `MAX_GROWTH_MB`, 4 MB, on whole MB.  New: `PAGE_SONG_GROWTH_BYTES`, 1,769,472 bytes.  It is the largest measured difference, 262,144 bytes, plus the same 1,507,328 bytes.  The taken noise of 458,752 bytes is 1,310,720 under it.  A growth of 0.74 MB a minute or more fails it.  The layout can hide a smaller growth, down to 0.44 MB a minute.
+  * `MAX_GROWTH_MB` stays 4 MB for the worker checks, the open checks and `old-session`.  No bound of another check changed.
+  * The faulty page, two runs.  A worktree had the page of this step, and `load_song_with` kept the read-ahead buffer of the old reader for a growing song.  `e2e memory-budget --dist` of this step ran against it.  Each run failed on the 1-minute song.
+
+    | Run | Start | Shown | Growth | Above the bound | The failure |
+    | - | - | - | - | - | - |
+    | 1 | 15,532,032 | 43,253,760 | 27,721,728 | 4,456,448 | "memory-budget-1 FAILED: the page grew by Some(27721728) bytes from the separation's start to the stems shown, at most 23265280 bytes" |
+    | 2 | 15,335,424 | 43,319,296 | 27,983,872 | 4,718,592 | "memory-budget-1 FAILED: the page grew by Some(27983872) bytes from the separation's start to the stems shown, at most 23265280 bytes" |
+
+  * Native tests, each failed first on an assert, with a stub.
+    * `the_memory_line_of_the_page_gives_whole_mb_and_the_exact_bytes` (`app/src/lib.rs`), with a stub that gives an empty text: "assertion `left == right` failed", left `""`, right `"separator: memory: page wasm 37 MB (36962304 bytes) with the stems shown"`.
+    * `the_bytes_of_a_page_memory_line_are_the_value_in_brackets` (`xtask/src/e2e.rs`), with a stub that gives none: "assertion `left == right` failed", left `None`, right `Some(36962304)`.  It also reads a line of the old form, which gives no bytes.
+    * `the_page_growth_to_the_stems_shown_has_a_fixed_bound`, with a stub that passes each growth: "assertion failed: !page_growth_check(Some(PAGE_GROWTH_BYTES + 1)).0".  It has the limit, the taken noise, the smallest buffer that stays and the two growths of the faulty page.
+    * `the_page_does_not_grow_with_the_song_to_the_stems_shown`, with a stub that passes each pair: "one byte over the limit", from its `assert!`.
+    * `the_page_memory_line_is_the_text_of_the_app` is a pin: the test lines of `xtask` have the form in the source of `page_memory_line`.
+  * `KNOWN_MISSED` (`xtask/src/review.rs`) has 3 new entries of TD-39, for the 3 body mutants of `reads_that_differ` of `xtask/src/e2e/capture.rs`.  Each matches the code line `let slices: Vec<Value> = reads` at offset 1.  `each_known_missed_entry_is_open_and_in_the_code` passes.
+  * The docs.  MEM-4's "Enforced by" (`docs/invariants.md`), the module doc of `xtask/src/e2e.rs` and the docs of the two constants state the bounds.  The texts of the lost band and of the limit of the free heap left.  The limit of Chrome on the M2 Pro stays.  `CLAUDE.md`, `.claude/` and the parent plan state no form of the line and no bound that is now wrong.
+  * The checks, on the code of the commit.
+    * `cargo test -p xtask`: passed, 890 tests of the lib and 24 of `e2e_cli`.  `cargo test -p app`: passed, 311 tests of the lib.  `cargo run -p xtask -- docs-check`: passed.
+    * The page was built with `(cd app && trunk build --release)`.  Each scenario ran in Chrome 158 on the M2 Pro, with the f16 model file, one at a time.
+    * `memory-budget`, one whole run with the final bounds: passed, 26 checks.  The 1-minute song grew by 21,495,808 bytes (15,532,032 to 37,027,840).  The 4-minute song grew by 21,692,416 bytes (15,269,888 to 36,962,304), 196,608 more.  For each song, the worker grew by 55 MB, and the tab total was 760 MB of at most 943 MB.
+    * `separate`: passed, 10 checks.  `perf`, one run with no `--gate`: passed, with a chunk lower quartile of 3.44 s against a bound of 3.77 s.  `old-session`: passed, 17 checks; the page's memory was 40.37 MB and 40.44 MB.
+    * `separate-play`: passed, 11 checks.  600 reads compared, 0 differ.  The separation took 70.2 s.  The playhead went from 2,721,007 to 2,810,095 across the end.
+    * `cargo run -p xtask -- web-test --browser chrome` (Chrome 158): passed, each of the 6 crates.  `app` had 471 tests in its lib, and `stem-worker` 135.
+    * `cargo run -p xtask -- web-test --browser safari` (Safari 27.2): passed, each of the 6 crates, with the same counts.
+    * The browser runs used the functions of the commit.  The doc comments and two wrapped lines changed after them.
+    * `cargo run -p xtask -- check --tier commit`: passed, 12 lines in 600 s.  The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
+  * Not verified in step 10: `e2e memory-budget` in Safari.  Each bound has its proof from Chrome on the M2 Pro only.
 
 ## Surprises and discoveries
 
@@ -467,6 +519,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13 (the implementer, step 9): the line "with the stems shown" of before M4 came before the first frame of the 7 lanes.  That frame grew the page by 3.47 MB, which no check of the scenario read.  At HEAD, that frame is inside the window.
 * 2026-12-13 (the implementer of review round 1): the open of the live song runs before the paint of its frame.  So the heap of the paint data of the frame before is free, and the new read-ahead buffer takes it.  The next frames then grow the page for their paint data.  A measure of places names that growth "a frame", and only a measure of blocks names its data.
 * 2026-12-13 (the implementer of review round 1): a page with `data-keep-debug` and `data-wasm-opt="0"` in a worktree gives call stacks with Rust names in Chrome (`new Error().stack`).  With `wasm-opt`, the stacks have only function numbers.
+* 2026-12-13 (the implementer of step 10): with exact bytes, the page's growth of one song has a spread of 6 pages of 64 KiB between runs.  The lines of whole MB showed it as 21 MB or 22 MB.  The start and the value with the stems shown each move by some pages, with no rule of the song.
 
 ## Decision log
 
@@ -503,11 +556,20 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (the implementer of step 9): the window starts at the line before a write of the mix, if there is one, as before.  Reason: `page_growth` had that start, and `no_mix_write_check` guards the write itself.
 * 2026-12-13, agent (the implementer of step 9): the names are `page_growth`, `page_growth_check`, `page_song_growth_check` and `PAGE_GROWTH_MB`.  The two old checks took a part's name or the word "shown", which the one window does not have.
 * 2026-12-13, agent (M5's team leader), review finding 1-1: step 9 went on past its own stop rule.  Two parts of more than 1 MB had a place and no named data.  The reason then: both parts are in the page of before M4, and the end totals do not follow the song.  The orchestrator accepted the bound at the "go" of round 1 (the parent's Decision log).  Round 1 named the data with a measure: the paint data of egui for a frame, which the view's width bounds (Progress, "Review round 1").
-* 2026-12-13, agent (M5's team leader), review finding 1-4: the changed check is less strict on the growth during the separation, and the loss is accepted for now.  Before, that growth had a fixed bound of 4 MB against a measured 2.49 MB, so each song had 1.51 MB of headroom.  Now the fixed bound has 3.24 MB of headroom for the 4-minute song (25 less 21.76).  The rule of the song length has 3.74 MB (4 less 0.26).  So a fixed growth of about 1.6 to 3.2 MB during the separation failed before, and passes now.  So does a growth of about 0.4 to 0.8 MB a minute.  Two parts are more strict.  The part from the separation's end to the stems shown had no fixed bound.  The first frame of the 7 lanes was outside each window.  Reason: the smallest audio-sized fault still fails, since one mono 16-bit lane takes 5.3 MB a minute.  The tab total has 183 MB of margin.  Memory lines in bytes, or with a decimal, remove the 1 MB of noise, and both bounds can then drop.  That is a change of the page, so it is the maintainer's choice.
+* 2026-12-13, agent (M5's team leader), review finding 1-4: the changed check is less strict on the growth during the separation, and the loss is accepted for now.  Before, that growth had a fixed bound of 4 MB against a measured 2.49 MB, so each song had 1.51 MB of headroom.  Now the fixed bound has 3.24 MB of headroom for the 4-minute song (25 less 21.76).  The rule of the song length has 3.74 MB (4 less 0.26).  So a fixed growth of about 1.6 to 3.2 MB during the separation failed before, and passes now.  So does a growth of about 0.4 to 0.8 MB a minute.  Two parts are more strict.  The part from the separation's end to the stems shown had no fixed bound.  The first frame of the 7 lanes was outside each window.  Reason: the smallest audio-sized fault still fails, since one mono 16-bit lane takes 5.3 MB a minute.  The tab total has 183 MB of margin.  Memory lines in bytes, or with a decimal, remove the 1 MB of noise, and both bounds can then drop.  That is a change of the page, so it is the maintainer's choice.  Step 10 made that change and closed the band (the line of the orchestrator below).
 * 2026-12-13, agent (the implementer of review round 1): the measure of finding 1-1 is a counting wrapper around the page's global allocator, with call stacks.  Reason: it names the code of each block, and byte lines at places name only the place.
 * 2026-12-13, agent (the implementer of review round 1): the places of the end are a type, `End`, with `find` and `play`.  Reason: `run` reads the end line and the line of the stems shown for three other checks.  A function that gives only a verdict does not serve them.
 * 2026-12-13, agent (the implementer of review round 1): `WEBGPU_ARG` serves each scenario that has the flag, not only `GPU_AUDIO_ARGS` and `run_play`.  Reason: one constant for one flag.
 * 2026-12-13, agent (the implementer of review round 1): the Decision log line of the orchestrator on option A lost its claim that the strictness stays.  Reason: finding 1-4 lets no text say it.  The line says what it first said.
+* 2026-12-13, the orchestrator: the page's memory line gives the bytes, and the two checks of the page's growth read them.  Reason: this PR made the sensor of MEM-4 weaker (finding 1-4), so this PR closes the band, in the smallest form.  The text in MB stays, so no other reader of the line changes.
+* 2026-12-13, agent (M5's implementer), step 10: the bytes come in brackets after the MB, "37 MB (36962304 bytes)".  Reason: `number_after` stops at the space after the MB, and each wait looks for the text at the end of the line.  So no other parser changes.
+* 2026-12-13, agent (M5's implementer), step 10: `page_memory_line` takes the part ("separator" or "decoder").  Reason: one function gives each line of the page one form, and the two parts keep their prefix.
+* 2026-12-13, agent (M5's implementer), step 10: the bounds come from 5 whole runs, not 3.  Reason: after 3 runs, the start and the end still showed new values.
+* 2026-12-13, agent (M5's implementer), step 10: each bound is the largest value plus 23 pages (1,507,328 bytes), not midway to the smallest fault.  Reason: the team leader asked for the 1.51 MB of headroom of before M4.  A bound midway (3.3 MB) keeps the band of finding 1-4 open.
+* 2026-12-13, agent (M5's implementer), step 10: the fixed bound starts at the largest growth that the seen starts and ends can give, 21,757,952 bytes.  Reason: the run of step 9 gave that value, and the allocator's layout is the cause.
+* 2026-12-13, agent (M5's implementer), step 10: the rule of the song length has its own constant, `PAGE_SONG_GROWTH_BYTES`.  Reason: its bound differs from `MAX_GROWTH_MB`, which stays for its other users.
+* 2026-12-13, agent (M5's implementer), step 10: `separator::page_wasm_mb` stays.  Reason: three wasm tests of `app` read it against bounds in MB.  It is `page_wasm_bytes` divided, so one function reads the memory.
+* 2026-12-13, agent (M5's implementer), step 10: the faulty page ran before the commit, in a worktree with the same diff of `app/`.  Reason: the doc of the constant in that commit states its numbers.
 
 ## Outcomes and retrospective
 
