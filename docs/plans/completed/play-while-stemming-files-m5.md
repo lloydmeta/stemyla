@@ -571,6 +571,16 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `e2e separate-play` in Safari: passed, 11 checks; 0 of 912 reads differ.  The playhead was 170,485 frames (3.87 s) before the rule of a slow run.
     * `cargo run -p xtask -- check --tier commit` passed before the commit.  The result of `check --tier push` on the commit goes to the orchestrator.
   * Not verified in round 4: `e2e capture-separate`, `capture-play` and `memory-budget` in Safari.
+* [x] Review round 5, a late round and the last round.  Done 2026-12-13.  No fix and no commit.
+  * Agents: `reviewer` and `wire-reviewer` on the fix commit of round 4.  The mutants run tested 5 mutants and caught 5.
+  * 1 finding, a nit, reported and not fixed: 5-1.  The doc of `keeps_seven_lanes` names the original and six stems, and the function reads only the count.
+  * The reviewer ran the test of `keeps_seven_lanes` with `!=` and with `>=` in the function.  Each run failed.
+  * The stop rule of decision 0024 holds.  The round has no confirmed blocker, no significant should-fix and no confirmed finding on a strict rule.
+  * No code changed, so no browser check ran again.  The entry of round 4 has the runs on the same code.
+  * A question of the orchestrator: the Safari run of `e2e separate-play` of round 4 logged "held 3072 frames".
+    * The hold is one callback at the open of the live song.  The first `playback:` line of the 7 lanes has it, 2.4 s after "song: 7 lanes shown".
+    * The count stays at 3,072 in each later line, also after "song: kept with the same player, 7 lanes".  So no frame was held at the end.
+* [x] Close-out.  Done 2026-12-13.  The retrospective is written, and this plan moved to `docs/plans/completed/`.  The log of the review is `docs/reviews/play-while-stemming-files-m5.md`.
 
 ## Surprises and discoveries
 
@@ -641,7 +651,61 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
 * 2026-12-13, agent (M5's implementer), step 10: the rule of the song length has its own constant, `PAGE_SONG_GROWTH_BYTES`.  Reason: its bound differs from `MAX_GROWTH_MB`, which stays for its other users.
 * 2026-12-13, agent (M5's implementer), step 10: `separator::page_wasm_mb` stays.  Reason: three wasm tests of `app` read it against bounds in MB.  It is `page_wasm_bytes` divided, so one function reads the memory.
 * 2026-12-13, agent (M5's implementer), step 10: the faulty page ran before the commit, in a worktree with the same diff of `app/`.  Reason: the doc of the constant in that commit states its numbers.
+* 2026-12-13, agent (M5's first team leader), review round 3: finding 3-1 is not significant.  It recorded no reason.  The second team leader agrees: the code keeps the order of D1, and only its test was absent.
+* 2026-12-13, agent (M5's first team leader), review round 3: the nit 3-2 got one function, `same_player_lanes`, not a change of the comment.  Reason: the DRY rules of the parent plan.
+* 2026-12-13, agent (M5's second team leader): each check of round 3 ran again, and no log of the first team leader counts as evidence.  Reason: the first team leader gave no hand-back, so no record says which of its runs ended.
+* 2026-12-13, agent (M5's second team leader): the failed run of `e2e capture-play` got no fix and 3 more runs.  Reason: a larger guard of "Go live" changes the product, and a change of the check changes a bound.  The runs tell a flake from a fault.
+* 2026-12-13, the orchestrator: no change of the guard of "Go live" in this plan.  TD-114 has the data of the failed run.  The parent's Decision log has the choice.
+* 2026-12-13, agent (M5's second team leader), review round 4: finding 4-1 is not significant.  Reason: the parent plan and TD-114 record the hold, and no agent acts on the entry of round 3.
+* 2026-12-13, agent (M5's second team leader), review round 4: findings 4-8 and 4-9 are not significant.  Reason: the gap is a unit test of a check of a scenario, the class of TD-39.
+* 2026-12-13, agent (M5's second team leader), review round 4: the two missed mutants got one tested predicate, `keeps_seven_lanes`, with the exact count of 7.  Reason: `shows_six_stems` takes 7 or more, so its use makes the two checks wider.  A `KNOWN_MISSED` entry leaves a gap that one small function closes.
+* 2026-12-13, agent (M5's second team leader), review round 4: finding 4-7 stays apart from the two mutants.  Reason: its place is another function, and its first claim (the word "lanes") is not theirs.
+* 2026-12-13, agent (M5's second team leader), review round 4: the entry of the checks of round 3 by the new team leader is Progress, not a fix of 4-1.  Reason: the late rule reports 4-1, and the Progress must still record each run.
+* 2026-12-13, agent (M5's second team leader), review round 4: the browser checks ran on the tree before the fix commit.  Reason: the commit holds the same diff of `xtask`, and its Progress entry needs the results.
+* 2026-12-13, agent (M5's second team leader), review round 5: no fix and no commit.  Reason: the one finding is a nit, and the late rule reports it.
+* 2026-12-13, agent (M5's second team leader), close-out: the comment of the `KNOWN_MISSED` entry of `reads_that_differ` names this plan under `docs/plans/completed/`.  Reason: DOC-1.  Only the comment changed in `xtask/src/review.rs`.
 
 ## Outcomes and retrospective
 
-To be written at the end.
+Written on 2026-12-13.
+
+Achieved:
+
+* Each job of the storage path has one end.  `separation_stored` has one task for a capture and a file, with `StemApp::ending_reader`.  `keep_growing_stems` and `of_growing` left.
+* One pure function decides the end, `listen::GrowingEnd::of`.  `StemApp::take_growing_end` calls it with the kind of the end from its caller.
+* One function, `StemApp::keep_on_player`, puts the lanes of the kept song on the same player, for a capture and a file.  So the sound does not stop at the end of a separation.
+* Mute, solo, tempo, the loop and the playhead stay across the end.  The mix follower starts with the recipe that the mix overview shows (`sources_recipe`), which also repairs a capture.
+* The new scenario `e2e separate-play` plays a song of 2 minutes through the end of its separation, with the real model.  It compares each block of a stem that the reader filled with the stem files.
+* A browser test reads the off texts at the controls of a growing song.  TD-122 is narrower: only the gate of Play has no check.
+* `e2e memory-budget` passes again.  It failed from M4, whose acceptance did not list it.  The page's memory line gives bytes, and the scenario judges one window to the stems shown.
+* A browser test pins the order of D1: the end's open of a capture starts only after the stem overviews are made.
+* No message changed (PROTO-1).  No snapshot and no threshold changed.  No UI text is new.
+* The checks on the last code: `web-test` passed in Chrome and in Safari.  `e2e separate-play`, `capture-separate`, `capture-play` and `memory-budget` passed in Chrome, and `e2e separate-play` in Safari.
+
+Not achieved, or left as debt:
+
+* TD-130: the stems of the memory path do not play while the separation runs (decision 3 of the parent plan).
+* TD-114: 1 run of 4 of `e2e capture-play` held 6,144 frames after "Go live".  The guard did not change in this plan.
+* TD-39: 3 mutants of `reads_that_differ` are in `KNOWN_MISSED`.  The function reads the page of a live WebDriver session.
+* The findings 4-1 to 4-7 and 5-1 are reported and not fixed.  The log has each.
+* Not verified: `e2e capture-separate`, `capture-play` and `memory-budget` in Safari; the perf gate; the sound by ear; MEM-4 on an iPhone; the bounds on another machine.
+
+The review: 5 rounds, 33 agents, 2,288,154 tokens, 82.5 wall minutes, 1 intervention.  33 findings of reviewers and 21 missed mutants.  No blocker.  Three findings were significant (1-1, 1-2, 1-4), all on the changed check of `e2e memory-budget` and its account.  6 missed mutants were refuted.  Rounds 4 and 5 were late rounds: round 4 fixed 2 missed mutants, and round 5 fixed nothing.  The log is `docs/reviews/play-while-stemming-files-m5.md`.
+
+What the first team leader left with no record:
+
+* The maintainer stopped the first team leader by accident, after the fix commit of round 3 and before its hand-back.  A second team leader took over with none of its context.
+* The fix commit, the findings, the log rows and the Progress entry of round 3 were complete.  The logs of its checks in the scratch folder each ended with an exit code.
+* No record said that `check --tier push` and `cargo build -p xtask` passed on the fix commit.  The Progress entry sent those two results "to the team leader".
+* No record gave the reason for the `no` of finding 3-1, and no checkpoint of round 3 was written.
+* The second team leader ran each check again.  One of 4 runs of `e2e capture-play` then failed; the first team leader's one run had passed.
+
+To do differently:
+
+* Write each result to a file when its command ends, with the commit and the exit code, before the next command starts.  The first team leader did this, so the second one lost only two results.
+* Write the reason of each `significant` value in the findings file, not only in the checkpoint.  A new leader cannot ask the old one.
+* Run a scenario with a timing margin more than one time before its result goes in a plan.  `e2e capture-play` passed in 7 runs and failed in the 8th.
+* When a round's fix adds a comparison to a scenario body, put it in a tested predicate at once.  The fix of 3-2 added `== Some(7.0)` in two bodies, and round 4 found both as missed mutants.
+* List each GPU scenario that a milestone's change can reach in its acceptance.  M4 did not list `e2e memory-budget`, and the scenario failed from M4 to step 9 of M5.
+* When a changed check replaces two windows with one, compare the headroom of each old bound with the new one before the commit.  Finding 1-4 found the lost band only in review.
+* When a later commit records more runs of a check, update the Progress entry that gave the first run in the same commit (finding 4-1).

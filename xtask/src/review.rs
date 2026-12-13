@@ -1669,7 +1669,7 @@ pub const KNOWN_MISSED: &[Known] = &[
         code: "let end = deadline(Instant::now(), secs);",
         offset: 1,
     },
-    // M5 of `docs/plans/active/play-while-stemming-files-m5.md`, review
+    // M5 of `docs/plans/completed/play-while-stemming-files-m5.md`, review
     // round 1 (findings 1-16, 1-20 and 1-28): `reads_that_differ` reads the
     // page of a live WebDriver session (TD-39).
     Known {
