@@ -4,15 +4,15 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use app::listen::{
-    BACK_BUTTON, BEHIND_TEXT, Device, DialogOutcome, GO_LIVE_BUTTON, GrowingRow, INPUT_CHOICE,
-    INPUT_OPTION, Listening, MAC_NO_SINK_TEXT, MAC_TEXT, MULTI_OUTPUT_TEXT, NO_LOOPBACK_TEXT,
-    NO_SINK_TEXT, NO_TAB_AUDIO_BEFORE, NOT_LOOPBACK_TEXT, NOT_MUTED_TEXT, NOTICE, OUTPUT_CHOICE,
-    Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT, SETUP_TITLE,
-    SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION, VOICE_PROCESSING_TEXT,
-    WAITING_TEXT, WINDOWS_NO_SINK_TEXT, WINDOWS_TEXT, dialog, lane_span, paint_growing_lane, setup,
-    status, unstored_text, view_frames, wave_pixels,
+    BACK_BUTTON, BEHIND_TEXT, CaptureRow, Device, DialogOutcome, GO_LIVE_BUTTON, INPUT_CHOICE,
+    INPUT_OPTION, Listening, LiveRow, MAC_NO_SINK_TEXT, MAC_TEXT, MULTI_OUTPUT_TEXT,
+    NO_LOOPBACK_TEXT, NO_SINK_TEXT, NO_TAB_AUDIO_BEFORE, NOT_LOOPBACK_TEXT, NOT_MUTED_TEXT, NOTICE,
+    OUTPUT_CHOICE, Offer, PICK_OUTPUT_TEXT, PLAY_TITLE, Platform, Press, SAME_DEVICE_TEXT,
+    SETUP_TITLE, SILENT_TEXT, START_BUTTON, STOP_BUTTON, Setup, SetupOutcome, TAB_OPTION,
+    VOICE_PROCESSING_TEXT, WAITING_TEXT, WINDOWS_NO_SINK_TEXT, WINDOWS_TEXT, dialog, lane_span,
+    paint_growing_lane, setup, status, unstored_text, view_frames, wave_pixels,
 };
-use app::listen::{LaneSpan, LaneWave};
+use app::listen::{Grows, LaneSpan, LaneWave, growing_lane_span};
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -190,7 +190,7 @@ fn original_wave(wave: Wave) -> Waves {
 /// last press.
 fn growing_harness(
     listening: Option<Listening>,
-    row: GrowingRow,
+    row: CaptureRow,
     waves: Waves,
 ) -> Harness<'static, Option<Press>> {
     let mut h = Harness::builder()
@@ -200,7 +200,9 @@ fn growing_harness(
             move |ui, pressed: &mut Option<Press>| {
                 eframe::egui::Frame::central_panel(ui.style()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    if let Some(press) = status(ui, listening.as_ref(), Some(&row)) {
+                    if let Some(press) =
+                        status(ui, listening.as_ref(), Some(&LiveRow::Capture(row.clone())))
+                    {
                         *pressed = Some(press);
                     }
                     ui.add_space(8.0);
@@ -242,8 +244,8 @@ fn growing_harness(
 }
 
 /// A growing song 2:41 into its capture, whose stems play 18 s behind.
-fn playing_row() -> GrowingRow {
-    GrowingRow {
+fn playing_row() -> CaptureRow {
+    CaptureRow {
         live: 161 * 44_100,
         music: 161 * 44_100,
         edge: 147 * 44_100,
@@ -260,8 +262,8 @@ fn playing_row() -> GrowingRow {
 
 /// A growing input capture in a browser with no `setSinkId`: its stems
 /// wait for the stop (the maintainer's decision in review round 3 of M4).
-fn no_live_row() -> GrowingRow {
-    GrowingRow {
+fn no_live_row() -> CaptureRow {
+    CaptureRow {
         head: 0,
         playing: false,
         no_live: true,
@@ -270,8 +272,8 @@ fn no_live_row() -> GrowingRow {
 }
 
 /// A growing song 12 s into its capture, before its first `stored`.
-fn first_part_row() -> GrowingRow {
-    GrowingRow {
+fn first_part_row() -> CaptureRow {
+    CaptureRow {
         live: 12 * 44_100,
         edge: 0,
         head: 0,
@@ -543,7 +545,7 @@ fn stem_wave(stem: usize, ready: u64) -> Wave {
 
 /// Test 15 of M4 of graphs-while-live, and test 7 of M5: each stem lane
 /// of a growing song draws its waveform to the playable edge, where its
-/// fill ends and the band starts, as `Link::stem_wave` gives it.
+/// fill ends and the band starts, as `StemGrowth::stem_wave` gives it.
 #[test]
 fn growing_stem_waves() {
     assert_the_shapes_of_a_stem_wave();
@@ -555,6 +557,107 @@ fn growing_stem_waves() {
     }
     let mut h = growing_harness(Some(sound(row.live)), row, waves);
     h.snapshot("growing_stem_waves");
+}
+
+/// The lanes of the song of a file that separates, in the order of the
+/// app: the mix lane, the stems, then the original.
+const SEPARATING_LANES: [&str; 8] = [
+    "mix", "bass", "drums", "other", "vocals", "guitar", "piano", "original",
+];
+/// The frames of the song of the snapshot: 3:20.
+const FILE_FRAMES: u64 = 200 * 44_100;
+/// Its playable edge: the stems hold half of the song.
+const FILE_EDGE: u64 = FILE_FRAMES / 2;
+
+/// A lane of a kept song with the name `name`: its whole waveform is a
+/// triangle of 200 columns.
+fn kept_lane(name: &str, color: eframe::egui::Color32) -> app::Lane {
+    let columns = (0..2_000)
+        .map(|i| (i % 200) as f32 / 200.0)
+        .map(|t| 0.1 + 0.8 * (1.0 - (2.0 * t - 1.0).abs()))
+        .map(|a| (-a, 0.75 * a))
+        .collect();
+    app::Lane {
+        name: name.to_string(),
+        stem: None,
+        color,
+        columns,
+        scale: 1.0 / 0.9,
+        spectrogram: None,
+    }
+}
+
+/// The lanes of the song of a file that separates (M2 of
+/// play-while-stemming-files), with the stems playable to `FILE_EDGE`.  It
+/// paints each lane with the function that the lanes view of the app calls
+/// (`app::paint_lane_wave`).
+fn separating_file_harness() -> Harness<'static, ()> {
+    use eframe::egui;
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            move |ui, _: &mut ()| {
+                egui::Frame::central_panel(ui.style()).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    for name in SEPARATING_LANES {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([200.0, 60.0], egui::Label::new(name));
+                            let (resp, painter) =
+                                ui.allocate_painter(egui::vec2(860.0, 60.0), egui::Sense::hover());
+                            painter.rect_filled(resp.rect, 2.0, ui.visuals().extreme_bg_color);
+                            // The app paints a muted lane, as the original
+                            // is by default, in grey.
+                            let color = match name {
+                                "mix" => egui::Color32::from_rgb(220, 220, 220),
+                                "original" => egui::Color32::from_gray(90),
+                                stem => app::stem_color(stem),
+                            };
+                            let span = growing_lane_span(Grows::File, name, FILE_FRAMES, FILE_EDGE);
+                            let stem = SEPARATING_LANES[1..7]
+                                .iter()
+                                .position(|stem| *stem == name)
+                                .map(|stem| stem_wave(stem, FILE_EDGE));
+                            let wave = stem.as_ref().map(Wave::lane);
+                            app::paint_lane_wave(
+                                &painter,
+                                resp.rect,
+                                &kept_lane(name, color),
+                                color,
+                                span.as_ref()
+                                    .map(|span| (view_frames(FILE_FRAMES), span, wave.as_ref())),
+                            );
+                        });
+                    }
+                });
+            },
+            (),
+        );
+    h.run();
+    h
+}
+
+/// M2 of play-while-stemming-files: the lanes of a file that separates, at
+/// half of its frames.  Each stem lane draws its waveform to the half, then
+/// the band to the song's end.  The mix lane and the original lane draw
+/// their whole waveforms, as in a kept song.
+#[test]
+fn separating_file_half() {
+    let to_the_half = Some(LaneSpan {
+        filled: FILE_EDGE,
+        band: Some(FILE_EDGE..FILE_FRAMES),
+    });
+    for name in &SEPARATING_LANES[1..7] {
+        let span = growing_lane_span(Grows::File, name, FILE_FRAMES, FILE_EDGE);
+        assert_eq!(span, to_the_half, "{name} grows");
+    }
+    for name in ["mix", "original"] {
+        let span = growing_lane_span(Grows::File, name, FILE_FRAMES, FILE_EDGE);
+        assert_eq!(span, None, "{name} draws whole");
+    }
+    let _render = one_render_at_a_time();
+    let mut h = separating_file_harness();
+    h.snapshot("separating_file_half");
 }
 
 #[test]

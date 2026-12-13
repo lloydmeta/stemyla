@@ -12,7 +12,7 @@
 //! no animation frames.  At most one capture write is in flight; the other
 //! blocks wait in a [`Backlog`].
 
-use super::growing::Link;
+use super::growing::CaptureLink;
 use super::{
     BACKLOG_TEXT, BLOCK_FRAMES, Backlog, CAPTURE_RATE, Capture, Full, LIMIT_TEXT, Listening,
     MAX_WAITING_BLOCKS, Source, TAB_AUDIO_KEY, TAB_AUDIO_NONE, TabCheck, WRITE_FAILED_TEXT,
@@ -241,7 +241,7 @@ pub fn name_now(source: Source) -> String {
 /// A growing song's monitor is the link's gain node at 0.  An input
 /// capture with no separation gets a gain node at 0 too.  A tab capture
 /// with no separation plays to the context's output (`None`).
-pub fn monitor(ctx: &JsValue, source: Source, link: Option<&Link>) -> Option<JsValue> {
+pub fn monitor(ctx: &JsValue, source: Source, link: Option<&CaptureLink>) -> Option<JsValue> {
     match (link, source) {
         (Some(link), _) => Some(link.monitor(ctx)),
         (None, Source::Input) => Some(super::growing::silent_gain(ctx)),
@@ -327,7 +327,7 @@ pub struct Options {
     pub feed: Option<Feed>,
     /// The link of a growing song (M3 of `plans/completed/listen-along.md`):
     /// the first sound gives it the session.
-    pub link: Option<Rc<Link>>,
+    pub link: Option<Rc<CaptureLink>>,
 }
 
 impl Options {
@@ -414,7 +414,7 @@ struct State {
     /// The growth of the capture's separation: a grow after each block
     /// written, and one end.
     feed: Option<Feed>,
-    link: Option<Rc<Link>>,
+    link: Option<Rc<CaptureLink>>,
     /// The time of the first sound, from the arrival of its block
     /// ([`super::first_sound_ms`]).
     first_sound_ms: Option<f64>,

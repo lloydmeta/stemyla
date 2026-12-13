@@ -270,8 +270,8 @@ mod field {
     pub const PEAKS: &str = "peaks";
 }
 
-/// Overrides from the page's address (`?chunk=16384&mm=s64`, see the
-/// README), sent with every request.  Unset ones leave the worker's
+/// Overrides from the page's address (`?chunk=16384&mm=s64`, see
+/// `docs/development.md`), sent with every request.  Unset ones leave the worker's
 /// defaults.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -842,8 +842,9 @@ pub enum Reply {
         /// The decoder gives [`Peaks::Unusable`] for a missing field and
         /// for each other shape, and keeps the reply.
         /// The page draws the waveform of each stem from the lists, when
-        /// the job has a sink.  A sink is the link of a growing song, or
-        /// the preview of a separation of the open song.
+        /// the job has a growing sink: the core or the link of a growing
+        /// song.  A preview takes no `stored`: it takes the peaks of a
+        /// `segment`.
         peaks: Peaks,
     },
     /// Browser storage failed: it could not hold the stems, or could not

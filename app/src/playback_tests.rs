@@ -705,7 +705,7 @@ fn memory_page(song: Song) -> StemApp {
 }
 
 /// Steps the mix follower in frames until it shows the mix as heard.
-async fn follow_to_the_end(app: &mut StemApp) {
+pub(crate) async fn follow_to_the_end(app: &mut StemApp) {
     let ctx = egui::Context::default();
     for _ in 0..5_000 {
         app.follow_mix_while(&ctx, || true);

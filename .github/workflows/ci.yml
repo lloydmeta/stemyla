@@ -193,7 +193,7 @@ jobs:
     # The limit is the limit of `e2e save` of 60, 20 for the other steps,
     # and 5 to spare.  The step limit ends `e2e save` before its own limit
     # (TD-100).  Each wait has its own end.  Each test binary of `web-test`
-    # may take 10 minutes (xtask/src/web_test.rs), so a slow `web-test` uses
+    # may take 15 minutes (xtask/src/web_test.rs), so a slow `web-test` uses
     # the spare minutes first.  A hung browser must not hold the runner for
     # GitHub's 6 h default.  `the_ci_job_limit_holds_its_save_steps`
     # (xtask/src/e2e/save.rs) checks that the limit holds the save step.
@@ -284,15 +284,15 @@ jobs:
     # and 5.2.  So the other steps took 24.9 minutes.  That is the longest
     # of the macOS jobs from 2026-11-11 to 2026-11-12.  The limit holds:
     # * the two `e2e save` steps at their limits: 120 minutes;
-    # * the two retry steps (TD-98): 3 attempts of 30 and of 15 minutes,
-    #   and a wait of 10 s after each failed attempt: 136 minutes;
+    # * the two retry steps (TD-98): 3 attempts of 35 and of 20 minutes,
+    #   and a wait of 10 s after each failed attempt: 166 minutes;
     # * 25 minutes for the other steps: the measured 24.9, rounded up.
-    # That is 281 minutes.  The 4 spare minutes cover the rounding of each
+    # That is 311 minutes.  The 4 spare minutes cover the rounding of each
     # measured time and the action's own overhead.  A hung browser must not hold
     # the runner for GitHub's 6 h default.
     # `the_ci_job_limit_holds_its_save_steps` (xtask/src/e2e/save.rs)
     # checks that the limit holds the save and retry steps.
-    timeout-minutes: 285
+    timeout-minutes: 315
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -309,7 +309,7 @@ jobs:
       - name: Turn on Safari's WebDriver
         run: sudo safaridriver --enable
       # TD-98: on the macOS runner, `wasm-bindgen-test-runner` sometimes
-      # waits its 600 s limit for a test page that never reports, in Safari
+      # waits its 900 s limit for a test page that never reports, in Safari
       # and in Chrome.  `web-test` then exits with 75 when each failed crate
       # failed only by that hang (`exit_code` in xtask/src/web_test.rs).
       # Each other failure exits with 1, and the step fails at once.  So
@@ -317,14 +317,17 @@ jobs:
       # to 3 attempts.  Each time it runs a step again, it shows a warning.
       # An attempt that reaches `timeout_minutes` is not run again.  With
       # no hang, an attempt took 15.6 minutes at most (run 43108510738,
-      # with no cache).  A hang adds the runner's limit of 10 minutes.  So
-      # 30 minutes hold an attempt with one hang (25.6), and 4.4 to spare.
+      # with no cache).  The longest attempt with one hang took 23.7
+      # minutes, with the runner's limit of 600 s (run 49036735716, attempt
+      # 1 of the step).  The limit is 900 s now, so the same attempt takes
+      # 28.7 minutes.  So 35 minutes hold an attempt with one hang, and 6.3
+      # to spare.
       - name: The Safari web-test, run again only after the runner's hang (TD-98)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           command: cargo run --locked -p xtask -- web-test --browser safari
           max_attempts: 3
-          timeout_minutes: 30
+          timeout_minutes: 35
           retry_on_exit_code: 75
           warning_on_retry: true
       - run: trunk build --release
@@ -344,15 +347,16 @@ jobs:
       # no encoder.  Only this step sets it.
       # Run again only after the runner's hang, as the Safari web-test is
       # (TD-98).  With no hang, an attempt took 1.7 minutes at most (run
-      # 42991255256).  A hang adds the runner's limit of 10 minutes.  So 15
-      # minutes hold an attempt with one hang (11.7), and 3.3 to spare.  An
-      # attempt with a hang took 10.5 (run 43229036261, run attempt 2).
+      # 42991255256).  A hang adds the runner's limit of 15 minutes.  So 20
+      # minutes hold an attempt with one hang (16.7), and 3.3 to spare.  An
+      # attempt with a hang took 10.5 with the limit of 10 minutes (run
+      # 43229036261, run attempt 2).
       - name: The real AAC encode, in Chrome, run again only after the runner's hang (TD-98)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           command: cargo run --locked -p xtask -- web-test --browser chrome a_real_aac_decodes_to_the_source
           max_attempts: 3
-          timeout_minutes: 15
+          timeout_minutes: 20
           retry_on_exit_code: 75
           warning_on_retry: true
         env:

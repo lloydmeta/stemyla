@@ -1307,7 +1307,9 @@ mod tests {
         }
         log.push(format!("{at}separation: 11242 GPU steps, longest 0.01 s (layer 9 frequency transformer, frames 880..968), 1.33 TFLOP/s on average (steps after the first of each kind)"));
         log.push(format!("{at}6 stems in 52.0 s"));
-        log.push(format!("{at}memory: page wasm 33 MB with the stems shown"));
+        log.push(format!(
+            "{at}memory: page wasm 33 MB (33095680 bytes) with the stems shown"
+        ));
         log
     }
 

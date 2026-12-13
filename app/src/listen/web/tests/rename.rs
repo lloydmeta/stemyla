@@ -17,7 +17,7 @@ fn listed_name(app: &StemApp, id: &str) -> Option<String> {
 }
 
 /// M5: a rename between the stop and `done` of a growing capture stays
-/// through `keep_growing_stems` and the end's open, in each order of the
+/// through `separation_stored` and the end's open, in each order of the
 /// stop's decode and `done`.  The Storage list shows it, and the end's
 /// `song_name` is the new name.  The end's status names no old name.
 #[wasm_bindgen_test]

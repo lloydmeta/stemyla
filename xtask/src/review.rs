@@ -1669,6 +1669,30 @@ pub const KNOWN_MISSED: &[Known] = &[
         code: "let end = deadline(Instant::now(), secs);",
         offset: 1,
     },
+    // M5 of `docs/plans/completed/play-while-stemming-files-m5.md`, review
+    // round 1 (findings 1-16, 1-20 and 1-28): `reads_that_differ` reads the
+    // page of a live WebDriver session (TD-39).
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace reads_that_differ -> Result<Vec<String>> with Ok(vec![\"xyzzy\".into()])",
+        code: "let slices: Vec<Value> = reads",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace reads_that_differ -> Result<Vec<String>> with Ok(vec![String::new()])",
+        code: "let slices: Vec<Value> = reads",
+        offset: 1,
+    },
+    Known {
+        debt: "TD-39",
+        file: "xtask/src/e2e/capture.rs",
+        mutation: "replace reads_that_differ -> Result<Vec<String>> with Ok(vec![])",
+        code: "let slices: Vec<Value> = reads",
+        offset: 1,
+    },
 ];
 
 /// The missed lines of a run, split in two.  Each list keeps the order of

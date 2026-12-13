@@ -79,28 +79,37 @@
 //!   graphs-while-live).  Its stored frames are fewer than the clip's
 //!   frames.  The page logs no line of suspended stem graphs: the peaks of
 //!   the real worker fit the page's rule.
+//! * `separate-play`: with the model loaded (`--weights`) and the default
+//!   chunk, a song of 2 minutes plays while it separates.  The play goes
+//!   on through the end of the separation, on the same player.  Each block
+//!   of a stem that the reader filled before the end equals the stem file
+//!   at the same place (M5 of play-while-stemming-files,
+//!   `e2e/separate_play.rs`).
 //! * `worker-check`: the worker's separation against PyTorch's
 //!   (`--weights`, `--reference` from `tools/roformer_export.py`).
 //! * `memory-budget`: separate songs of 1 and 4 minutes, each in a new
 //!   browser, and print the peak memory of each and the difference
 //!   (`--weights`).  M2 of `docs/plans/completed/stream-from-storage.md`.
 //! * `memory-budget` runs at the default chunk, with no query unless
-//!   `--query` gives one.  It prints how much the page's and the worker's
-//!   WebAssembly memory grew during each separation.  It fails if the
-//!   page's is more than 4 MB (D9 of M3 in
-//!   `docs/plans/completed/stream-from-storage-m3.md`, step 4 of M4).  The
-//!   page's growth includes its write of the mix.  The worker grows by
-//!   one chunk's working set, so it has four checks (M1 of
-//!   `docs/plans/completed/gpu-speed.md`).  It stays flat after chunk 2.  It
-//!   grows by at most 4 MB more for the 4-minute song than for the
-//!   1-minute song.  Its growth fits the working set's peak plus a
-//!   measured headroom.  The tab total fits the iPhone's budget (MEM-4).
+//!   `--query` gives one.  It prints how much the worker's WebAssembly
+//!   memory grew during each separation.  It prints how much the page's
+//!   grew from the start of each separation to the stems shown.  That
+//!   window holds the open of the live song, with its read-ahead buffer
+//!   (step 9 of M5 of play-while-stemming-files).  It reads the exact
+//!   bytes of the page's memory lines for that growth (step 10).  It
+//!   fails if the growth is more than 23,265,280 bytes, or more than
+//!   1,769,472 bytes more for the 4-minute song than for the 1-minute
+//!   song: the stems show as stored lanes, with no read-back (M7).  The
+//!   page's growth includes a write of the mix.
+//!   The worker grows by one chunk's working set, so it has four checks
+//!   (M1 of `docs/plans/completed/gpu-speed.md`).  It stays flat after
+//!   chunk 2.  It grows by at most 4 MB more for the 4-minute song than
+//!   for the 1-minute song.  Its growth fits the working set's peak plus
+//!   a measured headroom.  The tab total fits the iPhone's budget (MEM-4).
 //!   A fallback to the memory path fails it.  It also checks that the
 //!   page and the decode worker grow by at most 4 MB while the song opens,
 //!   and that Separate writes no second mix (M5); `separate` checks that
-//!   too.  Since M7, the page's growth from the separation's end to the
-//!   stems shown must be at most 4 MB more for the 4-minute song than for
-//!   the 1-minute song: the stems show as stored lanes, with no read-back.
+//!   too.
 //! * `stored-stems`: one worker separates 3 seconds of the synthetic mix on the
 //!   memory path, then on the storage path into a session folder, from a mix
 //!   file there (`--weights`).  Each stem file equals the memory path's stem as
@@ -217,6 +226,7 @@ mod old_session;
 mod perf;
 mod playback;
 mod save;
+mod separate_play;
 mod touch;
 mod weights;
 
@@ -264,9 +274,14 @@ const START_Y: f64 = 523.0;
 /// hours, for a slow GPU or SwiftShader.  The scenario's time limit
 /// ([`scenario_limit_secs`]) can end a wait sooner.
 const MODEL_RUN_SECS: u64 = 4 * 3600;
+/// Chrome's flag for a page that uses WebGPU.
+const WEBGPU_ARG: &str = "--enable-unsafe-webgpu";
+/// Chrome's flags for a page that runs the model on the GPU and plays with
+/// no user gesture.
+const GPU_AUDIO_ARGS: [&str; 2] = [WEBGPU_ARG, "--autoplay-policy=no-user-gesture-required"];
 
 /// The scenarios of `xtask e2e`, in the order of its usage text.
-const SCENARIOS: [&str; 21] = [
+const SCENARIOS: [&str; 22] = [
     "smoke",
     "decode",
     "playback",
@@ -283,6 +298,7 @@ const SCENARIOS: [&str; 21] = [
     "bench",
     "selftest",
     "separate",
+    "separate-play",
     "worker-check",
     "memory-budget",
     "stored-stems",
@@ -307,9 +323,9 @@ const STORAGE_LIMIT_S: u64 = 30 * 60;
 /// on the M2 Pro.
 const PERF_RUN_LIMIT_S: u64 = 10 * 60;
 /// The time limit of `bench`, `selftest`, `separate`, `worker-check`,
-/// `stored-stems`, `memory-budget`, `capture-separate` and `capture-play`,
-/// in seconds.  No whole run of the first six was measured, so the limit
-/// is generous.
+/// `stored-stems`, `memory-budget`, `capture-separate`, `capture-play` and
+/// `separate-play`, in seconds.  No whole run of the first six was
+/// measured, so the limit is generous.
 /// `capture-separate` took about 25 s on the M2 Pro (M2 of listen-along).
 const GPU_LIMIT_S: u64 = 60 * 60;
 /// The time limit of `weights`, in seconds.  No whole run was measured, so
@@ -336,7 +352,7 @@ fn scenario_limit_secs(scenario: &str, swiftshader: bool) -> Option<u64> {
         "storage" => STORAGE_LIMIT_S,
         "save" => save::STEP_LIMIT_S,
         "bench" | "selftest" | "separate" | "worker-check" | "stored-stems" | "memory-budget"
-        | "capture-separate" | "capture-play" => model_run(GPU_LIMIT_S),
+        | "capture-separate" | "capture-play" | "separate-play" => model_run(GPU_LIMIT_S),
         "weights" => model_run(WEIGHTS_LIMIT_S),
         "perf" => model_run(PERF_RUN_LIMIT_S),
         _ => return None,
@@ -379,7 +395,7 @@ fn wait_state(now: Instant, own_end: Instant, deadline: Instant) -> WaitState {
 }
 
 const SWIFTSHADER: [&str; 7] = [
-    "--enable-unsafe-webgpu",
+    WEBGPU_ARG,
     "--enable-features=Vulkan",
     "--use-vulkan=swiftshader",
     "--use-webgpu-adapter=swiftshader",
@@ -637,6 +653,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "bench" => bench(&o),
         "selftest" => selftest(&o),
         "separate" => separate(&o),
+        "separate-play" => separate_play::run(&o),
         "worker-check" => worker_check(&o),
         "memory-budget" => memory_budget(&o),
         "stored-stems" => stored_stems(&o),
@@ -1602,12 +1619,7 @@ fn query(o: &Opts, default: &str) -> String {
 fn bench(o: &Opts) -> Result<()> {
     let base = start_server(&o.dist, Vec::new(), &["console.js"])?;
     let q = query(o, "bench&bench_quick=1&mm=s64");
-    let mut p = Page::open(
-        o,
-        base,
-        &["--enable-unsafe-webgpu"],
-        &format!("index.html?{q}"),
-    )?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], &format!("index.html?{q}"))?;
     // Any error ends the wait (no WebGPU adapter, say), not only the verdict.
     let verdict = p.wait_for(0, MODEL_RUN_SECS, "the end of the bench", |l| {
         l.contains("bench finished") || l.contains("WebGPU error") || is_page_error(l)
@@ -1692,12 +1704,7 @@ fn selftest(o: &Opts) -> Result<()> {
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
     let q = selftest_query(o.query.as_deref());
-    let mut p = Page::open(
-        o,
-        base,
-        &["--enable-unsafe-webgpu"],
-        &format!("index.html?{q}"),
-    )?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], &format!("index.html?{q}"))?;
     p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     drop_model(&mut p, &model)?;
     // A model that does not load never starts the self-test, so its
@@ -1810,15 +1817,7 @@ fn separate(o: &Opts) -> Result<()> {
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
     let q = query(o, "chunk=16384&overlap=1&mm=s64");
-    let mut p = Page::open(
-        o,
-        base,
-        &[
-            "--enable-unsafe-webgpu",
-            "--autoplay-policy=no-user-gesture-required",
-        ],
-        &format!("index.html?{q}"),
-    )?;
+    let mut p = Page::open(o, base, &GPU_AUDIO_ARGS, &format!("index.html?{q}"))?;
     p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
     p.screenshot("separate_empty")?;
     let from = p.mark();
@@ -1958,19 +1957,107 @@ fn long_song(out: &Path, minutes: u32) -> Result<PathBuf> {
 
 /// The tolerance of M10 for memory that must not grow with the song, in
 /// MB.  The checks that use it:
-/// * the page's growth during a separation (D9 of M3, step 4 of M4:
-///   [`growth_check`]);
 /// * the worker's growth after chunk 2 of a separation (M1 of the GPU
 ///   speed plan: [`flat_after_warm_up_check`]);
 /// * the worker's growth during the separation of the 4-minute song
 ///   against the 1-minute song (M1: [`song_growth_check`]);
 /// * the page's and the decode worker's growth during an open (D12 of M5:
 ///   [`open_growth_check`]);
-/// * the page's growth to show the stems, the 4-minute song against the
-///   1-minute song (M7: [`shown_growth_check`]);
 /// * the page's memory after the restore of the 5-minute session against
 ///   the 1-minute session (M7: `old_session::old_session_checks`).
 pub(super) const MAX_GROWTH_MB: f64 = 4.0;
+
+/// The most that the page's WebAssembly memory grows from the start of a
+/// separation to the stems shown ([`page_growth`]), in bytes, for a song
+/// of each length.  It is 355 pages of 64 KiB.
+///
+/// The proof (step 10 of M5 of play-while-stemming-files, 2026-12-13,
+/// Chrome 158 on the M2 Pro, f16 weights).  It is a proof of Chrome on
+/// that Mac only: no other browser measured the growth.  The window holds
+/// the open of the live song (M4).  There, the read-ahead buffer of one
+/// f32 lane goes: 24 slots of 262,144 bytes, 6,291,456 bytes.  That of six
+/// 16-bit stems and the f32 "original" comes: 24 slots of 1,048,576 bytes,
+/// 25,165,824 bytes.  The page logs its exact bytes (`page_memory_line`
+/// of `app/src/lib.rs`), and [`page_memory_line_bytes`] reads them.  So a
+/// growth has no error of rounding.
+///
+/// The measured values.  Five whole runs gave 10 growths, 5 for each song.
+/// The 1-minute song: 21,626,880, 21,364,736, 21,430,272, 21,364,736 and
+/// 21,561,344 bytes.  The 4-minute song: 21,692,416, 21,626,880,
+/// 21,430,272, 21,495,808 and 21,430,272 bytes.  One run of step 9 gave
+/// 21,495,808 and 21,757,952 bytes.
+///
+/// The spread.  The 12 growths go from 21,364,736 to 21,757,952 bytes:
+/// 393,216 bytes, 6 pages.  The cause is the layout of the allocator, which
+/// changes from run to run.  The start went from 15,269,888 to 15,532,032
+/// bytes, and the value with the stems shown from 36,831,232 to 37,027,840
+/// bytes.  The taken noise is each pair of those values: a growth from
+/// 21,299,200 to 21,757,952 bytes, 458,752 bytes apart.
+///
+/// The faults to catch.  The first is a second read-ahead buffer at the
+/// open of the live song.  A buffer that is made later can go into free
+/// heap, and then the page does not grow.  The smallest such fault is the
+/// buffer of one f32 lane, 6,291,456 bytes, when it stays while the next
+/// is made.  The second is a fixed growth of less than a buffer.  The
+/// check of before M4 caught it: its bound of 4 MB was 1.51 MB above the
+/// measured 2.49 MB.
+///
+/// The bound is the largest growth of the taken noise plus 23 pages:
+/// 21,757,952 + 1,507,328 = 23,265,280 bytes.  So no growth of the taken
+/// noise fails it.  It keeps the 1.51 MB of headroom of before M4.  It is
+/// not midway to the first fault, as [`WORKER_HEADROOM_MB`] is, because of
+/// the second fault.  A fixed growth of 1,507,329 bytes or more above the
+/// largest growth fails it.  Above the smallest growth of the taken noise,
+/// that is 1,966,081 bytes or more.  The smallest buffer that stays gives
+/// at least 21,299,200 + 6,291,456 = 27,590,656 bytes, 4,325,376 above the
+/// bound.
+///
+/// The free heap.  The new buffer goes into the free heap first.  The page
+/// of before M4 (`4ef67de`) had 2,031,616 bytes more of free heap beside
+/// the old buffer.  With that much more, the smallest buffer that stays
+/// gives 25,559,040 bytes.  That is 2,293,760 above the bound, so it fails
+/// then too.
+///
+/// A run of a faulty page (2026-12-13, Chrome 158 on the M2 Pro).  The
+/// page kept the read-ahead buffer of the old reader at the open of a
+/// growing song.  It ran two times against `e2e memory-budget`, with the
+/// 1-minute song.  It grew from 15,532,032 to 43,253,760 bytes, by
+/// 27,721,728, and from 15,335,424 to 43,319,296 bytes, by 27,983,872.
+/// Each run failed this check, by 4,456,448 and by 4,718,592 bytes.
+///
+/// Step 9 of M5 had a bound of 25 MB, on lines of whole MB.  It had
+/// 3.24 MB of headroom, and a fixed growth of about 1.6 to 3.2 MB passed
+/// it (finding 1-4 of review round 1).  The bound in bytes closes that
+/// band.
+const PAGE_GROWTH_BYTES: i64 = 23_265_280;
+
+/// The most that the page's growth of [`page_growth`] for the 4-minute
+/// song is above that for the 1-minute song, in bytes
+/// ([`page_song_growth_check`]).  It is 27 pages of 64 KiB.
+///
+/// The proof, from the runs of [`PAGE_GROWTH_BYTES`].  The five whole runs
+/// gave these differences: 65,536, 262,144, 0, 131,072 and -131,072 bytes.
+/// The run of step 9 gave 262,144 bytes.  The spread is 393,216 bytes.
+/// The cause is the layout of the allocator, not the song: the
+/// differences have both signs.  The taken noise is the spread of one
+/// growth, 458,752 bytes in each direction.  The fault to catch is a
+/// growth with the song.  The check of before M4 had 1.51 MB of headroom
+/// for 3 minutes more of song, so it caught 0.5 MB a minute.
+///
+/// The bound is the largest measured difference plus 23 pages:
+/// 262,144 + 1,507,328 = 1,769,472 bytes.  The taken noise does not fail
+/// it: it is 1,310,720 bytes under the bound.  A growth of 0.59 MB a
+/// minute fails it from a difference of 0.  With the taken noise, a
+/// growth of 0.44 MB a minute can fail it.  A growth of 0.75 MB a minute
+/// or more fails it: the bound plus the taken noise is 2,228,224 bytes,
+/// 742,741 bytes a minute.  One mono 16-bit lane takes 5.3 MB a minute,
+/// 15.9 MB for the 3 minutes: it fails.
+///
+/// Step 9 of M5 used [`MAX_GROWTH_MB`], 4 MB, on lines of whole MB.  A
+/// growth of about 0.4 to 0.8 MB a minute passed it (finding 1-4 of
+/// review round 1).  The bound in bytes closes that band, but for the
+/// part that the layout of the allocator hides.
+const PAGE_SONG_GROWTH_BYTES: i64 = 1_769_472;
 
 /// Whether `line` ends the wait of `memory-budget` for a separation: its
 /// stems are shown, or the page reports an error.
@@ -1978,13 +2065,14 @@ fn separation_shown(line: &str) -> bool {
     line.contains("with the stems shown") || is_page_error(line)
 }
 
-/// The check of D9 of M3 on the growth of `part` (the page) during a
-/// separation.  The worker has the checks of M1 of the GPU speed plan.
-fn growth_check(part: &str, growth: Option<f64>) -> (bool, String) {
+/// The check of the fixed bound on a growth of [`page_growth`]: at most
+/// [`PAGE_GROWTH_BYTES`].  The worker has the checks of M1 of the GPU speed
+/// plan.
+fn page_growth_check(growth: Option<i64>) -> (bool, String) {
     (
-        growth.is_some_and(|g| g <= MAX_GROWTH_MB),
+        growth.is_some_and(|g| g <= PAGE_GROWTH_BYTES),
         format!(
-            "the {part} grew by {growth:?} MB during the separation, at most {MAX_GROWTH_MB} MB"
+            "the page grew by {growth:?} bytes from the separation's start to the stems shown, at most {PAGE_GROWTH_BYTES} bytes"
         ),
     )
 }
@@ -2339,41 +2427,50 @@ fn no_fallback_check(log: &[String]) -> (bool, String) {
     )
 }
 
+/// The exact bytes of the page's WebAssembly memory in a memory line of
+/// the page (`page_memory_line` of `app/src/lib.rs`): the value in brackets
+/// after the MB.  It gives `None` for each other line, and for a line of
+/// the form of before step 10 of M5, which has no bytes.  The MB and the
+/// bytes are digits only, and the bytes are a `u32`, as the app writes
+/// them.
+fn page_memory_line_bytes(line: &str) -> Option<i64> {
+    let key = "page wasm ";
+    let (mb, rest) = line[line.find(key)? + key.len()..].split_once(" MB (")?;
+    let (bytes, _) = rest.split_once(" bytes)")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(mb) || !digits(bytes) {
+        return None;
+    }
+    bytes.parse::<u32>().ok().map(i64::from)
+}
+
 /// How much the page's WebAssembly memory grew from the start of a
-/// separation to its end, from the page's log lines.  The start is the
-/// line before the page writes the mix (step 3 of M4), if it wrote one.
-fn page_growth(log: &[String]) -> Option<f64> {
+/// separation to the stems shown, in bytes, from the page's log lines.
+/// The start is the line before the page writes the mix (step 3 of M4),
+/// if it wrote one.  The window holds the open of the live song, with its
+/// read-ahead buffer of seven lanes after one, and the end on the same
+/// player.
+fn page_growth(log: &[String]) -> Option<i64> {
     let at = |when: &str| {
         log.iter()
             .find(|l| l.contains(when))
-            .and_then(|l| number_after(l, "page wasm "))
+            .and_then(|l| page_memory_line_bytes(l))
     };
     let start = at("before the mix is written").or_else(|| at("as the separation starts"))?;
-    Some(at("as the separation ends")? - start)
+    Some(at("with the stems shown")? - start)
 }
 
-/// How much the page's WebAssembly memory grew from the end of a
-/// separation to the stems shown, from the page's log lines (step 9 of
-/// the M7 plan).  The stems show as stored lanes, so the growth is the
-/// read-ahead buffer and the overviews, not the song.
-fn shown_growth(log: &[String]) -> Option<f64> {
-    let at = |when: &str| {
-        log.iter()
-            .find(|l| l.contains(when))
-            .and_then(|l| number_after(l, "page wasm "))
-    };
-    Some(at("with the stems shown")? - at("as the separation ends")?)
-}
-
-/// The check of M7 on the growths of [`shown_growth`]: the long song's is
-/// at most [`MAX_GROWTH_MB`] above the short song's.  Each holds about 18
-/// MiB of a larger read-ahead buffer, seven lanes after one, whatever the
-/// song's length.
-fn shown_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
+/// The check that the page does not grow with the song, on the growths
+/// of [`page_growth`]: the long song's is at most
+/// [`PAGE_SONG_GROWTH_BYTES`] above the short song's.  Each holds the same
+/// read-ahead buffer, whatever the song's length.
+fn page_song_growth_check(short: Option<i64>, long: Option<i64>) -> (bool, String) {
     (
-        short.zip(long).is_some_and(|(s, l)| l <= s + MAX_GROWTH_MB),
+        short
+            .zip(long)
+            .is_some_and(|(s, l)| l <= s + PAGE_SONG_GROWTH_BYTES),
         format!(
-            "the page grows by {long:?} MB to show the stems of the long song, and by {short:?} MB for the short one: at most {MAX_GROWTH_MB} MB more"
+            "the page grows by {long:?} bytes from the separation's start to the stems shown for the long song, and by {short:?} bytes for the short one: at most {PAGE_SONG_GROWTH_BYTES} bytes more"
         ),
     )
 }
@@ -2381,17 +2478,18 @@ fn shown_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
 /// Separates songs of 1 and 4 minutes, each in a new browser, so that each
 /// starts with empty WebAssembly memory.  Prints the peak of page wasm,
 /// worker wasm, decoder wasm and GPU live bytes for each, and their
-/// difference.  It also prints how much the page and the worker grew during
-/// each separation.  It runs at the default chunk, the chunk that users
-/// run.  It fails if the song does not open, the model does not load, the
-/// song does not separate, or the memory lines are missing.  The growth,
-/// memory and path checks fail it too:
-/// * if the page grows by more than [`MAX_GROWTH_MB`] during a separation
-///   ([`growth_check`]);
-/// * if the worker grows by more than that after chunk 2
+/// difference.  It also prints how much the worker grew during each
+/// separation, and the page from the start of each to the stems shown.  It
+/// runs at the default chunk, the chunk that users run.  It fails if the
+/// song does not open, the model does not load, the song does not
+/// separate, or the memory lines are missing.  The growth, memory and path
+/// checks fail it too:
+/// * if the page grows by more than [`PAGE_GROWTH_BYTES`] from the start of
+///   a separation to the stems shown ([`page_growth_check`]);
+/// * if the worker grows by more than [`MAX_GROWTH_MB`] after chunk 2
 ///   ([`flat_after_warm_up_check`]);
-/// * if the worker grows by more than that more for the 4-minute song than
-///   for the 1-minute song ([`song_growth_check`]);
+/// * if the worker grows by more than [`MAX_GROWTH_MB`] more for the
+///   4-minute song than for the 1-minute song ([`song_growth_check`]);
 /// * if the worker grows by more than the working set's peak plus the
 ///   headroom ([`working_set_check`]), at the default chunk with f16
 ///   weights;
@@ -2403,8 +2501,10 @@ fn shown_growth_check(short: Option<f64>, long: Option<f64>) -> (bool, String) {
 /// * if the page decodes the song on the main thread
 ///   ([`open_on_the_worker_check`]);
 /// * if Separate writes a second mix ([`no_mix_write_check`]);
-/// * if the 4-minute song's growth to show the stems is more than that
-///   above the 1-minute song's ([`shown_growth_check`]);
+/// * if the page's growth in that window is more than
+///   [`PAGE_SONG_GROWTH_BYTES`] more for the 4-minute song than for the
+///   1-minute song
+///   ([`page_song_growth_check`]);
 /// * if a separation falls back to the memory path ([`no_fallback_check`]).
 fn memory_budget(o: &Opts) -> Result<()> {
     let mut mounts = Vec::new();
@@ -2416,18 +2516,10 @@ fn memory_budget(o: &Opts) -> Result<()> {
     // Users run the defaults, so the scenario does too.
     let q = query(o, "");
     let mut peaks = Vec::new();
-    let mut shown_growths = Vec::new();
+    let mut page_growths = Vec::new();
     let mut worker_growths = Vec::new();
     for minutes in BUDGET_MINUTES {
-        let mut p = Page::open(
-            o,
-            base.clone(),
-            &[
-                "--enable-unsafe-webgpu",
-                "--autoplay-policy=no-user-gesture-required",
-            ],
-            &format!("index.html?{q}"),
-        )?;
+        let mut p = Page::open(o, base.clone(), &GPU_AUDIO_ARGS, &format!("index.html?{q}"))?;
         p.scenario = format!("memory-budget-{minutes}");
         p.wait_for(0, 60, "the app to start", |l| l.contains("separator: "))?;
         let from = open_song(
@@ -2461,14 +2553,17 @@ fn memory_budget(o: &Opts) -> Result<()> {
         p.check(ok, &what);
         let (ok, what) = no_mix_write_check(&p.log[from..]);
         p.check(ok, &what);
+        // Step 9 of M5 of play-while-stemming-files: the live song opens
+        // during the separation, so one window holds its read-ahead buffer.
         let growth = page_growth(&p.log[from..]);
-        let (ok, what) = growth_check("page", growth);
+        let (ok, what) = page_growth_check(growth);
         p.check(ok, &what);
         if let Some(g) = growth {
             p.note(&format!(
-                "memory-budget: the {minutes}-minute song: page wasm grew by {g:.0} MB during the separation"
+                "memory-budget: the {minutes}-minute song: page wasm grew by {g} bytes from the separation's start to the stems shown"
             ));
         }
+        page_growths.push(growth);
         // M1 of `plans/completed/gpu-speed.md`: the worker grows by one
         // chunk's working set, then stays flat.
         let growth = worker_growth(&p.log[from..]);
@@ -2485,11 +2580,6 @@ fn memory_budget(o: &Opts) -> Result<()> {
             Some(ok) => p.check(ok, &what),
             None => p.note(&what),
         }
-        let growth = shown_growth(&p.log[from..]);
-        p.note(&format!(
-            "memory-budget: the {minutes}-minute song: page wasm grew by {growth:?} MB to show the stems"
-        ));
-        shown_growths.push(growth);
         let peak = memory_peak(&p.log);
         p.check(peak.is_some(), "the memory lines");
         if let Some(peak) = peak {
@@ -2516,12 +2606,12 @@ fn memory_budget(o: &Opts) -> Result<()> {
             b.total() - a.total()
         );
     }
-    // M7: the stems show with no read-back, so showing them does not grow
-    // with the song.  M1 of the GPU speed plan: nor does the worker.
+    // M7: the stems show with no read-back, so the page does not grow with
+    // the song.  M1 of the GPU speed plan: nor does the worker.
     let checks = [
-        shown_growth_check(
-            shown_growths.first().copied().flatten(),
-            shown_growths.last().copied().flatten(),
+        page_song_growth_check(
+            page_growths.first().copied().flatten(),
+            page_growths.last().copied().flatten(),
         ),
         song_growth_check(
             worker_growths.first().copied().flatten(),
@@ -2689,10 +2779,7 @@ fn perf_run(
     let mut p = Page::open(
         o,
         site.base.clone(),
-        &[
-            "--enable-unsafe-webgpu",
-            "--autoplay-policy=no-user-gesture-required",
-        ],
+        &GPU_AUDIO_ARGS,
         &format!("index.html?{q}"),
     )?;
     p.scenario = name.to_string();
@@ -3230,7 +3317,7 @@ fn stored_stems(o: &Opts) -> Result<()> {
     let mut mounts = vec![("/clip/".to_string(), clip_dir)];
     let model = weights_mount(o, &mut mounts)?;
     let base = start_server(&o.dist, mounts, &["console.js"])?;
-    let mut p = Page::open(o, base, &["--enable-unsafe-webgpu"], "__e2e/blank.html")?;
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], "__e2e/blank.html")?;
     let r = in_page(
         &mut p,
         "const [model, session, names, attn] = args;
@@ -3456,7 +3543,10 @@ fn worker_check(o: &Opts) -> Result<()> {
         mounts.push(("/reference/".into(), r.clone()));
     }
     let base = start_server(&o.dist, mounts, &["console.js"])?;
-    let mut p = Page::open(o, base, &["--enable-unsafe-webgpu"], "__e2e/blank.html")?;
+    // Only this scenario says this, before its driver starts
+    // (`worker_check_with_no_driver_fails_before_a_browser_starts`).
+    eprintln!("worker-check: the reference folder is {:?}", o.reference);
+    let mut p = Page::open(o, base, &[WEBGPU_ARG], "__e2e/blank.html")?;
     let r = in_page(
         &mut p,
         "const [model, download, reference] = args;
@@ -3958,50 +4048,161 @@ mod tests {
         assert_eq!(last, song.mix.left[n - 1]);
     }
 
+    /// A memory line of the page in the log of a scenario, in the form of
+    /// `app::page_memory_line`.
+    fn page_line(at: f64, part: &str, bytes: i64, when: &str) -> String {
+        format!(
+            "[{at:.1}s] console.info: [app] {part}: memory: page wasm {:.0} MB ({bytes} bytes) {when}",
+            bytes as f64 / 1e6
+        )
+    }
+
+    /// The form of [`page_line`] is the form that the app writes.
     #[test]
-    fn showing_the_stems_does_not_grow_with_the_song() {
-        let log = |ends: f64, shown: f64| {
-            vec![
-                format!(
-                    "[9.0s] console.info: separator: memory: page wasm {ends} MB as the separation ends"
-                ),
-                format!(
-                    "[9.5s] console.info: separator: memory: page wasm {shown} MB with the stems shown"
-                ),
-            ]
-        };
-        let (short, long) = (
-            shown_growth(&log(300.0, 320.0)),
-            shown_growth(&log(302.0, 324.0)),
+    fn the_page_memory_line_is_the_text_of_the_app() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/src/lib.rs");
+        let source = std::fs::read_to_string(path).expect("app/src/lib.rs");
+        let start = source
+            .find("pub fn page_memory_line(")
+            .expect("the app has page_memory_line");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").expect("the end of the function")];
+        let text = "\"{part}: memory: page wasm {:.0} MB ({bytes} bytes) {when}\"";
+        assert!(
+            body.contains(text),
+            "page_memory_line has no {text}: {body}"
         );
-        assert_eq!((short, long), (Some(20.0), Some(22.0)));
-        assert!(shown_growth_check(short, long).0);
-        // The read-back of the stems of 4 minutes: about 600 MB more.
-        let read_back = shown_growth(&log(302.0, 922.0));
-        assert!(!shown_growth_check(short, read_back).0);
-        assert!(!shown_growth_check(short, Some(24.1)).0, "over 4 MB more");
-        assert!(!shown_growth_check(None, long).0);
-        assert!(!shown_growth_check(short, None).0);
-        assert_eq!(shown_growth(&log(300.0, 320.0)[..1]), None, "no shown line");
+        assert_eq!(
+            page_line(9.5, "separator", 36_962_304, "with the stems shown"),
+            "[9.5s] console.info: [app] separator: memory: page wasm 37 MB (36962304 bytes) with the stems shown"
+        );
     }
 
     #[test]
-    fn memory_budget_waits_for_the_stems_shown_and_checks_the_growth() {
+    fn the_bytes_of_a_page_memory_line_are_the_value_in_brackets() {
+        assert_eq!(
+            page_memory_line_bytes(&page_line(
+                9.5,
+                "separator",
+                36_962_304,
+                "with the stems shown"
+            )),
+            Some(36_962_304)
+        );
+        assert_eq!(
+            page_memory_line_bytes(&page_line(1.0, "decoder", 15_466_496, "as the open starts")),
+            Some(15_466_496)
+        );
+        // The form of before step 10 of M5 has no bytes.
+        assert_eq!(
+            page_memory_line_bytes(
+                "[9.5s] console.info: separator: memory: page wasm 37 MB with the stems shown"
+            ),
+            None
+        );
+        // The lines of the workers are not the page's, and nor is a line of
+        // `e2e capture`.
+        for line in [
+            "separator: memory: worker wasm 57 MB at the separation's start",
+            "decoder: memory: decoder wasm 6 MB at the start of the decode request",
+            "capture: page wasm 15466496 bytes at the first sound, 15532032 bytes at the stop",
+            "separator: memory: page wasm 37 MB as x, worker wasm 5 MB (9 bytes)",
+            "separator: memory: page wasm 37 MB (many bytes) with the stems shown",
+            "separator: memory: page wasm  MB (5 bytes) with the stems shown",
+            "separator: memory: page wasm 37 MB (-5 bytes) with the stems shown",
+            "separator: memory: page wasm 37 MB (+5 bytes) with the stems shown",
+            "separator: memory: page wasm 37 MB ( bytes) with the stems shown",
+            "separator: memory: page wasm 4295 MB (4294967296 bytes) as x",
+            "",
+        ] {
+            assert_eq!(page_memory_line_bytes(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_page_does_not_grow_with_the_song_to_the_stems_shown() {
+        let log = |starts: i64, shown: i64| {
+            vec![
+                page_line(1.0, "separator", starts, "as the separation starts"),
+                page_line(9.0, "separator", shown - 65_536, "as the separation ends"),
+                page_line(9.5, "separator", shown, "with the stems shown"),
+            ]
+        };
+        let short = page_growth(&log(15_466_496, 36_962_304));
+        let long = page_growth(&log(15_269_888, 37_027_840));
+        assert_eq!((short, long), (Some(21_495_808), Some(21_757_952)));
+        assert!(page_song_growth_check(short, short).0, "the same growth");
+        assert!(
+            page_song_growth_check(short, long).0,
+            "the measured growths"
+        );
+        let at_most = short.map(|s| s + PAGE_SONG_GROWTH_BYTES);
+        assert!(page_song_growth_check(short, at_most).0, "at the limit");
+        assert!(
+            !page_song_growth_check(short, at_most.map(|l| l + 1)).0,
+            "one byte over the limit"
+        );
+        // The largest measured difference, and the taken noise.
+        assert_eq!(PAGE_SONG_GROWTH_BYTES - 262_144, 23 * 65_536);
+        assert!(page_song_growth_check(Some(21_299_200), Some(21_757_952)).0);
+        assert!(page_song_growth_check(Some(21_757_952), Some(21_299_200)).0);
+        // 3 minutes more of a growth of 0.6 MB a minute.
+        assert!(!page_song_growth_check(short, short.map(|s| s + 1_800_000)).0);
+        // 3 minutes more of one mono 16-bit lane.
+        let lane = 3 * 60 * 44_100 * 2;
+        assert!(!page_song_growth_check(short, short.map(|s| s + lane)).0);
+        // The read-back of the stems of 4 minutes: about 600 MB more.
+        let read_back = page_growth(&log(15_269_888, 637_027_840));
+        assert!(!page_song_growth_check(short, read_back).0);
+        assert!(!page_song_growth_check(None, long).0);
+        assert!(!page_song_growth_check(short, None).0);
+        assert_eq!(
+            page_song_growth_check(short, long).1,
+            format!(
+                "the page grows by Some(21757952) bytes from the separation's start to the stems shown for the long song, and by Some(21495808) bytes for the short one: at most {PAGE_SONG_GROWTH_BYTES} bytes more"
+            )
+        );
+    }
+
+    #[test]
+    fn the_page_growth_to_the_stems_shown_has_a_fixed_bound() {
+        assert!(page_growth_check(Some(0)).0);
+        // The smallest and the largest growth of the taken noise.
+        let (least, most) = (21_299_200, 21_757_952);
+        assert!(page_growth_check(Some(least)).0);
+        assert!(page_growth_check(Some(most)).0);
+        assert_eq!(PAGE_GROWTH_BYTES - most, 23 * 65_536, "the headroom");
+        assert!(page_growth_check(Some(PAGE_GROWTH_BYTES)).0, "at the limit");
+        assert!(!page_growth_check(Some(PAGE_GROWTH_BYTES + 1)).0);
+        // A second read-ahead buffer of the smallest size, that of one f32
+        // lane: on the smallest growth, and with the 2,031,616 bytes more
+        // of free heap of the page of before M4.
+        let buffer = 24 * 262_144;
+        assert!(!page_growth_check(Some(least + buffer)).0);
+        assert!(!page_growth_check(Some(least + buffer - 2_031_616)).0);
+        // A fixed growth of the old headroom plus one page.
+        assert!(!page_growth_check(Some(most + 24 * 65_536)).0);
+        // The two growths of the faulty page.
+        assert!(!page_growth_check(Some(27_721_728)).0);
+        assert!(!page_growth_check(Some(27_983_872)).0);
+        assert!(!page_growth_check(None).0, "no lines");
+        assert_eq!(
+            page_growth_check(Some(21_495_808)).1,
+            format!(
+                "the page grew by Some(21495808) bytes from the separation's start to the stems shown, at most {PAGE_GROWTH_BYTES} bytes"
+            )
+        );
+    }
+
+    #[test]
+    fn memory_budget_waits_for_the_stems_shown() {
         assert!(separation_shown(
-            "[9.5s] console.info: separator: memory: page wasm 900 MB with the stems shown"
+            "[9.5s] console.info: separator: memory: page wasm 900 MB (900000000 bytes) with the stems shown"
         ));
         assert!(separation_shown("[9.5s] console.error: something broke"));
         assert!(!separation_shown(
-            "[9.0s] console.info: separator: memory: page wasm 302 MB as the separation ends"
+            "[9.0s] console.info: separator: memory: page wasm 302 MB (302000000 bytes) as the separation ends"
         ));
-        assert!(growth_check("page", Some(0.0)).0);
-        assert!(growth_check("page", Some(4.0)).0, "at the limit");
-        assert!(!growth_check("page", Some(4.5)).0);
-        assert!(!growth_check("worker", None).0, "no lines");
-        assert_eq!(
-            growth_check("worker", Some(2.0)).1,
-            "the worker grew by Some(2.0) MB during the separation, at most 4 MB"
-        );
     }
 
     /// The page's and the worker's lines of one separation on the storage
@@ -4009,14 +4210,14 @@ mod tests {
     /// page's.
     fn separation_log() -> Vec<String> {
         [
-            "[1.0s] console.info: separator: memory: page wasm 290 MB before the mix is written",
+            "[1.0s] console.info: separator: memory: page wasm 290 MB (290000000 bytes) before the mix is written",
             "[2.0s] console.info: separator: separating on the storage path",
-            "[2.0s] console.info: separator: memory: page wasm 300 MB as the separation starts",
+            "[2.0s] console.info: separator: memory: page wasm 300 MB (300000000 bytes) as the separation starts",
             "[2.1s] console.info: separator: memory: worker wasm 57 MB at the separation's start",
             "[3.0s] console.info: separator: chunk 1/6: 0.3 s; memory: worker wasm 58 MB, model on the GPU 699 MB (f32 weights)",
             "[8.9s] console.info: separator: memory: worker wasm 60 MB at the separation's end",
-            "[9.0s] console.info: separator: memory: page wasm 302 MB as the separation ends",
-            "[9.5s] console.info: separator: memory: page wasm 900 MB with the stems shown",
+            "[9.0s] console.info: separator: memory: page wasm 302 MB (302000000 bytes) as the separation ends",
+            "[9.5s] console.info: separator: memory: page wasm 900 MB (900000000 bytes) with the stems shown",
         ]
         .map(String::from)
         .to_vec()
@@ -4026,7 +4227,11 @@ mod tests {
     fn the_worker_growth_is_its_end_less_its_start() {
         let log = separation_log();
         assert_eq!(worker_growth(&log), Some(3.0));
-        assert_eq!(page_growth(&log), Some(12.0), "from before the mix write");
+        assert_eq!(
+            page_growth(&log),
+            Some(610_000_000),
+            "from before the mix write"
+        );
         assert_eq!(worker_growth(&log[4..]), None, "no start");
         assert_eq!(worker_growth(&log[..5]), None, "no end");
         let pages: Vec<String> = log
@@ -4182,10 +4387,10 @@ mod tests {
     /// (D12 of M5), in their real order.
     fn open_log() -> Vec<String> {
         [
-            "[1.0s] console.info: [app] decoder: memory: page wasm 8 MB as the open starts",
+            "[1.0s] console.info: [app] decoder: memory: page wasm 8 MB (8000000 bytes) as the open starts",
             "[1.1s] console.info: [app::decoder::client] decoder: memory: decoder wasm 6 MB at the start of the decode request",
             "[2.0s] console.info: [app::decoder::client] decoder: memory: decoder wasm 7 MB at the end of the decode request",
-            "[2.1s] console.info: [app] decoder: memory: page wasm 9 MB as the decode ends",
+            "[2.1s] console.info: [app] decoder: memory: page wasm 9 MB (9000000 bytes) as the decode ends",
             "[2.2s] console.info: [app] song kept in browser storage as session 1",
         ]
         .map(String::from)
@@ -4240,17 +4445,21 @@ mod tests {
     }
 
     #[test]
-    fn the_page_growth_is_the_end_less_the_start() {
+    fn the_page_growth_is_the_stems_shown_less_the_start() {
         let log: Vec<String> = [
-            "[1.0s] console.info: separator: memory: page wasm 300 MB as the separation starts",
-            "[9.0s] console.info: separator: memory: page wasm 302 MB as the separation ends",
-            "[9.5s] console.info: separator: memory: page wasm 900 MB with the stems shown",
+            "[1.0s] console.info: separator: memory: page wasm 300 MB (300000000 bytes) as the separation starts",
+            "[9.0s] console.info: separator: memory: page wasm 302 MB (302000000 bytes) as the separation ends",
+            "[9.5s] console.info: separator: memory: page wasm 900 MB (900000000 bytes) with the stems shown",
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(page_growth(&log), Some(2.0), "no mix write: from the start");
+        assert_eq!(
+            page_growth(&log),
+            Some(600_000_000),
+            "no mix write: from the start"
+        );
         assert_eq!(page_growth(&log[1..]), None, "no start");
-        assert_eq!(page_growth(&log[..1]), None, "no end");
+        assert_eq!(page_growth(&log[..2]), None, "no stems shown");
     }
 
     #[test]
@@ -4866,7 +5075,7 @@ mod tests {
             "[2.0s] separator: chunk 1/48: 9.9 s; memory: worker wasm 231 MB, model on the GPU 699 MB (f32 weights), chunk buffers 280 MB, GPU buffers live 979 MB",
             "[3.0s] separator: chunk 2/48: 9.8 s; memory: worker wasm 246 MB, model on the GPU 699 MB (f32 weights), chunk buffers 280 MB, GPU buffers live 979 MB",
             "[4.0s] song: opened at 44100 Hz (88200 frames)",
-            "[5.0s] separator: memory: page wasm 325 MB with the stems shown",
+            "[5.0s] separator: memory: page wasm 325 MB (324900000 bytes) with the stems shown",
             "[0.5s] decoder: memory: decoder wasm 6 MB at the start of the decode request",
             "[0.9s] decoder: memory: decoder wasm 9 MB at the end of the decode request",
         ]
@@ -5025,7 +5234,7 @@ mod tests {
         let plain = Opts::parse(&args("capture-play"));
         assert!(plain.is_ok(), "{:?}", plain.err());
         let plain = plain.unwrap_or_else(|_| unreachable!());
-        let q = query(&plain, capture::PLAY_QUERY);
+        let q = query(&plain, capture::CHECK_READS_QUERY);
         assert_eq!(q, "checkreads=1");
         assert!(
             !q.contains("chunk") && !q.contains("overlap"),
@@ -5045,6 +5254,28 @@ mod tests {
                 < f64::from(capture::PLAY_MINUTES) * 60.0,
             "the capture stops before the file ends"
         );
+    }
+
+    /// `separate-play` needs the model: it has the limit of the GPU
+    /// scenarios, and its query with no chunk or overlap.  Its song is
+    /// longer than the run of the model on the M2 Pro (M5 of
+    /// play-while-stemming-files).
+    #[test]
+    fn separate_play_has_the_model_limit_its_query_and_its_song() {
+        assert!(SCENARIOS.contains(&"separate-play"));
+        assert_eq!(
+            scenario_limit_secs("separate-play", false),
+            Some(GPU_LIMIT_S)
+        );
+        assert_eq!(
+            scenario_limit_secs("separate-play", true),
+            Some(MODEL_RUN_SECS)
+        );
+        let plain = Opts::parse(&args("separate-play"));
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        let plain = plain.unwrap_or_else(|_| unreachable!());
+        assert_eq!(query(&plain, capture::CHECK_READS_QUERY), "checkreads=1");
+        assert_eq!(separate_play::SONG_MINUTES, 2);
     }
 
     /// `capture-separate` needs the model: it has the limit of the GPU

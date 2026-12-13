@@ -7,6 +7,12 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `invariants.md`: every rule by ID (MEM-1, GPU-1, ...), why it holds, what enforces it and its known gaps.  Read before any change.
 * `tech-debt.md`: known gaps in enforcement and known breaches of the rules, by ID (`TD-n`).  Read before relying on a rule being checked, and add to it when leaving a gap.
 
+## For people
+
+* `user-guide.md`: how to use the page: open, separate, play and save a song, capture music with "Listen…", and manage what the browser keeps.
+* `development.md`: what each task needs on a machine, the checks, the browser tests, the page's diagnostic options, and the conversion of the model.
+* `publishing.md`: how `xtask publish` and CI put the page on GitHub Pages, and what to set up one time.
+
 ## How it works
 
 * `ARCHITECTURE.md`: the pipeline from a song to six stems, the crates and their layers, the model, memory on phones, the GPU kernels, browser storage, the tests, and a vocabulary of terms.
@@ -32,6 +38,12 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `plans/completed/gpu-speed-m3.md`: M3 of `plans/completed/gpu-speed.md`, done on 2026-11-13: why Safari runs the same WGSL slower than Chrome, with WebKit's zero-init of workgroup memory as one cause, and the start points of M4 and M5.
 * `plans/completed/gpu-speed-m2.md`: M2 of `plans/completed/gpu-speed.md`, done on 2026-11-12: the scenario `e2e perf`, its baselines on the M2 Pro, and its gate in `check --tier push`.
 * `plans/completed/gpu-speed-m1.md`: M1 of `plans/completed/gpu-speed.md`, done on 2026-11-12: `memory-budget` at the default chunk, with four checks for MEM-4, and cuts of the worker's working set.
+* `plans/completed/play-while-stemming-files.md`: done on 2026-12-13: the stems of an open song play while its separation runs, on the storage path, with the player and the reader of a growing song.
+* `plans/completed/play-while-stemming-files-m5.md`: M5 of `plans/completed/play-while-stemming-files.md`, done on 2026-12-13.  The end of a separation keeps the player of the live song.  It adds the browser check `e2e separate-play`.
+* `plans/completed/play-while-stemming-files-m4.md`: M4 of `plans/completed/play-while-stemming-files.md`, done on 2026-12-13.  The page opens the live song of a file when its stems can play, and shows the song of before again after a failure.
+* `plans/completed/play-while-stemming-files-m3.md`: M3 of `plans/completed/play-while-stemming-files.md`, done on 2026-12-12.  Each job of the storage path of an open song has a core of a growing song as its sink.  No live song opens yet.
+* `plans/completed/play-while-stemming-files-m2.md`: M2 of `plans/completed/play-while-stemming-files.md`, done on 2026-12-12.  It gives the shown song, the lanes view, the clamps and the controls of a file's growing song.  A capture and a file share one builder of the stem lanes.
+* `plans/completed/play-while-stemming-files-m1.md`: M1 of `plans/completed/play-while-stemming-files.md`, done on 2026-12-12: one core, `listen::growing::StemGrowth`, for each growing song, and one sink of the separator for a capture and a file.
 * `plans/completed/graphs-while-live.md`: done on 2026-12-10: waveforms of the original and of each stem while a capture grows, and of each stem while a separation runs.
 * `plans/completed/graphs-while-live-peaks-fallback.md`: a follow-up of `plans/completed/graphs-while-live.md`, done on 2026-12-11: unusable peaks of a `stored` or a `segment` reply suspend the stem graphs and never end a separation, and `e2e weights` knows the hashes of each known GPU.
 * `plans/completed/graphs-while-live-segment-peaks.md`: a follow-up of `plans/completed/graphs-while-live.md`, done on 2026-12-10: the stem worker sends the peaks of each stem with each `segment` reply, and the page reads no sample for a preview lane.
