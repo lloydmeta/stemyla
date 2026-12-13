@@ -95,6 +95,17 @@ pub fn sources_recipe(song: &Shown) -> MixRecipe {
     MixRecipe::new(song.lanes.iter().map(gain).collect())
 }
 
+/// The mix follower of `song` after [`StemApp::make_lanes`] made its
+/// lanes.  `mix_shown` is what `make_lanes` gave.  A mix lane that shows a
+/// mix starts with [`sources_recipe`].  An empty mix lane shows no mix yet.
+fn follower_of(song: &Shown, mix_shown: bool) -> MixFollower {
+    if mix_shown {
+        MixFollower::new(sources_recipe(song))
+    } else {
+        MixFollower::unshown()
+    }
+}
+
 /// The memory path's input of `song` (D9 of the M7 plan): the lane that
 /// holds the original recording, as it is, else the mix of its sources at
 /// volume 1, clamped, as `mix_of_sources` makes it.  It reads `audio`, the
@@ -3310,13 +3321,7 @@ impl StemApp {
         // what the new params play.  An empty mix lane shows no mix yet.
         // A growing song has no follower: only its reader reads its lane
         // files (M3).
-        self.mix_follower = growing.is_none().then(|| {
-            if mix_shown {
-                MixFollower::new(sources_recipe(&song))
-            } else {
-                MixFollower::unshown()
-            }
-        });
+        self.mix_follower = growing.is_none().then(|| follower_of(&song, mix_shown));
         // A save holds its song; it does not outlive the song's lanes.
         // `add_lane` keeps it, because the other lanes stay.
         #[cfg(target_arch = "wasm32")]
@@ -6001,11 +6006,8 @@ impl StemApp {
             song.set_store(store);
         }
         self.lanes_generation += 1;
-        self.mix_follower = Some(if self.make_lanes(&song) {
-            MixFollower::new(sources_recipe(&song))
-        } else {
-            MixFollower::unshown()
-        });
+        let mix_shown = self.make_lanes(&song);
+        self.mix_follower = Some(follower_of(&song, mix_shown));
         self.status = song_text(&song);
         // `e2e capture-separate`, `e2e capture-play` and `e2e separate-play`
         // read this line (`SAME_PLAYER_LINE` of `xtask/src/e2e/capture.rs`).
