@@ -548,7 +548,7 @@ This entry concerns no rule.  It concerns the time limit of each browser e2e sce
 * `e2e save` has a time limit of 60 minutes (`save::STEP_LIMIT_S`), from when xtask reads its options.  CI has three `e2e save` steps, each with `timeout-minutes: 60` from the start of the step.  The `browser-tests` job has one step.  The `macos` job has one step for Safari and one for Chrome.
 * Each step starts before `cargo` builds xtask.  So on CI, the step limit always ends `save` first, and the run writes no limit line.
 * The risk is low.  Each wait of `save` has its own end.  CI discards a hosted runner after the job, with its browser and driver.
-* Fix: give each of the three steps a limit of 65 minutes, above the scenario's.  Then raise the job limits so that they still hold the steps: `browser-tests` to 90 minutes (now 85), and `macos` to 295 (now 285).  Change `the_ci_step_limit_is_the_waits_limit` and `the_ci_job_limit_holds_its_save_steps` in `xtask/src/e2e/save.rs` with them.
+* Fix: give each of the three steps a limit of 65 minutes, above the scenario's.  Then raise the job limits so that they still hold the steps: `browser-tests` to 90 minutes (now 85), and `macos` to 325 (now 315).  Change `the_ci_step_limit_is_the_waits_limit` and `the_ci_job_limit_holds_its_save_steps` in `xtask/src/e2e/save.rs` with them.
 
 ### TD-102: some mutants of calibration's timing have no test
 
