@@ -609,6 +609,7 @@ The words "a slower GPU" above are too narrow: the M2 Pro itself gave a hold (20
   * In 7 runs that passed, that `stored` came at 64.49 s to 64.53 s, and a chunk took about 3.52 s.
   * So a `stored` that is 0.15 s to 0.19 s late uses all the room after "Go live" at that chunk.
   * The run had no underrun and no failed lane, and each block that played equalled the kept file.  The cause of the two slow chunks is not known.
+  * On the same day, 6 runs at `add7e5b` and 6 runs of `main` at `449844b` each passed with no held frame.  The `stored` of chunk 9 came at 64.51 s to 64.54 s in each.  So these runs show no difference between the branch and `main`; 12 runs do not give the rate of the hold.
   * The branch of that plan changes neither `go_live_target` nor the guard.  The maintainer decides a larger guard, since it makes the lag after "Go live" longer.
 * What guards it: the runs of `e2e capture-play` on the M2 Pro, which check that `held_frames` stays 0 after "Go live".  `a_slower_chunk_2_makes_no_hold` checks the delay against the model.  The engine's hold at the edge (Step 1 of the M3 plan) keeps a late chunk from an underrun.
 * Fix: measure the guard on other GPUs, or set it from the chunk times that the page sees.

@@ -8,7 +8,7 @@ Press **Open song…** and choose an MP3, WAV, FLAC, M4A or AIFF song, drop one 
 
 ## Separate it
 
-Press **Separate 6 stems**.  On a Mac with an M2 Pro, a 3.5-minute song takes about 2 minutes in Chrome, and about 3.5 minutes in Safari.  A slower GPU takes longer.  While the separation runs, the page draws the waveform of each stem as far as it is made.  A song that the browser keeps plays its stems as they are made, some seconds after the click.  You can mute and solo them, change the tempo and loop.  The player waits where the stems end, and plays on when more are made.  The sound goes on through the end of the separation, with your mutes, solos, tempo and loop.  A song that the browser does not keep plays its stems at the end.
+Press **Separate 6 stems**.  On a Mac with an M2 Pro, a 3.5-minute song takes about 2 minutes in Chrome, and about 3 minutes in Safari.  A slower GPU takes longer.  While the separation runs, the page draws the waveform of each stem as far as it is made.  A song that the browser keeps plays its stems as they are made, some seconds after the click.  You can mute and solo them, change the tempo and loop.  The player waits where the stems end, and plays on when more are made.  The sound goes on through the end of the separation, with your mutes, solos, tempo and loop.  A song that the browser does not keep plays its stems at the end.
 
 ## Play and save the stems
 
