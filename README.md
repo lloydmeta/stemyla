@@ -12,7 +12,7 @@ Open the published page (for example `https://beachape.com/stemyla/`) in a brows
 
 1. Press **Download model (350 MB)** once.  The browser keeps it.
 2. Press **Open song…** and choose an MP3, WAV, FLAC, M4A or AIFF song, drop one on the page, or press **Demo song**.
-3. Press **Separate 6 stems**.  On a Mac with an M2 Pro, a 3.5-minute song takes about 2 minutes in Chrome.  The stems play as they are made, some seconds after the click.
+3. Press **Separate 6 stems**.  On a Mac with an M2 Pro, a 3.5-minute song takes about 2 minutes in Chrome.  A song that the browser keeps plays its stems as they are made, some seconds after the click.
 4. Use **Mute** and **Solo** on each lane, the tempo slider, and drag across the bar above the lanes to loop a section.
 5. Press **Save** on a lane to download it as WAV, FLAC, M4A or MP3.  **Save** on the mix lane downloads the mix that you hear: mute the vocals for a backing track.
 
