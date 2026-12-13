@@ -163,7 +163,7 @@ fn the_click_opens_a_growing_song_of_seven_lanes_on_the_output() {
     assert!(app.playback.as_ref().is_some_and(|p| p.growth.is_some()));
 }
 
-/// M3 of `plans/active/play-while-stemming-files.md` (D3): the status of a
+/// M3 of `plans/completed/play-while-stemming-files.md` (D3): the status of a
 /// capture whose lanes get no reader is the text of the capture, then the
 /// note that its stored lanes play silent.
 #[wasm_bindgen_test]
@@ -178,7 +178,7 @@ fn the_status_of_a_capture_with_no_reader_keeps_its_text_and_its_note() {
     );
 }
 
-/// M1 of `plans/active/play-while-stemming-files.md`: the open of a growing
+/// M1 of `plans/completed/play-while-stemming-files.md`: the open of a growing
 /// song takes the controls and the reader state of its core.  A core that
 /// has a `stored` before the open keeps its ready count through the open.
 #[wasm_bindgen_test]
@@ -748,7 +748,7 @@ fn each_failure_of_the_stems_pauses_and_unmutes_the_monitor() {
 }
 
 /// A pin of a capture for M1 of
-/// `plans/active/play-while-stemming-files.md`: after a failure, a `stored`
+/// `plans/completed/play-while-stemming-files.md`: after a failure, a `stored`
 /// changes no part of a capture.  The time of the last `stored` and the
 /// time of the automatic start stay unset.
 #[wasm_bindgen_test]
@@ -1662,7 +1662,7 @@ async fn the_end_of_a_capture_is_not_due_before_the_stem_overviews_are_made() {
     assert!(song_after, "the end's open came after the reply");
 }
 
-/// M5 of `plans/active/play-while-stemming-files.md` (D3): a stem that is
+/// M5 of `plans/completed/play-while-stemming-files.md` (D3): a stem that is
 /// muted before the end stays muted on the same player.  The mix lane of
 /// the kept song first shows the mix of the sources, from the overviews.
 /// The follower starts with that recipe, so it then makes the mix as

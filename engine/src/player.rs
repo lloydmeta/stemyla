@@ -796,7 +796,7 @@ mod tests {
         left.iter().filter(|v| **v != 0.0).count()
     }
 
-    /// M2 of `docs/plans/active/play-while-stemming-files.md`: a song of
+    /// M2 of `docs/plans/completed/play-while-stemming-files.md`: a song of
     /// known frames grows, as the song of a file while it separates.  The
     /// player plays to the playable edge, and holds there with silence.  A
     /// seek past the edge plays nothing.  When the growth ends at the

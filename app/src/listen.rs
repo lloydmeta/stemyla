@@ -1339,7 +1339,7 @@ pub fn clamp_loop(start: u64, end: u64, edge: u64, crossfade: u64, growing: bool
 
 /// The state of a player that a load of the same song can carry: what the
 /// controls of the player say before the load (M4 of
-/// `docs/plans/active/play-while-stemming-files.md`).  The caller of the
+/// `docs/plans/completed/play-while-stemming-files.md`).  The caller of the
 /// load says what to carry: it takes the whole state, or
 /// [`Carried::head_only`], [`Carried::paused`] or [`Carried::at_open`].
 /// Then [`Carried::apply`] gives it to the controls of after the load.  The
@@ -1414,7 +1414,7 @@ impl Carried {
 }
 
 /// How the growing song ends for a kept song (M5 of
-/// `docs/plans/active/play-while-stemming-files.md`).
+/// `docs/plans/completed/play-while-stemming-files.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrowingEnd {
     /// The song is not the end of the growing song.
@@ -2310,7 +2310,7 @@ pub fn separating_mix_file(source: &Shown, folder: &str) -> Option<LaneFile> {
 /// The live song keeps that one mix.  At `done`, the separated song takes
 /// the "original" lane of the live song, so `show_separated` makes no
 /// second mix.  A restore drops the live song with its mix (M4 of
-/// `docs/plans/active/play-while-stemming-files.md`).
+/// `docs/plans/completed/play-while-stemming-files.md`).
 ///
 /// The mix of the song is the mix of `source`, so the song has the mix
 /// overview of `source`.  When `source` has none and the "original" lane is
@@ -2522,7 +2522,7 @@ mod tests {
         }
     }
 
-    /// M5 of `plans/active/play-while-stemming-files.md` (D2): the same
+    /// M5 of `plans/completed/play-while-stemming-files.md` (D2): the same
     /// player stays for equal lane names with each stem stored.  An
     /// "original" in memory does not change that.
     #[test]
@@ -2599,7 +2599,7 @@ mod tests {
         );
     }
 
-    /// M2 of `plans/active/play-while-stemming-files.md`: one builder makes
+    /// M2 of `plans/completed/play-while-stemming-files.md`: one builder makes
     /// the stem lanes of each growing song.
     #[test]
     fn the_stem_lanes_of_a_growing_song_play_the_part_files_of_its_frames() {
@@ -2634,7 +2634,7 @@ mod tests {
         }
     }
 
-    /// M2 of `plans/active/play-while-stemming-files.md`: only the stem
+    /// M2 of `plans/completed/play-while-stemming-files.md`: only the stem
     /// lanes of a file's song grow.  Each lane of a capture's song grows.
     #[test]
     fn the_stem_lanes_of_a_file_and_each_lane_of_a_capture_have_a_span() {
@@ -3301,7 +3301,7 @@ mod tests {
         assert_eq!(LISTENING_HOVER, "Wait for the end of listening.");
     }
 
-    /// M2 of `plans/active/play-while-stemming-files.md`: the song of a file
+    /// M2 of `plans/completed/play-while-stemming-files.md`: the song of a file
     /// that separates keeps the opens, and turns off each reader of a stem
     /// file.  Its hover text names the separation.
     #[test]

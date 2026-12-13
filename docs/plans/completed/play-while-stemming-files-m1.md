@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M1 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M1 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+This is the milestone plan for M1 of `plans/completed/play-while-stemming-files.md` (the parent plan).  The parent's M1 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
 
 After M1, the parts that each growing song needs are in one type, the core.  A capture's `Link` holds a core and keeps only the parts of a capture.  The separator gives each reply of a growing song's job to one sink arm, which serves a capture and a core with no capture.  The user sees no change.  No message changes (PROTO-1).
 

@@ -569,7 +569,7 @@ type StemLanes = (Vec<ShownLane>, Option<std::rc::Rc<lanes::Overview>>);
 #[cfg(target_arch = "wasm32")]
 struct Growing {
     /// The core of the song (M1 of
-    /// `docs/plans/active/play-while-stemming-files.md`), with its controls
+    /// `docs/plans/completed/play-while-stemming-files.md`), with its controls
     /// and the state of its reader.
     core: std::rc::Rc<listen::growing::StemGrowth>,
     /// The head of the status line of the song.  The notes of the open
@@ -10279,7 +10279,7 @@ mod tests {
         })
     }
 
-    /// M2 of `plans/active/play-while-stemming-files.md`: a source of one
+    /// M2 of `plans/completed/play-while-stemming-files.md`: a source of one
     /// lane in memory.  The "original" shares its samples, and the mix lane
     /// draws their columns.
     #[test]
@@ -10463,7 +10463,7 @@ mod tests {
         }
     }
 
-    /// M3 of `plans/active/play-while-stemming-files.md` (D5): the lane
+    /// M3 of `plans/completed/play-while-stemming-files.md` (D5): the lane
     /// count of the song of a file that separates, with no song made.  It
     /// is the lane count of the song of `separating_shown`, whose stored
     /// lanes have these formats.
@@ -10571,7 +10571,7 @@ mod tests {
         listen::separating_lane_paths("sessions/7", &song)
     }
 
-    /// M3 of `plans/active/play-while-stemming-files.md` (D4): the reader
+    /// M3 of `plans/completed/play-while-stemming-files.md` (D4): the reader
     /// of a file's growing song reads the `.part` file of each stem, then
     /// the file of the stored "original".
     #[test]
@@ -11531,7 +11531,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         (app, id, columns, rows)
     }
 
-    /// M3 of `plans/active/play-while-stemming-files.md` (D8): at the post
+    /// M3 of `plans/completed/play-while-stemming-files.md` (D8): at the post
     /// of the storage path, the job gets a core with the lane count of the
     /// song of `separating_shown` and no automatic start.  A `stored` that
     /// comes with no egui frame sets its ready count.

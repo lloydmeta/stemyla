@@ -397,7 +397,7 @@ async fn the_waker_starts_a_read_at_once() {
     fresh().await;
 }
 
-/// M1 of `plans/active/play-while-stemming-files.md`: a `stored` of the
+/// M1 of `plans/completed/play-while-stemming-files.md`: a `stored` of the
 /// core of a growing song, with no capture, wakes the reader.  The idle
 /// wait of the reader is 10 s, so only a wake reads the block in time.
 #[wasm_bindgen_test]
@@ -419,7 +419,7 @@ async fn a_stored_of_the_core_starts_a_read_at_once() {
     fresh().await;
 }
 
-/// M3 of `plans/active/play-while-stemming-files.md` (D2): a core made with
+/// M3 of `plans/completed/play-while-stemming-files.md` (D2): a core made with
 /// `Start::Cancelled` has no automatic start.  Its reader holds the first
 /// block after a `stored`, and the song stays paused.
 #[wasm_bindgen_test]

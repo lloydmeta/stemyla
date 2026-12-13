@@ -2106,7 +2106,7 @@ export function spy_on_post(worker) {
         assert_eq!(suspended.as_deref(), Some(ONE_TOO_MANY));
     }
 
-    /// M1 of `plans/active/play-while-stemming-files.md`: a core with no
+    /// M1 of `plans/completed/play-while-stemming-files.md`: a core with no
     /// capture is the sink of a storage job.  `onmessage` gives it each
     /// `stored` and `done` with no frame of the app.  It logs the line of
     /// the stem lanes after "separator: ", as for a preview.
@@ -2170,7 +2170,7 @@ export function spy_on_post(worker) {
         );
     }
 
-    /// M3 of `plans/active/play-while-stemming-files.md` (D7): a `stored`
+    /// M3 of `plans/completed/play-while-stemming-files.md` (D7): a `stored`
     /// of a job with a growing sink requests a repaint, since it gives no
     /// event.  A `stored` of a job with no sink requests none.
     #[wasm_bindgen_test]
@@ -2199,7 +2199,7 @@ export function spy_on_post(worker) {
         assert_eq!(with_none, 0, "no repaint with no sink");
     }
 
-    /// M1 of `plans/active/play-while-stemming-files.md`: each failure of
+    /// M1 of `plans/completed/play-while-stemming-files.md`: each failure of
     /// a job fails its core with no capture.  The failures are an error of
     /// the job, `unstored`, a short `done` and the worker's `onerror`.
     #[wasm_bindgen_test]

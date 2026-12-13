@@ -264,7 +264,7 @@ fn each_lane_of_a_capture_with_no_live_stems_has_its_wave() {
     assert!(gone, "the spy removes setSinkId");
 }
 
-/// M3 of `plans/active/play-while-stemming-files.md` (D2): the core of a
+/// M3 of `plans/completed/play-while-stemming-files.md` (D2): the core of a
 /// capture has its start state when it is made.  With no live stems, no
 /// automatic start comes.  The link and its core agree.
 #[wasm_bindgen_test]

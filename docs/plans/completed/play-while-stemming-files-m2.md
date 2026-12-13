@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M2 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M2 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+This is the milestone plan for M2 of `plans/completed/play-while-stemming-files.md` (the parent plan).  The parent's M2 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
 
 After M2, the page has each part that the growing song of a file needs: its shown song, its lanes view, its clamps and its controls.  A capture and a file share one builder of the stem lanes and one function of the `.part` paths.  No production code opens the growing song of a file yet: M3 does that (decision 2 of the parent).  So the user sees no change.  No message changes (PROTO-1), and no behaviour of a capture changes.
 

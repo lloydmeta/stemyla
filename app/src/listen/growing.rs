@@ -2,7 +2,7 @@
 //!
 //! A growing song is a song whose stems play while the worker makes them.
 //! The core ([`StemGrowth`]) is the state of the growth of its stems (M1 of
-//! `docs/plans/active/play-while-stemming-files.md`).  It holds the song's
+//! `docs/plans/completed/play-while-stemming-files.md`).  It holds the song's
 //! controls, the state of the reader, the waveform of each stem, the
 //! failed flag and the ready limit.  It names no capture, so it serves
 //! each growing song.  The separator's `onmessage` gives it the ready
@@ -11,7 +11,7 @@
 //! Two callers make a core.  The click of a capture makes one, with its
 //! link.  The post of a separation of the open song on the storage path
 //! makes one, with no automatic start, as the sink of the job (M3 of
-//! `docs/plans/active/play-while-stemming-files.md`).  The preview lanes
+//! `docs/plans/completed/play-while-stemming-files.md`).  The preview lanes
 //! of the page draw from it until its stems can play.  Then the live song
 //! of the file opens with it (M4 of that plan, `StemApp::open_live_song`).
 //!
@@ -36,7 +36,7 @@
 //! `StemApp` holds the growing state of the shown song as one value
 //! ([`LiveSong`]): the link of a capture, or the core of a file that
 //! separates, with the song of before (M2 and M4 of
-//! `docs/plans/active/play-while-stemming-files.md`).  A failure of the
+//! `docs/plans/completed/play-while-stemming-files.md`).  A failure of the
 //! job shows the song of before again.
 
 use crate::lane_store::LaneStore;

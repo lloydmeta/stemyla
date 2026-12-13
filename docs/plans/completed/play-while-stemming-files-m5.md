@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M5 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M5 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+This is the milestone plan for M5 of `plans/completed/play-while-stemming-files.md` (the parent plan).  The parent's M5 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
 
 After M5, the sound of a file's live song does not stop at the end of its separation.  The lanes of the separated song go on the player, the `SharedParams` and the reader of the live song.  Mute, solo, tempo, the loop and the playhead stay.  A capture and a file end through one move of the stems and one function that keeps the player.  A browser scenario with the real model checks the blocks that play before the end.  No message changes (PROTO-1).  No code of `engine/src` changes.  The memory path keeps its preview lanes (decision 3), with an entry in `docs/tech-debt.md`.
 

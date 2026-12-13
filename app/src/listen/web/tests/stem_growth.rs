@@ -1,5 +1,5 @@
 //! Browser tests of the core of a growing song (M1 of
-//! `plans/active/play-while-stemming-files.md`): `StemGrowth` with no
+//! `plans/completed/play-while-stemming-files.md`): `StemGrowth` with no
 //! capture, no player and no shown song.
 
 use super::growing::{stem_names, stem_peaks};

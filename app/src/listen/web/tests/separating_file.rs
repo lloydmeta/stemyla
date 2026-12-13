@@ -1,5 +1,5 @@
 //! Browser tests of the growing song of a file (M2, M4 and M5 of
-//! `plans/active/play-while-stemming-files.md`).
+//! `plans/completed/play-while-stemming-files.md`).
 //!
 //! The tests of M2 read its controls and its lanes view, on a song that
 //! the test opens ([`separating_app`]).
@@ -546,7 +546,7 @@ fn frames_at(app: &StemApp, at: u64) -> Vec<(Vec<f32>, Vec<f32>)> {
     sources.iter().map(read).collect()
 }
 
-/// M4 of `plans/active/play-while-stemming-files.md` (D4): the open shows
+/// M4 of `plans/completed/play-while-stemming-files.md` (D4): the open shows
 /// the 6 stems as live lanes, then the "original", muted.  The ready count
 /// is the stored frames.  The reader holds the first block of each stem,
 /// with the bytes of its `.part` file.  The core moves out of the job, so
@@ -1015,7 +1015,7 @@ fn has_the_player_of(app: &StemApp, core: &StemGrowth) -> bool {
     now.is_some_and(|now| std::sync::Arc::ptr_eq(now, &core.params))
 }
 
-/// M5 of `plans/active/play-while-stemming-files.md` (D4): after `done`,
+/// M5 of `plans/completed/play-while-stemming-files.md` (D4): after `done`,
 /// the lanes of the separated song are on the player, the `SharedParams`
 /// and the reader of the live song.  The song grows no more.  Mute, solo,
 /// the tempo, the loop, the playhead and the play state stay, and the

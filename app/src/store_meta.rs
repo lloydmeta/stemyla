@@ -998,7 +998,7 @@ mod tests {
         }
     }
 
-    /// M3 of `plans/active/play-while-stemming-files.md` (D4): the reader
+    /// M3 of `plans/completed/play-while-stemming-files.md` (D4): the reader
     /// of the growing song of a capture reads the `.part` file of each
     /// stem, then the capture file.
     #[test]

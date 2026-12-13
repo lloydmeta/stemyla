@@ -232,7 +232,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 #### Kick-off prompt
 
 ```text
-/orchestrate docs/plans/active/play-while-stemming-files.md
+/orchestrate docs/plans/completed/play-while-stemming-files.md
 ```
 
 #### Extra stop conditions
@@ -254,6 +254,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 * [x] M3: the job of an open song has the core, and no live song opens yet.  Done 2026-12-12.  Each job of the storage path has a `listen::growing::StemGrowth` as its sink, and the preview lanes draw from it; the memory path keeps `listen::StemPreview`.  A core gets its automatic start when it is made, and the caller of a growing song gives the head of its status to the open.  One function gives the reader's paths of a capture and of a file.  `listen::separating_lane_count` gives the lane count of the song of M2 with no song made.  The user sees no change.  M3 also repaired 3 nits of M2.  Review: 5 rounds, 31 agents, 2,238,064 tokens, 52.3 wall minutes, 0 interventions.  Rounds 1 to 3 fixed each confirmed finding; two were significant (2-1 and 3-4): the plan asked for a fit check with a branch that only a test hook reached, at the post and then at the open.  No code has that guard now; a native test pins that the lanes fit.  Round 4, a late round, fixed one weak test on VERIFY-1 (4-3); 4-1 and 4-2 (two comments) are reported, not fixed, and are repairs of M4.  Round 5 had 1 nit and no fix.  Debt: none.  The log is `docs/reviews/play-while-stemming-files-m3.md`.
 * [x] M4: the stems of an open song play while its separation runs.  Done 2026-12-13.  The page opens the live song of a file when its playable edge is above 0 and no save runs.  The core moves from the job to `LiveSong::File`, with the song of before.  One function carries the playhead, the play state and the loop across each load.  The status row says "Stems ready to <time>.", and names a hold at the playable edge (`listen::waits_at_edge`).  At `done`, the one paused move puts the stems in place, and the separated song opens with the carried state; the sound stops for a moment there until M5.  One check in each frame restores the song of before, paused, after each end with no stems.  The start of a capture takes a new open token.  M4 also repaired the 2 comments and the 2 DRY items that M3 left.  Review: 4 rounds, 22 agents, 1,658,161 tokens, 46.8 wall minutes, 0 interventions.  Rounds 1 to 3 fixed each confirmed finding: 7 should-fix, two significant (1-1, a second mix of the song in memory during a load, on MEM-1 and MEM-4; 1-2), and each nit but 3 with a reason.  Round 4, a late round, had 1 nit on sentence length, reported and not fixed, and no fix.  The maintainer checked the build of `ac8d955` by hand in Safari.  Debt: none.  The log is `docs/reviews/play-while-stemming-files-m4.md`.
 * [x] M5: the end on the same player, the browser check and the docs.  Done 2026-12-13.  Each job of the storage path has one end.  One function decides the end, and one puts the lanes of the kept song on the same player, for a capture and a file.  So the sound does not stop at the end of a separation, and mute, solo, tempo, the loop and the playhead stay.  The new scenario `e2e separate-play` plays a song through the end of its separation with the real model, and compares each block of a stem that the reader filled with the stem files.  A browser test reads the off texts at the controls of a growing song.  `e2e memory-budget` failed since M4, which did not list it: the read-ahead buffer of the live song comes in the separation.  The page's memory line now gives bytes, and the scenario judges one window to the stems shown, with bounds in bytes near the old headroom.  Review: 5 rounds, 33 agents, 2,288,154 tokens, 82.5 wall minutes, 1 intervention (the maintainer stopped the team leader by accident in round 3; a new leader took over).  No blocker in any round.  Rounds 1 to 3 fixed each confirmed finding; three were significant, all on the changed check of `e2e memory-budget` and its account (1-1, 1-2, 1-4).  Round 4, a late round, fixed 2 missed mutants on VERIFY-1 with one tested predicate.  Round 5 had 1 nit and no fix.  1 run of 4 of `e2e capture-play` held 0.14 s after "Go live"; TD-114 has its data.  Debt: TD-130 is new, for decision 3 (the memory path).  TD-122 is narrower: only the gate of Play has no check.  TD-39 has 3 more mutants.  The log is `docs/reviews/play-while-stemming-files-m5.md`.
+* [x] After M5, from its intent review (3 rounds, no fault in the design or the product code): a guard of `ending_reader` with no real input left; `listen::growing::Link` is `CaptureLink`; one helper, `follower_of`, gives the mix follower to both of its users.  The limit of one `web-test` binary is 900 s.  At the maintainer's request, `README.md` is short, and its details are in `docs/user-guide.md`, `docs/development.md` and `docs/publishing.md`.  On `fd0c914`: `check --tier push`, `web-test` in Chrome and Safari (`app` 472 each), and `e2e separate-play`, `separate`, `capture-separate`, `capture-play`, `capture-input` and `memory-budget` in Chrome passed; `e2e separate-play` passed in Safari.
 
 ## Surprises and discoveries
 
@@ -310,4 +311,29 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 
 ## Outcomes and retrospective
 
-To be written at the end.
+Done on 2026-12-13.
+
+What was achieved:
+
+* The stems of an open song play while its separation runs, on the storage path, with mute, solo, tempo and loop.  The live lanes open at the first stems.  The sound goes on through the end of the separation on the same player.
+* The feature uses the growing song of a capture: one core (`listen::growing::StemGrowth`), one sink of a job, one builder of the stem lanes, one end of each job of the storage path, one function for the same player.  No message changed (PROTO-1), and the playback code of `engine` did not change.
+* The three decisions of the maintainer hold: one playable edge; the open at the first `stored`, with the play state kept; the memory path keeps its preview lanes (TD-130).
+* New checks: `e2e separate-play` plays a song through the end of its separation with the real model.  `e2e memory-budget` judges the page in bytes, in one window to the stems shown.
+* Review: 21 rounds in 5 milestones, 122 agents, 8,287,693 tokens, 2 interventions.  No round had a confirmed blocker.  The intent reviews ran 3 or 4 rounds for each milestone.
+
+What was not achieved:
+
+* The memory path (a song of at most 100 s that the browser does not keep) plays its stems at the end only (TD-130).
+* No automated check hears the sound.  The maintainer checked M4 by hand in Safari; the check by hand of the end on the same player (M5) is open.
+* The bounds of `e2e memory-budget` come from Chrome on one Mac.  No check ran on an iPhone (MEM-4).
+* `e2e capture-play` held 0.14 s in 1 run of 4 after "Go live" (TD-114).  One stall of the Safari job on CI has no known cause (TD-98).
+* The gate of Play has no check at its call (TD-122, narrower than before).
+
+What to do differently:
+
+* List each GPU scenario that reads the memory or the timing of the changed path in the acceptance of the milestone that changes it.  M4 moved a buffer into the separation, and `e2e memory-budget`, which CI cannot run, failed with no one to see it until M5.
+* Watch CI after each push of each milestone.  The orchestrator did not watch the pushes of M5, and an intent review found 2 failed runs.
+* Write a plan section with the real names of the code, in the order of the work.  The first text of M3 and M4 asked for conditions with no real path, and each cost a review finding.
+* A changed check on a strict rule needs its proof before the change: the cause in numbers, a faulty page that fails, and bounds with the old headroom.  The first form of the changed `memory-budget` check lost a band, and round 1 of M5 found it.
+* Do not end a wait with a loop that looks for a process by name: the loop finds itself.
+* A team leader must not end its turn while its implementer runs; the harness then shows a hand-back that is not one.

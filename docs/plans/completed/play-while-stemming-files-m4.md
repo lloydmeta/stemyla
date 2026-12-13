@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M4 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M4 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+This is the milestone plan for M4 of `plans/completed/play-while-stemming-files.md` (the parent plan).  The parent's M4 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
 
 After M4, the user presses "Separate 6 stems" on an open song with a session, and hears the stems some seconds later.  At the first `stored` reply, the page opens the live song: the 6 stems as lanes that grow, then the "original", muted.  Mute, solo, tempo, loop and the master work on the live lanes.  The player holds at the playable edge, and the status row says so.  At `done`, the separated song shows with the play state and the playhead of before; the sound stops for a moment (M5 removes the stop).  A failure of the job shows the song of before again, paused.  No message changes (PROTO-1).  No code of `engine/src` changes but for a test (decision 1).  The memory path keeps its preview lanes (decision 3).
 

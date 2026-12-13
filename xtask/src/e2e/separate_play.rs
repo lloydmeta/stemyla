@@ -1,5 +1,5 @@
 //! `e2e separate-play` (M5 of
-//! `docs/plans/active/play-while-stemming-files.md`): the stems of an open
+//! `docs/plans/completed/play-while-stemming-files.md`): the stems of an open
 //! song play while its separation runs, and the sound goes on through the
 //! end of the separation, on the same player.
 //!

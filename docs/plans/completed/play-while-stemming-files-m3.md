@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This is the milestone plan for M3 of `plans/active/play-while-stemming-files.md` (the parent plan).  The parent's M3 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
+This is the milestone plan for M3 of `plans/completed/play-while-stemming-files.md` (the parent plan).  The parent's M3 section and its DRY rules stay the criteria.  This plan gives the design and the steps.
 
 After M3, a separation of the open song on the storage path gives its `stored` replies to a core of M1 (`listen::growing::StemGrowth`).  The separator's `onmessage` sets the ready count of that core and takes its peaks, also in a hidden tab.  The preview lanes draw from that core.  M3 also makes each other thing that the open of M4 needs.  No live song opens in M3, so the user sees no change.  No message changes (PROTO-1), and no behaviour of a capture changes.
 
