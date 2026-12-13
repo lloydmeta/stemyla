@@ -51,7 +51,7 @@ const DRIVER_VARS: [&str; 4] = [
 
 /// Seconds that the runner gives each test binary, unless the caller sets
 /// `WASM_BINDGEN_TEST_TIMEOUT`.
-const WEB_TEST_TIMEOUT_S: &str = "600";
+const WEB_TEST_TIMEOUT_S: &str = "900";
 
 /// The options of `web-test`.
 #[derive(Debug, PartialEq, Eq)]
@@ -517,8 +517,11 @@ impl CrateRun<'_> {
         // lib tests run the `?streamtest` runs, the stored lanes of M6,
         // which play in real time, and the saves of M8.  They took 197 s in
         // CI run 40788465048, and 219 s to 231 s on the maintainer's Mac.
-        // One run there passed 300 s (review round speed 1 of M8).  600 s
-        // is about 3 times the CI time.
+        // One run there passed 300 s (review round speed 1 of M8).  The
+        // limit was then 600 s.  With 472 tests, a slow macOS runner had
+        // 462 of 471 tests done at about 568 s (CI runs 49050508412 and
+        // 48989586811, TD-98).  A fast attempt there took 355 s to 467 s.
+        // 900 s is about 1.5 times the slow time.
         if std::env::var_os("WASM_BINDGEN_TEST_TIMEOUT").is_none() {
             cmd.env("WASM_BINDGEN_TEST_TIMEOUT", WEB_TEST_TIMEOUT_S);
         }
