@@ -928,7 +928,7 @@ impl Separator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::listen::growing::{Link, StemGrowth, stem_columns};
+    use crate::listen::growing::{CaptureLink, StemGrowth, stem_columns};
     use js_sys::{Float32Array, Object, Reflect, Uint8Array};
     use stem_protocol::Peaks;
     use wasm_bindgen_test::*;
@@ -1486,8 +1486,8 @@ export function spy_on_post(worker) {
     }
 
     /// The link of a growing song with no player.
-    fn link() -> Rc<Link> {
-        Rc::new(Link::new(
+    fn link() -> Rc<CaptureLink> {
+        Rc::new(CaptureLink::new(
             crate::listen::growing::StemGrowth::new(7, crate::playback::Start::Armed),
             None,
             None,

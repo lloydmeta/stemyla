@@ -1542,7 +1542,7 @@ pub fn wave_pixels<'a>(
 }
 
 /// The overview of one lane of unknown length: of a growing song, or of
-/// a separation that runs.  It needs no `Link` and no JS type.  It holds at
+/// a separation that runs.  It needs no `CaptureLink` and no JS type.  It holds at
 /// most 4,096 columns, 32 kB.
 #[derive(Default)]
 pub struct LaneOverview {

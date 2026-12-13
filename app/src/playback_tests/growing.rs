@@ -514,7 +514,7 @@ async fn the_automatic_start_waits_for_its_time_while_the_reader_idles() {
 }
 
 /// Review round 10, finding 10-4: a failure of the stems before the start's
-/// time sets the ready count to 0, as `Link::fail` does.  Block 0 stays
+/// time sets the ready count to 0, as `CaptureLink::fail` does.  Block 0 stays
 /// held, but the edge is then 0, so no start comes after that time.
 #[wasm_bindgen_test]
 async fn a_failure_before_the_start_time_gives_no_start() {

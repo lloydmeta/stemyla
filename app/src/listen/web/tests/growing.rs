@@ -9,7 +9,7 @@ use super::separate::{
     ready_app,
 };
 use super::*;
-use crate::listen::growing::{Link, StemGrowth};
+use crate::listen::growing::{CaptureLink, StemGrowth};
 use crate::listen::tests::{noise, reference};
 use crate::{ListenStage, Output, StemApp, listen};
 use engine::overview::GrowingOverview;
@@ -35,7 +35,7 @@ pub(super) const CAPTURE_LANES: [&str; 7] = [
     "bass", "drums", "other", "vocals", "guitar", "piano", "original",
 ];
 
-pub(super) fn link(app: &StemApp) -> Rc<Link> {
+pub(super) fn link(app: &StemApp) -> Rc<CaptureLink> {
     app.capture_link().cloned().expect("a growing song")
 }
 
@@ -1767,7 +1767,7 @@ fn seen_of(wave: &listen::LaneWave) -> WaveSeen {
     }
 }
 
-fn wave_seen(link: &Link) -> WaveSeen {
+fn wave_seen(link: &CaptureLink) -> WaveSeen {
     link.original_wave(seen_of)
 }
 
@@ -2011,7 +2011,7 @@ pub(super) fn stem_peaks(from: usize, to: usize) -> Vec<Vec<(f32, f32)>> {
 
 /// The playable edge of the growing song of `link`, as the lanes view
 /// gives it to each lane.
-fn edge_of(link: &Link) -> u64 {
+fn edge_of(link: &CaptureLink) -> u64 {
     link.core
         .params
         .playable_edge(crate::listen::LIMIT_FRAMES as u64)
@@ -2027,7 +2027,7 @@ fn edge_in(app: &StemApp) -> u64 {
 }
 
 /// What the link gives of the wave of each stem, to the playable edge.
-fn stems_seen(link: &Link) -> Vec<WaveSeen> {
+fn stems_seen(link: &CaptureLink) -> Vec<WaveSeen> {
     STEMS
         .iter()
         .map(|name| {
@@ -2037,14 +2037,14 @@ fn stems_seen(link: &Link) -> Vec<WaveSeen> {
         .collect()
 }
 
-fn columns_seen(link: &Link) -> Vec<Vec<(f32, f32)>> {
+fn columns_seen(link: &CaptureLink) -> Vec<Vec<(f32, f32)>> {
     stems_seen(link)
         .into_iter()
         .map(|wave| wave.columns)
         .collect()
 }
 
-fn frames_seen(link: &Link) -> Vec<u64> {
+fn frames_seen(link: &CaptureLink) -> Vec<u64> {
     stems_seen(link).iter().map(|wave| wave.frames).collect()
 }
 

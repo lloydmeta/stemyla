@@ -21,7 +21,7 @@
 //!
 //! A capture whose separation starts at the click of "A browser tab" is
 //! the open song from the click: a growing song (M3 of
-//! `docs/plans/completed/listen-along.md`).  The link ([`Link`]) is the
+//! `docs/plans/completed/listen-along.md`).  The link ([`CaptureLink`]) is the
 //! state that the capture glue, the separator's `onmessage` and `StemApp`
 //! share.  It holds one core, and keeps only the parts of a capture: the
 //! first sound, the live edge, the monitor, the start delay, the trim and
@@ -327,7 +327,7 @@ impl JobSink for StemGrowth {
 
 /// The link of one growing capture: its core, and the state of the
 /// capture.  See the module doc.
-pub struct Link {
+pub struct CaptureLink {
     /// The core of the growing song: its controls, the state of its
     /// reader, the waveform of each stem, the failed flag and the ready
     /// limit.
@@ -375,7 +375,7 @@ pub struct Link {
     original: RefCell<super::LaneOverview>,
 }
 
-impl Link {
+impl CaptureLink {
     /// The link of the capture whose growing song has the core `core`.
     /// `earlier` is the song shown before the click, with its session and
     /// its name.  `step` is the demixer's step in frames.  `source` is
@@ -464,7 +464,7 @@ impl Link {
 
     /// The log line of the waveform of the original lane
     /// ([`super::original_wave_line`]), with the frames that the lane draws
-    /// to.  After the trim, they are the frames of [`Link::original_wave`]:
+    /// to.  After the trim, they are the frames of [`CaptureLink::original_wave`]:
     /// the last line of the lane can read samples after them.
     pub fn original_wave_line(&self) -> String {
         self.original_wave(|wave| {
@@ -715,7 +715,7 @@ impl Link {
 /// song.
 pub enum LiveSong {
     /// The song of a capture, with its link.
-    Capture(Rc<Link>),
+    Capture(Rc<CaptureLink>),
     /// The song of a file, while its separation runs.
     File {
         /// The core of the growing song.
@@ -740,7 +740,7 @@ impl LiveSong {
     }
 
     /// The link of the capture, if the song is a capture's.
-    pub fn capture(&self) -> Option<&Rc<Link>> {
+    pub fn capture(&self) -> Option<&Rc<CaptureLink>> {
         match self {
             LiveSong::Capture(link) => Some(link),
             LiveSong::File { .. } => None,
@@ -757,24 +757,24 @@ impl LiveSong {
 }
 
 /// The link is the sink of a capture's job, with the parts of a capture.
-impl JobSink for Link {
+impl JobSink for CaptureLink {
     fn stored(&self, frames: usize, len: usize, stems: &[String], peaks: &stem_protocol::Peaks) {
-        Link::stored(self, frames, len, stems, peaks);
+        CaptureLink::stored(self, frames, len, stems, peaks);
     }
 
     fn done(&self, last: Option<(usize, usize)>) -> bool {
-        Link::done(self, last)
+        CaptureLink::done(self, last)
     }
 
     fn fail(&self) {
-        Link::fail(self);
+        CaptureLink::fail(self);
     }
 
     fn progress(&self, done: u32, at: f64) {
-        Link::progress(self, done, at);
+        CaptureLink::progress(self, done, at);
     }
 
     fn unstored(&self, reason: &str) {
-        Link::unstored(self, reason);
+        CaptureLink::unstored(self, reason);
     }
 }

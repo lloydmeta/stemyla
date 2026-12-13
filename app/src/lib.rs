@@ -632,7 +632,7 @@ struct EndingReader {
     /// The cut of the stems of a trimmed capture, or none.
     cut: Option<store::StemCut>,
     /// The link of the capture, when the job is a capture's.
-    capture: Option<std::rc::Rc<listen::growing::Link>>,
+    capture: Option<std::rc::Rc<listen::growing::CaptureLink>>,
 }
 
 /// A song to show, with what belongs to it, applied together so the shown
@@ -1109,7 +1109,7 @@ async fn decode_capture(id: &str, decoder: &decoder::DecodeClient) -> Result<(),
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 fn open_capture_if_due(
-    link: &listen::growing::Link,
+    link: &listen::growing::CaptureLink,
     decoder: &decoder::DecodeClient,
     pending: &std::rc::Rc<std::cell::RefCell<Inbox>>,
     ctx: &egui::Context,
@@ -3700,7 +3700,7 @@ impl StemApp {
     /// The link of the capture whose song shows, while that song grows.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn capture_link(&self) -> Option<&std::rc::Rc<listen::growing::Link>> {
+    fn capture_link(&self) -> Option<&std::rc::Rc<listen::growing::CaptureLink>> {
         self.growing
             .as_ref()
             .and_then(listen::growing::LiveSong::capture)
@@ -5883,7 +5883,7 @@ impl StemApp {
             status: source.growing_status().to_string(),
         };
         self.load_song_with(shown, Some(growing));
-        let link = std::rc::Rc::new(listen::growing::Link::new(
+        let link = std::rc::Rc::new(listen::growing::CaptureLink::new(
             core,
             earlier,
             earlier_session,
@@ -5941,7 +5941,7 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn decode_at_the_stop(
         &mut self,
-        link: &std::rc::Rc<listen::growing::Link>,
+        link: &std::rc::Rc<listen::growing::CaptureLink>,
         id: String,
         ctx: &egui::Context,
     ) {
@@ -5972,7 +5972,7 @@ impl StemApp {
         #[cfg(target_arch = "wasm32")]
         if let Some(live) = self.growing.as_ref().filter(|live| live.grows() == kind) {
             let other_session =
-                |link: &std::rc::Rc<listen::growing::Link>| link.session() != self.session;
+                |link: &std::rc::Rc<listen::growing::CaptureLink>| link.session() != self.session;
             if live.capture().is_some_and(other_session) {
                 return listen::GrowingEnd::NotTheEnd;
             }
@@ -6021,7 +6021,7 @@ impl StemApp {
     /// With none, no song shows, and no name.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn show_earlier(&mut self, link: &listen::growing::Link) {
+    fn show_earlier(&mut self, link: &listen::growing::CaptureLink) {
         self.growing = None;
         // Review round 1 of M5: a rename of the earlier song meanwhile
         // gives its new name.
