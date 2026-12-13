@@ -457,7 +457,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * Not verified in round 1: the data of the two parts in the page of before M4.  `e2e memory-budget` in Safari, with the correct page and with the faulty page.
 * [x] Step 10: the page's memory line gives the bytes, and `e2e memory-budget` reads them.  Done 2026-12-13.
   * The line.  `page_memory_line(part, bytes, when)` of `app/src/lib.rs` writes each memory line of the page.  The form is `<part>: memory: page wasm <N> MB (<B> bytes) <when>`.  An example: "separator: memory: page wasm 37 MB (36962304 bytes) with the stems shown".  `log_page_memory` logs it, for the two lines of an open ("decoder") and the four lines of a separation ("separator").  `separator::page_wasm_bytes` reads the memory, and `page_wasm_mb` divides it.  No other product code changes.
-  * The parser.  `page_wasm_bytes(line)` of `xtask/src/e2e.rs` reads the bytes in the brackets.  It gives none for a line with no bytes.  Only `page_growth` calls it.  `page_growth`, `page_growth_check` and `page_song_growth_check` take bytes.
+  * The parser.  `page_memory_line_bytes(line)` of `xtask/src/e2e.rs` reads the bytes in the brackets.  Review round 2 gave it that name: before, it had the name of the app's `page_wasm_bytes`.  It gives none for a line with no bytes.  Only `page_growth` calls it.  `page_growth`, `page_growth_check` and `page_song_growth_check` take bytes.
   * Each other reader keeps its parser and its value.  `memory_peak` and `open_page_growth` read the MB with `number_after`, which stops at the space after the number.  `separation_shown`, `perf` and `separate-play` only look for "with the stems shown".  `old-session` and `capture` read the memory with a script, not from a line.  The test lines of `memory_peak`, `open_page_growth`, `separation_shown`, `perf` and `separate-play` have the new form, and each test passes.
   * Five whole runs of `e2e memory-budget` in Chrome 158 on the M2 Pro, with the f16 model file, and a bound of 25,000,000 bytes.  Each passed, with each check.  The values are bytes.
 
@@ -472,7 +472,7 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
   * The spread.  The 10 growths go from 21,364,736 to 21,692,416 bytes.  With the run of step 9 (21,495,808 and 21,757,952), the spread is 393,216 bytes, 6 pages of 64 KiB.  The start has 5 values, 262,144 bytes apart.  The value with the stems shown has 4 values, 196,608 bytes apart.  The growth does not follow the song: the differences have both signs.  The cause is the layout of the allocator.
   * The taken noise is each pair of a start and a value with the stems shown: a growth from 21,299,200 to 21,757,952 bytes.
   * The fixed bound.  Old: `PAGE_GROWTH_MB`, 25 MB, on whole MB.  New: `PAGE_GROWTH_BYTES`, 23,265,280 bytes.  It is the largest growth of the taken noise plus 23 pages, 1,507,328 bytes.  The headroom above the largest growth is 1.51 MB, as before M4.  Above the smallest measured growth, it is 1,900,544 bytes.  The smallest buffer that stays gives at least 27,590,656 bytes, 4,325,376 above the bound.  With 2,031,616 bytes more of free heap, it is 2,293,760 above the bound.
-  * The rule of the song length.  Old: `MAX_GROWTH_MB`, 4 MB, on whole MB.  New: `PAGE_SONG_GROWTH_BYTES`, 1,769,472 bytes.  It is the largest measured difference, 262,144 bytes, plus the same 1,507,328 bytes.  The taken noise of 458,752 bytes is 1,310,720 under it.  A growth of 0.74 MB a minute or more fails it.  The layout can hide a smaller growth, down to 0.44 MB a minute.
+  * The rule of the song length.  Old: `MAX_GROWTH_MB`, 4 MB, on whole MB.  New: `PAGE_SONG_GROWTH_BYTES`, 1,769,472 bytes.  It is the largest measured difference, 262,144 bytes, plus the same 1,507,328 bytes.  The taken noise of 458,752 bytes is 1,310,720 under it.  A growth of 0.75 MB a minute or more fails it.  The layout can hide a smaller growth, down to 0.44 MB a minute.
   * `MAX_GROWTH_MB` stays 4 MB for the worker checks, the open checks and `old-session`.  No bound of another check changed.
   * The faulty page, two runs.  A worktree had the page of this step, and `load_song_with` kept the read-ahead buffer of the old reader for a growing song.  `e2e memory-budget --dist` of this step ran against it.  Each run failed on the 1-minute song.
 
@@ -500,6 +500,31 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * The browser runs used the functions of the commit.  The doc comments and two wrapped lines changed after them.
     * `cargo run -p xtask -- check --tier commit`: passed, 12 lines in 600 s.  The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
   * Not verified in step 10: `e2e memory-budget` in Safari.  Each bound has its proof from Chrome on the M2 Pro only.
+* [x] Review round 2.  Done 2026-12-13.  One commit, "review round 2 fixes", holds each fix.  Under `app/src`, only one doc comment changed.  No bound changed.
+  * 2-1, the form of the line in `docs/ARCHITECTURE.md`.  "Memory on phones" gives `decoder: memory: page wasm N MB (B bytes)`.  It says that each memory line of the page has the exact bytes, and which check reads them.
+  * 2-2, the name of the parser.  The parser of `xtask/src/e2e.rs` is `page_memory_line_bytes`.  Before, it had the name of the app's `page_wasm_bytes`, which reads the memory.  The doc of `PAGE_GROWTH_BYTES` names the app's `page_memory_line` for the log, and the parser for the read.  The doc of `page_memory_line` and step 10 of this plan have the new name.  `docs/invariants.md` and `docs/tech-debt.md` did not name the parser.
+  * 2-3, the parser refuses more lines.  It refuses an empty MB field, an empty byte field, a byte value with a sign, and a value above a `u32`.  One closure tests the digits of both fields.  The bytes parse as a `u32`, as the app writes them, then widen to `i64`.
+    * `the_bytes_of_a_page_memory_line_are_the_value_in_brackets` got 5 lines, and failed first on the old parser.  The text: "assertion `left == right` failed: separator: memory: page wasm  MB (5 bytes) with the stems shown", left `Some(5)`, right `None`.
+    * The loop of the test stops at its first failure.  So a copy of the old parser read each line, outside the repo.  It gave `Some(5)` for the empty MB field, `Some(-5)`, `Some(5)` for "+5", and `Some(4294967296)`.  It gave none for the empty byte field, so that line is a pin.
+  * 2-4, the rate of 0.74 MB a minute.  The bound of 1,769,472 bytes plus the taken noise of 458,752 bytes is 2,228,224 bytes for 3 minutes.  That is 742,741 bytes a minute, so 0.74 MB a minute can pass.  MEM-4, the doc of `PAGE_SONG_GROWTH_BYTES` and step 10 now say "0.75 MB a minute or more".
+    * 0.59 MB a minute holds: 3 minutes give 1,770,000 bytes, above the bound.
+    * 0.44 MB a minute holds: 1,320,000 bytes plus the taken noise is 1,778,752 bytes, above the bound.  The exact limit is 436,907 bytes a minute.
+  * 2-5, the doc of `page_memory_line` (`app/src/lib.rs`).  It says that `e2e memory-budget` reads the bytes for the growth from the start of a separation to the stems shown.
+  * 2-6, the list of TD-39.  It has `perf` now, and says "and, but for `bench`, the model".  The two lists have 11 and 11 scenarios, the 22 of `SCENARIOS`.
+  * 2-7, the doc paragraph of `page_growth` is wrapped at 80 columns.  No other doc comment of this round or of step 10 has a longer line.
+  * 2-8, the Decision log of the parent plan.  The team leader gets a diff for its two last lines, which passes `git apply --check`.  This commit does not change the parent plan.
+  * 2-9 (VERIFY-1), `worker_check` had no test.  `worker_check_with_no_driver_fails_before_a_browser_starts` (`xtask/tests/e2e_cli.rs`) runs `e2e worker-check` with `--weights`, `--reference` and no driver.  `worker_check` prints "worker-check: the reference folder is" and the folder before its driver starts.
+    * With a `worker_check` that returns `Ok(())`, the test failed: "worker-check fails: ", from the `assert!` of `assert_fails_on_the_driver`.
+    * With a dispatch of `worker-check` to `separate`, the test failed: "the body of worker-check runs: try 1 of 1: the session did not start".
+    * `cargo mutants --file xtask/src/e2e.rs --re 'replace worker_check' --copy-vcs=true --gitignore=true --timeout 300`: 1 mutant tested, 1 caught.  A first run with no `--copy-vcs` failed its baseline: the tests of `xtask/tests/rules.rs` need a git checkout.
+    * TD-39 (`docs/tech-debt.md`) names `worker-check` in its list of those tests.
+  * The checks, on the code of the commit.
+    * `cargo test -p xtask`: passed, 890 tests of the lib and 25 of `e2e_cli`.  `cargo test -p app --lib -- the_memory_line`: passed, 1 test.  `cargo run -p xtask -- docs-check`: passed.
+    * The page was built with `(cd app && trunk build --release)`.  Each scenario ran one time in Chrome 158 on the M2 Pro, with the f16 model file.
+    * `memory-budget`: passed, with each check.  The 1-minute song grew by 21,364,736 bytes (15,532,032 to 36,896,768).  The 4-minute song grew by 21,561,344 bytes (15,400,960 to 36,962,304), 196,608 more.  For each song, the worker grew by 55 MB, and the tab total was 760 MB of at most 943 MB.
+    * `worker-check` with `--reference third_party/roformer/web`: passed, 4 checks.  Its first line was "worker-check: the reference folder is Some(\"third_party/roformer/web\")".
+    * `cargo run -p xtask -- check --tier commit`: passed, 12 lines in 601 s.  The plan text of this entry changed after it.  The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
+  * Not verified in round 2: `e2e memory-budget` and `e2e worker-check` in Safari.
 
 ## Surprises and discoveries
 

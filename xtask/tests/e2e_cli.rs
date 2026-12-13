@@ -218,6 +218,35 @@ fn separate_play_with_no_driver_fails_before_a_browser_starts() {
     );
 }
 
+/// Finding 2-9 of review round 2 of M5 of play-while-stemming-files: a
+/// `worker-check` that does nothing fails this test.  So does one that
+/// runs the body of another scenario: only `worker_check` says its
+/// reference folder.
+#[test]
+fn worker_check_with_no_driver_fails_before_a_browser_starts() {
+    let dir = test_dir("worker-check");
+    let weights = dir.join("model.safetensors");
+    std::fs::write(&weights, b"not a model").unwrap();
+    let weights = weights.to_str().unwrap().to_string();
+    let reference = dir.join("reference");
+    let line = format!(
+        "worker-check: the reference folder is {:?}",
+        Some(&reference)
+    );
+    let reference = reference.to_str().unwrap().to_string();
+    let out = run_without_a_driver(
+        &dir,
+        "worker-check",
+        &["--weights", &weights, "--reference", &reference],
+    );
+    assert_fails_on_the_driver("worker-check", &out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&line),
+        "the body of worker-check runs: {stderr}"
+    );
+}
+
 /// M4 of listen-along: a `capture-input` that does nothing fails this
 /// test.  So does one that runs the body of `capture`: only `run_input`
 /// says that the input route runs.

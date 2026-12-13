@@ -1977,8 +1977,9 @@ pub(super) const MAX_GROWTH_MB: f64 = 4.0;
 /// the open of the live song (M4).  There, the read-ahead buffer of one
 /// f32 lane goes: 24 slots of 262,144 bytes, 6,291,456 bytes.  That of six
 /// 16-bit stems and the f32 "original" comes: 24 slots of 1,048,576 bytes,
-/// 25,165,824 bytes.  The page logs its exact bytes ([`page_wasm_bytes`]),
-/// so a growth has no error of rounding.
+/// 25,165,824 bytes.  The page logs its exact bytes (`page_memory_line`
+/// of `app/src/lib.rs`), and [`page_memory_line_bytes`] reads them.  So a
+/// growth has no error of rounding.
 ///
 /// The measured values.  Five whole runs gave 10 growths, 5 for each song.
 /// The 1-minute song: 21,626,880, 21,364,736, 21,430,272, 21,364,736 and
@@ -2046,9 +2047,11 @@ const PAGE_GROWTH_BYTES: i64 = 23_265_280;
 /// The bound is the largest measured difference plus 23 pages:
 /// 262,144 + 1,507,328 = 1,769,472 bytes.  The taken noise does not fail
 /// it: it is 1,310,720 bytes under the bound.  A growth of 0.59 MB a
-/// minute fails it from a difference of 0.  From the taken noise, the
-/// rate that fails is 0.44 to 0.74 MB a minute.  One mono 16-bit lane
-/// takes 5.3 MB a minute, 15.9 MB for the 3 minutes: it fails.
+/// minute fails it from a difference of 0.  With the taken noise, a
+/// growth of 0.44 MB a minute can fail it.  A growth of 0.75 MB a minute
+/// or more fails it: the bound plus the taken noise is 2,228,224 bytes,
+/// 742,741 bytes a minute.  One mono 16-bit lane takes 5.3 MB a minute,
+/// 15.9 MB for the 3 minutes: it fails.
 ///
 /// Step 9 of M5 used [`MAX_GROWTH_MB`], 4 MB, on lines of whole MB.  A
 /// growth of about 0.4 to 0.8 MB a minute passed it (finding 1-4 of
@@ -2427,27 +2430,31 @@ fn no_fallback_check(log: &[String]) -> (bool, String) {
 /// The exact bytes of the page's WebAssembly memory in a memory line of
 /// the page (`page_memory_line` of `app/src/lib.rs`): the value in brackets
 /// after the MB.  It gives `None` for each other line, and for a line of
-/// the form of before step 10 of M5, which has no bytes.
-fn page_wasm_bytes(line: &str) -> Option<i64> {
+/// the form of before step 10 of M5, which has no bytes.  The MB and the
+/// bytes are digits only, and the bytes are a `u32`, as the app writes
+/// them.
+fn page_memory_line_bytes(line: &str) -> Option<i64> {
     let key = "page wasm ";
     let (mb, rest) = line[line.find(key)? + key.len()..].split_once(" MB (")?;
     let (bytes, _) = rest.split_once(" bytes)")?;
-    if !mb.bytes().all(|b| b.is_ascii_digit()) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(mb) || !digits(bytes) {
         return None;
     }
-    bytes.parse().ok()
+    bytes.parse::<u32>().ok().map(i64::from)
 }
 
 /// How much the page's WebAssembly memory grew from the start of a
-/// separation to the stems shown, in bytes, from the page's log lines.  The start
-/// is the line before the page writes the mix (step 3 of M4), if it wrote
-/// one.  The window holds the open of the live song, with its read-ahead
-/// buffer of seven lanes after one, and the end on the same player.
+/// separation to the stems shown, in bytes, from the page's log lines.
+/// The start is the line before the page writes the mix (step 3 of M4),
+/// if it wrote one.  The window holds the open of the live song, with its
+/// read-ahead buffer of seven lanes after one, and the end on the same
+/// player.
 fn page_growth(log: &[String]) -> Option<i64> {
     let at = |when: &str| {
         log.iter()
             .find(|l| l.contains(when))
-            .and_then(|l| page_wasm_bytes(l))
+            .and_then(|l| page_memory_line_bytes(l))
     };
     let start = at("before the mix is written").or_else(|| at("as the separation starts"))?;
     Some(at("with the stems shown")? - start)
@@ -3536,6 +3543,9 @@ fn worker_check(o: &Opts) -> Result<()> {
         mounts.push(("/reference/".into(), r.clone()));
     }
     let base = start_server(&o.dist, mounts, &["console.js"])?;
+    // Only this scenario says this, before its driver starts
+    // (`worker_check_with_no_driver_fails_before_a_browser_starts`).
+    eprintln!("worker-check: the reference folder is {:?}", o.reference);
     let mut p = Page::open(o, base, &[WEBGPU_ARG], "__e2e/blank.html")?;
     let r = in_page(
         &mut p,
@@ -4071,7 +4081,7 @@ mod tests {
     #[test]
     fn the_bytes_of_a_page_memory_line_are_the_value_in_brackets() {
         assert_eq!(
-            page_wasm_bytes(&page_line(
+            page_memory_line_bytes(&page_line(
                 9.5,
                 "separator",
                 36_962_304,
@@ -4080,12 +4090,12 @@ mod tests {
             Some(36_962_304)
         );
         assert_eq!(
-            page_wasm_bytes(&page_line(1.0, "decoder", 15_466_496, "as the open starts")),
+            page_memory_line_bytes(&page_line(1.0, "decoder", 15_466_496, "as the open starts")),
             Some(15_466_496)
         );
         // The form of before step 10 of M5 has no bytes.
         assert_eq!(
-            page_wasm_bytes(
+            page_memory_line_bytes(
                 "[9.5s] console.info: separator: memory: page wasm 37 MB with the stems shown"
             ),
             None
@@ -4098,9 +4108,14 @@ mod tests {
             "capture: page wasm 15466496 bytes at the first sound, 15532032 bytes at the stop",
             "separator: memory: page wasm 37 MB as x, worker wasm 5 MB (9 bytes)",
             "separator: memory: page wasm 37 MB (many bytes) with the stems shown",
+            "separator: memory: page wasm  MB (5 bytes) with the stems shown",
+            "separator: memory: page wasm 37 MB (-5 bytes) with the stems shown",
+            "separator: memory: page wasm 37 MB (+5 bytes) with the stems shown",
+            "separator: memory: page wasm 37 MB ( bytes) with the stems shown",
+            "separator: memory: page wasm 4295 MB (4294967296 bytes) as x",
             "",
         ] {
-            assert_eq!(page_wasm_bytes(line), None, "{line}");
+            assert_eq!(page_memory_line_bytes(line), None, "{line}");
         }
     }
 

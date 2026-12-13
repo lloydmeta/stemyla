@@ -956,8 +956,9 @@ type Chosen = Vec<(String, web_sys::File)>;
 /// The page's memory line of `part` ("separator" or "decoder") at `when`,
 /// for a WebAssembly memory of `bytes`.  It gives whole MB of 10^6 bytes,
 /// and the exact bytes.  `e2e memory-budget` reads the bytes for its checks
-/// of the page's growth (`page_wasm_bytes` of `xtask/src/e2e.rs`).  Each
-/// other reader takes the MB.
+/// of the page's growth from the start of a separation to the stems shown
+/// (`page_memory_line_bytes` of `xtask/src/e2e.rs`).  Each other reader
+/// takes the MB.
 pub fn page_memory_line(part: &str, bytes: u32, when: &str) -> String {
     format!(
         "{part}: memory: page wasm {:.0} MB ({bytes} bytes) {when}",
