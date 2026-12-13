@@ -16,7 +16,8 @@
 
 use super::capture::{
     BlockRead, CHECK_READS_QUERY, SAME_PLAYER_LINE, block_read, ends_the_model_load, model_loaded,
-    one_open, past_the_edge, reads_that_differ, session_of, stem_file, stopped_at,
+    one_open, past_the_edge, reads_that_differ, same_player_lanes, session_of, stem_file,
+    stopped_at,
 };
 use super::{
     FALLBACK_LINES, GPU_AUDIO_ARGS, MODEL_RUN_SECS, Opts, Page, audio_stats, drop_model,
@@ -277,7 +278,7 @@ pub(super) fn run(o: &Opts) -> Result<()> {
         .iter()
         .find(|l| l.contains(SAME_PLAYER_LINE));
     p.check(
-        kept.is_some_and(|l| l.contains(&format!("{SAME_PLAYER_LINE}, 7 lanes"))),
+        kept.is_some_and(|l| same_player_lanes(l) == Some(7.0)),
         &format!(
             "the song is kept with the same player, between the end and the stems shown: {kept:?}"
         ),

@@ -1086,6 +1086,25 @@ pub(super) fn decode_responder(
     fails: bool,
     overviews: bool,
 ) -> crate::decoder::DecodeClient {
+    decode_responder_holding(frames, fails, overviews, Rc::default())
+}
+
+/// What a test holds of the fake decode worker.  While `held`, the worker
+/// waits before it answers an overviews request.  `asked` counts those
+/// requests.
+#[derive(Default)]
+struct OverviewsHold {
+    held: std::cell::Cell<bool>,
+    asked: std::cell::Cell<u32>,
+}
+
+/// [`decode_responder`], with the hold `hold` of its overviews requests.
+fn decode_responder_holding(
+    frames: Rc<std::cell::Cell<usize>>,
+    fails: bool,
+    overviews: bool,
+    hold: Rc<OverviewsHold>,
+) -> crate::decoder::DecodeClient {
     use stem_protocol::decode::{DecodeReply, DecodeRequest, WorkerRequest};
     let fake = Rc::new(crate::decode_tests::Fake::new());
     let client = fake.client.clone();
@@ -1112,6 +1131,10 @@ pub(super) fn decode_responder(
                     }
                     Err(_) => match WorkerRequest::from_js(&post) {
                         Ok(WorkerRequest::Overviews(req)) if overviews => {
+                            hold.asked.set(hold.asked.get() + 1);
+                            while hold.held.get() {
+                                lt_sleep(20).await;
+                            }
                             let bytes = crate::store_meta::overview_bytes(req.frames as usize);
                             let zeros = vec![0u8; bytes as usize];
                             let parts = req.lanes.iter().map(|l| &l.overview).chain(&req.mix);
@@ -1518,10 +1541,10 @@ async fn the_trim_cuts_the_stems_in_each_order() {
 }
 
 /// The task of `done` of a capture's job makes the stem overviews for the
-/// frames of the kept song, before the end's open can start.  The stop
-/// trimmed the capture, and the page did not see the stop yet, so no end's
-/// open runs.  The stem files state the kept frames after the cut, so
-/// overviews for the frames of `done` cannot be made.
+/// frames of the kept song.  The stop trimmed the capture, and the page
+/// did not see the stop yet, so no end's open runs.  The stem files state
+/// the kept frames after the cut, so overviews for the frames of `done`
+/// cannot be made.
 #[wasm_bindgen_test]
 async fn done_of_a_trimmed_capture_makes_the_overviews_of_the_kept_frames() {
     store::test_wipe().await;
@@ -1563,6 +1586,80 @@ async fn done_of_a_trimmed_capture_makes_the_overviews_of_the_kept_frames() {
         "the overviews of the kept frames: {:?}",
         meta.stem_overviews
     );
+}
+
+/// The end's open of a capture starts only after the task of `done` made
+/// the stem overviews (D1 of M5 of play-while-stemming-files).  The stop
+/// and its decode ended before `done`.  While the fake decode worker holds
+/// its reply to the overviews request, a frame starts no open.  After the
+/// reply, the task starts the end's open.  The test needs no audio.
+#[wasm_bindgen_test]
+async fn the_end_of_a_capture_is_not_due_before_the_stem_overviews_are_made() {
+    store::test_wipe().await;
+    let (mut app, _posts) = ready_app();
+    let frames = 30_000;
+    let hold = Rc::new(OverviewsHold::default());
+    hold.held.set(true);
+    let frames_cell = Rc::new(std::cell::Cell::new(frames));
+    app.decoder = decode_responder_holding(frames_cell, false, true, Rc::clone(&hold));
+    let _feed = app.begin_capture_separation(NAME, crate::listen::Source::Tab);
+    let id = "1792640000789";
+    let meta = crate::store_meta::Meta {
+        name: NAME.into(),
+        rate: RATE,
+        ..Default::default()
+    };
+    store::test_write(&format!("sessions/{id}/meta"), meta.to_text().as_bytes())
+        .await
+        .expect("planted");
+    plant_parts(id, frames).await;
+    let link = link(&app);
+    link.first_sound(id, None);
+    link.stop();
+    link.set_decoded();
+    app.separating.as_mut().expect("the job").session = Some(id.into());
+    let opens = app.opens.get();
+    deliver_stored_and_done(&app, frames);
+    frame(&mut app);
+    for _ in 0..500 {
+        if hold.asked.get() > 0 {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    let asked = hold.asked.get();
+    let stems_kept = meta_of(id).await.stems.len();
+    let overviews_before = meta_of(id).await.stem_overviews_for(frames);
+    // The path of `follow_capture`, while the reply is held.
+    frame(&mut app);
+    let opens_held = app.opens.get();
+    let ends_held = link.ends_with(opens + 1);
+    let song_held = app.pending.borrow().song.is_some();
+    hold.held.set(false);
+    // No frame runs here: a frame takes the song from the inbox.
+    for _ in 0..500 {
+        if app.pending.borrow().song.is_some() {
+            break;
+        }
+        lt_sleep(20).await;
+    }
+    let overviews_after = meta_of(id).await.stem_overviews_for(frames);
+    let ends_after = link.ends_with(opens + 1);
+    let song_after = app.pending.borrow().song.is_some();
+    store::test_wipe().await;
+    assert!(link.ended(), "the control: done came, with the stems kept");
+    assert_eq!(stems_kept, 6, "the control: the stems moved into place");
+    assert_eq!(asked, 1, "the control: the overviews were asked for");
+    assert!(!overviews_before, "the control: the reply was held");
+    assert_eq!(
+        opens_held, opens,
+        "no open started while the reply was held"
+    );
+    assert!(!ends_held, "no end token while the reply was held");
+    assert!(!song_held, "no song in the inbox while the reply was held");
+    assert!(overviews_after, "the overviews are made after the reply");
+    assert!(ends_after, "the end's open has its token after the reply");
+    assert!(song_after, "the end's open came after the reply");
 }
 
 /// M5 of `plans/active/play-while-stemming-files.md` (D3): a stem that is

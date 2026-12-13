@@ -932,7 +932,7 @@ pub(super) fn shows_six_stems(line: &str) -> bool {
     let lanes = if line.contains("lanes shown") {
         number_after(line, "song: ")
     } else {
-        number_after(line, "kept with the same player, ")
+        same_player_lanes(line)
     };
     lanes.is_some_and(|lanes| lanes >= 7.0)
 }
@@ -1355,6 +1355,12 @@ pub(super) fn starts_in_time(start: Option<f64>) -> bool {
 /// (`StemApp::keep_on_player` of `app`).  The count of the lanes follows it.
 pub(super) const SAME_PLAYER_LINE: &str = "song: kept with the same player";
 
+/// The count of the lanes in the kept line `line` of an end on the same
+/// player.
+pub(super) fn same_player_lanes(line: &str) -> Option<f64> {
+    number_after(line, &format!("{SAME_PLAYER_LINE}, "))
+}
+
 /// Whether `line` ends the wait for the end with the same player: the kept
 /// line, or a page error.
 pub(super) fn ends_the_keep(line: &str) -> bool {
@@ -1628,7 +1634,7 @@ pub(super) fn run_play(o: &Opts) -> Result<()> {
     )?;
     p.check(
         kept.as_deref()
-            .is_some_and(|l| l.contains("the same player, 7 lanes")),
+            .is_some_and(|l| same_player_lanes(l) == Some(7.0)),
         &format!("the song is kept with the same player: {kept:?}"),
     );
     let ended = p.wait_for(stop, 120, "the end of playback", |l| {

@@ -525,6 +525,31 @@ Each step is a signed commit on `play-while-stemming-files`.  A session that res
     * `worker-check` with `--reference third_party/roformer/web`: passed, 4 checks.  Its first line was "worker-check: the reference folder is Some(\"third_party/roformer/web\")".
     * `cargo run -p xtask -- check --tier commit`: passed, 12 lines in 601 s.  The plan text of this entry changed after it.  The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
   * Not verified in round 2: `e2e memory-budget` and `e2e worker-check` in Safari.
+* [x] Review round 3.  Done 2026-12-13.  One commit, "review round 3 fixes", holds each fix.  Under `app/src`, only test code changed.  No bound changed.
+  * 3-1 (VERIFY-1), the order of D1 had no test.  `the_end_of_a_capture_is_not_due_before_the_stem_overviews_are_made` (`app/src/listen/web/tests/growing.rs`) pins it.
+    * The link has the stop and the end of the stop's decode before `done` comes.  The fake decode worker holds its reply to the overviews request.
+    * While the reply is held, a frame runs `follow_capture`.  The count of the opens stays, the link has no end token, and the inbox has no song.
+    * After the reply, `meta` has the stem overviews, the link has the end token, and the inbox has the song of the end's open.
+    * The control asserts: `done` came with the stems kept, and `meta` has 6 stems.  The worker got 1 overviews request, and `meta` had no stem overviews during the hold.
+    * The test uses no audio, so it has no skip.  It ran its asserts in Chrome and in Safari.
+    * `decode_responder_holding` is `decode_responder` with an `OverviewsHold`.  `decode_responder` calls it with a hold that is never held, so the fake worker has one body.
+    * The test failed first, with `link.set_kept()` also right after `let kept = stored.kept.is_ok();` in the task of `separation_stored`.  The text: "assertion `left == right` failed: no open started while the reply was held", left `2`, right `1`.  `app/src/lib.rs` was then restored.
+    * The doc of `done_of_a_trimmed_capture_makes_the_overviews_of_the_kept_frames` no longer says "before the end's open can start".  The new test owns that claim.
+  * 3-2, the readers of the kept line.  `same_player_lanes` of `xtask/src/e2e/capture.rs` reads the count of the lanes after `SAME_PLAYER_LINE`.  `shows_six_stems`, `e2e capture-play` and `e2e separate-play` call it.
+    * No reader has its own copy of the text now, so the comment in `keep_on_player` is true.  No expected value of a test changed.
+    * `e2e capture-play` and `e2e separate-play` now compare the count with 7.  Before, they looked for the text "7 lanes".
+  * The checks, on the code of the commit.
+    * `cargo test -p xtask`: passed, 890 tests of the lib and 25 of `e2e_cli`.  `cargo test -p app`: passed, 311 tests of the lib.  `cargo run -p xtask -- docs-check`: passed.  The wasm32 clippy line of `CLAUDE.md`: passed.
+    * `cargo run -p xtask -- web-test --browser chrome` (Chrome 158): passed, each of the 6 crates.  `app` had 472 tests in its lib, 1 more than before.
+    * `cargo run -p xtask -- web-test --browser safari` (Safari 27.2): passed, each of the 6 crates, with 472 tests in the lib of `app`.
+    * The page was built with `(cd app && trunk build --release)`.  Each scenario ran one time on the M2 Pro, with the f16 model file.
+    * `e2e capture-separate` in Chrome: passed, 19 checks.
+    * `e2e capture-play` in Chrome: passed, 18 checks.  The stems started 21.0 s after the first sound.  "Go live" left a lag of 18.8 s.  742 reads compared, 0 differ.
+    * `e2e separate-play` in Chrome: passed, 11 checks.  600 reads compared, 0 differ.  The separation took 70.0 s.  The playhead went from 2,785,519 to 2,871,535 across the end.
+    * `e2e separate-play --browser safari`: passed, 11 checks.  912 reads compared, 0 differ.  The separation took 112.6 s.  The playhead went from 4,429,039 to 4,518,127 across the end.
+    * The rule of a slow run starts at 4,630,500.  So the margin of the Safari run was 201,461 frames, which is 4.6 s.
+    * `cargo run -p xtask -- check --tier commit`: passed, 12 lines in 598 s.  The plan text of this entry changed after it.  The result of `check --tier push` and of `cargo build -p xtask` on the commit goes to the team leader.
+  * Not verified in round 3: `e2e capture-separate` and `e2e capture-play` in Safari.
 
 ## Surprises and discoveries
 
