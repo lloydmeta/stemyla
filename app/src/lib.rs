@@ -5125,7 +5125,7 @@ impl StemApp {
         };
         // The reader of a growing song reads the `.part` files, so it
         // pauses for the moves.
-        let ending = self.ending_reader(&id, len);
+        let ending = self.ending_reader(len);
         let cut = ending.as_ref().and_then(|ending| ending.cut);
         let capture = ending.as_ref().and_then(|ending| ending.capture.clone());
         let destination = job.destination(self.song_serial, self.session.as_deref());
@@ -5203,19 +5203,17 @@ impl StemApp {
         });
     }
 
-    /// The growing reader of the job of session `id` that ends with `len`
-    /// frames, if the stems of that job play.  A capture's job has it when
-    /// its link has the session of the job.  The job that ends while the
-    /// live song of a file shows is the job of that song (D6 of M4 of
+    /// The growing reader of the job that ends with `len` frames, if the
+    /// stems of that job play.  The job that ends while the song of a
+    /// capture grows is the job of that capture: Separate and "Listen…"
+    /// are off while a song grows.  The job that ends while the live song
+    /// of a file shows is the job of that song (D6 of M4 of
     /// play-while-stemming-files).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn ending_reader(&self, id: &str, len: usize) -> Option<EndingReader> {
+    fn ending_reader(&self, len: usize) -> Option<EndingReader> {
         match self.growing.as_ref()? {
             listen::growing::LiveSong::Capture(link) => {
-                if link.session().as_deref() != Some(id) {
-                    return None;
-                }
                 // M4 of listen-along: the stop gave the link the frames of
                 // the kept song before the end of the job.  The stems are
                 // cut to them by their headers.
