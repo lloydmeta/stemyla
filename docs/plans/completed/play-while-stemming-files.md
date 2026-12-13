@@ -309,6 +309,7 @@ Decision 0024, through the `review-rounds` skill.  Each intent review follows th
 * 2026-12-13, agent (the orchestrator): M5's intent review, round 2: no blocker, 2 should-fix and 2 nits, none on product code; each is fixed.  TD-100 named the old job limit.  The short README lost the sentence on the Macs of the tests and on browsers with no test, and one pointer of `docs/development.md` named the wrong doc.  The proof of `ec31778` holds.  The checks on the code after `423bd77`: at `7040799`, `check --tier push`, `web-test` in Chrome and Safari (`app` 472 each), and `e2e separate-play`, `capture-separate`, `capture-play` and `separate` in Chrome passed.  `e2e capture-input` has its CI runs only since step 9 of M5, and `memory-budget` did not run after `423bd77`; the code since then changed no reader's buffer.
 * 2026-12-13, agent (the orchestrator): M5's intent review, round 3: no blocker, no should-fix, 3 nits.  The stop rule holds, and the intent review of M5 stops here.  No round found a fault in the design or in the product code.  J3-2 is fixed: the README names the condition of the live play.  J3-1 gets its fix, since the maintainer asked for DRY code: one helper gives the mix follower to `load_song_with` and to `keep_on_player`.  J3-3 is older than this branch, and stays.
 * 2026-12-13, after the close, at `add7e5b` on the M2 Pro: the maintainer asked which items of the PR need a person.  The orchestrator ran what it could.  In Chrome, `e2e stored-stems`, `worker-check` and `weights` passed.  In Safari, `e2e memory-budget` passed (growth 22,282,240 and 21,495,808 bytes) and `e2e separate` passed; `e2e capture-separate` cannot run there (TD-116).  The song of 4 minutes separated in 131.5 s in Chrome and in 204.8 s in Safari, so the docs say about 2 and about 3 minutes for 3.5 minutes.  `e2e capture-play` held no frame in 6 runs of the branch and in 6 runs of `main`.
+* 2026-12-13, the maintainer: the check by hand of the end of a separation, on the build of `f46d3cd`, passed in each point.  The sound went on through the end, and the mute, the tempo and the playhead stayed.  The maintainer did not name the browser.
 
 ## Outcomes and retrospective
 
@@ -325,7 +326,7 @@ What was achieved:
 What was not achieved:
 
 * The memory path (a song of at most 100 s that the browser does not keep) plays its stems at the end only (TD-130).
-* No automated check hears the sound.  The maintainer checked M4 by hand in Safari; the check by hand of the end on the same player (M5) is open.
+* No automated check hears the sound.  The maintainer checked M4 by hand in Safari, and the end on the same player (M5) by hand on `f46d3cd`; both passed.
 * The bounds of `e2e memory-budget` come from Chrome on one Mac.  No check ran on an iPhone (MEM-4).
 * `e2e capture-play` held 0.14 s in 1 run of 4 after "Go live" (TD-114).  One stall of the Safari job on CI has no known cause (TD-98).
 * The gate of Play has no check at its call (TD-122, narrower than before).
