@@ -597,6 +597,14 @@ It concerns VERIFY-1 and M3 of `plans/completed/listen-along.md`.  "Go live" see
 
 Since M4, the start waits a delay after the first `stored`, from the time of chunk 0 (`listen::start_delay_secs`).  The delay comes from a model of the schedule (`start_model` in the tests of `app/src/listen.rs`), not from a measure of the player.  It covers one chunk up to 25 % slower than chunk 0.  The model gave a hold of 0.06 s with chunks 2 and 3 both 25 % slower (plan review round 1 of M4).  The page takes `c` from chunk 0 only.  A chunk 0 faster than the next chunks makes the start too early.
 
+The words "a slower GPU" above are too narrow: the M2 Pro itself gave a hold (2026-12-13, Chrome 158, M5 of `plans/active/play-while-stemming-files.md`).
+
+* Evidence: 1 run of 4 of `e2e capture-play` at `d9f0240` failed its check "no held frame", with 6,144 frames held (0.14 s, 2 callbacks).
+  * In that run, the `stored` of chunk 9 came 64.68 s after the first sound.  Chunks 8 and 9 took 3.64 s and 3.70 s.
+  * In 7 runs that passed, that `stored` came at 64.49 s to 64.53 s, and a chunk took about 3.52 s.
+  * So a `stored` that is 0.15 s to 0.19 s late uses all the room after "Go live" at that chunk.
+  * The run had no underrun and no failed lane, and each block that played equalled the kept file.  The cause of the two slow chunks is not known.
+  * The branch of that plan changes neither `go_live_target` nor the guard.  The maintainer decides a larger guard, since it makes the lag after "Go live" longer.
 * What guards it: the runs of `e2e capture-play` on the M2 Pro, which check that `held_frames` stays 0 after "Go live".  `a_slower_chunk_2_makes_no_hold` checks the delay against the model.  The engine's hold at the edge (Step 1 of the M3 plan) keeps a late chunk from an underrun.
 * Fix: measure the guard on other GPUs, or set it from the chunk times that the page sees.
 
