@@ -1,6 +1,6 @@
 # Stemyla
 
-Stemyla is a Rust workspace for a browser app.  The app separates a song into six stems (bass, drums, other, vocals, guitar, piano) on the user's GPU.  It plays the stems as lanes with mute, solo, tempo and loop.  `README.md` tells how to use and set up the app.  `docs/ARCHITECTURE.md` tells how the parts fit together.
+Stemyla is a Rust workspace for a browser app.  The app separates a song into six stems (bass, drums, other, vocals, guitar, piano) on the user's GPU.  It plays the stems as lanes with mute, solo, tempo and loop.  `README.md` tells what the app is; `docs/user-guide.md` tells how to use it, and `docs/development.md` how to set up a machine.  `docs/ARCHITECTURE.md` tells how the parts fit together.
 
 This file is the map.  Claude Code loads it into every session.  It gives what is always true and where to find the rest.  Read the rest from `docs/` when you need it (index: `docs/README.md`).  Claude Code loads a rule from `.claude/rules/` when you touch a file in that rule's paths.  `cargo run -p xtask -- docs-check` (also a test) fails when the map or the docs drift from the code.
 
@@ -56,8 +56,8 @@ cargo run -p xtask -- check --tier commit       # before each commit: the checks
 cargo run -p xtask -- check --tier push         # before each push and each review round: the fmt, clippy, test, docs-check and Trunk lines; the perf gate when STEMYLA_PERF_WEIGHTS names the model
 (cd app && trunk build --release)
 cargo run -p xtask --release -- serve app/dist --port 8080
-cargo run -p xtask -- web-test                  # browser tests (needs wasm-bindgen-cli; see README)
-cargo run -p xtask -- e2e <scenario>            # the built page over WebDriver (see README)
+cargo run -p xtask -- web-test                  # browser tests (needs wasm-bindgen-cli; see docs/development.md)
+cargo run -p xtask -- e2e <scenario>            # the built page over WebDriver (see docs/development.md)
 cargo run -p xtask --release -- publish         # build, commit to gh-pages, push: a person only (GIT-1)
 ```
 

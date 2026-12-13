@@ -1,6 +1,6 @@
 # Local browser testing
 
-Running `xtask web-test` and `xtask e2e` on the maintainer's Mac (Intel, macOS 26.7.1, Safari 27.0), as of 2026-10-19.  Since 2026-11-10, the maintainer also runs them on an Apple silicon Mac (arm64).  The commands and their prerequisites are in `README.md` (browser tests), and each scenario in the module docs of `xtask/src/e2e.rs`.  This is what those machines add.
+Running `xtask web-test` and `xtask e2e` on the maintainer's Mac (Intel, macOS 26.7.1, Safari 27.0), as of 2026-10-19.  Since 2026-11-10, the maintainer also runs them on an Apple silicon Mac (arm64).  The commands and their prerequisites are in `docs/development.md` (browser tests), and each scenario in the module docs of `xtask/src/e2e.rs`.  This is what those machines add.
 
 ## Which browser
 

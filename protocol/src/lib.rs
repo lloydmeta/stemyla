@@ -270,8 +270,8 @@ mod field {
     pub const PEAKS: &str = "peaks";
 }
 
-/// Overrides from the page's address (`?chunk=16384&mm=s64`, see the
-/// README), sent with every request.  Unset ones leave the worker's
+/// Overrides from the page's address (`?chunk=16384&mm=s64`, see
+/// `docs/development.md`), sent with every request.  Unset ones leave the worker's
 /// defaults.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {

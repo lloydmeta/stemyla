@@ -168,7 +168,7 @@ Work in small verified steps.  Before each commit, `cargo run -p xtask -- check 
 
 Publishing a build id again keeps its published copy, so `gh-pages` needs its full history: never squash or rewrite it, and publish from a full clone.
 
-* Why: `README.md` (publishing on GitHub Pages) explains the write-once `v/<id>/` folders.
+* Why: `docs/publishing.md` explains the write-once `v/<id>/` folders.
 * Enforced by: the `gh-pages history` ruleset on GitHub (id 25544673), which blocks force pushes and deletion of `gh-pages` for everyone, admins included (checked 2026-10-21 with `gh api repos/lloydmeta/stemyla/rules/branches/gh-pages`).  Nothing in the repo checks that the ruleset stays.
 * Gaps: TD-20.
 

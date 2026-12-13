@@ -681,7 +681,7 @@ It breaks no rule.  It concerns decision 3 of `plans/active/play-while-stemming-
 
 It breaks no rule.  It concerns M4 of `plans/completed/listen-along.md`.  The stop trims the exact zeros at the end of a capture (`listen::trimmed_frames`).  It never states fewer frames than `listen::fewest_stated_frames`, so the page's size check of the open takes the file.  The file keeps each byte written.  The check allows 3,072,000 bytes for each stated second, plus 16 MiB (`engine::decode::largest_file`, `TAG_ROOM`).  A capture writes 352,800 bytes each second.  So a silence longer than about 7.7 times the sound, plus about 47 s, keeps some zeros.  The kept song then ends after its last sound.
 
-* What guards it: `a_trimmed_capture_with_long_zeros_still_opens` checks that the open takes such a file.  README.md says that a very long silence can stay.
+* What guards it: `a_trimmed_capture_with_long_zeros_still_opens` checks that the open takes such a file.  `docs/user-guide.md` says that a very long silence can stay.
 * Fix: a cut of the capture file to the trimmed frames, with a truncate message to the write worker.  Or a size check of the open that allows the bytes of a trimmed capture.
 
 ### TD-119: an output that includes the loopback device passes the check of the output

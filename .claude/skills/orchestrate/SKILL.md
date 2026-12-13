@@ -60,7 +60,7 @@ A "team" is a team leader and its subagents.  It is not the agent-teams feature 
 * Before each commit, run `cargo run -p xtask -- check --tier commit` (GIT-2).
 * Before each review round and each push, run `cargo run -p xtask -- check --tier push`.
 * After a refusal by auto mode, report it.  Do not try the same action in another way.
-* If a tool that a check needs is missing, install it only as `README.md` says.  Record the install in the plan's Surprises and in the PR's "Needs your attention".
+* If a tool that a check needs is missing, install it only as `docs/development.md` says.  Record the install in the plan's Surprises and in the PR's "Needs your attention".
 * A stalled subagent: a subagent that gives no result for 30 minutes after its last tool call.  The team leader reports it to the orchestrator with SendMessage.  The orchestrator stops it with TaskStop.  Then the team leader starts a new one.
 
 ## Preflight
@@ -71,7 +71,7 @@ Do the preflight before the message of "Start".  Stop at once, and tell the main
 * `gh auth status` passes.
 * A signed object can be made with no dialog: `git commit-tree -S HEAD^{tree} -p HEAD -m preflight`.  No branch moves.
 * `cargo mutants --version` runs.
-* The tools of tier `push`: `rustup target list --installed` shows `wasm32-unknown-unknown`, and `trunk --version` runs.  If one is missing, install it as `README.md` says, and record it (see "Rules for every agent").
+* The tools of tier `push`: `rustup target list --installed` shows `wasm32-unknown-unknown`, and `trunk --version` runs.  If one is missing, install it as `docs/development.md` says, and record it (see "Rules for every agent").
 * The volume has at least 60 GiB free, unless the plan names another amount.
 * `cargo build -p xtask` passes.
 * Each preflight item of the plan's section.

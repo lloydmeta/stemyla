@@ -7,6 +7,12 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `invariants.md`: every rule by ID (MEM-1, GPU-1, ...), why it holds, what enforces it and its known gaps.  Read before any change.
 * `tech-debt.md`: known gaps in enforcement and known breaches of the rules, by ID (`TD-n`).  Read before relying on a rule being checked, and add to it when leaving a gap.
 
+## For people
+
+* `user-guide.md`: how to use the page: open, separate, play and save a song, capture music with "Listen…", and manage what the browser keeps.
+* `development.md`: what each task needs on a machine, the checks, the browser tests, the page's diagnostic options, and the conversion of the model.
+* `publishing.md`: how `xtask publish` and CI put the page on GitHub Pages, and what to set up one time.
+
 ## How it works
 
 * `ARCHITECTURE.md`: the pipeline from a song to six stems, the crates and their layers, the model, memory on phones, the GPU kernels, browser storage, the tests, and a vocabulary of terms.
