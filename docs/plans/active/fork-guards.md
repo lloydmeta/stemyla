@@ -36,6 +36,7 @@ Each step is a plain edit.  A revert of the branch's commits undoes it.
 
 ## Surprises and discoveries
 
+* 2026-12-14: in a private repo's CI, the step names of `Page::drop_files` showed the failed step of a drop.  The fetch of a 10 MB file gave status 200, and the read of its body failed.  The `df -h` step of `browser-tests` comes from this run.
 * 2026-12-14: `git remote get-url` gives the URL after git's `insteadOf` rewrites.  So the guard reads the configured URLs, and the tests send the open repo's URL to a local bare remote with `insteadOf`.
 
 ## Decision log

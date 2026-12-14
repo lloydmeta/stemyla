@@ -1247,6 +1247,32 @@ fn publish_pushes_only_to_the_open_repo() {
             "https://github.com/acme/stemyla.git",
         ],
     );
+    let foreign_first = "https://github.com/acme/stemyla-first.git";
+    git(&r, &["remote", "add", "first", foreign_first]);
+    git(
+        &r,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "first",
+            foreign_first,
+        ],
+    );
+    git(
+        &r,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "first",
+            OPEN_REPO_URL,
+        ],
+    );
+    git(&r, &["remote", "add", "urls", foreign_first]);
+    git(&r, &["config", "--add", "remote.urls.url", OPEN_REPO_URL]);
     let to = |remote: &str| Options {
         remote: remote.into(),
         ..to_origin()
@@ -1255,6 +1281,8 @@ fn publish_pushes_only_to_the_open_repo() {
         ("acme", "https://github.com/acme/stemyla.git"),
         ("beachape", "git@github.com:acme/stemyla.git"),
         ("both", "https://github.com/acme/stemyla.git"),
+        ("first", foreign_first),
+        ("urls", foreign_first),
         (remote.to_str().unwrap(), remote.to_str().unwrap()),
     ];
     for (name, url) in refusals {
@@ -1464,6 +1492,8 @@ const OPEN_REPO_JOBS: [&str; 2] = ["macos", "publish"];
 /// Each job of [`OPEN_REPO_JOBS`] whose job-level `if:` does not start
 /// with the guard of the open repo, as one clause.  The rest of the line
 /// can add clauses with `&&` only: `guard && a || b` runs when `b` holds.
+/// The `if:` is one line, because YAML folds a more-indented next line
+/// into its value.
 fn open_repo_guard_problems(ci: &str) -> Vec<String> {
     let guard = format!("    if: github.repository == '{OPEN_REPO}'");
     let jobs = ci_jobs(ci);
@@ -1475,10 +1505,14 @@ fn open_repo_guard_problems(ci: &str) -> Vec<String> {
                 .find(|(name, _)| name == *wanted)
                 .map(|(_, lines)| lines.as_slice())
                 .unwrap_or_default();
-            !lines.iter().any(|line| {
-                line.strip_prefix(guard.as_str()).is_some_and(|rest| {
-                    rest.is_empty() || (rest.starts_with(" && ") && !rest.contains("||"))
-                })
+            !lines.iter().enumerate().any(|(at, line)| {
+                let one_line = lines
+                    .get(at + 1)
+                    .is_none_or(|next| !next.starts_with("     "));
+                one_line
+                    && line.strip_prefix(guard.as_str()).is_some_and(|rest| {
+                        rest.is_empty() || (rest.starts_with(" && ") && !rest.contains("||"))
+                    })
             })
         })
         .map(|job| format!("{job} has no guard of the open repo"))
@@ -1520,6 +1554,11 @@ fn only_the_open_repo_runs_macos_and_publish() {
         (
             "github.event_name == 'push'\n",
             "github.event_name == 'push' || true\n",
+            "publish",
+        ),
+        (
+            "github.event_name == 'push'\n",
+            "github.event_name == 'push'\n      || true\n",
             "publish",
         ),
         (
