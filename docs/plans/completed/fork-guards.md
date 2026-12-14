@@ -30,9 +30,12 @@ Each step is a plain edit.  A revert of the branch's commits undoes it.
 
 ## Progress
 
-* [x] 2026-12-14: steps 1 to 4 written.
-* [ ] `check --tier push` and review rounds.
-* [ ] PR open and CI green.
+* [x] 2026-12-14: steps 1 to 4 written (`edfaee3`).
+* [x] 2026-12-14: review round 1: 4 should-fix and 1 missed mutant confirmed and fixed, 1 refuted, 8 nits fixed (`8b678a4`).
+* [x] 2026-12-14: review round 2: 1 should-fix confirmed and fixed, 5 nits fixed, 1 nit on a decision record not changed (`e390b20`).
+* [x] 2026-12-14: review round 3: 2 should-fix confirmed and fixed, 2 nits fixed (`f459ce1`).
+* [x] 2026-12-14: review round 4: 1 should-fix confirmed and fixed, 2 nits reported (`0062761`).
+* [x] 2026-12-14: review round 5: no findings.  It is the last round (decision 0024).  The log is `docs/reviews/fork-guards.md`.
 
 ## Surprises and discoveries
 
@@ -47,4 +50,7 @@ Each step is a plain edit.  A revert of the branch's commits undoes it.
 
 ## Outcomes and retrospective
 
-Not yet filled in.
+* The guards, the CI lines and the drop's error text are in.  `xtask publish` refuses a push remote that is not the open repo.
+* Tests: `only_the_open_repo_runs_macos_and_publish` reads the guards.  `publish_pushes_only_to_the_open_repo` and `only_a_url_of_the_open_repo_is_the_open_repo` cover the remote check.  `e2e smoke` checks both stages of a failed drop, in Chrome and Safari on this Mac.
+* Not done: the licence line of `dsp`, since `DSP_MANIFEST` holds its manifest's text.
+* Rounds 2 to 4 each found a new form that the text check of the guards passed.  The check now guards against a mistake only.  Two forms stay open as nits (4-2, 4-3).
