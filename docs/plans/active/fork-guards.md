@@ -1,0 +1,49 @@
+# Fork guards
+
+## Purpose
+
+A fork of this repo must not publish, and can skip the costly macOS job.  This plan lands guards that are true in the open repo, `lloydmeta/stemyla`, so nothing changes for this repo's CI.  A fork that already has the same CI lines then merges from this repo with no conflict.
+
+## Context and orientation
+
+* `.github/workflows/ci.yml`: the jobs `test`, `browser-tests`, `macos` and `publish`.
+* `xtask/src/publish.rs`: `xtask publish`, which pushes `gh-pages` to a remote.  Its tests are in `xtask/tests/publish.rs`.
+* `xtask/src/e2e.rs`: `Page::drop_files`, which fetches each file of a drop in the page.  Its error said only "Failed to fetch" on a private repo's runner.
+* Docs that say that CI publishes, or that CI runs the macos job, the Safari tests or the real AAC encode.
+
+## Plan of work
+
+1. CI: the guard `github.repository == 'lloydmeta/stemyla'` on the jobs `macos` and `publish`.  `CARGO_PROFILE_DEV_DEBUG: line-tables-only` in the workflow's `env`.  A limit of 75 minutes on the job `test`.  A `df -h / /tmp` step at the end of `browser-tests`.  Acceptance: the tests that read `ci.yml` pass (`the_ci_job_limit_holds_its_save_steps`, `publish_waits_for_every_other_ci_job`), and CI passes on the PR.
+2. The drop's error names the step that fails: the fetch, or the read of the body, with status and length.  The catch keeps the first error when `navigator.storage` is absent.  Acceptance: `e2e smoke` drops a URL on port 1 and checks the error text, in Chrome and Safari in CI.
+3. `xtask publish` refuses a push remote that is not the open repo.  Acceptance: `publish_pushes_only_to_the_open_repo` and `only_a_url_of_the_open_repo_is_the_open_repo` fail before the change and pass after it.
+4. Docs (DOC-1): "in the open repo" on each text that says CI publishes or runs the macos job.  `license.workspace = true` for `engine`, `app` and `xtask`.  Not for `dsp`: `DSP_MANIFEST` in `xtask/src/rules.rs` holds its manifest's text (DSP-1), so the change is more than one line.  Acceptance: `cargo run -p xtask -- docs-check` passes.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push`.
+* `cargo test -p xtask --test publish`.
+* CI passes on the PR, the macos job included.
+
+## Idempotence and recovery
+
+Each step is a plain edit.  A revert of the branch's commits undoes it.
+
+## Progress
+
+* [x] 2026-12-14: steps 1 to 4 written.
+* [ ] `check --tier push` and review rounds.
+* [ ] PR open and CI green.
+
+## Surprises and discoveries
+
+* 2026-12-14: `git remote get-url` gives the URL after git's `insteadOf` rewrites.  So the guard reads the configured URLs, and the tests send the open repo's URL to a local bare remote with `insteadOf`.
+
+## Decision log
+
+* 2026-12-14, maintainer: not orchestrated.  The comments differ from the fork's on purpose, in neutral text.  The macos job stays a required check here.
+* 2026-12-14, agent: the guard of `xtask publish` runs only when the publish pushes.  Reason: `--no-push` writes only the local branch, and the offline publish (`--remote . --no-push`) must still run.
+* 2026-12-14, agent: the check of the drop's error text is a step of `e2e smoke`, which CI runs in Chrome and Safari.  Reason: the fake WebDriver of the unit tests runs no JavaScript.
+
+## Outcomes and retrospective
+
+Not yet filled in.

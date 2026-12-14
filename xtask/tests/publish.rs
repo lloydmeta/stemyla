@@ -8,8 +8,8 @@ use xtask::brand;
 use xtask::publish::{
     CopiedBuild, KEPT_BUILDS, Options, Prepared, TRUNK_LOCK, build_id, check_build, check_build_id,
     check_id, check_kept_builds, commit_dir, deploy, finish_build, kept_ids, main_with,
-    parse_versions, prepare_site, publish, refuse_dirty, remote_head, remove_trunk_lock, run_trunk,
-    skip_reason, trunk_command,
+    names_open_repo, parse_versions, prepare_site, publish, refuse_dirty, remote_head,
+    remove_trunk_lock, run_trunk, skip_reason, trunk_command,
 };
 
 /// A committer identity, and no user or system git config (which may sign
@@ -1020,7 +1020,8 @@ fn uncommitted_changes_stop_a_publish_unless_allowed() {
 }
 
 /// A repository with one commit on `main` and no change, with a local bare
-/// remote that holds `main`.  The repository has no other remote.
+/// remote that holds `main`.  Its one remote, `origin`, has the open repo's
+/// URL, and git sends that URL to the bare remote.
 fn clean_repo_and_remote(root: &Path) -> (PathBuf, PathBuf) {
     identity();
     let remote = root.join("remote.git");
@@ -1033,14 +1034,28 @@ fn clean_repo_and_remote(root: &Path) -> (PathBuf, PathBuf) {
     git(&r, &["add", "."]);
     git(&r, &["commit", "-q", "-m", "source"]);
     git(&r, &["push", "-q", remote.to_str().unwrap(), "main"]);
+    remote_as(&r, "origin", OPEN_REPO_URL, &remote);
     (r, remote)
 }
 
-/// Options that push to the local bare `remote`.
-fn to_local_remote(remote: &Path) -> Options {
+/// The URL of the open repo, the one repo that a publish pushes to.
+const OPEN_REPO_URL: &str = "https://github.com/lloydmeta/stemyla.git";
+
+/// Adds the remote `name` with `url` to `r`.  Git sends each use of `url`
+/// to the local bare `remote` (`url.<base>.insteadOf`), so no test uses
+/// the network.
+fn remote_as(r: &Path, name: &str, url: &str, remote: &Path) {
+    git(r, &["remote", "add", name, url]);
+    let rewrite = format!("url.{}.insteadOf", remote.to_str().unwrap());
+    git(r, &["config", "--add", &rewrite, url]);
+}
+
+/// Options that push to `origin`, which goes to the local bare remote of
+/// [`clean_repo_and_remote`].
+fn to_local_remote(_remote: &Path) -> Options {
     Options {
         public_url: "/stemyla/".into(),
-        remote: remote.to_str().unwrap().into(),
+        remote: "origin".into(),
         branch: "gh-pages".into(),
         push: true,
         allow_dirty: false,
@@ -1152,6 +1167,125 @@ fn publish_skips_a_commit_that_is_not_on_the_source_branch() {
     assert!(published.is_ok(), "{published:?}");
     let id = git(&r, &["rev-parse", "HEAD"])[..12].to_string();
     assert_eq!(git(&remote, &["show", "gh-pages:v/VERSIONS"]), id);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The guard of the open repo: a forked repo's publish never pushes.
+#[test]
+fn only_a_url_of_the_open_repo_is_the_open_repo() {
+    let open = [
+        "https://github.com/lloydmeta/stemyla",
+        "https://github.com/lloydmeta/stemyla.git",
+        "https://github.com/lloydmeta/stemyla/",
+        "https://GitHub.com/LloydMeta/Stemyla.git",
+        "git@github.com:lloydmeta/stemyla.git",
+        "git@github.com:lloydmeta/stemyla",
+        "ssh://git@github.com/lloydmeta/stemyla.git",
+    ];
+    for url in open {
+        assert!(names_open_repo(url), "{url}");
+    }
+    let other = [
+        "https://github.com/acme/stemyla.git",
+        "https://github.com/lloydmeta/stemyla-acme.git",
+        "https://github.com/lloydmeta/acme-stemyla.git",
+        "https://github.com/lloydmeta/stemyla/acme",
+        "https://github.com/lloydmeta/stemyla.git.git",
+        "https://github.com.acme.example/lloydmeta/stemyla.git",
+        "https://acme.example/lloydmeta/stemyla.git",
+        "http://github.com/lloydmeta/stemyla.git",
+        "git@acme.example:lloydmeta/stemyla.git",
+        "/tmp/lloydmeta/stemyla.git",
+        "origin",
+        ".",
+        "",
+    ];
+    for url in other {
+        assert!(!names_open_repo(url), "{url}");
+    }
+}
+
+/// A publish refuses each push that can go to another repo, before the
+/// build, and a refused publish leaves the remote as it was.  `--no-push`
+/// still runs with any remote.
+#[test]
+fn publish_pushes_only_to_the_open_repo() {
+    let root = scratch("publish-open-repo");
+    let (r, remote) = clean_repo_and_remote(&root);
+    remote_as(&r, "acme", "https://github.com/acme/stemyla.git", &remote);
+    git(&r, &["remote", "add", "beachape", OPEN_REPO_URL]);
+    git(
+        &r,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "beachape",
+            "git@github.com:beachape/stemyla.git",
+        ],
+    );
+    git(&r, &["remote", "add", "both", OPEN_REPO_URL]);
+    git(
+        &r,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "both",
+            OPEN_REPO_URL,
+        ],
+    );
+    git(
+        &r,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "both",
+            "https://github.com/acme/stemyla.git",
+        ],
+    );
+    let to = |remote: &str| Options {
+        remote: remote.into(),
+        ..to_local_remote(&root)
+    };
+    let refusals = [
+        ("acme", "https://github.com/acme/stemyla.git"),
+        ("beachape", "git@github.com:beachape/stemyla.git"),
+        ("both", "https://github.com/acme/stemyla.git"),
+        (remote.to_str().unwrap(), remote.to_str().unwrap()),
+    ];
+    for (name, url) in refusals {
+        let refused = publish(to(name), &r, no_trunk);
+        let wanted = format!(
+            "xtask publish pushes only to the open repo lloydmeta/stemyla; the remote {name} pushes to {url}"
+        );
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|err| err.to_string().starts_with(&wanted)),
+            "{name}: {refused:?}"
+        );
+    }
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+
+    let local = Options {
+        push: false,
+        ..to("acme")
+    };
+    let built = publish(local, &r, fake_trunk);
+    assert!(built.is_ok(), "{built:?}");
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(!git(&r, &["show", "gh-pages:v/VERSIONS"]).is_empty());
+
+    let published = publish(to_local_remote(&remote), &r, fake_trunk);
+    assert!(published.is_ok(), "{published:?}");
+    assert_eq!(
+        git(&remote, &["show", "gh-pages:v/VERSIONS"]),
+        git(&r, &["show", "gh-pages:v/VERSIONS"])
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

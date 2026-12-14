@@ -1059,8 +1059,8 @@ const MOST_ERROR: f64 = 0.05;
 /// decodes the file.  Trimmed by its `elst` skip, the decode has the
 /// source's frames, lines up with it at lag 0, and keeps its start.  CI's
 /// Chrome on Linux has no AAC encoder (TD-92), so there the test logs a
-/// skip and passes.  The macOS job of CI builds it with
-/// `STEMYLA_REQUIRE=aac`, so there a browser with no encoder fails it.
+/// skip and passes.  In the open repo, the macOS job of CI builds it
+/// with `STEMYLA_REQUIRE=aac`, so there a browser with no encoder fails it.
 #[wasm_bindgen_test]
 async fn a_real_aac_decodes_to_the_source() {
     fake_aac_restore();

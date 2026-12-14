@@ -11,7 +11,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 
 * `user-guide.md`: how to use the page: open, separate, play and save a song, capture music with "Listen…", and manage what the browser keeps.
 * `development.md`: what each task needs on a machine, the checks, the browser tests, the page's diagnostic options, and the conversion of the model.
-* `publishing.md`: how `xtask publish` and CI put the page on GitHub Pages, and what to set up one time.
+* `publishing.md`: how `xtask publish` and the open repo's CI put the page on GitHub Pages, and what to set up one time.
 
 ## How it works
 
@@ -22,6 +22,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `working-with-agents.md`: for the person who directs the agent: recipes for common tasks, what a person must still do, and the tools.  Read it first when you start to work here.
 * `harness.md`: the parts of the agent harness (map, rules, checks, reviews), the failure each one addresses, and the baseline it is measured against, and the numbers of phases 2 and 3b.
 * `plans/PLANS.md`: how to write and keep an execution plan.  Plans in progress are in `plans/active/`, finished ones in `plans/completed/`.
+* `plans/active/fork-guards.md`: guards that keep a fork from publishing and let it skip the macOS job, true in the open repo.
 * `plans/active/harness-engineering.md`: the phased adoption of harness engineering in this repo.
 * `plans/completed/listen-along.md`: done on 2026-12-07: capture the audio of a tab or a loopback input, separate it while it plays, and play the stems about 21 s behind, or about 19 s after "Go live".
 * `plans/completed/listen-along-m5.md`: M5 of `plans/completed/listen-along.md`, done on 2026-12-07: rename a kept song from the Storage menu, and name a capture after its stop.

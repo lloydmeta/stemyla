@@ -165,7 +165,7 @@ Each agent file says `model: inherit` and has no `effort`, so each agent runs on
 
 ## Before you merge
 
-* CI passes.  Every job but `publish` is a required check on `main`, including `browser tests (Chrome)` and `browser tests (macOS)`.  `publish` waits for each of them.
+* CI passes.  Every job but `publish` is a required check on `main`, including `browser tests (Chrome)` and `browser tests (macOS)`.  `publish` waits for each of them.  Only the open repo runs `browser tests (macOS)` and `publish`; a fork skips them.
 * The PR says what was verified, how, and what was not verified.
 * The PR body follows `.github/pull_request_template.md`, and `cargo run -p xtask -- pr-body <file>` passes on it (decision 0027).
 * A new rule, decision or gap is recorded, and the plan's progress is current.

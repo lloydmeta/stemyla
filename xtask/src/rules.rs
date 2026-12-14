@@ -59,12 +59,12 @@ const SKIP_ALLOWLIST: &[(&str, &str, &str)] = &[
     (
         "app/tests/web_output.rs",
         "skipped: the audio context is suspended",
-        "a suspended audio context is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the test skips there; it fails in Chrome, and fails when a new audio context of the page runs",
+        "a suspended audio context is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and the open repo's CI runs Safari in its macos job, so the test skips there; it fails in Chrome, and fails when a new audio context of the page runs",
     ),
     (
         "app/src/streamtest.rs",
         "skipped: the audio context is suspended",
-        "a suspended audio context is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the test skips there; it asserts the audio clock in Chrome, and fails when a new audio context of the page runs",
+        "a suspended audio context is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and the open repo's CI runs Safari in its macos job, so the test skips there; it asserts the audio clock in Chrome, and fails when a new audio context of the page runs",
     ),
     (
         "app/src/streamtest.rs",
@@ -74,7 +74,7 @@ const SKIP_ALLOWLIST: &[(&str, &str, &str)] = &[
     (
         "app/src/listen/web/tests.rs",
         "skipped: the browser holds the audio back: {why}",
-        "audio that the browser holds back is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and CI's macos job runs Safari, so the capture tests skip there; they fail in Chrome when a new audio context of the page stays suspended or a source's clock stops",
+        "audio that the browser holds back is not a need of STEMYLA_REQUIRE: Safari holds it back in web-test (TD-96), and the open repo's CI runs Safari in its macos job, so the capture tests skip there; they fail in Chrome when a new audio context of the page stays suspended or a source's clock stops",
     ),
 ];
 

@@ -3,7 +3,8 @@ name: CI
 # Pull requests are gated on formatting, clippy, tests, the web build and
 # the browser tests.
 # A push to main re-runs those gates and, only if they all pass, publishes
-# the site to the gh-pages branch with `xtask publish`.
+# the site to the gh-pages branch with `xtask publish`.  Only the open repo,
+# lloydmeta/stemyla, runs the jobs macos and publish.  A fork skips them.
 on:
   pull_request:
   push:
@@ -21,6 +22,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Full debug info of each test binary filled the disk of a private repo's
+  # runner in the job `test` (2026-12-14).  Line tables keep the file and
+  # line of a panic.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Pinned so CI matches the local toolchain and clippy/rustfmt results do
   # not drift when a new stable is released.  Bump deliberately.
   RUST_VERSION: "1.99.0"
@@ -85,8 +90,9 @@ jobs:
     runs-on: ubuntu-latest
     # A hung test, such as an RT-1 test under a blocking lock, must not hold
     # the runner for GitHub's 6 h default.  The job takes about 6 minutes
-    # (2026-10-26).
-    timeout-minutes: 45
+    # (2026-10-26).  In a private repo, with a smaller runner and no cache,
+    # the first build and the workspace tests took 36 minutes (2026-12-14).
+    timeout-minutes: 75
     env:
       # egui_kittest renders through wgpu; on a headless runner the only
       # adapter is Mesa's software Vulkan (lavapipe).  The snapshot PNGs
@@ -254,6 +260,11 @@ jobs:
         # to it).  A stopped step writes no save.log, but its output has
         # every note of the run.
         timeout-minutes: 60
+      # The space left on the runner's disk.  A drop of `xtask e2e` failed
+      # when Chrome read the 10 MB body of a file, in a private repo's CI.
+      # A full disk is the suspected cause.
+      - if: always()
+        run: df -h / /tmp
       # Logs and screenshots of the scenarios, to see why one failed or
       # why the job ran out of time.
       - if: failure() || cancelled()
@@ -266,7 +277,8 @@ jobs:
             target/e2e/**/*.png
           if-no-files-found: ignore
 
-  # Safari, and the real AAC encode, on a Mac (TD-92, TD-93, TD-96).
+  # In the open repo only: Safari, and the real AAC encode, on a Mac
+  # (TD-92, TD-93, TD-96).
   # macos-latest is macOS 26 on arm64, with Safari 27.2, Chrome and a
   # matching ChromeDriver in $CHROMEWEBDRIVER (actions/runner-images,
   # images/macos/macos-26-arm64-Readme.md, 2026-11-02).  It is a required
@@ -276,6 +288,8 @@ jobs:
   # gpu in STEMYLA_REQUIRE.
   macos:
     name: browser tests (macOS)
+    # Only in the open repo: a fork can skip the cost of macOS minutes.
+    if: github.repository == 'lloydmeta/stemyla'
     runs-on: macos-latest
     # The setup builds Trunk and wasm-bindgen-cli with `cargo install`,
     # and the crates for wasm32.  In run 43108510738 (2026-11-11), with no
@@ -377,7 +391,7 @@ jobs:
   publish:
     name: publish to gh-pages
     needs: [fmt, clippy, test, wasm-build, browser-tests, macos]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'lloydmeta/stemyla' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

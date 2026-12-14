@@ -905,9 +905,26 @@ impl Page {
         let dropped = self.run_script(
             r#"const [files, done] = arguments;
             (async () => {
+              // Names the step that fails: on the CI runner of a private
+              // repo, a drop failed with only "Failed to fetch".
+              const get = async (url) => {
+                const stage = async (name, work) => {
+                  try {
+                    return await work();
+                  } catch (e) {
+                    const space = await Promise.resolve()
+                      .then(() => navigator.storage.estimate())
+                      .then(JSON.stringify, String);
+                    throw `${name} of ${url}: ${e}; online ${navigator.onLine}; storage ${space}`;
+                  }
+                };
+                const response = await stage("the fetch", () => fetch(url));
+                const length = response.headers.get("content-length");
+                return stage(`the body (status ${response.status}, ${length} bytes)`, () => response.blob());
+              };
               const dt = new DataTransfer();
               for (const f of files) {
-                const b = await (await fetch(f.url)).blob();
+                const b = await get(f.url);
                 dt.items.add(new File([b], f.name, { type: f.type }));
               }
               const c = document.querySelector("canvas");
@@ -1043,7 +1060,8 @@ fn synth_stems(out: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The page loads with WebGL2, a multi-file drop opens
+/// The page loads with WebGL2, a drop that cannot fetch its file names the
+/// failed step, a multi-file drop opens
 /// the stems, Play starts Web Audio and the playhead, and the tempo slider
 /// changes the tempo; no page errors.
 fn smoke(o: &Opts) -> Result<()> {
@@ -1067,6 +1085,16 @@ fn smoke(o: &Opts) -> Result<()> {
         json!([]),
     )?;
     p.check(webgl2 == json!(true), "WebGL2 is available");
+
+    // Each browser refuses a fetch to port 1, a restricted port.
+    let unreachable = "http://127.0.0.1:1/lloyd.wav";
+    let refused = p.drop_files(&[(unreachable, "lloyd.wav", "audio/wav")]);
+    let refusal = refused.map_or_else(|e| e.to_string(), |()| "no error".into());
+    p.check(
+        refusal.contains(&format!("error: the fetch of {unreachable}: "))
+            && refusal.contains("storage {"),
+        &format!("a failed drop names its step and the storage estimate: {refusal}"),
+    );
 
     let names = ["drums", "bass", "guitar", "keys", "lead"];
     let urls: Vec<String> = names.iter().map(|n| format!("/stems/{n}.wav")).collect();
