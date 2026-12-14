@@ -6,9 +6,9 @@ use std::process::Command;
 
 use xtask::brand;
 use xtask::publish::{
-    CopiedBuild, KEPT_BUILDS, Options, Prepared, TRUNK_LOCK, build_id, check_build, check_build_id,
-    check_id, check_kept_builds, commit_dir, deploy, finish_build, kept_ids, main_with,
-    names_open_repo, parse_versions, prepare_site, publish, refuse_dirty, remote_head,
+    CopiedBuild, KEPT_BUILDS, OPEN_REPO, Options, Prepared, TRUNK_LOCK, build_id, check_build,
+    check_build_id, check_id, check_kept_builds, commit_dir, deploy, finish_build, kept_ids,
+    main_with, names_open_repo, parse_versions, prepare_site, publish, refuse_dirty, remote_head,
     remove_trunk_lock, run_trunk, skip_reason, trunk_command,
 };
 
@@ -1052,7 +1052,7 @@ fn remote_as(r: &Path, name: &str, url: &str, remote: &Path) {
 
 /// Options that push to `origin`, which goes to the local bare remote of
 /// [`clean_repo_and_remote`].
-fn to_local_remote(_remote: &Path) -> Options {
+fn to_origin() -> Options {
     Options {
         public_url: "/stemyla/".into(),
         remote: "origin".into(),
@@ -1099,7 +1099,7 @@ fn publish_builds_finishes_commits_and_pushes() {
     std::fs::write(&old, "acme").unwrap();
     let id = git(&r, &["rev-parse", "HEAD"])[..12].to_string();
 
-    let published = publish(to_local_remote(&remote), &r, fake_trunk);
+    let published = publish(to_origin(), &r, fake_trunk);
     assert!(published.is_ok(), "{published:?}");
     assert_eq!(git(&remote, &["show", "gh-pages:v/VERSIONS"]), id);
     let files = ls(&remote, "gh-pages", &format!("v/{id}/"));
@@ -1121,7 +1121,7 @@ fn publish_refuses_uncommitted_changes_before_the_build() {
     let (r, remote) = clean_repo_and_remote(&root);
     std::fs::write(r.join("README.md"), "beachape\n").unwrap();
 
-    let refused = publish(to_local_remote(&remote), &r, no_trunk);
+    let refused = publish(to_origin(), &r, no_trunk);
     assert!(
         refused
             .as_ref()
@@ -1131,7 +1131,7 @@ fn publish_refuses_uncommitted_changes_before_the_build() {
 
     let allowed = Options {
         allow_dirty: true,
-        ..to_local_remote(&remote)
+        ..to_origin()
     };
     let published = publish(allowed, &r, fake_trunk);
     assert!(published.is_ok(), "{published:?}");
@@ -1147,7 +1147,7 @@ fn publish_skips_a_commit_that_is_not_on_the_source_branch() {
     git(&r, &["commit", "-q", "--allow-empty", "-m", "not pushed"]);
     let behind = Options {
         skip_if_behind: Some("main".into()),
-        ..to_local_remote(&remote)
+        ..to_origin()
     };
 
     let skipped = publish(behind, &r, no_trunk);
@@ -1161,7 +1161,7 @@ fn publish_skips_a_commit_that_is_not_on_the_source_branch() {
     git(&r, &["push", "-q", remote.to_str().unwrap(), "main"]);
     let tip = Options {
         skip_if_behind: Some("main".into()),
-        ..to_local_remote(&remote)
+        ..to_origin()
     };
     let published = publish(tip, &r, fake_trunk);
     assert!(published.is_ok(), "{published:?}");
@@ -1221,7 +1221,7 @@ fn publish_pushes_only_to_the_open_repo() {
             "set-url",
             "--push",
             "beachape",
-            "git@github.com:beachape/stemyla.git",
+            "git@github.com:acme/stemyla.git",
         ],
     );
     git(&r, &["remote", "add", "both", OPEN_REPO_URL]);
@@ -1249,11 +1249,11 @@ fn publish_pushes_only_to_the_open_repo() {
     );
     let to = |remote: &str| Options {
         remote: remote.into(),
-        ..to_local_remote(&root)
+        ..to_origin()
     };
     let refusals = [
         ("acme", "https://github.com/acme/stemyla.git"),
-        ("beachape", "git@github.com:beachape/stemyla.git"),
+        ("beachape", "git@github.com:acme/stemyla.git"),
         ("both", "https://github.com/acme/stemyla.git"),
         (remote.to_str().unwrap(), remote.to_str().unwrap()),
     ];
@@ -1280,7 +1280,7 @@ fn publish_pushes_only_to_the_open_repo() {
     assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
     assert!(!git(&r, &["show", "gh-pages:v/VERSIONS"]).is_empty());
 
-    let published = publish(to_local_remote(&remote), &r, fake_trunk);
+    let published = publish(to_origin(), &r, fake_trunk);
     assert!(published.is_ok(), "{published:?}");
     assert_eq!(
         git(&remote, &["show", "gh-pages:v/VERSIONS"]),
@@ -1293,9 +1293,7 @@ fn publish_pushes_only_to_the_open_repo() {
 fn a_failed_build_publishes_nothing() {
     let root = scratch("publish-failed");
     let (r, remote) = clean_repo_and_remote(&root);
-    let failed = publish(to_local_remote(&remote), &r, |_| {
-        anyhow::bail!("lloyd's trunk failed")
-    });
+    let failed = publish(to_origin(), &r, |_| anyhow::bail!("lloyd's trunk failed"));
     assert!(
         failed
             .as_ref()
@@ -1458,6 +1456,83 @@ fn ci_jobs(ci: &str) -> Vec<(&str, Vec<&str>)> {
         }
     }
     found
+}
+
+/// The jobs that run only in the open repo: a fork skips them.
+const OPEN_REPO_JOBS: [&str; 2] = ["macos", "publish"];
+
+/// Each job of [`OPEN_REPO_JOBS`] whose job-level `if:` does not start
+/// with the guard of the open repo, as one clause.
+fn open_repo_guard_problems(ci: &str) -> Vec<String> {
+    let guard = format!("    if: github.repository == '{OPEN_REPO}'");
+    let jobs = ci_jobs(ci);
+    OPEN_REPO_JOBS
+        .iter()
+        .filter(|wanted| {
+            let lines = jobs
+                .iter()
+                .find(|(name, _)| name == *wanted)
+                .map(|(_, lines)| lines.as_slice())
+                .unwrap_or_default();
+            !lines.iter().any(|line| {
+                line.strip_prefix(guard.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(" && "))
+            })
+        })
+        .map(|job| format!("{job} has no guard of the open repo"))
+        .collect()
+}
+
+/// A fork skips the jobs `macos` and `publish`; the open repo runs them.
+#[test]
+fn only_the_open_repo_runs_macos_and_publish() {
+    let ci = include_str!("../../.github/workflows/ci.yml");
+    assert_eq!(open_repo_guard_problems(ci), Vec::<String>::new());
+
+    let sample = "on: push\njobs:\n\
+                  \x20 fmt:\n    runs-on: x\n\
+                  \x20 macos:\n    if: github.repository == 'lloydmeta/stemyla'\n    runs-on: y\n\
+                  \x20 publish:\n    needs: [fmt, macos]\n    if: github.repository == 'lloydmeta/stemyla' && github.event_name == 'push'\n";
+    assert_eq!(open_repo_guard_problems(sample), Vec::<String>::new());
+    let unguarded = [
+        (
+            "    if: github.repository == 'lloydmeta/stemyla'\n    runs-on: y",
+            "    runs-on: y",
+            "macos",
+        ),
+        (
+            "github.repository == 'lloydmeta/stemyla' && github.event_name",
+            "github.event_name",
+            "publish",
+        ),
+        (
+            "github.repository == 'lloydmeta/stemyla' && github.event_name",
+            "github.repository == 'acme/stemyla' && github.event_name",
+            "publish",
+        ),
+        (
+            "github.repository == 'lloydmeta/stemyla' && github.event_name",
+            "github.repository == 'lloydmeta/stemyla' || github.event_name",
+            "publish",
+        ),
+        (
+            "github.repository == 'lloydmeta/stemyla'\n    runs-on: y",
+            "github.repository == 'lloydmeta/stemyla-acme'\n    runs-on: y",
+            "macos",
+        ),
+        (
+            "    if: github.repository == 'lloydmeta/stemyla'\n    runs-on: y",
+            "    runs-on: y\n    steps:\n      - if: github.repository == 'lloydmeta/stemyla'\n        run: z",
+            "macos",
+        ),
+    ];
+    for (from, to, job) in unguarded {
+        assert_eq!(
+            open_repo_guard_problems(&sample.replace(from, to)),
+            [format!("{job} has no guard of the open repo")],
+            "{to}"
+        );
+    }
 }
 
 /// Each way that `publish` can run without a pass of each other job: a

@@ -55,7 +55,7 @@ cargo run -p xtask --release -- serve app/dist --port 8080 --mount /selftest=thi
 
 ## Browser tests
 
-The browser-only behaviour is tested in a real browser.  CI runs these tests in headless Chrome on Linux.  In the open repo, CI also runs them in Safari on macOS, and there it runs the real AAC encode in Chrome (TD-92).  A fork skips that job.  Locally they are optional.  They need the test runner at the `wasm-bindgen` version in `Cargo.lock`.  `xtask web-test` stops when the two differ, for example after a `wasm-bindgen` update:
+The browser-only behaviour is tested in a real browser.  CI runs these tests in headless Chrome on Linux.  In the open repo, CI also runs them in Safari on macOS, and there it runs the real AAC encode in Chrome (TD-92).  A fork skips the job `macos`.  Locally they are optional.  They need the test runner at the `wasm-bindgen` version in `Cargo.lock`.  `xtask web-test` stops when the two differ, for example after a `wasm-bindgen` update:
 
 ```bash
 cargo run -p xtask -- setup wasm-bindgen-cli

@@ -22,7 +22,7 @@ Its steps are in the module docs of `xtask/src/publish.rs`.
 
 Each build goes in its own folder, `v/<id>/`, named after its commit, and is never changed.  The About menu shows the id, linked to its commit on GitHub.  The link gives a 404 until that commit is pushed, because `publish` pushes only `gh-pages`.  A build that `publish` did not make shows "unpublished build".  Only the root `index.html` and `og.png` change.  The page is a copy of the newest build's page, whose `<base href>` points into that build's folder.  So a browser that keeps old JavaScript in its cache never pairs it with a newer build's wasm.  The branch keeps the newest 3 builds.  `publish` needs the full history of `gh-pages`, so never squash or rewrite that branch (GIT-3).
 
-In the open repo, lloydmeta/stemyla, CI publishes the pushed commit on a push to `main`, after every other CI job passes, the Safari tests included.  A fork's CI skips the jobs `macos` and `publish`.  It passes `--skip-if-behind main`, so a re-run of an old run cannot roll the site back.
+In the open repo, lloydmeta/stemyla, CI publishes the pushed commit on a push to `main`, after every other CI job passes, the Safari tests included.  It passes `--skip-if-behind main`, so a re-run of an old run cannot roll the site back.  A fork's CI skips the jobs `macos` and `publish`.
 
 The first time, choose the `gh-pages` branch under the repository's Settings → Pages.  A project site on an account whose user site has a custom domain (`beachape.com` here) appears under that domain at `/stemyla/`.  The site is about 18 MB with 3 builds of about 6 MB each; the model is not part of it.
 

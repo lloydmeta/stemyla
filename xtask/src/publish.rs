@@ -530,7 +530,8 @@ pub struct Prepared {
 ///
 /// A published `v/<id>/` is never changed, because browsers may hold its
 /// files for a month: if the branch's history has ever had `v/<id>/`, for
-/// example when CI publishes the same commit again, that copy replaces the
+/// example when the open repo's CI publishes the same commit again, that
+/// copy replaces the
 /// fresh build, even if it was pruned since.
 pub fn prepare_site(repo: &Path, site: &Path, branch: &str, id: &str) -> Result<Prepared> {
     check_id(id)?;

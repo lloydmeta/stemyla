@@ -3,7 +3,7 @@
 //!
 //! Scenarios (CI runs those that need neither a GPU nor a model):
 //! * `smoke`: drop generated stems, Play (every lane from browser storage),
-//!   change the tempo.
+//!   change the tempo; a drop that fails names its step.
 //! * `decode`: the decode worker writes the session files of a 44.1 kHz
 //!   WAV, a 48 kHz WAV, an ALAC M4A with an `elst` delay and the generated
 //!   stems, equal to the native decode;
@@ -1060,10 +1060,29 @@ fn synth_stems(out: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The page loads with WebGL2, a drop that cannot fetch its file names the
-/// failed step, a multi-file drop opens
-/// the stems, Play starts Web Audio and the playhead, and the tempo slider
-/// changes the tempo; no page errors.
+/// A page script for `e2e smoke`: each read of a body fails with
+/// "TypeError: lloyd", and `navigator.storage` is absent.
+const BREAK_BODY_AND_STORAGE: &str = r#"window.__e2eBlob = Response.prototype.blob;
+Response.prototype.blob = () => Promise.reject(new TypeError("lloyd"));
+Object.defineProperty(navigator, "storage", { value: undefined, configurable: true });"#;
+
+/// A page script that undoes [`BREAK_BODY_AND_STORAGE`].
+const MEND_BODY_AND_STORAGE: &str = r#"Response.prototype.blob = window.__e2eBlob;
+delete navigator.storage;"#;
+
+/// The parts of `wanted` that `text` does not hold, in order.
+fn missing_parts<'a>(text: &str, wanted: &[&'a str]) -> Vec<&'a str> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|part| !text.contains(part))
+        .collect()
+}
+
+/// The page loads with WebGL2.  A drop that cannot fetch its file, or read
+/// its body, names the failed step and keeps its cause.  A multi-file drop
+/// opens the stems, Play starts Web Audio and the playhead, and the tempo
+/// slider changes the tempo; no page errors.
 fn smoke(o: &Opts) -> Result<()> {
     let stems = synth_stems(&o.out)?;
     let base = start_server(
@@ -1090,10 +1109,31 @@ fn smoke(o: &Opts) -> Result<()> {
     let unreachable = "http://127.0.0.1:1/lloyd.wav";
     let refused = p.drop_files(&[(unreachable, "lloyd.wav", "audio/wav")]);
     let refusal = refused.map_or_else(|e| e.to_string(), |()| "no error".into());
+    let fetch_step = format!("error: the fetch of {unreachable}: ");
+    let missing = missing_parts(&refusal, &[&fetch_step, "; storage {"]);
     p.check(
-        refusal.contains(&format!("error: the fetch of {unreachable}: "))
-            && refusal.contains("storage {"),
-        &format!("a failed drop names its step and the storage estimate: {refusal}"),
+        missing.is_empty(),
+        &format!(
+            "a failed fetch names its step and the storage estimate: {refusal}; missing {missing:?}"
+        ),
+    );
+    // A body that the page cannot read, in a page with no
+    // `navigator.storage`: the error keeps the first cause.
+    p.session.execute(BREAK_BODY_AND_STORAGE, json!([]))?;
+    let refused = p.drop_files(&[("/stems/drums.wav", "drums.wav", "audio/wav")]);
+    p.session.execute(MEND_BODY_AND_STORAGE, json!([]))?;
+    let refusal = refused.map_or_else(|e| e.to_string(), |()| "no error".into());
+    let wanted = [
+        "error: the body (status 200, ",
+        " bytes) of /stems/drums.wav: TypeError: lloyd; online ",
+        "; storage TypeError",
+    ];
+    let missing = missing_parts(&refusal, &wanted);
+    p.check(
+        missing.is_empty(),
+        &format!(
+            "a failed body read names its step and keeps its cause: {refusal}; missing {missing:?}"
+        ),
     );
 
     let names = ["drums", "bass", "guitar", "keys", "lead"];
@@ -4702,6 +4742,27 @@ mod tests {
         assert_eq!(h, Ok((Some("attn=freq".into()), Some("mm=v64,v64".into()))));
         assert_eq!(d.head_query, None);
         assert!(Opts::parse(&args("perf --head-query")).is_err());
+    }
+
+    #[test]
+    fn missing_parts_gives_each_part_the_text_lacks() {
+        let wanted = ["the fetch of ", "; storage {"];
+        assert_eq!(
+            missing_parts("error: the fetch of /lloyd.wav: x; storage {}", &wanted),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            missing_parts(
+                "error: the fetch of /lloyd.wav: x; storage TypeError",
+                &wanted
+            ),
+            ["; storage {"]
+        );
+        assert_eq!(
+            missing_parts("error: the body of /lloyd.wav: x; storage {}", &wanted),
+            ["the fetch of "]
+        );
+        assert_eq!(missing_parts("acme", &wanted), wanted);
     }
 
     #[test]

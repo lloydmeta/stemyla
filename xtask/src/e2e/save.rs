@@ -2579,7 +2579,8 @@ mod tests {
 
     /// Finding 3-1 of review round 3 of M8: CI gives each `e2e save` step
     /// the limit that the waits fit in.  The Linux job has one, and the
-    /// macOS job one for Safari and one for Chrome (TD-92).
+    /// macOS job, which runs only in the open repo, one for Safari and one
+    /// for Chrome (TD-92).
     #[test]
     fn the_ci_step_limit_is_the_waits_limit() {
         let limits = save_step_limits(include_str!("../../../.github/workflows/ci.yml"));
