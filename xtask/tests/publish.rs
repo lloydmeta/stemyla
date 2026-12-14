@@ -1462,7 +1462,8 @@ fn ci_jobs(ci: &str) -> Vec<(&str, Vec<&str>)> {
 const OPEN_REPO_JOBS: [&str; 2] = ["macos", "publish"];
 
 /// Each job of [`OPEN_REPO_JOBS`] whose job-level `if:` does not start
-/// with the guard of the open repo, as one clause.
+/// with the guard of the open repo, as one clause.  The rest of the line
+/// can add clauses with `&&` only: `guard && a || b` runs when `b` holds.
 fn open_repo_guard_problems(ci: &str) -> Vec<String> {
     let guard = format!("    if: github.repository == '{OPEN_REPO}'");
     let jobs = ci_jobs(ci);
@@ -1475,8 +1476,9 @@ fn open_repo_guard_problems(ci: &str) -> Vec<String> {
                 .map(|(_, lines)| lines.as_slice())
                 .unwrap_or_default();
             !lines.iter().any(|line| {
-                line.strip_prefix(guard.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(" && "))
+                line.strip_prefix(guard.as_str()).is_some_and(|rest| {
+                    rest.is_empty() || (rest.starts_with(" && ") && !rest.contains("||"))
+                })
             })
         })
         .map(|job| format!("{job} has no guard of the open repo"))
@@ -1513,6 +1515,11 @@ fn only_the_open_repo_runs_macos_and_publish() {
         (
             "github.repository == 'lloydmeta/stemyla' && github.event_name",
             "github.repository == 'lloydmeta/stemyla' || github.event_name",
+            "publish",
+        ),
+        (
+            "github.event_name == 'push'\n",
+            "github.event_name == 'push' || true\n",
             "publish",
         ),
         (

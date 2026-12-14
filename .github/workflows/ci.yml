@@ -260,9 +260,9 @@ jobs:
         # to it).  A stopped step writes no save.log, but its output has
         # every note of the run.
         timeout-minutes: 60
-      # The space left on the runner's disk.  A drop of `xtask e2e` failed
-      # when Chrome read the 10 MB body of a file, in a private repo's CI.
-      # A full disk is the suspected cause.
+      # The space left on the runner's disk.  In a private repo's CI, the
+      # step names of `Page::drop_files` showed that Chrome failed to read
+      # the 10 MB body of a dropped file.  A full disk is the suspected cause.
       - if: always()
         run: df -h / /tmp
       # Logs and screenshots of the scenarios, to see why one failed or

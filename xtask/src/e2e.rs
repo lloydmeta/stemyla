@@ -1060,7 +1060,7 @@ fn synth_stems(out: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// A page script for `e2e smoke`: each read of a body fails with
+/// A page script for `e2e smoke`: each `Response.blob()` fails with
 /// "TypeError: lloyd", and `navigator.storage` is absent.
 const BREAK_BODY_AND_STORAGE: &str = r#"window.__e2eBlob = Response.prototype.blob;
 Response.prototype.blob = () => Promise.reject(new TypeError("lloyd"));
