@@ -1273,6 +1273,11 @@ fn publish_pushes_only_to_the_open_repo() {
     );
     git(&r, &["remote", "add", "urls", foreign_first]);
     git(&r, &["config", "--add", "remote.urls.url", OPEN_REPO_URL]);
+    git(&r, &["remote", "add", "urls-last", OPEN_REPO_URL]);
+    git(
+        &r,
+        &["config", "--add", "remote.urls-last.url", foreign_first],
+    );
     let to = |remote: &str| Options {
         remote: remote.into(),
         ..to_origin()
@@ -1283,6 +1288,7 @@ fn publish_pushes_only_to_the_open_repo() {
         ("both", "https://github.com/acme/stemyla.git"),
         ("first", foreign_first),
         ("urls", foreign_first),
+        ("urls-last", foreign_first),
         (remote.to_str().unwrap(), remote.to_str().unwrap()),
     ];
     for (name, url) in refusals {
