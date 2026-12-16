@@ -27,7 +27,9 @@
 //! ```
 //!
 //! Steps:
-//! 1. Refuses to run with uncommitted changes (`--allow-dirty` overrides),
+//! 1. Refuses a push to a repo that is not the open repo, lloydmeta/stemyla
+//!    ([`refuse_foreign_push`]), so a fork's checkout never publishes.
+//!    Refuses to run with uncommitted changes (`--allow-dirty` overrides),
 //!    so every published site maps to a commit.  The build id is the
 //!    commit's 12-character hash, plus `-dirty-<unix seconds>` for a dirty
 //!    tree.  With `--skip-if-behind <branch>` (used by CI), publishes HEAD
@@ -166,6 +168,7 @@ pub fn main_with(args: &[String], work: impl FnOnce(Options) -> Result<()>) -> R
 /// bare remote and a fake `build`.
 pub fn publish(o: Options, start: &Path, build: impl FnOnce(Command) -> Result<()>) -> Result<()> {
     let repo = PathBuf::from(git(start, &["rev-parse", "--show-toplevel"])?);
+    refuse_foreign_push(&repo, &o)?;
     let dirty = git(&repo, &["status", "--porcelain", "--untracked-files=no"])?;
     refuse_dirty(&dirty, o.allow_dirty)?;
     let head = git(&repo, &["rev-parse", "HEAD"])?;
@@ -197,6 +200,84 @@ pub fn publish(o: Options, start: &Path, build: impl FnOnce(Command) -> Result<(
 
     let message = format!("Publish {id} at {}", o.public_url);
     deploy(&repo, &site, &o, &id, &message)?;
+    Ok(())
+}
+
+/// The one GitHub repo that `xtask publish` pushes to.
+pub const OPEN_REPO: &str = "lloydmeta/stemyla";
+
+/// Whether the git URL `url` names [`OPEN_REPO`] on GitHub.  It takes the
+/// HTTPS, SSH and scp-like forms, with or without `.git`, and ignores case,
+/// as GitHub does.
+pub fn names_open_repo(url: &str) -> bool {
+    let path = [
+        "https://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        url.get(..prefix.len())
+            .filter(|start| start.eq_ignore_ascii_case(prefix))
+            .map(|_| &url[prefix.len()..])
+    });
+    path.map(|path| path.strip_suffix('/').unwrap_or(path))
+        .map(|path| path.strip_suffix(".git").unwrap_or(path))
+        .is_some_and(|path| path.eq_ignore_ascii_case(OPEN_REPO))
+}
+
+/// The values of the git config `key` in `repo`, or none when it is not
+/// set.
+fn config_values(repo: &Path, key: &str) -> Result<Vec<String>> {
+    let out = Command::new("git")
+        .args(["config", "--get-all", key])
+        .current_dir(repo)
+        .output()
+        .context("could not run git (is it installed?)")?;
+    match out.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect()),
+        Some(1) => Ok(Vec::new()),
+        _ => bail!(
+            "git config --get-all {key} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
+/// The URLs that `git push <remote>` pushes to in `repo`: the remote's
+/// `pushurl` values, else its `url` values, else `remote` itself, as a URL
+/// or a path.  They are the URLs before git's `insteadOf` rewrites.
+pub fn push_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
+    let push = config_values(repo, &format!("remote.{remote}.pushurl"))?;
+    if !push.is_empty() {
+        return Ok(push);
+    }
+    let fetch = config_values(repo, &format!("remote.{remote}.url"))?;
+    if !fetch.is_empty() {
+        return Ok(fetch);
+    }
+    Ok(vec![remote.to_string()])
+}
+
+/// Refuses a publish that pushes to a URL that is not the open repo's
+/// ([`names_open_repo`]).  A fork's checkout must not push its own
+/// `gh-pages` branch.  `--no-push` has no push, so it passes.  It reads the
+/// configured URLs, so it stops a mistake, not a person who rewrites them
+/// on purpose.
+pub fn refuse_foreign_push(repo: &Path, o: &Options) -> Result<()> {
+    if !o.push {
+        return Ok(());
+    }
+    let urls = push_urls(repo, &o.remote)?;
+    if let Some(url) = urls.iter().find(|url| !names_open_repo(url)) {
+        bail!(
+            "xtask publish pushes only to the open repo {OPEN_REPO}; the remote {} pushes to {url}.  A fork does not publish.  Pass --no-push to build and commit with no push",
+            o.remote
+        );
+    }
     Ok(())
 }
 
@@ -449,8 +530,8 @@ pub struct Prepared {
 ///
 /// A published `v/<id>/` is never changed, because browsers may hold its
 /// files for a month: if the branch's history has ever had `v/<id>/`, for
-/// example when CI publishes the same commit again, that copy replaces the
-/// fresh build, even if it was pruned since.
+/// example when the open repo's CI publishes the same commit again, that
+/// copy replaces the fresh build, even if it was pruned since.
 pub fn prepare_site(repo: &Path, site: &Path, branch: &str, id: &str) -> Result<Prepared> {
     check_id(id)?;
     if dir_names(site)? != ["v"] || dir_names(&site.join("v"))? != [id] {
