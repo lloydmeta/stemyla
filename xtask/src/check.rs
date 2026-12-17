@@ -2303,13 +2303,43 @@ mod tests {
         }
     }
 
+    /// `graph` with none of a fork's own crates: no member whose folder is
+    /// under `cloud/`.  An edge from another crate to one of them stays, so
+    /// the comparison fails on it.
+    fn without_fork_members(graph: Graph) -> Graph {
+        Graph {
+            members: graph
+                .members
+                .into_iter()
+                .filter(|(_, (folder, _))| !folder.starts_with("cloud/"))
+                .collect(),
+        }
+    }
+
     #[test]
     fn the_fixture_graph_is_the_real_graph() {
         let metadata =
             rules::workspace_metadata(&crate::workspace_root()).expect("cargo metadata runs");
         let workspace =
             rules::workspace(&metadata).expect("cargo metadata's JSON gives the workspace");
-        assert_eq!(Graph::from_workspace(&workspace), fixture());
+        let real = without_fork_members(Graph::from_workspace(&workspace));
+        assert_eq!(real, fixture());
+    }
+
+    #[test]
+    fn an_edge_to_a_crate_of_a_fork_stays() {
+        let graph = Graph::new(&[
+            ("app", "app", &["acme", "dsp"]),
+            ("cloud/acme", "acme", &["dsp"]),
+            ("cloudless", "cloudless", &[]),
+            ("dsp", "dsp", &[]),
+        ]);
+        let rest = Graph::new(&[
+            ("app", "app", &["acme", "dsp"]),
+            ("cloudless", "cloudless", &[]),
+            ("dsp", "dsp", &[]),
+        ]);
+        assert_eq!(without_fork_members(graph), rest);
     }
 
     /// The Symphonia dependency of `package` of `kind` (`None` for a
