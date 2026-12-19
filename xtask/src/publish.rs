@@ -40,8 +40,8 @@
 //!    `target/pages/v/<id>`, with `STEMYLA_BUILD_ID=<id>` so the About menu
 //!    shows the id and links to its commit.  It removes Trunk's lock file
 //!    ([`TRUNK_LOCK`]) from the build, and checks the result: the page,
-//!    both wasm modules, the worker loader, no lock file, the base and
-//!    asset paths under the build's URL, the preloads of `app.js` and
+//!    the wasm modules and loaders of the app and its three workers, no
+//!    lock file, the base and asset paths under the build's URL, the preloads of `app.js` and
 //!    `app_bg.wasm` and of no wasm-bindgen snippet (decision 0037), and
 //!    the id in the app's wasm.
 //! 3. Fetches the branch from the remote if it exists there.  Then adds the

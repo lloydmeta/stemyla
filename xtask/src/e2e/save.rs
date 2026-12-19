@@ -220,8 +220,8 @@ pub(super) const LONG_FRAME_MS: f64 = 125.0;
 /// * 270 runs of the job `browser tests (Chrome)` in this repo, on 4 CPUs,
 ///   from 2026-11-11 to 2026-12-17: at most 72.2 s;
 /// * 10 runs in run 50418687038: 55.3 to 61.9 s on 4 CPUs, and 57.8 to
-///   113.2 s with Chrome held to 2 CPUs (`taskset`), as a private repo's
-///   runner has;
+///   113.2 s with the test and Chrome held to 2 CPUs (`taskset`), as a
+///   private repo's runner has;
 /// * the longest: 127.9 s, on a private fork's runner (2 CPUs).
 ///
 /// Each save of run 50418687038 ended after 435 to 442 frames, whatever

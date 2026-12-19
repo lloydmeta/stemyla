@@ -31,4 +31,4 @@ Option a).  It is the only option with no new tool.  A build from a clean checko
 
 * `index.html` preloads `app.js` and `app_bg.wasm` only.  A stale snippet in the shared folder can still go into a build, but nothing loads it (TD-131).
 * `e2e smoke` checks the page's preloads in Chrome and Safari, and `check_build` of `xtask publish` checks each published build (`preloads_app`, `snippet_preloads`).
-* A Trunk release that gives each pipeline its own wasm-bindgen folder lets the app preload its own snippets again (TD-131).
+* A Trunk release that gives each pipeline its own wasm-bindgen folder lets the app preload its own snippets again.  The snippet checks then change with `pattern_preload` (TD-131).

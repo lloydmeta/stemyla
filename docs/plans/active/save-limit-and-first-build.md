@@ -18,7 +18,7 @@ Two faults that the private fork found (its plan P-0002, PTD-15 and PTD-16), fix
 
 ## Plan of work
 
-1. M1, measure: mine the logs of past `browser tests (Chrome)` jobs for the time of the save during playback.  Run `e2e save` 10 times on the CI runner with a temporary workflow, 5 runs with Chrome held to 2 CPUs.  Acceptance: the times, in the doc comment of `PLAYING_SAVE_MS`.
+1. M1, measure: mine the logs of past `browser tests (Chrome)` jobs for the time of the save during playback.  Run `e2e save` 10 times on the CI runner with a temporary workflow, 5 runs with the test and Chrome held to 2 CPUs.  Acceptance: the times, in the doc comment of `PLAYING_SAVE_MS`.
 2. M2, the limit: set `PLAYING_SAVE_MS` from the longest time, with a margin, below the wait cap (a `const` assert).  Acceptance: `cargo test -p xtask`.
 3. M3, one `index.html`: find the cause in Trunk's source, add the checks, see them fail on a build of `main`, then set `pattern_preload`.  Acceptance: `e2e smoke` fails on a build of `main` and passes after the change.  Two builds from a clean checkout give the same `index.html`.
 
@@ -41,7 +41,7 @@ Each step can run again.  The temporary workflow `.github/workflows/measure-save
 
 ## Surprises and discoveries
 
-* 2026-12-19: GitHub gives a public repo's Linux runner 4 CPUs and a private repo's 2 CPUs ([GitHub docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).  The fork runs on 2 CPUs.  With Chrome held to 2 CPUs, 2 of 5 runs logged mean frames of 233 and 250 ms in the frames check, and the save took 104.8 and 113.2 s.  Each save took 435 to 442 frames, so its time follows the frame time.
+* 2026-12-19: GitHub gives a public repo's Linux runner 4 CPUs and a private repo's 2 CPUs ([GitHub docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).  The fork runs on 2 CPUs.  With the test and Chrome held to 2 CPUs, 2 of 5 runs logged mean frames of 233 and 250 ms in the frames check, and the save took 104.8 and 113.2 s.  Each save took 435 to 442 frames, so its time follows the frame time.
 * 2026-12-19: PTD-16 is a race, not a first and a second build.  The four pipelines share `target/wasm-bindgen/release`, and the app's pipeline preloads each snippet that the folder holds when it copies it.  gh-pages build `ef9f62328213` preloads the snippets of two workers of three.
 
 ## Decision log
