@@ -1,0 +1,48 @@
+name: measure save (temporary)
+
+# Temporary: measures `e2e save` on the CI runner for PTD-15 of the fork.
+# Half the runs hold Chrome to 2 CPUs, as a private repo's runner has.
+# The branch removes this file before its review.
+on:
+  push:
+    branches: [fix/save-limit-and-first-build]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_VERSION: "1.99.0"
+  TRUNK_VERSION: "0.22.2"
+  TRUNK_SHA256: "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f"
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        cpus: ["0-1", "all"]
+        run: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-trunk
+        with:
+          version: ${{ env.TRUNK_VERSION }}
+          sha256: ${{ env.TRUNK_SHA256 }}
+      - run: trunk build --release
+        working-directory: app
+      - run: cargo build --locked -p xtask
+      - run: nproc && lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: e2e save, Chrome on CPUs ${{ matrix.cpus }}
+        run: |
+          if [ "${{ matrix.cpus }}" = all ]; then pin=""; else pin="taskset -c ${{ matrix.cpus }}"; fi
+          $pin cargo run --locked -p xtask -- e2e save --browser chrome
+        timeout-minutes: 60
