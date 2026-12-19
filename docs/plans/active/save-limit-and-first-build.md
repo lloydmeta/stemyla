@@ -41,14 +41,15 @@ Each step can run again.  The temporary workflow `.github/workflows/measure-save
 
 ## Surprises and discoveries
 
-* 2026-12-19: GitHub gives a public repo's Linux runner 4 CPUs and a private repo's 2 CPUs ([GitHub docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).  The fork runs on 2 CPUs.  With Chrome held to 2 CPUs, 2 of 5 runs painted frames of 233 and 250 ms on average, and the save took 104.8 and 113.2 s.  The save needs about 450 frames, so its time follows the frame time.
+* 2026-12-19: GitHub gives a public repo's Linux runner 4 CPUs and a private repo's 2 CPUs ([GitHub docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).  The fork runs on 2 CPUs.  With Chrome held to 2 CPUs, 2 of 5 runs painted frames of 233 and 250 ms on average, and the save took 104.8 and 113.2 s.  Each save took 435 to 442 frames, so its time follows the frame time.
 * 2026-12-19: PTD-16 is a race, not a first and a second build.  The four pipelines share `target/wasm-bindgen/release`, and the app's pipeline preloads each snippet that the folder holds when it copies it.  gh-pages build `ef9f62328213` preloads the snippets of two workers of three.
 
 ## Decision log
 
 * 2026-12-19, agent: normal mode, not orchestrated.  The plan has 3 small milestones, one decision point, and one session.
 * 2026-12-19, agent: the measure uses the 270 past CI jobs as well as 10 new runs.  New runs on 4 CPUs alone could not show the fork's 2-CPU runner, so 5 runs hold Chrome to 2 CPUs.
-* 2026-12-19, agent: the limit is 1.25 times the longest time (127.9 s), rounded up to 160 s, below the wait cap of 180 s.  No new machinery.
+* 2026-12-19, agent: the limit is 1.25 times the longest time (127.9 s), rounded up to 160 s, below the wait cap of 180 s.  Each save took 435 to 442 frames, so 160 s holds a mean frame of up to 362 ms, 1.25 times the fork's 289 ms.  No new machinery.
+* 2026-12-19, agent: the fork's 127.9 s is one sample.  A 2-CPU runner with a mean frame over 362 ms fails the check, and its log gives the frames and the time.
 * 2026-12-19, maintainer: option a of the PTD-16 fix (decision 0037).
 
 ## Outcomes and retrospective

@@ -8,8 +8,8 @@ use xtask::brand;
 use xtask::publish::{
     CopiedBuild, KEPT_BUILDS, OPEN_REPO, Options, Prepared, TRUNK_LOCK, build_id, check_build,
     check_build_id, check_id, check_kept_builds, commit_dir, deploy, finish_build, kept_ids,
-    main_with, names_open_repo, parse_versions, prepare_site, publish, refuse_dirty, remote_head,
-    remove_trunk_lock, run_trunk, skip_reason, snippet_preloads, trunk_command,
+    main_with, names_open_repo, parse_versions, preloads_app, prepare_site, publish, refuse_dirty,
+    remote_head, remove_trunk_lock, run_trunk, skip_reason, snippet_preloads, trunk_command,
 };
 
 /// A committer identity, and no user or system git config (which may sign
@@ -112,7 +112,7 @@ fn write_build(build: &Path, public_url: &str, id: &str, version: &str) {
     std::fs::write(
         build.join("index.html"),
         format!(
-            "<base href=\"{public_url}v/{id}/\" /><script src=\"{public_url}v/{id}/app.js\"></script>{version}"
+            "<base href=\"{public_url}v/{id}/\" /><link rel=\"modulepreload\" href=\"{public_url}v/{id}/app.js\" crossorigin=\"anonymous\"><link rel=\"preload\" href=\"{public_url}v/{id}/app_bg.wasm\" crossorigin=\"anonymous\" as=\"fetch\" type=\"application/wasm\"><script src=\"{public_url}v/{id}/app.js\"></script>{version}"
         ),
     )
     .unwrap();
@@ -826,6 +826,13 @@ fn checks_the_build() {
     .unwrap();
     let err = check_build(&build, &url).unwrap_err();
     assert!(err.to_string().contains("app.js"), "{err}");
+    let no_wasm = html.replace(
+        &format!("<link rel=\"preload\" href=\"{url}app_bg.wasm\""),
+        "<link",
+    );
+    std::fs::write(&page, &no_wasm).unwrap();
+    let err = check_build(&build, &url).unwrap_err();
+    assert!(err.to_string().contains("app_bg.wasm"), "{err}");
     let snippet = format!(
         "<link rel=\"modulepreload\" href=\"{url}snippets/app-0cd1cead3f0174fd/inline0.js\" crossorigin=\"anonymous\">"
     );
@@ -1785,4 +1792,14 @@ fn finds_each_preloaded_snippet() {
         ),
         Vec::<&str>::new()
     );
+}
+
+#[test]
+fn finds_the_preloads_of_the_app() {
+    let js = r#"<link rel="modulepreload" href="/v/a/app.js" crossorigin="anonymous">"#;
+    let wasm = r#"<link rel="preload" href="/v/a/app_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm">"#;
+    assert!(preloads_app(&format!("{js}{wasm}"), "/v/a/"));
+    assert!(!preloads_app(js, "/v/a/"), "no wasm preload");
+    assert!(!preloads_app(wasm, "/v/a/"), "no module preload");
+    assert!(!preloads_app(&format!("{js}{wasm}"), "/"), "another base");
 }

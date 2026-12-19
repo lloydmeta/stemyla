@@ -41,7 +41,9 @@
 //!    shows the id and links to its commit.  It removes Trunk's lock file
 //!    ([`TRUNK_LOCK`]) from the build, and checks the result: the page,
 //!    both wasm modules, the worker loader, no lock file, the base and
-//!    asset paths under the build's URL, and the id in the app's wasm.
+//!    asset paths under the build's URL, the preloads of `app.js` and
+//!    `app_bg.wasm` and of no wasm-bindgen snippet (decision 0037), and
+//!    the id in the app's wasm.
 //! 3. Fetches the branch from the remote if it exists there.  Then adds the
 //!    newest [`KEPT_BUILDS`] builds: the new one, and the older ones from
 //!    the branch, byte for byte.  A build id the branch has ever published
@@ -794,7 +796,8 @@ pub fn finish_build(dir: &Path, url: &str, id: &str) -> Result<()> {
 /// Checks one Trunk build, in `dir`, before it is published: the files the
 /// page needs exist, with the icons and the share image of `xtask brand`,
 /// and the page's base and assets are under `url`, the build's own folder
-/// on the site.  The base matters as much as the
+/// on the site.  The page preloads `app.js` and `app_bg.wasm`, and no
+/// wasm-bindgen snippet (decision 0037).  The base matters as much as the
 /// assets: the app starts the worker from a relative URL, which resolves
 /// against it.
 pub fn check_build(dir: &Path, url: &str) -> Result<()> {
@@ -839,6 +842,11 @@ pub fn check_build(dir: &Path, url: &str) -> Result<()> {
             "index.html does not load app.js from {url}; the page would not find its files on the site"
         );
     }
+    if !preloads_app(&html, url) {
+        bail!(
+            "index.html does not preload {url}app.js and {url}app_bg.wasm; app/Trunk.toml must set pattern_preload (decision 0037)"
+        );
+    }
     let snippets = snippet_preloads(&html);
     if !snippets.is_empty() {
         bail!(
@@ -846,6 +854,13 @@ pub fn check_build(dir: &Path, url: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether `html` preloads the app's module and wasm from `base`, with
+/// the two links of `pattern_preload` in `app/Trunk.toml` (decision 0037).
+pub fn preloads_app(html: &str, base: &str) -> bool {
+    html.contains(&format!(r#"<link rel="modulepreload" href="{base}app.js""#))
+        && html.contains(&format!(r#"<link rel="preload" href="{base}app_bg.wasm""#))
 }
 
 /// The `href` of each `modulepreload` link in `html` that names a

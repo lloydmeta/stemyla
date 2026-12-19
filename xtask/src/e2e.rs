@@ -3,7 +3,8 @@
 //!
 //! Scenarios (CI runs those that need neither a GPU nor a model):
 //! * `smoke`: drop generated stems, Play (every lane from browser storage),
-//!   change the tempo; a drop that fails names its step.
+//!   change the tempo; a drop that fails names its step; the page preloads
+//!   `app.js` and `app_bg.wasm` and no wasm-bindgen snippet (decision 0037).
 //! * `decode`: the decode worker writes the session files of a 44.1 kHz
 //!   WAV, a 48 kHz WAV, an ALAC M4A with an `elst` delay and the generated
 //!   stems, equal to the native decode;
@@ -1079,7 +1080,8 @@ fn missing_parts<'a>(text: &str, wanted: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// The page loads with WebGL2.  A drop that cannot fetch its file, or read
+/// The page loads with WebGL2, and preloads `app.js` and `app_bg.wasm`
+/// and no wasm-bindgen snippet (decision 0037).  A drop that cannot fetch its file, or read
 /// its body, names the failed step and keeps its cause.  A multi-file drop
 /// opens the stems, Play starts Web Audio and the playhead, and the tempo
 /// slider changes the tempo; no page errors.
@@ -1114,8 +1116,7 @@ fn smoke(o: &Opts) -> Result<()> {
         &format!("the page preloads no wasm-bindgen snippet (decision 0037): {snippets:?}"),
     );
     p.check(
-        head.contains(r#"<link rel="modulepreload" href="/app.js""#)
-            && head.contains(r#"<link rel="preload" href="/app_bg.wasm""#),
+        crate::publish::preloads_app(head, "/"),
         "the page preloads app.js and app_bg.wasm",
     );
 

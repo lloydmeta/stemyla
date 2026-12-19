@@ -678,9 +678,9 @@ It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  `store
 
 ### TD-131: Trunk shares one wasm-bindgen folder among the app and the workers
 
-It breaks no rule.  It concerns decision 0037.  Trunk 0.22.2 writes the wasm-bindgen output of the app and of each worker to `target/wasm-bindgen/release`, and copies all of its `snippets/` into each build.  wasm-bindgen never removes a snippet there.  So a build can hold a stale snippet, such as `inline11.js` after the app drops a snippet.  Nothing loads it.  `app/Trunk.toml` sets `pattern_preload`, so the page preloads no snippet, and its 11 snippets load about one round trip after `app.js`.
+It breaks no rule.  It concerns decision 0037.  Trunk 0.22.2 writes the wasm-bindgen output of the app and of each worker to `target/wasm-bindgen/release`, and copies all of its `snippets/` into each build.  wasm-bindgen never removes a snippet there.  So a build can hold a stale snippet, such as the last `inlineN.js` of the app after the app drops a snippet.  Nothing loads it.  `app/Trunk.toml` sets `pattern_preload`, so the page preloads no snippet, and its 11 snippets load about one round trip after `app.js`.
 
-* What guards it: `e2e smoke` checks that the page preloads no snippet and preloads `app.js` and `app_bg.wasm`.  `check_build` of `xtask publish` fails a build that preloads a snippet.
+* What guards it: `e2e smoke`, in Chrome and Safari, checks that the page preloads no snippet and preloads `app.js` and `app_bg.wasm`.  `check_build` of `xtask publish` checks the same preloads in each published build.
 * Fix: a Trunk release that gives each pipeline its own wasm-bindgen folder, or that preloads only the pipeline's own snippets.  Then remove `pattern_preload`.
 
 ### TD-130: the stems of the memory path do not play while the separation runs
