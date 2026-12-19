@@ -1081,10 +1081,10 @@ fn missing_parts<'a>(text: &str, wanted: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The page loads with WebGL2, and preloads `app.js` and `app_bg.wasm`
-/// and no wasm-bindgen snippet (decision 0037).  A drop that cannot fetch its file, or read
-/// its body, names the failed step and keeps its cause.  A multi-file drop
-/// opens the stems, Play starts Web Audio and the playhead, and the tempo
-/// slider changes the tempo; no page errors.
+/// and no wasm-bindgen snippet (decision 0037).  A drop that cannot fetch
+/// its file, or read its body, names the failed step and keeps its cause.
+/// A multi-file drop opens the stems, Play starts Web Audio and the
+/// playhead, and the tempo slider changes the tempo; no page errors.
 fn smoke(o: &Opts) -> Result<()> {
     let stems = synth_stems(&o.out)?;
     let base = start_server(

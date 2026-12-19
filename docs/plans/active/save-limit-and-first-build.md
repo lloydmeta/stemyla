@@ -36,12 +36,12 @@ Each step can run again.  The temporary workflow `.github/workflows/measure-save
 
 * [x] 2026-12-19: M1.  270 past jobs (2026-11-11 to 2026-12-17) took 36.1 to 72.2 s.  Run 50418687038: 55.3 to 61.9 s on 4 CPUs, 57.8 to 113.2 s on 2 CPUs.
 * [x] 2026-12-19: M2.  `PLAYING_SAVE_MS` is 160 s.
-* [x] 2026-12-19: M3.  Cause found, maintainer chose option a, checks failed first, `pattern_preload` set.
+* [x] 2026-12-19: M3.  Cause found, maintainer chose option a, checks failed first, `pattern_preload` set.  `e2e smoke` in Chrome failed on the build of `main` (18 snippet preloads) and passed after the change.  Two `trunk build --release` in a new worktree with an empty `target/` gave byte-identical `index.html` files (`cmp`).
 * [ ] Review rounds and CI.
 
 ## Surprises and discoveries
 
-* 2026-12-19: GitHub gives a public repo's Linux runner 4 CPUs and a private repo's 2 CPUs ([GitHub docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).  The fork runs on 2 CPUs.  With Chrome held to 2 CPUs, 2 of 5 runs painted frames of 233 and 250 ms on average, and the save took 104.8 and 113.2 s.  Each save took 435 to 442 frames, so its time follows the frame time.
+* 2026-12-19: GitHub gives a public repo's Linux runner 4 CPUs and a private repo's 2 CPUs ([GitHub docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).  The fork runs on 2 CPUs.  With Chrome held to 2 CPUs, 2 of 5 runs logged mean frames of 233 and 250 ms in the frames check, and the save took 104.8 and 113.2 s.  Each save took 435 to 442 frames, so its time follows the frame time.
 * 2026-12-19: PTD-16 is a race, not a first and a second build.  The four pipelines share `target/wasm-bindgen/release`, and the app's pipeline preloads each snippet that the folder holds when it copies it.  gh-pages build `ef9f62328213` preloads the snippets of two workers of three.
 
 ## Decision log

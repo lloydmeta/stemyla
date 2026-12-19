@@ -837,14 +837,9 @@ pub fn check_build(dir: &Path, url: &str) -> Result<()> {
             "index.html has no <base href=\"{url}\">; the page would start the worker from the wrong folder"
         );
     }
-    if !html.contains(&format!("{url}app.js")) {
-        bail!(
-            "index.html does not load app.js from {url}; the page would not find its files on the site"
-        );
-    }
     if !preloads_app(&html, url) {
         bail!(
-            "index.html does not preload {url}app.js and {url}app_bg.wasm; app/Trunk.toml must set pattern_preload (decision 0037)"
+            "index.html does not preload {url}app.js and {url}app_bg.wasm; the page would not find its files on the site, or pattern_preload in app/Trunk.toml drops a link (decision 0037)"
         );
     }
     let snippets = snippet_preloads(&html);
