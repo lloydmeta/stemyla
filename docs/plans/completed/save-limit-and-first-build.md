@@ -37,7 +37,10 @@ Each step can run again.  The temporary workflow `.github/workflows/measure-save
 * [x] 2026-12-19: M1.  270 past jobs (2026-11-11 to 2026-12-17) took 36.1 to 72.2 s.  Run 50418687038: 55.3 to 61.9 s on 4 CPUs, 57.8 to 113.2 s on 2 CPUs.
 * [x] 2026-12-19: M2.  `PLAYING_SAVE_MS` is 160 s.
 * [x] 2026-12-19: M3.  Cause found, maintainer chose option a, checks failed first, `pattern_preload` set.  `e2e smoke` in Chrome failed on the build of `main` (18 snippet preloads) and passed after the change.  Two `trunk build --release` in a new worktree with an empty `target/` gave byte-identical `index.html` files (`cmp`).
-* [ ] Review rounds and CI.
+* [x] 2026-12-19: review round 1: 2 confirmed should-fix (the frame-time proof of the limit, and a missed mutant of the preload check of `smoke`) and 4 nits, fixed in `301a7f3`.  Mutants: 7 tested, 6 caught, 1 missed.
+* [x] 2026-12-19: review round 2: 6 nits, fixed in `aaef516`.  Mutants: 6 tested, 6 caught.
+* [x] 2026-12-19: review round 3: 3 nits, fixed in `3b03f0a`.  Mutants: 2 tested, 2 caught.  The last round under decision 0024.  Log: `docs/reviews/fix-save-limit-and-first-build.md`.
+* [x] 2026-12-19: CI green on the PR before the close-out commit.
 
 ## Surprises and discoveries
 
@@ -54,4 +57,7 @@ Each step can run again.  The temporary workflow `.github/workflows/measure-save
 
 ## Outcomes and retrospective
 
-To be filled in at the end.
+* PTD-15: `PLAYING_SAVE_MS` is 160 s, from 280 CI runs and the fork's one 2-CPU time, with a proof in frame times.  No new machinery.
+* PTD-16: the cause is a race on Trunk's shared wasm-bindgen folder, not first against second build.  `pattern_preload` makes each build give the same `index.html`.  `e2e smoke` (Chrome and Safari) and `check_build` fail a page that preloads a snippet.  The page loses its 11 snippet preloads (decision 0037, TD-131).
+* Not done: a report to Trunk (TD-131), which is the maintainer's choice.
+* Next time: read the frame count of each save from the logs before the proof, not after a review asks for it.

@@ -2,7 +2,7 @@
 
 Status: accepted (2026-12-19, by the maintainer)
 
-The maintainer chose this option on 2026-12-19 (`plans/active/save-limit-and-first-build.md`, "Decisions for the maintainer").  It closes PTD-16 of the private fork.
+The maintainer chose this option on 2026-12-19 (`plans/completed/save-limit-and-first-build.md`, "Decisions for the maintainer").  It closes PTD-16 of the private fork.
 
 ## Context
 
