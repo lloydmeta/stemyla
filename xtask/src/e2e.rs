@@ -1104,6 +1104,20 @@ fn smoke(o: &Opts) -> Result<()> {
         json!([]),
     )?;
     p.check(webgl2 == json!(true), "WebGL2 is available");
+    let head = p
+        .session
+        .execute("return document.head.outerHTML;", json!([]))?;
+    let head = head.as_str().unwrap_or_default();
+    let snippets = crate::publish::snippet_preloads(head);
+    p.check(
+        snippets.is_empty(),
+        &format!("the page preloads no wasm-bindgen snippet (decision 0037): {snippets:?}"),
+    );
+    p.check(
+        head.contains(r#"<link rel="modulepreload" href="/app.js""#)
+            && head.contains(r#"<link rel="preload" href="/app_bg.wasm""#),
+        "the page preloads app.js and app_bg.wasm",
+    );
 
     // Each browser refuses a fetch to port 1, a restricted port.
     let unreachable = "http://127.0.0.1:1/lloyd.wav";

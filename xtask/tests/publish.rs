@@ -9,7 +9,7 @@ use xtask::publish::{
     CopiedBuild, KEPT_BUILDS, OPEN_REPO, Options, Prepared, TRUNK_LOCK, build_id, check_build,
     check_build_id, check_id, check_kept_builds, commit_dir, deploy, finish_build, kept_ids,
     main_with, names_open_repo, parse_versions, prepare_site, publish, refuse_dirty, remote_head,
-    remove_trunk_lock, run_trunk, skip_reason, trunk_command,
+    remove_trunk_lock, run_trunk, skip_reason, snippet_preloads, trunk_command,
 };
 
 /// A committer identity, and no user or system git config (which may sign
@@ -826,6 +826,12 @@ fn checks_the_build() {
     .unwrap();
     let err = check_build(&build, &url).unwrap_err();
     assert!(err.to_string().contains("app.js"), "{err}");
+    let snippet = format!(
+        "<link rel=\"modulepreload\" href=\"{url}snippets/app-0cd1cead3f0174fd/inline0.js\" crossorigin=\"anonymous\">"
+    );
+    std::fs::write(&page, format!("{html}{snippet}")).unwrap();
+    let err = check_build(&build, &url).unwrap_err();
+    assert!(err.to_string().contains("inline0.js"), "{err}");
     std::fs::write(&page, &html).unwrap();
 
     std::fs::remove_file(build.join("stem-worker_bg.wasm")).unwrap();
@@ -1753,4 +1759,30 @@ fn the_root_share_image_is_the_newest_build_s() {
         );
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn finds_each_preloaded_snippet() {
+    let head = concat!(
+        r#"<link rel="modulepreload" href="/v/a/app.js" crossorigin="anonymous">"#,
+        r#"<link rel="preload" href="/v/a/app_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm">"#,
+        r#"<link rel="modulepreload" href="/v/a/snippets/stem-worker-2138b2cf792743e3/inline1.js" crossorigin="anonymous">"#,
+        r#"<link rel="icon" href="/v/a/snippets/icon.svg">"#,
+        r#"<link rel="modulepreload" href="/v/a/snippets/app-0cd1cead3f0174fd/inline9.js" crossorigin="anonymous">"#,
+    );
+    assert_eq!(
+        snippet_preloads(head),
+        [
+            "/v/a/snippets/stem-worker-2138b2cf792743e3/inline1.js",
+            "/v/a/snippets/app-0cd1cead3f0174fd/inline9.js"
+        ]
+    );
+    assert_eq!(
+        snippet_preloads(
+            &head[..head
+                .find("<link rel=\"modulepreload\" href=\"/v/a/snippets")
+                .unwrap()]
+        ),
+        Vec::<&str>::new()
+    );
 }

@@ -676,6 +676,13 @@ It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  `store
 * What guards it: `a_rename_waits_for_the_lock_of_meta_and_keeps_the_holders_line` checks the lock in one page.  No test runs a rename in a second tab during a write of `meta`.
 * Fix: `lock_meta` also takes a Web Lock (`navigator.locks.request`) named for the session, as the stem worker's `storage_lock` does (`worker/src/web.rs`).  Its cost: it changes the lock of each writer of `meta`, so each writer needs its own tests in each browser.
 
+### TD-131: Trunk shares one wasm-bindgen folder among the app and the workers
+
+It breaks no rule.  It concerns decision 0037.  Trunk 0.22.2 writes the wasm-bindgen output of the app and of each worker to `target/wasm-bindgen/release`, and copies all of its `snippets/` into each build.  wasm-bindgen never removes a snippet there.  So a build can hold a stale snippet, such as `inline11.js` after the app drops a snippet.  Nothing loads it.  `app/Trunk.toml` sets `pattern_preload`, so the page preloads no snippet, and its 11 snippets load about one round trip after `app.js`.
+
+* What guards it: `e2e smoke` checks that the page preloads no snippet and preloads `app.js` and `app_bg.wasm`.  `check_build` of `xtask publish` fails a build that preloads a snippet.
+* Fix: a Trunk release that gives each pipeline its own wasm-bindgen folder, or that preloads only the pipeline's own snippets.  Then remove `pattern_preload`.
+
 ### TD-130: the stems of the memory path do not play while the separation runs
 
 It breaks no rule.  It concerns decision 3 of `plans/completed/play-while-stemming-files.md` (2026-12-12, the maintainer: out of scope).  A separation on the storage path plays its stems while they grow.  A separation on the memory path does not: the page shows a preview lane for each stem, and the stems play only after the end.  The memory path serves a song with no session, or with no room in browser storage.  It takes at most 100 s of song, so it ends soon.

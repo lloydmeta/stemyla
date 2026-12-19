@@ -2,3 +2,9 @@
 # The app spawns each worker by a fixed name (stem-worker_loader.js,
 # decode-worker_loader.js, write-worker_loader.js).
 filehash = false
+# Trunk 0.22.2 puts the output of wasm-bindgen for the app and each worker
+# in one folder.  Its default preloads every snippet in that folder at the
+# time of the app's copy, so the list changed with the order of the
+# builds.  This pattern preloads app.js and app_bg.wasm only (decision
+# 0037).  The checks: `e2e smoke`, and `check_build` of `xtask publish`.
+pattern_preload = '<link rel="modulepreload" href="{base}{js}" crossorigin="{crossorigin}"><link rel="preload" href="{base}{wasm}" crossorigin="{crossorigin}" as="fetch" type="application/wasm">'

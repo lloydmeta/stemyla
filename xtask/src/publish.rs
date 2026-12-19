@@ -839,7 +839,29 @@ pub fn check_build(dir: &Path, url: &str) -> Result<()> {
             "index.html does not load app.js from {url}; the page would not find its files on the site"
         );
     }
+    let snippets = snippet_preloads(&html);
+    if !snippets.is_empty() {
+        bail!(
+            "index.html preloads the snippets {snippets:?}; app/Trunk.toml must set pattern_preload (decision 0037)"
+        );
+    }
     Ok(())
+}
+
+/// The `href` of each `modulepreload` link in `html` that names a
+/// wasm-bindgen snippet (a file under `snippets/`).  Trunk 0.22.2 preloads
+/// each snippet that the shared wasm-bindgen folder holds when the app's
+/// build copies it.  So the list depends on which worker finished first
+/// (decision 0037).  `app/Trunk.toml` sets `pattern_preload`, so a build
+/// preloads no snippet.
+pub fn snippet_preloads(html: &str) -> Vec<&str> {
+    html.split("<link")
+        .skip(1)
+        .filter_map(|rest| rest.split('>').next())
+        .filter(|link| link.contains("rel=\"modulepreload\""))
+        .filter_map(|link| link.split("href=\"").nth(1)?.split('"').next())
+        .filter(|href| href.contains("snippets/"))
+        .collect()
 }
 
 /// Checks that the app in the Trunk build in `dir` names its build `id`,
