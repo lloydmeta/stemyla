@@ -23,6 +23,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `harness.md`: the parts of the agent harness (map, rules, checks, reviews), the failure each one addresses, and the baseline it is measured against, and the numbers of phases 2 and 3b.
 * `plans/PLANS.md`: how to write and keep an execution plan.  Plans in progress are in `plans/active/`, finished ones in `plans/completed/`.
 * `plans/active/harness-engineering.md`: the phased adoption of harness engineering in this repo.
+* `plans/active/publish-guard-content.md`: a publish that pushes puts on the open `gh-pages` only builds of public commits, on top of the open `gh-pages`.
 * `plans/completed/fork-guards.md`: done on 2026-12-14: guards that keep a fork from publishing and let it skip the macOS job, true in the open repo.
 * `plans/completed/listen-along.md`: done on 2026-12-07: capture the audio of a tab or a loopback input, separate it while it plays, and play the stems about 21 s behind, or about 19 s after "Go live".
 * `plans/completed/listen-along-m5.md`: M5 of `plans/completed/listen-along.md`, done on 2026-12-07: rename a kept song from the Storage menu, and name a capture after its stop.
