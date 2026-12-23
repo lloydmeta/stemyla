@@ -1578,6 +1578,94 @@ fn a_note_with_urls_that_git_cannot_read_gives_no_push_hint() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Review round 3 (3-2): a push URL of the open repo and a push URL `.`
+/// together are not "local only", since a push sends the build to the open
+/// repo too.
+#[test]
+fn a_local_publish_with_one_foreign_push_url_gives_no_push_hint() {
+    let root = scratch("publish-local-two-push-urls");
+    let (r, _) = clean_repo_and_remote(&root);
+    git(
+        &r,
+        &["config", "--add", "remote.origin.pushurl", OPEN_REPO_URL],
+    );
+    git(&r, &["config", "--add", "remote.origin.pushurl", "."]);
+    detach_on_a_new_commit(&r);
+
+    let note = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert!(
+        is_no_push_hint(&note) && note.contains("the remote origin pushes to ."),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 3 (3-3): `--allow-dirty` on a clean tree makes the same
+/// build, so the note gives the push hint.
+#[test]
+fn a_local_publish_of_a_clean_tree_with_allow_dirty_gives_the_push_hint() {
+    let root = scratch("publish-local-clean-allow-dirty");
+    let (r, _) = clean_repo_and_remote(&root);
+    let allowed = Options {
+        allow_dirty: true,
+        ..local_to_origin()
+    };
+
+    let note = publish(allowed, &r, fake_trunk).map_err(|err| err.to_string());
+    assert_eq!(
+        note,
+        Ok(Some(
+            "push later with: git push origin gh-pages".to_string()
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 3 (3-1): an edit of a tracked file, or a commit, while the
+/// build runs stops the publish before its commit and its push.
+#[test]
+fn a_change_during_the_build_stops_the_publish() {
+    let root = scratch("publish-change-during-build");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let edit = |trunk: Command| {
+        fake_trunk(trunk)?;
+        std::fs::write(r.join("README.md"), "beachape\n")?;
+        Ok(())
+    };
+    let commit = |trunk: Command| {
+        fake_trunk(trunk)?;
+        git(&r, &["commit", "-q", "--allow-empty", "-m", "acme"]);
+        Ok(())
+    };
+    let before = refs(&remote);
+    let changed = "HEAD or a tracked file changed during the build";
+
+    let edited = publish(to_origin(), &r, edit).map_err(|err| err.to_string());
+    assert!(
+        edited.as_ref().is_err_and(|err| err.starts_with(changed)),
+        "an edit: {edited:?}"
+    );
+    git(&r, &["checkout", "-q", "--", "README.md"]);
+    let committed = publish(to_origin(), &r, commit).map_err(|err| err.to_string());
+    assert!(
+        committed
+            .as_ref()
+            .is_err_and(|err| err.starts_with(changed)),
+        "a commit: {committed:?}"
+    );
+    assert_eq!(refs(&remote), before, "the bare repo changed");
+    assert_eq!(git(&r, &["branch", "--list", "gh-pages"]), "");
+
+    git(&r, &["reset", "-q", "--hard", "HEAD~1"]);
+    let local = publish(local_to_origin(), &r, edit).map_err(|err| err.to_string());
+    assert!(
+        local.as_ref().is_err_and(|err| err.starts_with(changed)),
+        "an edit with --no-push: {local:?}"
+    );
+    assert_eq!(git(&r, &["branch", "--list", "gh-pages"]), "");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Review round 1 (1-10): the offline publish with `--remote .` gives no
 /// command to push, since its build is local only.
 #[test]

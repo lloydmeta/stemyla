@@ -61,7 +61,9 @@
 //!    the wasm modules and loaders of the app and its three workers, no
 //!    lock file, the base and asset paths under the build's URL, the preloads of `app.js` and
 //!    `app_bg.wasm` and of no wasm-bindgen snippet (decision 0037), and
-//!    the id in the app's wasm.
+//!    the id in the app's wasm.  Then it reads HEAD and the tracked files
+//!    again.  A change during the build stops the publish, before any
+//!    commit or push.
 //! 3. Fetches the branch from the remote if it exists there.  Then adds the
 //!    newest [`KEPT_BUILDS`] builds: the new one, and the older ones from
 //!    the branch, byte for byte.  A build id the branch has ever published
@@ -78,8 +80,8 @@
 //!    the result is identical to what is already published.
 //! 5. `git push <remote> <branch>` unless `--no-push`.  After `--no-push`,
 //!    [`publish`] gives a note ([`no_push_note`]).  The note holds the
-//!    command to push only for a clean tree, when the other checks of step
-//!    1 would pass for a push.
+//!    command to push only for a clean tree.  The checks of the URLs, of
+//!    HEAD and of the local branch must also pass for a push.
 //!
 //! Only Cargo, Trunk and git are involved: no non-Rust build steps.
 
@@ -254,6 +256,13 @@ pub fn publish(
     println!("building the web app for {build_url} …");
     build(trunk_command(&repo, &build_url, &build_dir, &id))?;
     finish_build(&build_dir, &build_url, &id)?;
+    let head_now = git(&repo, &["rev-parse", "HEAD"])?;
+    let dirty_now = git(&repo, &["status", "--porcelain", "--untracked-files=no"])?;
+    if head_now != head || dirty_now != dirty {
+        bail!(
+            "HEAD or a tracked file changed during the build, so the build may not match the checks.  Publish again"
+        );
+    }
 
     let message = format!("Publish {id} at {}", o.public_url);
     deploy(&repo, &site, &o, &id, &message)?;
@@ -365,7 +374,7 @@ impl std::fmt::Display for ForeignUrl {
 }
 
 /// The first URL of `remote` in `repo` that does not name the open repo
-/// (rule 1 of the module doc), or `None`.  The push URLs come first, then
+/// (the first check of step 1 of the module doc), or `None`.  The push URLs come first, then
 /// the fetch URLs.
 pub fn foreign_url(repo: &Path, remote: &str) -> Result<Option<ForeignUrl>> {
     let foreign = |urls: Vec<String>| urls.into_iter().find(|url| !names_open_repo(url));
@@ -436,13 +445,13 @@ pub fn refuse_private_head(repo: &Path, o: &Options, head: &str) -> Result<()> {
 ///   (`on_local_only_branch`);
 /// * `head` is public at each push URL.
 ///
-/// A push URL that names another repo, such as `.`, makes the build local
-/// only.  Else the note says that the build must not go to the open repo.
-/// A fetch URL of another repo gives that note, since the build is on top
-/// of the branch of that repo.  A failed git command gives that note too,
-/// so it never stops the build.  The note reads a clean tree, not
-/// `--allow-dirty`: a build of a clean tree is the same with or without
-/// that option.
+/// When no push URL names the open repo, such as with `--remote .`, the
+/// build is local only.  Else the note says that the build must not go to
+/// the open repo.  A fetch URL of another repo gives that note, since the
+/// parent of the build can come from that repo.  A failed git command
+/// gives that note too, so it never stops the build.  The note uses the
+/// clean tree, not `--allow-dirty`: a build of a clean tree is the same
+/// with or without that option.
 pub fn no_push_note(
     repo: &Path,
     o: &Options,
@@ -451,14 +460,19 @@ pub fn no_push_note(
     on_local_only_branch: bool,
 ) -> String {
     let foreign = foreign_url(repo, &o.remote);
-    if let Ok(Some(ForeignUrl::Push(url))) = &foreign {
+    let pushes_to_open_repo = push_urls(repo, &o.remote)
+        .map(|urls| urls.iter().any(|url| names_open_repo(url)))
+        .unwrap_or(true);
+    if let Ok(Some(ForeignUrl::Push(url))) = &foreign
+        && !pushes_to_open_repo
+    {
         return format!(
             "{0} holds a build that is local only: the remote {1} pushes to {url}, which is not the open repo {OPEN_REPO}",
             o.branch, o.remote
         );
     }
-    let why = if let Ok(Some(fetch)) = &foreign {
-        Some(format!("the remote {} {fetch}", o.remote))
+    let why = if let Ok(Some(url)) = &foreign {
+        Some(format!("the remote {} {url}", o.remote))
     } else if let Err(err) = &foreign {
         Some(format!(
             "xtask publish could not read the URLs of {} ({err:#})",

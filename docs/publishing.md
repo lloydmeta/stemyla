@@ -11,7 +11,7 @@ cargo run -p xtask --release -- publish        # for https://<user>.github.io/st
 It refuses to run with uncommitted changes to tracked files, so every published version names the commit it was built from.  It commits through a temporary git index, so your checkout is never switched or touched.  Options:
 
 * `--public-url /other-path/`: build for a different path.
-* `--no-push`: commit locally only.  It prints the command to push only for a clean tree, when the other checks below would pass for a push.  So each fetch URL and each push URL must name the open repo.  With `--remote .`, it says that the build is local only.
+* `--no-push`: commit locally only.  It prints the command to push only for a clean tree.  The checks below of the URLs, of HEAD and of the local `gh-pages` must also pass for a push.  With `--remote .`, it says that the build is local only.
 * `--remote <name>`, `--branch <name>`: where to publish.  `publish` reads the remote before it builds; to publish locally with no network, pass `--remote . --no-push`.
 * `--allow-dirty`: build uncommitted changes, with a build id that says so.  It works only with `--no-push`, for a local look: a publish that pushes refuses it.
 * `--skip-if-behind <branch>`: publish only the tip of that branch, or a commit of it no older than the newest published build of that branch.
@@ -22,6 +22,8 @@ It refuses to run with uncommitted changes to tracked files, so every published 
 * `--allow-dirty`, and uncommitted changes to tracked files;
 * a HEAD that no branch holds at a push URL of the remote.  A commit of any pushed branch passes, so a preview of a pushed branch still publishes;
 * a local `gh-pages` when the remote has none, since it can hold a build of `--no-push`.  Delete the local branch, then publish again.
+
+After the build, `publish` reads HEAD and the tracked files again.  A change during the build stops it, before any commit or push.
 
 The check of changes reads git's view of tracked files.  An untracked or ignored file can still change a build.  So can a file marked skip-worktree or assume-unchanged, and config or environment outside the repo.
 
