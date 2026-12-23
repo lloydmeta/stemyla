@@ -213,10 +213,31 @@ pub(super) const SLICE_LIMIT_MS: f64 = 35.0;
 /// not of its paint and this time (review round speed 4).
 pub(super) const LONG_FRAME_MS: f64 = 125.0;
 /// The longest that the save during playback may take, from its click to
-/// its offer, in milliseconds.  It is about twice the time of the save on
-/// the maintainer's Mac with [`LONG_FRAME_MS`] (56.25 s), and of the
-/// estimate for CI (review round speed 4 of M8).
-pub(super) const PLAYING_SAVE_MS: u64 = 120_000;
+/// its offer, in milliseconds.  Measured times, all with frames of
+/// [`LONG_FRAME_MS`]:
+/// * the maintainer's Mac: 56.25 s, with 450 animation frames
+///   (`plans/completed/stream-from-storage-m8.md`);
+/// * 270 runs of the job `browser tests (Chrome)` in this repo, on 4 CPUs,
+///   from 2026-11-11 to 2026-12-17: at most 72.2 s;
+/// * 10 runs in run 50418687038: 55.3 to 61.9 s on 4 CPUs, and 57.8 to
+///   113.2 s with the test and Chrome held to 2 CPUs (`taskset`), as a
+///   private repo's runner has;
+/// * the longest: 127.9 s, on a private fork's runner (2 CPUs).
+///
+/// Each save of run 50418687038 ended after 435 to 442 frames, whatever
+/// the frame time.  So a save takes about 442 times its mean frame.  The
+/// save time over 442 frames gives the mean frame of a save: about 256 ms
+/// for the 113.2 s, and about 289 ms for the fork's 127.9 s.  (The logged
+/// mean of the frames check, 250 ms for the 113.2 s, also counts the
+/// frames before and after the save.)  The limit is 1.25 times the
+/// longest save, rounded up to 160 s.  It holds a mean frame of up to
+/// 362 ms: 1.25 times the fork's, and 2.9 times [`LONG_FRAME_MS`].  It is
+/// below the wait cap of the save, so the check, not the wait, gives the
+/// time.  The fork's 127.9 s is one sample of a real 2-CPU runner.  A
+/// slower runner fails the check, and its log gives the mean frame and
+/// the time.
+pub(super) const PLAYING_SAVE_MS: u64 = 160_000;
+const _: () = assert!(PLAYING_SAVE_MS < save_cap_s(SECONDS[1]) * 1_000);
 /// The saves of a run, and the first restores of its sessions.
 const SAVES: u64 = (FORMATS.len() * SECONDS.len()) as u64;
 /// The files that a run reads back at most ([`reads_back`]): the 1-minute
