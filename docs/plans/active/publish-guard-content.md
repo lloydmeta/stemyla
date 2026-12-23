@@ -73,16 +73,22 @@ Each step is a plain edit of code, tests and docs.  The tests write only under t
 ## Progress
 
 * [x] 2026-12-24: the plan.
-* [ ] Step 1: the rules, the tests and the docs.
+* [x] 2026-12-24: step 1: the rules, the tests and the docs.  Before the code, the tests of cases 4 to 10 failed on an assert: the publish passed (cases 4 to 9), or the note held the push hint (case 10).
 * [ ] Review rounds.
 
 ## Surprises and discoveries
 
-* 2026-12-24: none yet.
+* 2026-12-24: rule 5 also refuses the last publish of `publish_pushes_only_to_the_open_repo`.  That test makes a local `gh-pages` with `--no-push` first, so it now deletes that branch before its push.
+* 2026-12-24: a local `gh-pages` with a commit of `--no-push` on top of the remote's branch is refused already.  `fetch_published` does not force its fetch, so git refuses to move the branch back.  The test of case 8 now asserts it.
+* 2026-12-24: a test cannot read what `publish` prints.  So the note after `--no-push` is the value of `no_push_note`, and the tests of cases 10 and 11 assert that value.
 
 ## Decision log
 
 * 2026-12-24, agent: rule 4 takes any branch of the open repo, not only `main`.  Reason: a preview of a pushed branch stays, and each such commit is public already.
+* 2026-12-24, agent: rule 1 reads the push URLs first, then the fetch URLs.  Reason: the refusals of a push URL keep their text, and a fetch URL gets "fetches from".
+* 2026-12-24, agent: `publish` finds the note of `--no-push` before the build, and prints it after the commit.  `deploy` prints only "not pushed (--no-push)".  Reason: all checks run before the build, and a git failure in the note stops the publish (fail closed).
+* 2026-12-24, agent: the hint follows rules 2 and 4 only, as the plan says.  A hint to push to a remote that is not the open repo does not reach the open repo, and rule 1 refuses such a publish that pushes.
+* 2026-12-24, agent: two more tests: `a_commit_is_public_only_where_a_branch_holds_it` (a URL with no branch, and a URL that git cannot read), and a second publish in case 2 on top of the remote's `gh-pages`.
 
 ## Outcomes and retrospective
 
