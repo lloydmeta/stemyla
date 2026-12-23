@@ -34,7 +34,7 @@ Each rule is for a publish that pushes.  `--no-push` skips them all.  In the ord
 5. When the remote has no publish branch but a local one exists, the publish stops.  The message tells the person to delete the local branch.  Reason: a local branch can hold a build of `--no-push`.  A larger option, a commit with no parent that replaces the local branch, needs a change of the `update-ref` of `commit_tree`.
 6. All the checks run before the build.
 
-With `--no-push`, the hint "push later with" comes only when a publish that pushes would pass rules 1, 2, 4 and 5.  A push URL of another repo, such as `.`, gives a note that the build is local only.  Else the note says that this build must not go to the open repo.  A git failure in the note does not stop the build (review round 1).
+With `--no-push`, the hint "push later with" comes only for a clean tree, when rules 1, 4 and 5 would pass for a push.  A push URL of another repo, such as `.`, gives a note that the build is local only.  Else the note says that this build must not go to the open repo.  A fetch URL of another repo gives that note too (review round 2).  A git failure in the note does not stop the build (review round 1).
 
 The limit: the check of the tree reads git's view of tracked files.  An untracked or ignored file can still change a build.  So can a file marked skip-worktree or assume-unchanged, and config or environment outside the repo.
 
@@ -75,7 +75,8 @@ Each step is a plain edit of code, tests and docs.  The tests write only under t
 * [x] 2026-12-24: the plan.
 * [x] 2026-12-24: step 1: the rules, the tests and the docs.  Before the code, the tests of cases 4 to 10 failed on an assert: the publish passed (cases 4 to 9), or the note held the push hint (case 10).
 * [x] 2026-12-24: review round 1: 6 should-fix and 5 nits, each fixed, with tests (1-1 to 1-11).  The fixes failed first on an assert, but 1-3 and 1-5, which are regression guards.  Each guard fails with the mutant of its finding.
-* [ ] Review rounds 2 and on.
+* [x] 2026-12-24: review round 2: 1 should-fix and 4 nits, each fixed (2-1 to 2-5).  The test of 2-1 failed first on its assert: the note was the push hint.
+* [ ] Review rounds 3 and on.
 
 ## Surprises and discoveries
 
@@ -90,11 +91,13 @@ Each step is a plain edit of code, tests and docs.  The tests write only under t
 
 * 2026-12-24, agent: rule 4 takes any branch of the open repo, not only `main`.  Reason: a preview of a pushed branch stays, and each such commit is public already.
 * 2026-12-24, agent: rule 1 reads the push URLs first, then the fetch URLs.  Reason: the refusals of a push URL keep their text, and a fetch URL gets "fetches from".
-* 2026-12-24, agent: `publish` finds the note of `--no-push` before the build, and prints it after the commit.  `deploy` prints only "not pushed (--no-push)".  Reason: all checks run before the build, and a git failure in the note stops the publish (fail closed).
+* 2026-12-24, agent: `publish` finds the note of `--no-push` before the build, and prints it after the commit.  `deploy` prints only "not pushed (--no-push)".  Reason: all checks run before the build, and a git failure in the note stops the publish (fail closed).  Replaced in review round 1 (1-2).
 * 2026-12-24, agent: the hint follows rules 2 and 4 only, as the plan says.  A hint to push to a remote that is not the open repo does not reach the open repo, and rule 1 refuses such a publish that pushes.  Replaced in review round 1 (the next lines).
 * 2026-12-24, agent (review round 1, 1-1): `publish` gives the note as `Option<String>`, and `main` prints it.  The tests assert the value that `publish` gives.
 * 2026-12-24, agent (review round 1, 1-4 and 1-10): the hint follows rules 1, 2, 4 and 5.  A push URL of another repo gives the note "local only".
 * 2026-12-24, agent (review round 1, 1-2): a failed git command in the note gives the note "must not go to the open repo", with the reason.  It does not stop the build.
+* 2026-12-24, agent (review round 2, 2-1): one helper, `foreign_url`, gives the first URL of the remote that is not the open repo, with its role.  `refuse_foreign_push` and `no_push_note` both use it.  A foreign push URL gives "local only", also when the fetch URL is foreign too, as for `--remote .`.  A foreign fetch URL alone gives "must not go to the open repo".
+* 2026-12-24, agent (review round 2, 2-2): the hint reads a clean tree, not `--allow-dirty`.  The docs and the plan say "a clean tree".  Reason: a build of a clean tree is the same with or without `--allow-dirty`.
 * 2026-12-24, agent: two more tests: `a_commit_is_public_only_where_a_branch_holds_it` (a URL with no branch, and a URL that git cannot read), and a second publish in case 2 on top of the remote's `gh-pages`.
 
 ## Outcomes and retrospective

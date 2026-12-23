@@ -11,7 +11,7 @@ cargo run -p xtask --release -- publish        # for https://<user>.github.io/st
 It refuses to run with uncommitted changes to tracked files, so every published version names the commit it was built from.  It commits through a temporary git index, so your checkout is never switched or touched.  Options:
 
 * `--public-url /other-path/`: build for a different path.
-* `--no-push`: commit locally only.  It prints the command to push only when a publish that pushes would pass the checks below.  With `--remote .`, it says that the build is local only.
+* `--no-push`: commit locally only.  It prints the command to push only for a clean tree, when the other checks below would pass for a push.  So each fetch URL and each push URL must name the open repo.  With `--remote .`, it says that the build is local only.
 * `--remote <name>`, `--branch <name>`: where to publish.  `publish` reads the remote before it builds; to publish locally with no network, pass `--remote . --no-push`.
 * `--allow-dirty`: build uncommitted changes, with a build id that says so.  It works only with `--no-push`, for a local look: a publish that pushes refuses it.
 * `--skip-if-behind <branch>`: publish only the tip of that branch, or a commit of it no older than the newest published build of that branch.
@@ -29,7 +29,7 @@ The check of changes reads git's view of tracked files.  An untracked or ignored
 
 Its steps are in the module docs of `xtask/src/publish.rs`.
 
-Each build goes in its own folder, `v/<id>/`, named after its commit, and is never changed.  The About menu shows the id, linked to its commit on GitHub.  The link gives a 404 for a build of a commit on no branch of the open repo.  Only `--no-push` can make such a build.  A build that `publish` did not make shows "unpublished build".  Only the root `index.html` and `og.png` change.  The page is a copy of the newest build's page, whose `<base href>` points into that build's folder.  So a browser that keeps old JavaScript in its cache never pairs it with a newer build's wasm.  The branch keeps the newest 3 builds.  `publish` needs the full history of `gh-pages`, so never squash or rewrite that branch (GIT-3).
+Each build goes in its own folder, `v/<id>/`, named after its commit, and is never changed.  The About menu shows the id, linked to its commit on GitHub.  The link gives a 404 when GitHub does not hold that commit, such as for a build of `--no-push` of a commit on no branch.  A build that `publish` did not make shows "unpublished build".  Only the root `index.html` and `og.png` change.  The page is a copy of the newest build's page, whose `<base href>` points into that build's folder.  So a browser that keeps old JavaScript in its cache never pairs it with a newer build's wasm.  The branch keeps the newest 3 builds.  `publish` needs the full history of `gh-pages`, so never squash or rewrite that branch (GIT-3).
 
 In the open repo, lloydmeta/stemyla, CI publishes the pushed commit on a push to `main`, after every other CI job passes, the Safari tests included.  It passes `--skip-if-behind main`, so a re-run of an old run cannot roll the site back.  A fork's CI skips the jobs `macos` and `publish`.
 

@@ -8,9 +8,9 @@ use xtask::brand;
 use xtask::publish::{
     CopiedBuild, KEPT_BUILDS, OPEN_REPO, Options, Prepared, TRUNK_LOCK, build_id, check_build,
     check_build_id, check_id, check_kept_builds, commit_dir, deploy, finish_build, is_public_at,
-    kept_ids, main_with, names_open_repo, parse_versions, preloads_app, prepare_site, publish,
-    refuse_dirty, remote_head, remove_trunk_lock, run_trunk, skip_reason, snippet_preloads,
-    trunk_command,
+    kept_ids, main_with, names_open_repo, no_push_note, parse_versions, preloads_app, prepare_site,
+    publish, refuse_dirty, remote_head, remove_trunk_lock, run_trunk, skip_reason,
+    snippet_preloads, trunk_command,
 };
 
 /// A committer identity, and no user or system git config (which may sign
@@ -1514,6 +1514,70 @@ fn a_local_publish_with_a_push_url_that_git_cannot_read_still_builds() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Review round 2 (2-1): a `--no-push` through a remote that fetches from
+/// another repo builds on that repo's gh-pages.  So its note gives no push
+/// hint, though the push URL is the open repo's.
+#[test]
+fn a_local_publish_that_fetches_from_another_repo_gives_no_push_hint() {
+    let root = scratch("publish-local-fetch-url");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let acme = root.join("acme.git");
+    std::fs::create_dir_all(&acme).unwrap();
+    git(&acme, &["init", "-q", "--bare"]);
+    let acme_url = "https://github.com/acme/stemyla.git";
+    remote_as(&r, "acme", acme_url, &acme);
+    let side = detach_on_a_new_commit(&r);
+    let acme_only = Options {
+        remote: "acme".into(),
+        ..local_to_origin()
+    };
+    let built = publish(acme_only, &r, fake_trunk);
+    assert!(built.is_ok(), "{built:?}");
+    git(&r, &["push", "-q", "acme", "gh-pages"]);
+    git(&r, &["branch", "-D", "gh-pages"]);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["remote", "add", "mixed", acme_url]);
+    git(&r, &["remote", "set-url", "--push", "mixed", OPEN_REPO_URL]);
+    let mixed = Options {
+        remote: "mixed".into(),
+        ..local_to_origin()
+    };
+
+    let note = note_of(publish(mixed, &r, fake_trunk));
+    assert!(
+        git(&r, &["show", "gh-pages:v/VERSIONS"]).contains(&side[..12]),
+        "the build is on top of the gh-pages of acme"
+    );
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(
+        is_no_push_hint(&note)
+            && note.contains(&format!("the remote mixed fetches from {acme_url}")),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 2 (2-1): when git cannot read the URLs of the remote, the
+/// note gives no push hint.
+#[test]
+fn a_note_with_urls_that_git_cannot_read_gives_no_push_hint() {
+    let root = scratch("note-no-urls");
+    let missing = root.join("lloyd-has-no-repo-here");
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    let note = no_push_note(
+        &missing,
+        &local_to_origin(),
+        head,
+        /* clean= */ true,
+        /* on_local_only_branch= */ false,
+    );
+    assert!(
+        is_no_push_hint(&note) && note.contains("could not read the URLs of origin"),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Review round 1 (1-10): the offline publish with `--remote .` gives no
 /// command to push, since its build is local only.
 #[test]
@@ -1534,8 +1598,9 @@ fn an_offline_publish_gives_no_push_hint() {
 }
 
 /// Review round 1 (1-3): a clone that does not have the newest `main` still
-/// publishes an older commit of it.  The check fetches the branch tips, and
-/// changes no branch and no remote-tracking ref.
+/// publishes an older commit of it, since the check fetches the branch tips.
+/// A fetch by URL moves no remote-tracking ref, also with no `--refmap=`.
+/// So the assert on the refs is a guard only.
 #[test]
 fn a_stale_clone_publishes_an_older_commit_of_main() {
     let root = scratch("publish-stale");
