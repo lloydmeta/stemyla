@@ -23,7 +23,7 @@ It refuses to run with uncommitted changes to tracked files, so every published 
 * a HEAD that no branch holds at a push URL of the remote.  A commit of any pushed branch passes, so a preview of a pushed branch still publishes;
 * a local `gh-pages` when the remote has none, since it can hold a build of `--no-push`.  Delete the local branch, then publish again.
 
-After the build, `publish` reads HEAD and the tracked files again.  A change during the build stops it, before any commit or push.
+After the build, `publish` reads HEAD and the list of changed tracked files again.  A new commit, or a change in that list, stops it before any commit or push.  A further edit of a file that has changes already does not stop it.  A push never meets that case, since a push refuses changes.
 
 The check of changes reads git's view of tracked files.  An untracked or ignored file can still change a build.  So can a file marked skip-worktree or assume-unchanged, and config or environment outside the repo.
 

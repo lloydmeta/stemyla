@@ -1666,6 +1666,34 @@ fn a_change_during_the_build_stops_the_publish() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Review round 4 (4-1): the check after the build compares HEAD and the
+/// list of changed tracked files.  A further edit of a file that has
+/// changes already passes it.  Only `--allow-dirty --no-push` can meet that
+/// case, and its note gives no push hint.
+#[test]
+fn a_further_edit_of_a_changed_file_gives_no_push_hint() {
+    let root = scratch("publish-further-edit");
+    let (r, remote) = clean_repo_and_remote(&root);
+    std::fs::write(r.join("README.md"), "beachape\n").unwrap();
+    let edit_again = |trunk: Command| {
+        fake_trunk(trunk)?;
+        std::fs::write(r.join("README.md"), "acme\n")?;
+        Ok(())
+    };
+    let allowed = Options {
+        allow_dirty: true,
+        ..local_to_origin()
+    };
+
+    let note = note_of(publish(allowed, &r, edit_again));
+    assert!(
+        is_no_push_hint(&note) && note.contains("uncommitted changes"),
+        "{note}"
+    );
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Review round 1 (1-10): the offline publish with `--remote .` gives no
 /// command to push, since its build is local only.
 #[test]
