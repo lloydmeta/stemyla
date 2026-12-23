@@ -76,10 +76,10 @@ Each step is a plain edit of code, tests and docs.  The tests write only under t
 * [x] 2026-12-24: step 1: the rules, the tests and the docs.  Before the code, the tests of cases 4 to 10 failed on an assert: the publish passed (cases 4 to 9), or the note held the push hint (case 10).
 * [x] 2026-12-24: review round 1: 6 should-fix and 5 nits, each fixed, with tests (1-1 to 1-11).  The fixes failed first on an assert, but 1-3 and 1-5, which are regression guards.  Each guard fails with the mutant of its finding.
 * [x] 2026-12-24: review round 2: 1 should-fix and 4 nits, each fixed (2-1 to 2-5).  The test of 2-1 failed first on its assert: the note was the push hint.
+* [x] 2026-12-24: review round 3: 2 should-fix and 5 nits, each fixed (3-1 to 3-7).  The tests of 3-1 and 3-2 failed first on their asserts: the publish passed after an edit during the build, and the note was "local only".  The test of 3-3 is a regression guard.
 * [x] 2026-12-24: review round 4: 1 should-fix fixed (4-1): the docs of the check after the build now say what it compares.  The test `a_further_edit_of_a_changed_file_gives_no_push_hint` is a regression guard.  4-2 to 4-5 are reported, not fixed (late round).
 * [x] 2026-12-24: review round 5: 2 should-fix fixed (5-1, 5-2).  The docs of the check after the build say what it compares, and its gaps.  The test of 4-1 no longer pins the gap.  5-3 is reported, not fixed (late round).
-* [x] 2026-12-24: review round 3: 2 should-fix and 5 nits, each fixed (3-1 to 3-7).  The tests of 3-1 and 3-2 failed first on their asserts: the publish passed after an edit during the build, and the note was "local only".  The test of 3-3 is a regression guard.
-* [ ] Review rounds 4 and on.
+* [x] 2026-12-24: review round 6: 3 agents, 0 confirmed findings, 4 nits reported, not fixed (6-1 to 6-4).  The stop rule of decision 0024 holds.  The log is `docs/reviews/fix-publish-guard-content.md`.
 
 ## Surprises and discoveries
 
@@ -108,4 +108,8 @@ Each step is a plain edit of code, tests and docs.  The tests write only under t
 
 ## Outcomes and retrospective
 
-* 2026-12-24: not done yet.
+* Done on 2026-12-24.  A publish that pushes now puts on the open `gh-pages` only builds of public commits, on top of the open `gh-pages`.  It refuses a fetch URL or a push URL of another repo, `--allow-dirty`, a HEAD on no branch of a push URL, and a local `gh-pages` that the remote lacks.  It checks HEAD and the changed tracked files again after the build.
+* After `--no-push`, `publish` gives a note.  The note holds the push hint only for a clean tree, when the checks of the URLs, of HEAD and of the local branch would pass.  Else it says that the build is local only, or must not go to the open repo.
+* Tests: the 13 cases of the plan, and more tests from the review rounds.  Cases 4 to 10 failed first on an assert.  Mutants: 55 tested in rounds 1 to 4, 53 caught, 2 unviable, none missed.
+* Not done: the limits stay, as `docs/publishing.md` says.  The checks read the configured URLs, before `insteadOf`.  The check of changes reads git's view of tracked files.  A change that is undone before the build ends passes the check after the build.  The 4 nits of round 6 are reported, not fixed.
+* Six review rounds.  Most findings were in the note of `--no-push`, which the first plan gave too little thought.  Next time, list each path to the push hint in the plan as a test case, with each kind of remote and local branch.
