@@ -23,7 +23,7 @@ It refuses to run with uncommitted changes to tracked files, so every published 
 * a HEAD that no branch holds at a push URL of the remote.  A commit of any pushed branch passes, so a preview of a pushed branch still publishes;
 * a local `gh-pages` when the remote has none, since it can hold a build of `--no-push`.  Delete the local branch, then publish again.
 
-After the build, `publish` reads HEAD and the list of changed tracked files again.  A new commit, or a change in that list, stops it before any commit or push.  A further edit of a file that has changes already does not stop it.  A push never meets that case, since a push refuses changes.
+After the build, `publish` compares HEAD and the lines of `git status --porcelain --untracked-files=no` with their values before the build.  A change of HEAD, or a change in those lines, stops it before any commit or push.  A change that is undone before the build ends passes this check, also for a push.  An edit that leaves those lines the same passes it too.
 
 The check of changes reads git's view of tracked files.  An untracked or ignored file can still change a build.  So can a file marked skip-worktree or assume-unchanged, and config or environment outside the repo.
 

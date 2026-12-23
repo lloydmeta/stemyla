@@ -61,11 +61,12 @@
 //!    the wasm modules and loaders of the app and its three workers, no
 //!    lock file, the base and asset paths under the build's URL, the preloads of `app.js` and
 //!    `app_bg.wasm` and of no wasm-bindgen snippet (decision 0037), and
-//!    the id in the app's wasm.  Then it reads HEAD and the list of changed
-//!    tracked files again.  A new commit, or a change in that list, stops
-//!    the publish before any commit or push.  A further edit of a file that
-//!    has changes already does not stop it.  Only `--allow-dirty --no-push`
-//!    can meet that case, since a push refuses changes.
+//!    the id in the app's wasm.  Then it compares HEAD and the lines of
+//!    `git status --porcelain --untracked-files=no` with their values
+//!    before the build.  A change of HEAD, or a change in those lines,
+//!    stops the publish before any commit or push.  A change that is undone
+//!    before the build ends passes this check, also for a push.  An edit
+//!    that leaves those lines the same passes it too.
 //! 3. Fetches the branch from the remote if it exists there.  Then adds the
 //!    newest [`KEPT_BUILDS`] builds: the new one, and the older ones from
 //!    the branch, byte for byte.  A build id the branch has ever published
