@@ -27,15 +27,33 @@
 //! ```
 //!
 //! Steps:
-//! 1. Refuses a push to a repo that is not the open repo, lloydmeta/stemyla
-//!    ([`refuse_foreign_push`]), so a fork's checkout never publishes.
-//!    Refuses to run with uncommitted changes (`--allow-dirty` overrides),
-//!    so every published site maps to a commit.  The build id is the
-//!    commit's 12-character hash, plus `-dirty-<unix seconds>` for a dirty
-//!    tree.  With `--skip-if-behind <branch>` (used by CI), publishes HEAD
-//!    only if it is that branch's tip on the remote, or a commit of the
-//!    branch newer than the published build, so a re-run of an old CI run
-//!    cannot roll the site back (see [`skip_reason`]).
+//! 1. Checks the content before the build.  A publish that pushes must put
+//!    on the open repo, lloydmeta/stemyla, only builds of public commits.
+//!    Each build must go on top of the open repo's own branch.  The checks
+//!    stop a mistake, such as a publish from a checkout of a fork, within
+//!    the limits below.  In this order:
+//!    * each fetch URL and each push URL of the remote names the open repo
+//!      ([`refuse_foreign_push`]);
+//!    * `--allow-dirty` is refused;
+//!    * uncommitted changes are refused, so every published site maps to a
+//!      commit;
+//!    * with `--skip-if-behind <branch>` (used by CI), HEAD is skipped
+//!      unless it is that branch's tip on the remote, or a commit of the
+//!      branch newer than the published build.  So a re-run of an old CI
+//!      run cannot roll the site back (see [`skip_reason`]);
+//!    * HEAD is on a branch at each push URL ([`refuse_private_head`]);
+//!    * the remote has the publish branch, or this clone has no local
+//!      branch of that name.  A local branch can hold a build of
+//!      `--no-push`.
+//!
+//!    `--no-push` runs only two of these checks: uncommitted changes,
+//!    which `--allow-dirty` turns off, and `--skip-if-behind`.  The limits:
+//!    the checks read the configured URLs, before git's `insteadOf`
+//!    rewrites.  The check of changes reads git's view of tracked files.
+//!    An untracked or ignored file can still change a build.  So can a
+//!    file marked skip-worktree or assume-unchanged, and config or
+//!    environment outside the repo.  The build id is the commit's
+//!    12-character hash.  A dirty tree adds `-dirty-<unix seconds>`.
 //! 2. `trunk build --release --public-url <url>v/<id>/` into
 //!    `target/pages/v/<id>`, with `STEMYLA_BUILD_ID=<id>` so the About menu
 //!    shows the id and links to its commit.  It removes Trunk's lock file
@@ -43,7 +61,12 @@
 //!    the wasm modules and loaders of the app and its three workers, no
 //!    lock file, the base and asset paths under the build's URL, the preloads of `app.js` and
 //!    `app_bg.wasm` and of no wasm-bindgen snippet (decision 0037), and
-//!    the id in the app's wasm.
+//!    the id in the app's wasm.  Then it compares HEAD and the lines of
+//!    `git status --porcelain --untracked-files=no` with their values
+//!    before the build.  A change of HEAD, or a change in those lines,
+//!    stops the publish before any commit or push.  A change that is undone
+//!    before the build ends passes this check, also for a push.  An edit
+//!    that leaves those lines the same passes it too.
 //! 3. Fetches the branch from the remote if it exists there.  Then adds the
 //!    newest [`KEPT_BUILDS`] builds: the new one, and the older ones from
 //!    the branch, byte for byte.  A build id the branch has ever published
@@ -58,7 +81,10 @@
 //!    `update-ref`), so the working tree, the index and the checked-out
 //!    branch are never touched and no hooks run.  Nothing is committed when
 //!    the result is identical to what is already published.
-//! 5. `git push <remote> <branch>` unless `--no-push`.
+//! 5. `git push <remote> <branch>` unless `--no-push`.  After `--no-push`,
+//!    [`publish`] gives a note ([`no_push_note`]).  The note holds the
+//!    command to push only for a clean tree.  The checks of the URLs, of
+//!    HEAD and of the local branch must also pass for a push.
 //!
 //! Only Cargo, Trunk and git are involved: no non-Rust build steps.
 
@@ -155,7 +181,12 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 /// it.
 #[cfg_attr(mutants, mutants::skip)]
 pub fn main(args: &[String]) -> Result<()> {
-    main_with(args, |o| publish(o, Path::new("."), run_trunk))
+    main_with(args, |o| {
+        if let Some(note) = publish(o, Path::new("."), run_trunk)? {
+            println!("{note}");
+        }
+        Ok(())
+    })
 }
 
 /// Parses `args`, and gives the options to `work`.  It gives the parse
@@ -167,22 +198,51 @@ pub fn main_with(args: &[String], work: impl FnOnce(Options) -> Result<()>) -> R
 /// Builds the web app of the git repo that holds the folder `start`,
 /// commits it to the branch, and pushes it.  `build` runs the Trunk
 /// command of [`trunk_command`].  The tests give a temporary repo, a local
-/// bare remote and a fake `build`.
-pub fn publish(o: Options, start: &Path, build: impl FnOnce(Command) -> Result<()>) -> Result<()> {
+/// bare remote and a fake `build`.  After `--no-push`, it gives the note
+/// for the person ([`no_push_note`]); else it gives `None`.
+pub fn publish(
+    o: Options,
+    start: &Path,
+    build: impl FnOnce(Command) -> Result<()>,
+) -> Result<Option<String>> {
     let repo = PathBuf::from(git(start, &["rev-parse", "--show-toplevel"])?);
     refuse_foreign_push(&repo, &o)?;
+    if o.push && o.allow_dirty {
+        bail!(
+            "xtask publish pushes only builds of public commits; --allow-dirty builds uncommitted changes, which are not public.  Pass --no-push with it to build them locally"
+        );
+    }
     let dirty = git(&repo, &["status", "--porcelain", "--untracked-files=no"])?;
     refuse_dirty(&dirty, o.allow_dirty)?;
     let head = git(&repo, &["rev-parse", "HEAD"])?;
     // Before the build, so an unreachable remote fails in seconds, not
     // minutes; `deploy` fetches again, in case another clone published since.
-    fetch_published(&repo, &o)?;
+    let remote_has_branch = fetch_published(&repo, &o)?;
     if let Some(source) = &o.skip_if_behind
         && let Some(why) = skip_reason(&repo, &o, source, &head)?
     {
         println!("not publishing {head}: {why}");
-        return Ok(());
+        return Ok(None);
     }
+    refuse_private_head(&repo, &o, &head)?;
+    let on_local_only_branch = !remote_has_branch && branch_commit(&repo, &o.branch).is_some();
+    if o.push && on_local_only_branch {
+        bail!(
+            "the remote {0} has no {1}, but this clone has a local {1}, which can hold builds that were never pushed (--no-push).  Delete it with `git branch -D {1}`, then publish again",
+            o.remote,
+            o.branch
+        );
+    }
+    let note = match o.push {
+        true => None,
+        false => Some(no_push_note(
+            &repo,
+            &o,
+            &head,
+            dirty.is_empty(),
+            on_local_only_branch,
+        )),
+    };
     let dirty_at = if dirty.is_empty() {
         None
     } else {
@@ -199,10 +259,17 @@ pub fn publish(o: Options, start: &Path, build: impl FnOnce(Command) -> Result<(
     println!("building the web app for {build_url} …");
     build(trunk_command(&repo, &build_url, &build_dir, &id))?;
     finish_build(&build_dir, &build_url, &id)?;
+    let head_now = git(&repo, &["rev-parse", "HEAD"])?;
+    let dirty_now = git(&repo, &["status", "--porcelain", "--untracked-files=no"])?;
+    if head_now != head || dirty_now != dirty {
+        bail!(
+            "HEAD or a tracked file changed during the build, so the build may not match the checks.  Publish again"
+        );
+    }
 
     let message = format!("Publish {id} at {}", o.public_url);
     deploy(&repo, &site, &o, &id, &message)?;
-    Ok(())
+    Ok(note)
 }
 
 /// The one GitHub repo that `xtask publish` pushes to.
@@ -257,6 +324,13 @@ pub fn push_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
     if !push.is_empty() {
         return Ok(push);
     }
+    fetch_urls(repo, remote)
+}
+
+/// The URLs that `git fetch <remote>` reads in `repo`: the remote's `url`
+/// values, else `remote` itself, as a URL or a path.  They are the URLs
+/// before git's `insteadOf` rewrites.
+pub fn fetch_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
     let fetch = config_values(repo, &format!("remote.{remote}.url"))?;
     if !fetch.is_empty() {
         return Ok(fetch);
@@ -264,23 +338,173 @@ pub fn push_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
     Ok(vec![remote.to_string()])
 }
 
-/// Refuses a publish that pushes to a URL that is not the open repo's
-/// ([`names_open_repo`]).  A fork's checkout must not push its own
-/// `gh-pages` branch.  `--no-push` has no push, so it passes.  It reads the
+/// Refuses a publish that pushes, when a push URL or a fetch URL of the
+/// remote is not the open repo's ([`names_open_repo`]).  A fork's checkout
+/// must not push its own `gh-pages` branch.  The fetch URL gives the parent
+/// of the new commit and the kept builds, so it must not bring the builds
+/// of another repo.  `--no-push` has no push, so it passes.  It reads the
 /// configured URLs, so it stops a mistake, not a person who rewrites them
 /// on purpose.
 pub fn refuse_foreign_push(repo: &Path, o: &Options) -> Result<()> {
     if !o.push {
         return Ok(());
     }
-    let urls = push_urls(repo, &o.remote)?;
-    if let Some(url) = urls.iter().find(|url| !names_open_repo(url)) {
+    if let Some(foreign) = foreign_url(repo, &o.remote)? {
         bail!(
-            "xtask publish pushes only to the open repo {OPEN_REPO}; the remote {} pushes to {url}.  A fork does not publish.  Pass --no-push to build and commit with no push",
+            "xtask publish pushes only to the open repo {OPEN_REPO}; the remote {} {foreign}.  A fork does not publish.  Pass --no-push to build and commit with no push",
             o.remote
         );
     }
     Ok(())
+}
+
+/// A URL of a remote that does not name the open repo, with its role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForeignUrl {
+    /// A push URL ([`push_urls`]).
+    Push(String),
+    /// A fetch URL ([`fetch_urls`]).
+    Fetch(String),
+}
+
+impl std::fmt::Display for ForeignUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ForeignUrl::Push(url) => write!(f, "pushes to {url}"),
+            ForeignUrl::Fetch(url) => write!(f, "fetches from {url}"),
+        }
+    }
+}
+
+/// The first URL of `remote` in `repo` that does not name the open repo
+/// (the first check of step 1 of the module doc), or `None`.  The push URLs come first, then
+/// the fetch URLs.
+pub fn foreign_url(repo: &Path, remote: &str) -> Result<Option<ForeignUrl>> {
+    let foreign = |urls: Vec<String>| urls.into_iter().find(|url| !names_open_repo(url));
+    if let Some(url) = foreign(push_urls(repo, remote)?) {
+        return Ok(Some(ForeignUrl::Push(url)));
+    }
+    Ok(foreign(fetch_urls(repo, remote)?).map(ForeignUrl::Fetch))
+}
+
+/// Whether `commit` is public at `url`: the tip of a branch of the repo at
+/// `url`, or an ancestor of one.  It lists the branches, and fetches their
+/// objects into `FETCH_HEAD` only, so no branch and no remote-tracking ref
+/// changes.  It fails when a git command fails.
+pub fn is_public_at(repo: &Path, url: &str, commit: &str) -> Result<bool> {
+    let listed = git(repo, &["ls-remote", "--heads", url])
+        .with_context(|| format!("could not list the branches of {url}"))?;
+    // "<object> TAB <ref>" per line.
+    let tips: Vec<(&str, &str)> = listed.lines().filter_map(|l| l.split_once('\t')).collect();
+    if tips.iter().any(|(tip, _)| *tip == commit) {
+        return Ok(true);
+    }
+    if tips.is_empty() {
+        return Ok(false);
+    }
+    let mut fetch = vec!["fetch", "--quiet", "--no-tags", "--refmap=", url];
+    fetch.extend(tips.iter().map(|(_, branch)| *branch));
+    git(repo, &fetch).with_context(|| format!("could not fetch the branches of {url}"))?;
+    for (tip, _) in &tips {
+        if is_ancestor(repo, commit, tip)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The first push URL of `o.remote` at which `head` is not public
+/// ([`is_public_at`]), or `None` when it is public at each.
+fn private_at(repo: &Path, o: &Options, head: &str) -> Result<Option<String>> {
+    for url in push_urls(repo, &o.remote)? {
+        if !is_public_at(repo, &url, head)? {
+            return Ok(Some(url));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuses a publish that pushes, when HEAD is not public at each push URL
+/// of the remote.  So the open repo holds the source of each build that it
+/// publishes.  `--no-push` has no push, so it passes.
+pub fn refuse_private_head(repo: &Path, o: &Options, head: &str) -> Result<()> {
+    if !o.push {
+        return Ok(());
+    }
+    if let Some(url) = private_at(repo, o, head)? {
+        bail!(
+            "xtask publish pushes only builds of public commits; HEAD {head} is on no branch of {url}.  Push it to a branch of the open repo first, or pass --no-push to build it locally"
+        );
+    }
+    Ok(())
+}
+
+/// The note that a publish with `--no-push` gives after its commit.  It
+/// gives the command to push the branch only when these checks pass:
+/// * each fetch URL and each push URL of the remote names the open repo
+///   ([`foreign_url`]);
+/// * the tree of the build is `clean`;
+/// * the build is not on top of a local branch that the remote lacks
+///   (`on_local_only_branch`);
+/// * `head` is public at each push URL.
+///
+/// When no push URL names the open repo, such as with `--remote .`, the
+/// build is local only.  Else the note says that the build must not go to
+/// the open repo.  A fetch URL of another repo gives that note, since the
+/// parent of the build can come from that repo.  A failed git command
+/// gives that note too, so it never stops the build.  The note uses the
+/// clean tree, not `--allow-dirty`: a build of a clean tree is the same
+/// with or without that option.
+pub fn no_push_note(
+    repo: &Path,
+    o: &Options,
+    head: &str,
+    clean: bool,
+    on_local_only_branch: bool,
+) -> String {
+    let foreign = foreign_url(repo, &o.remote);
+    let pushes_to_open_repo = push_urls(repo, &o.remote)
+        .map(|urls| urls.iter().any(|url| names_open_repo(url)))
+        .unwrap_or(true);
+    if let Ok(Some(ForeignUrl::Push(url))) = &foreign
+        && !pushes_to_open_repo
+    {
+        return format!(
+            "{0} holds a build that is local only: the remote {1} pushes to {url}, which is not the open repo {OPEN_REPO}",
+            o.branch, o.remote
+        );
+    }
+    let why = if let Ok(Some(url)) = &foreign {
+        Some(format!("the remote {} {url}", o.remote))
+    } else if let Err(err) = &foreign {
+        Some(format!(
+            "xtask publish could not read the URLs of {} ({err:#})",
+            o.remote
+        ))
+    } else if !clean {
+        Some("the build holds uncommitted changes".to_string())
+    } else if on_local_only_branch {
+        Some(format!(
+            "the remote {} has no {1}, so the build is on top of the local {1}, which can hold builds that were never pushed",
+            o.remote, o.branch
+        ))
+    } else {
+        match private_at(repo, o, head) {
+            Ok(None) => None,
+            Ok(Some(url)) => Some(format!("HEAD {head} is on no branch of {url}")),
+            Err(err) => Some(format!(
+                "xtask publish could not check the push URLs of {} ({err:#})",
+                o.remote
+            )),
+        }
+    };
+    match why {
+        None => format!("push later with: git push {} {}", o.remote, o.branch),
+        Some(why) => format!(
+            "{0} now holds a build that must not go to the open repo: {why}.  Delete it with `git branch -D {0}` before a publish that pushes",
+            o.branch
+        ),
+    }
 }
 
 /// The Trunk command that builds the app of `repo` for the build URL
@@ -323,8 +547,10 @@ pub fn remote_head(repo: &Path, remote: &str, branch: &str) -> Result<Option<Str
 }
 
 /// Updates the local publish branch from the remote, if the remote has it,
-/// so a branch published from another clone is built on, not over.
-fn fetch_published(repo: &Path, o: &Options) -> Result<()> {
+/// so a branch published from another clone is built on, not over.  Gives
+/// whether the remote has it.  The fetch is not forced, so it fails when
+/// the local branch holds a commit that the remote lacks.
+fn fetch_published(repo: &Path, o: &Options) -> Result<bool> {
     let published = remote_head(repo, &o.remote, &o.branch).with_context(|| {
         format!(
             "could not reach {} (for an offline local publish, pass --remote . with --no-push)",
@@ -332,13 +558,13 @@ fn fetch_published(repo: &Path, o: &Options) -> Result<()> {
         )
     })?;
     if published.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let refspec = format!("refs/heads/{0}:refs/heads/{0}", o.branch);
     git(repo, &["fetch", &o.remote, &refspec]).with_context(|| {
         format!("could not update the local {} from {} (has it diverged? compare with `git log {} {}/{}`)", o.branch, o.remote, o.branch, o.remote, o.branch)
     })?;
-    Ok(())
+    Ok(true)
 }
 
 /// Why `head` should not be published from CI, or `None` if it should.
@@ -346,8 +572,9 @@ fn fetch_published(repo: &Path, o: &Options) -> Result<()> {
 /// always `source`'s newest.  It is published when it is `source`'s tip on
 /// the remote (even after a force-push back to it), or when it is on
 /// `source` and no published build is a newer commit of `source`.  Builds
-/// of commits that are not on `source` (a preview published by hand) or
-/// that this clone does not have are not counted.  So an old re-run cannot
+/// of commits that are not on `source` or that this clone does not have
+/// are not counted.  Such a build can be a preview of another branch of the
+/// open repo, published by hand.  So an old re-run cannot
 /// roll the site back, and a commit is still published when the next one
 /// never is (its run failed, or it skipped CI).  Needs the full history of
 /// both branches.
@@ -443,7 +670,7 @@ fn require_full_history(repo: &Path) -> Result<()> {
 pub fn refuse_dirty(dirty: &str, allow_dirty: bool) -> Result<()> {
     if !dirty.is_empty() && !allow_dirty {
         bail!(
-            "uncommitted changes; commit them first so the site matches a commit (or pass --allow-dirty):\n{dirty}"
+            "uncommitted changes; commit them first so the site matches a commit (or pass --allow-dirty with --no-push to build them locally):\n{dirty}"
         );
     }
     Ok(())
@@ -763,10 +990,7 @@ pub fn deploy(
         )?;
         println!("pushed {} to {}", o.branch, o.remote);
     } else {
-        println!(
-            "not pushed (--no-push); push later with: git push {} {}",
-            o.remote, o.branch
-        );
+        println!("not pushed (--no-push)");
     }
     Ok(commit)
 }

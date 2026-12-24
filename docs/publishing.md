@@ -8,19 +8,30 @@ The page is static, so a `gh-pages` branch serves it.  One command builds it for
 cargo run -p xtask --release -- publish        # for https://<user>.github.io/stemyla/ or <custom domain>/stemyla/
 ```
 
-It refuses to run with uncommitted changes, so every published version names the commit it was built from.  It commits through a temporary git index, so your checkout is never switched or touched.  Options:
+It refuses to run with uncommitted changes to tracked files, so every published version names the commit it was built from.  It commits through a temporary git index, so your checkout is never switched or touched.  Options:
 
 * `--public-url /other-path/`: build for a different path.
-* `--no-push`: commit locally only.
+* `--no-push`: commit locally only.  It prints the command to push only for a clean tree.  The checks below of the URLs, of HEAD and of the local `gh-pages` must also pass for a push.  With `--remote .`, it says that the build is local only.
 * `--remote <name>`, `--branch <name>`: where to publish.  `publish` reads the remote before it builds; to publish locally with no network, pass `--remote . --no-push`.
-* `--allow-dirty`: publish uncommitted changes, with a build id that says so.
+* `--allow-dirty`: build uncommitted changes, with a build id that says so.  It works only with `--no-push`, for a local look: a publish that pushes refuses it.
 * `--skip-if-behind <branch>`: publish only the tip of that branch, or a commit of it no older than the newest published build of that branch.
 
-`publish` pushes only to the open repo.  It refuses a push when a URL of the remote is not `lloydmeta/stemyla` on GitHub, so a fork's checkout does not publish.  It reads the remote's configured URLs (`pushurl`, else `url`), before git's `insteadOf` rewrites.  `--no-push` has no push, so it takes any remote.
+`publish` pushes to the open repo only builds of public commits, on top of the open repo's own `gh-pages`.  These checks stop a mistake, such as a publish from a checkout of a fork.  Before the build, a publish that pushes refuses:
+
+* a push URL or a fetch URL of the remote that is not `lloydmeta/stemyla` on GitHub.  It reads the configured URLs (`pushurl` and `url`), before git's `insteadOf` rewrites;
+* `--allow-dirty`, and uncommitted changes to tracked files;
+* a HEAD that no branch holds at a push URL of the remote.  A commit of any pushed branch passes, so a preview of a pushed branch still publishes;
+* a local `gh-pages` when the remote has none, since it can hold a build of `--no-push`.  Delete the local branch, then publish again.
+
+After the build, `publish` compares HEAD and the lines of `git status --porcelain --untracked-files=no` with their values before the build.  A change of HEAD, or a change in those lines, stops it before any commit or push.  A change that is undone before the build ends passes this check, also for a push.  An edit that leaves those lines the same passes it too.
+
+The check of changes reads git's view of tracked files.  An untracked or ignored file can still change a build.  So can a file marked skip-worktree or assume-unchanged, and config or environment outside the repo.
+
+`--no-push` has no push, so it takes any remote.  It skips these checks, but not the check of uncommitted changes, which `--allow-dirty` turns off.
 
 Its steps are in the module docs of `xtask/src/publish.rs`.
 
-Each build goes in its own folder, `v/<id>/`, named after its commit, and is never changed.  The About menu shows the id, linked to its commit on GitHub.  The link gives a 404 until that commit is pushed, because `publish` pushes only `gh-pages`.  A build that `publish` did not make shows "unpublished build".  Only the root `index.html` and `og.png` change.  The page is a copy of the newest build's page, whose `<base href>` points into that build's folder.  So a browser that keeps old JavaScript in its cache never pairs it with a newer build's wasm.  The branch keeps the newest 3 builds.  `publish` needs the full history of `gh-pages`, so never squash or rewrite that branch (GIT-3).
+Each build goes in its own folder, `v/<id>/`, named after its commit, and is never changed.  The About menu shows the id, linked to its commit on GitHub.  The link gives a 404 when GitHub does not hold that commit, such as for a build of `--no-push` of a commit on no branch.  A build that `publish` did not make shows "unpublished build".  Only the root `index.html` and `og.png` change.  The page is a copy of the newest build's page, whose `<base href>` points into that build's folder.  So a browser that keeps old JavaScript in its cache never pairs it with a newer build's wasm.  The branch keeps the newest 3 builds.  `publish` needs the full history of `gh-pages`, so never squash or rewrite that branch (GIT-3).
 
 In the open repo, lloydmeta/stemyla, CI publishes the pushed commit on a push to `main`, after every other CI job passes, the Safari tests included.  It passes `--skip-if-behind main`, so a re-run of an old run cannot roll the site back.  A fork's CI skips the jobs `macos` and `publish`.
 

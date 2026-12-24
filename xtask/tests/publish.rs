@@ -7,9 +7,10 @@ use std::process::Command;
 use xtask::brand;
 use xtask::publish::{
     CopiedBuild, KEPT_BUILDS, OPEN_REPO, Options, Prepared, TRUNK_LOCK, build_id, check_build,
-    check_build_id, check_id, check_kept_builds, commit_dir, deploy, finish_build, kept_ids,
-    main_with, names_open_repo, parse_versions, preloads_app, prepare_site, publish, refuse_dirty,
-    remote_head, remove_trunk_lock, run_trunk, skip_reason, snippet_preloads, trunk_command,
+    check_build_id, check_id, check_kept_builds, commit_dir, deploy, finish_build, is_public_at,
+    kept_ids, main_with, names_open_repo, no_push_note, parse_versions, preloads_app, prepare_site,
+    publish, refuse_dirty, remote_head, remove_trunk_lock, run_trunk, skip_reason,
+    snippet_preloads, trunk_command,
 };
 
 /// A committer identity, and no user or system git config (which may sign
@@ -1022,7 +1023,9 @@ fn uncommitted_changes_stop_a_publish_unless_allowed() {
     assert!(
         refused.as_ref().is_err_and(|err| {
             let text = err.to_string();
-            text.starts_with("uncommitted changes;") && text.ends_with(dirty)
+            text.starts_with("uncommitted changes;")
+                && text.contains("(or pass --allow-dirty with --no-push to build them locally)")
+                && text.ends_with(dirty)
         }),
         "{refused:?}"
     );
@@ -1102,7 +1105,9 @@ fn no_trunk(_: Command) -> anyhow::Result<()> {
 
 /// Review round 3 of M2 (3-3): the whole publish, with a fake Trunk, to a
 /// local bare remote.  The lock file and an old site tree never reach the
-/// branch.
+/// branch.  Case 1 of the publish guard (the plan
+/// `publish-guard-content.md` names cases 1 to 13): the clean tip of the
+/// remote's `main` publishes.
 #[test]
 fn publish_builds_finishes_commits_and_pushes() {
     let root = scratch("publish-all");
@@ -1128,31 +1133,650 @@ fn publish_builds_finishes_commits_and_pushes() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Case 5: an uncommitted change is not public, so a publish that pushes
+/// refuses it, also with `--allow-dirty`.  `--allow-dirty` with a clean
+/// tree is refused too.  `--no-push` still builds the change, with no push
+/// hint.
 #[test]
 fn publish_refuses_uncommitted_changes_before_the_build() {
     let root = scratch("publish-dirty");
     let (r, remote) = clean_repo_and_remote(&root);
-    std::fs::write(r.join("README.md"), "beachape\n").unwrap();
-
-    let refused = publish(to_origin(), &r, no_trunk);
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|err| err.to_string().starts_with("uncommitted changes;")),
-        "{refused:?}"
-    );
-
-    let allowed = Options {
+    let allowed = || Options {
         allow_dirty: true,
         ..to_origin()
     };
-    let published = publish(allowed, &r, fake_trunk);
-    assert!(published.is_ok(), "{published:?}");
-    let versions = git(&remote, &["show", "gh-pages:v/VERSIONS"]);
+
+    let clean = refused_before_the_build(allowed(), &r, &[&remote]);
+    assert!(clean.contains("--allow-dirty"), "a clean tree: {clean}");
+
+    std::fs::write(r.join("README.md"), "beachape\n").unwrap();
+    let dirty = refused_before_the_build(to_origin(), &r, &[&remote]);
+    assert!(dirty.starts_with("uncommitted changes;"), "{dirty}");
+    let dirty_allowed = refused_before_the_build(allowed(), &r, &[&remote]);
+    assert!(dirty_allowed.contains("--allow-dirty"), "{dirty_allowed}");
+
+    let local = Options {
+        push: false,
+        ..allowed()
+    };
+    let note = note_of(publish(local, &r, fake_trunk));
+    let versions = git(&r, &["show", "gh-pages:v/VERSIONS"]);
     assert!(versions.contains("-dirty-"), "{versions}");
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(
+        is_no_push_hint(&note) && note.contains("uncommitted changes"),
+        "{note}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The note of a publish with `--no-push` that passed.
+fn note_of(published: anyhow::Result<Option<String>>) -> String {
+    assert!(
+        matches!(published, Ok(Some(_))),
+        "no note of a passed --no-push publish: {published:?}"
+    );
+    published.ok().flatten().unwrap_or_default()
+}
+
+/// Whether `note` says that the build must not go to the open repo, and
+/// gives no command to push it.
+fn is_no_push_hint(note: &str) -> bool {
+    !note.contains("push later") && note.contains("must not go to the open repo")
+}
+
+/// Options of `--no-push` to `origin`.
+fn local_to_origin() -> Options {
+    Options {
+        push: false,
+        ..to_origin()
+    }
+}
+
+/// The refs of the bare repo `bare`, each with its commit.
+fn refs(bare: &Path) -> String {
+    git(bare, &["for-each-ref", "--format=%(objectname) %(refname)"])
+}
+
+/// Runs a publish with `o` in `r` that the guard must refuse before the
+/// build, and gives its error.  It checks that no build ran and that no
+/// repo of `bare` changed.
+fn refused_before_the_build(o: Options, r: &Path, bare: &[&Path]) -> String {
+    let before: Vec<String> = bare.iter().map(|b| refs(b)).collect();
+    let built = std::cell::Cell::new(false);
+    let result = publish(o, r, |trunk| {
+        built.set(true);
+        fake_trunk(trunk)
+    });
+    let after: Vec<String> = bare.iter().map(|b| refs(b)).collect();
+    assert!(result.is_err(), "the publish passed: {result:?}");
+    assert!(!built.get(), "the build ran before the refusal");
+    assert_eq!(after, before, "a bare repo changed");
+    format!("{:#}", result.unwrap_err())
+}
+
+/// Makes a commit on top of HEAD in `r` that no branch holds, and checks
+/// it out.  Gives the commit.
+fn detach_on_a_new_commit(r: &Path) -> String {
+    let side = git(
+        r,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-m",
+            "lloyd's side commit",
+        ],
+    );
+    git(r, &["checkout", "-q", "--detach", &side]);
+    side
+}
+
+/// The refusal of rule 4 for `head` at the push URL `url`.
+fn not_public(head: &str, url: &str) -> String {
+    format!("HEAD {head} is on no branch of {url}")
+}
+
+/// Case 2: an older commit of `main` is public, so it publishes, on top
+/// of the remote's gh-pages.
+#[test]
+fn publish_takes_an_older_commit_of_main() {
+    let root = scratch("publish-older");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let older = git(&r, &["rev-parse", "HEAD"]);
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&r, &["push", "-q", remote.to_str().unwrap(), "main"]);
+    let newer = git(&r, &["rev-parse", "HEAD"]);
+    let tip = publish(to_origin(), &r, fake_trunk);
+    assert!(tip.is_ok(), "{tip:?}");
+    git(&r, &["checkout", "-q", "--detach", &older]);
+
+    let published = publish(to_origin(), &r, fake_trunk);
+    assert!(published.is_ok(), "{published:?}");
+    assert_eq!(
+        git(&remote, &["show", "gh-pages:v/VERSIONS"]),
+        format!("{}\n{}", &older[..12], &newer[..12])
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 3: the tip of another branch of the open repo publishes, so a
+/// preview of a pushed branch stays.
+#[test]
+fn publish_takes_the_tip_of_another_branch() {
+    let root = scratch("publish-preview");
+    let (r, remote) = clean_repo_and_remote(&root);
+    git(&r, &["checkout", "-q", "-b", "acme-preview"]);
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "preview"]);
+    git(
+        &r,
+        &["push", "-q", remote.to_str().unwrap(), "acme-preview"],
+    );
+    let head = git(&r, &["rev-parse", "HEAD"]);
+
+    let published = publish(to_origin(), &r, fake_trunk);
+    assert!(published.is_ok(), "{published:?}");
+    assert_eq!(git(&remote, &["show", "gh-pages:v/VERSIONS"]), head[..12]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A commit is public at a URL only when a branch there holds it.  A URL
+/// that git cannot read fails the check.
+#[test]
+fn a_commit_is_public_only_where_a_branch_holds_it() {
+    let root = scratch("public-at");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let empty = root.join("empty.git");
+    std::fs::create_dir_all(&empty).unwrap();
+    git(&empty, &["init", "-q", "--bare"]);
+    let first = git(&r, &["rev-parse", "HEAD"]);
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&r, &["push", "-q", remote.to_str().unwrap(), "main"]);
+    let side = detach_on_a_new_commit(&r);
+    let at = |url: &str, commit: &str| is_public_at(&r, url, commit).map_err(|err| err.to_string());
+
+    assert_eq!(at(OPEN_REPO_URL, &first), Ok(true), "an ancestor of a tip");
+    assert_eq!(at(OPEN_REPO_URL, &side), Ok(false), "on no branch");
+    assert_eq!(at(empty.to_str().unwrap(), &first), Ok(false), "no branch");
+    let nowhere = root.join("nowhere.git");
+    let failed = at(nowhere.to_str().unwrap(), &first);
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|err| err.starts_with("could not list the branches of")),
+        "{failed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 4: a commit on no branch of the open repo is not public.
+#[test]
+fn publish_refuses_a_commit_on_no_branch() {
+    let root = scratch("publish-side");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let side = detach_on_a_new_commit(&r);
+
+    let refused = refused_before_the_build(to_origin(), &r, &[&remote]);
+    assert!(
+        refused.contains(&not_public(&side, OPEN_REPO_URL)),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 6: the parent of the new commit and the kept builds come from the
+/// fetch URL, so a fetch URL of another repo is refused, though the push
+/// URL is the open repo's.
+#[test]
+fn publish_refuses_a_fetch_url_of_another_repo() {
+    let root = scratch("publish-fetch-url");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let acme = root.join("acme.git");
+    std::fs::create_dir_all(&acme).unwrap();
+    git(&acme, &["init", "-q", "--bare"]);
+    git(&r, &["push", "-q", acme.to_str().unwrap(), "main"]);
+    let acme_url = "https://github.com/acme/stemyla.git";
+    remote_as(&r, "mixed", acme_url, &acme);
+    git(&r, &["remote", "set-url", "--push", "mixed", OPEN_REPO_URL]);
+    let mixed = Options {
+        remote: "mixed".into(),
+        ..to_origin()
+    };
+
+    let refused = refused_before_the_build(mixed, &r, &[&remote, &acme]);
+    assert!(
+        refused.starts_with(&format!(
+            "xtask publish pushes only to the open repo {OPEN_REPO}; the remote mixed fetches from {acme_url}"
+        )),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 7: a push goes to each push URL, so HEAD must be public at each.
+/// Here both URLs name the open repo, and git sends them to two bare
+/// repos.  HEAD is the tip of `main` in one, and newer than `main` in the
+/// other.
+#[test]
+fn publish_refuses_a_commit_that_one_push_url_lacks() {
+    let root = scratch("publish-two-urls");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let mirror = root.join("mirror.git");
+    std::fs::create_dir_all(&mirror).unwrap();
+    git(&mirror, &["init", "-q", "--bare"]);
+    git(&r, &["push", "-q", mirror.to_str().unwrap(), "main"]);
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&r, &["push", "-q", remote.to_str().unwrap(), "main"]);
+    let head = git(&r, &["rev-parse", "HEAD"]);
+    let ssh_url = "git@github.com:lloydmeta/stemyla.git";
+    git(&r, &["remote", "add", "both", OPEN_REPO_URL]);
+    git(
+        &r,
+        &["config", "--add", "remote.both.pushurl", OPEN_REPO_URL],
+    );
+    git(&r, &["config", "--add", "remote.both.pushurl", ssh_url]);
+    let rewrite = format!("url.{}.insteadOf", mirror.to_str().unwrap());
+    git(&r, &["config", "--add", &rewrite, ssh_url]);
+    let both = Options {
+        remote: "both".into(),
+        ..to_origin()
+    };
+
+    let refused = refused_before_the_build(both, &r, &[&remote, &mirror]);
+    assert!(refused.contains(&not_public(&head, ssh_url)), "{refused}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 8: a local `gh-pages` that the remote lacks can hold a build of
+/// `--no-push`, so a publish that pushes refuses to build on it.
+#[test]
+fn publish_refuses_a_local_branch_that_the_remote_lacks() {
+    let root = scratch("publish-local-branch");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let built = publish(local_to_origin(), &r, fake_trunk);
+    assert!(built.is_ok(), "{built:?}");
+
+    let refused = refused_before_the_build(to_origin(), &r, &[&remote]);
+    assert!(
+        refused.contains("the remote origin has no gh-pages, but this clone has a local gh-pages")
+            && refused.contains("git branch -D gh-pages"),
+        "{refused}"
+    );
+
+    // When the remote has gh-pages, a local commit of --no-push on top of
+    // it stops the fetch of the published branch, which is not forced.
+    git(&r, &["branch", "-D", "gh-pages"]);
+    let published = publish(to_origin(), &r, fake_trunk);
+    assert!(published.is_ok(), "{published:?}");
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&r, &["push", "-q", remote.to_str().unwrap(), "main"]);
+    let local_on_top = publish(local_to_origin(), &r, fake_trunk);
+    assert!(local_on_top.is_ok(), "{local_on_top:?}");
+    let diverged = refused_before_the_build(to_origin(), &r, &[&remote]);
+    assert!(
+        diverged.contains("could not update the local gh-pages from origin"),
+        "{diverged}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 9: the check asks the remote, not a local branch of the same name.
+#[test]
+fn publish_refuses_a_local_commit_of_main() {
+    let root = scratch("publish-local-main");
+    let (r, remote) = clean_repo_and_remote(&root);
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "not pushed"]);
+    let head = git(&r, &["rev-parse", "HEAD"]);
+
+    let refused = refused_before_the_build(to_origin(), &r, &[&remote]);
+    assert!(
+        refused.contains(&not_public(&head, OPEN_REPO_URL)),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 10: `--no-push` builds a commit on no branch, and gives no hint to
+/// push it.
+#[test]
+fn a_local_publish_of_a_private_commit_gives_no_push_hint() {
+    let root = scratch("publish-local-side");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let side = detach_on_a_new_commit(&r);
+
+    let note = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert_eq!(git(&r, &["show", "gh-pages:v/VERSIONS"]), side[..12]);
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(
+        is_no_push_hint(&note) && note.contains(&not_public(&side, OPEN_REPO_URL)),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 1 (1-4, 1-5): with no gh-pages on the remote, a second
+/// `--no-push` builds on the local gh-pages of the first, as rule 5 does not
+/// run.  That local branch holds a build of a commit on no branch.  So the
+/// note of the second build gives no push hint, though its HEAD is public.
+#[test]
+fn a_local_publish_on_a_local_only_branch_gives_no_push_hint() {
+    let root = scratch("publish-local-stack");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let tip = git(&r, &["rev-parse", "HEAD"]);
+    let side = detach_on_a_new_commit(&r);
+    let first = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert!(is_no_push_hint(&first), "{first}");
+    git(&r, &["checkout", "-q", "main"]);
+
+    let second = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert_eq!(
+        git(&r, &["show", "gh-pages:v/VERSIONS"]),
+        format!("{}\n{}", &tip[..12], &side[..12])
+    );
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(
+        is_no_push_hint(&second) && second.contains("the remote origin has no gh-pages"),
+        "{second}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 1 (1-2): a push URL that git cannot read does not stop a
+/// `--no-push` build.  When the URL names the open repo, the note says that
+/// it could not be checked.  A push URL `no_push` makes the build local
+/// only.
+#[test]
+fn a_local_publish_with_a_push_url_that_git_cannot_read_still_builds() {
+    let root = scratch("publish-local-no-push-url");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let ssh_url = "git@github.com:lloydmeta/stemyla.git";
+    git(&r, &["remote", "set-url", "--push", "origin", ssh_url]);
+    let nowhere = format!("url.{}.insteadOf", root.join("nowhere.git").display());
+    git(&r, &["config", "--add", &nowhere, ssh_url]);
+    let head = git(&r, &["rev-parse", "HEAD"]);
+
+    let note = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert_eq!(git(&r, &["show", "gh-pages:v/VERSIONS"]), head[..12]);
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(
+        is_no_push_hint(&note) && note.contains("could not check the push URLs of origin"),
+        "{note}"
+    );
+
+    git(&r, &["branch", "-D", "gh-pages"]);
+    git(&r, &["remote", "set-url", "--push", "origin", "no_push"]);
+    let note = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert!(
+        !note.contains("push later") && note.contains("local only"),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 2 (2-1): a `--no-push` through a remote that fetches from
+/// another repo builds on that repo's gh-pages.  So its note gives no push
+/// hint, though the push URL is the open repo's.
+#[test]
+fn a_local_publish_that_fetches_from_another_repo_gives_no_push_hint() {
+    let root = scratch("publish-local-fetch-url");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let acme = root.join("acme.git");
+    std::fs::create_dir_all(&acme).unwrap();
+    git(&acme, &["init", "-q", "--bare"]);
+    let acme_url = "https://github.com/acme/stemyla.git";
+    remote_as(&r, "acme", acme_url, &acme);
+    let side = detach_on_a_new_commit(&r);
+    let acme_only = Options {
+        remote: "acme".into(),
+        ..local_to_origin()
+    };
+    let built = publish(acme_only, &r, fake_trunk);
+    assert!(built.is_ok(), "{built:?}");
+    git(&r, &["push", "-q", "acme", "gh-pages"]);
+    git(&r, &["branch", "-D", "gh-pages"]);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["remote", "add", "mixed", acme_url]);
+    git(&r, &["remote", "set-url", "--push", "mixed", OPEN_REPO_URL]);
+    let mixed = Options {
+        remote: "mixed".into(),
+        ..local_to_origin()
+    };
+
+    let note = note_of(publish(mixed, &r, fake_trunk));
+    assert!(
+        git(&r, &["show", "gh-pages:v/VERSIONS"]).contains(&side[..12]),
+        "the build is on top of the gh-pages of acme"
+    );
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    assert!(
+        is_no_push_hint(&note)
+            && note.contains(&format!("the remote mixed fetches from {acme_url}")),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 2 (2-1): when git cannot read the URLs of the remote, the
+/// note gives no push hint.
+#[test]
+fn a_note_with_urls_that_git_cannot_read_gives_no_push_hint() {
+    let root = scratch("note-no-urls");
+    let missing = root.join("lloyd-has-no-repo-here");
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    let note = no_push_note(
+        &missing,
+        &local_to_origin(),
+        head,
+        /* clean= */ true,
+        /* on_local_only_branch= */ false,
+    );
+    assert!(
+        is_no_push_hint(&note) && note.contains("could not read the URLs of origin"),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 3 (3-2): a push URL of the open repo and a push URL `.`
+/// together are not "local only", since a push sends the build to the open
+/// repo too.
+#[test]
+fn a_local_publish_with_one_foreign_push_url_gives_no_push_hint() {
+    let root = scratch("publish-local-two-push-urls");
+    let (r, _) = clean_repo_and_remote(&root);
+    git(
+        &r,
+        &["config", "--add", "remote.origin.pushurl", OPEN_REPO_URL],
+    );
+    git(&r, &["config", "--add", "remote.origin.pushurl", "."]);
+    detach_on_a_new_commit(&r);
+
+    let note = note_of(publish(local_to_origin(), &r, fake_trunk));
+    assert!(
+        is_no_push_hint(&note) && note.contains("the remote origin pushes to ."),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 3 (3-3): `--allow-dirty` on a clean tree makes the same
+/// build, so the note gives the push hint.
+#[test]
+fn a_local_publish_of_a_clean_tree_with_allow_dirty_gives_the_push_hint() {
+    let root = scratch("publish-local-clean-allow-dirty");
+    let (r, _) = clean_repo_and_remote(&root);
+    let allowed = Options {
+        allow_dirty: true,
+        ..local_to_origin()
+    };
+
+    let note = publish(allowed, &r, fake_trunk).map_err(|err| err.to_string());
+    assert_eq!(
+        note,
+        Ok(Some(
+            "push later with: git push origin gh-pages".to_string()
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 3 (3-1): an edit of a tracked file, or a commit, while the
+/// build runs stops the publish before its commit and its push.
+#[test]
+fn a_change_during_the_build_stops_the_publish() {
+    let root = scratch("publish-change-during-build");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let edit = |trunk: Command| {
+        fake_trunk(trunk)?;
+        std::fs::write(r.join("README.md"), "beachape\n")?;
+        Ok(())
+    };
+    let commit = |trunk: Command| {
+        fake_trunk(trunk)?;
+        git(&r, &["commit", "-q", "--allow-empty", "-m", "acme"]);
+        Ok(())
+    };
+    let before = refs(&remote);
+    let changed = "HEAD or a tracked file changed during the build";
+
+    let edited = publish(to_origin(), &r, edit).map_err(|err| err.to_string());
+    assert!(
+        edited.as_ref().is_err_and(|err| err.starts_with(changed)),
+        "an edit: {edited:?}"
+    );
+    git(&r, &["checkout", "-q", "--", "README.md"]);
+    let committed = publish(to_origin(), &r, commit).map_err(|err| err.to_string());
+    assert!(
+        committed
+            .as_ref()
+            .is_err_and(|err| err.starts_with(changed)),
+        "a commit: {committed:?}"
+    );
+    assert_eq!(refs(&remote), before, "the bare repo changed");
+    assert_eq!(git(&r, &["branch", "--list", "gh-pages"]), "");
+
+    git(&r, &["reset", "-q", "--hard", "HEAD~1"]);
+    let local = publish(local_to_origin(), &r, edit).map_err(|err| err.to_string());
+    assert!(
+        local.as_ref().is_err_and(|err| err.starts_with(changed)),
+        "an edit with --no-push: {local:?}"
+    );
+    assert_eq!(git(&r, &["branch", "--list", "gh-pages"]), "");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review rounds 4 and 5 (4-1, 5-2): a further edit of a file that has
+/// changes already, while the build runs, never gives the push hint.  A
+/// stricter check after the build can stop the publish with an error.
+#[test]
+fn a_further_edit_of_a_changed_file_never_gives_the_push_hint() {
+    let root = scratch("publish-further-edit");
+    let (r, remote) = clean_repo_and_remote(&root);
+    std::fs::write(r.join("README.md"), "beachape\n").unwrap();
+    let edit_again = |trunk: Command| {
+        fake_trunk(trunk)?;
+        std::fs::write(r.join("README.md"), "acme\n")?;
+        Ok(())
+    };
+    let allowed = Options {
+        allow_dirty: true,
+        ..local_to_origin()
+    };
+
+    let published = publish(allowed, &r, edit_again);
+    assert!(
+        published.as_ref().map_or(true, |note| note
+            .as_deref()
+            .is_some_and(|note| is_no_push_hint(note) && note.contains("uncommitted changes"))),
+        "{published:?}"
+    );
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 1 (1-10): the offline publish with `--remote .` gives no
+/// command to push, since its build is local only.
+#[test]
+fn an_offline_publish_gives_no_push_hint() {
+    let root = scratch("publish-offline-note");
+    let (r, _) = clean_repo_and_remote(&root);
+    let offline = Options {
+        remote: ".".into(),
+        ..local_to_origin()
+    };
+
+    let note = note_of(publish(offline, &r, fake_trunk));
+    assert!(
+        !note.contains("push later") && note.contains("local only"),
+        "{note}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review round 1 (1-3): a clone that does not have the newest `main` still
+/// publishes an older commit of it, since the check fetches the branch tips.
+/// A fetch by URL moves no remote-tracking ref, also with no `--refmap=`.
+/// So the assert on the refs is a guard only.
+#[test]
+fn a_stale_clone_publishes_an_older_commit_of_main() {
+    let root = scratch("publish-stale");
+    let (r, remote) = clean_repo_and_remote(&root);
+    let older = git(&r, &["rev-parse", "HEAD"]);
+    let other = root.join("other");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--branch",
+            "main",
+            remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    let newer = git(&other, &["rev-parse", "HEAD"]);
+    git(&r, &["update-ref", "refs/remotes/origin/main", &older]);
+
+    let local_refs = |r: &Path| git(r, &["for-each-ref", "--format=%(objectname) %(refname)"]);
+    let before = local_refs(&r);
+    let public = is_public_at(&r, OPEN_REPO_URL, &older).map_err(|err| err.to_string());
+    assert_eq!(public, Ok(true));
+    assert_eq!(
+        local_refs(&r),
+        before,
+        "a branch or a remote-tracking ref moved"
+    );
+    assert_ne!(older, newer);
+
+    let published = publish(to_origin(), &r, fake_trunk);
+    assert!(published.is_ok(), "{published:?}");
+    assert_eq!(git(&remote, &["show", "gh-pages:v/VERSIONS"]), older[..12]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Case 11: `--no-push` of a clean commit of `main` gives the push hint.
+#[test]
+fn a_local_publish_of_a_public_commit_gives_the_push_hint() {
+    let root = scratch("publish-local-main-tip");
+    let (r, remote) = clean_repo_and_remote(&root);
+
+    let note = publish(local_to_origin(), &r, fake_trunk).map_err(|err| err.to_string());
+    assert_eq!(
+        note,
+        Ok(Some(
+            "push later with: git push origin gh-pages".to_string()
+        ))
+    );
+    assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Cases 13 and 12: with `--skip-if-behind main`, a HEAD on no branch of
+/// the remote is skipped with `Ok`, before the check that HEAD is public.
+/// Then the tip of `main` publishes.
 #[test]
 fn publish_skips_a_commit_that_is_not_on_the_source_branch() {
     let root = scratch("publish-behind");
@@ -1327,6 +1951,9 @@ fn publish_pushes_only_to_the_open_repo() {
     assert_eq!(git(&remote, &["branch", "--list", "gh-pages"]), "");
     assert!(!git(&r, &["show", "gh-pages:v/VERSIONS"]).is_empty());
 
+    // The open remote has no gh-pages, so a push does not build on the
+    // local one of --no-push.
+    git(&r, &["branch", "-D", "gh-pages"]);
     let published = publish(to_origin(), &r, fake_trunk);
     assert!(published.is_ok(), "{published:?}");
     assert_eq!(
