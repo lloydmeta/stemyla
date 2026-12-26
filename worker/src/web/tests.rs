@@ -2531,6 +2531,12 @@ async fn a_stored_encode_outside_saves_or_malformed_is_refused() {
                 Some(why.as_str()),
                 "{wav_path} to {out:?}"
             );
+            // So the page knows which encode the worker refused.
+            assert_eq!(
+                field(&errors[0], "path").as_string().as_deref(),
+                out,
+                "{kind}: {wav_path} to {out:?}: the refusal names its output"
+            );
             assert!(sent(kind).is_empty(), "{kind}: {wav_path} to {out:?}");
             assert_eq!(
                 read_at(wav_path).await,
@@ -2538,6 +2544,26 @@ async fn a_stored_encode_outside_saves_or_malformed_is_refused() {
                 "{wav_path} to {out:?}: the worker removed nothing"
             );
         }
+    }
+}
+
+/// The refusal of a stored encode that the worker cannot read names its
+/// output too.  A refused request with no output names none.
+#[wasm_bindgen_test]
+async fn the_refusal_of_a_malformed_encode_names_its_output() {
+    for (out, want) in [
+        (Some("encodes/bass.flac".into()), Some("encodes/bass.flac")),
+        (Some(5.into()), None),
+        (None, None),
+    ] {
+        fresh().await;
+        // With no `rate` and no `frames`.
+        let mut fields = vec![("type", "flac".into()), ("wav", SAVE_WAV.into())];
+        fields.extend(out.map(|out| ("out", out)));
+        handle(message(&fields)).await;
+        let errors = sent("error");
+        assert_eq!(errors.len(), 1, "{want:?}");
+        assert_eq!(field(&errors[0], "path").as_string().as_deref(), want);
     }
 }
 
@@ -3602,7 +3628,7 @@ async fn a_storage_failure_ends_the_separation_with_unstored() {
     let ended = separate_song(&mut net, fake_demixer(), Some(SESSION), now_s()).await;
     let record = stop_sync_spy();
     assert_eq!(record, [["whole"; 6].join(" "), "refused".into()].join(" "));
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     let run = fake_run();
     let first = run
         .segment_after
@@ -3645,7 +3671,7 @@ async fn a_refused_header_at_the_end_sends_unstored() {
         "every write up to the refused one: {record}"
     );
     assert!(record.ends_with("refused"), "{record}");
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     let mut want = whole_run(&run, "stored");
     want.pop();
     want.push("unstored".into());
@@ -3668,7 +3694,7 @@ async fn a_failed_open_sends_only_unstored() {
     fresh().await;
     let mut net = FakeNetwork { fail_at: None };
     let ended = separate_song(&mut net, fake_demixer(), Some(SESSION), now_s()).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     assert_eq!(reply_types(), ["unstored"], "no error, done or progress");
     let text = field(&sent("unstored")[0], "text")
         .as_string()
@@ -3695,7 +3721,7 @@ async fn a_network_failure_removes_the_part_files() {
         fail_at: Some(fail_at),
     };
     let ended = separate_song(&mut net, fake_demixer(), Some(SESSION), now_s()).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     let mut want = chunk_replies(&run, fail_at, "stored");
     want.push("error".into());
     assert!(want.contains(&"stored".to_string()), "{want:?}");
@@ -4136,7 +4162,7 @@ async fn a_missing_mix_file_ends_with_unstored() {
     fresh().await;
     plant_folder(SESSION).await;
     let ended = fake_separation(stored_mix(FAKE_FRAMES), Some(SESSION)).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     assert_eq!(reply_types(), ["unstored"], "no error, done or progress");
     let text = field(&sent("unstored")[0], "text")
         .as_string()
@@ -4155,7 +4181,7 @@ async fn a_mix_file_of_the_wrong_size_ends_with_unstored() {
         fresh().await;
         plant_at(MIX_PATH, &mix_file(&fake_mix())).await;
         let ended = fake_separation(stored_mix(frames), Some(SESSION)).await;
-        reply_to(kind::SEPARATE, ended);
+        reply_to(kind::SEPARATE, None, ended);
         assert_eq!(
             reply_types(),
             ["unstored"],
@@ -4225,7 +4251,7 @@ async fn a_failed_mix_read_ends_with_unstored() {
     let d = Demixer::new(source, FAKE_CHUNK, 2, STEMS.len());
     let mut net = FakeNetwork { fail_at: None };
     let ended = separate_song(&mut net, d, Some(SESSION), now_s()).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     let mut want = chunk_replies(&fake_run(), 1, "stored");
     want.push("unstored".into());
     assert_eq!(reply_types(), want, "no error, no done");
@@ -4287,7 +4313,7 @@ async fn a_mix_file_changed_during_the_separation_ends_with_unstored() {
     let d = Demixer::new(source, FAKE_CHUNK, 2, STEMS.len());
     let mut net = FakeNetwork { fail_at: None };
     let ended = separate_song(&mut net, d, Some(SESSION), now_s()).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     assert_unstored_alone().await;
 }
 
@@ -4363,7 +4389,7 @@ async fn a_mix_file_written_again_after_the_last_read_ends_with_unstored() {
         calls: 0,
     };
     let ended = separate_song(&mut net, d, Some(SESSION), now_s()).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     assert_eq!(net.calls, net.last, "every chunk ran");
     let unstored = sent("unstored");
     let text = unstored
@@ -4414,7 +4440,7 @@ async fn a_short_read_of_the_mix_is_an_error() {
     let d = Demixer::new(source, FAKE_CHUNK, 2, STEMS.len());
     let mut net = FakeNetwork { fail_at: None };
     let ended = separate_song(&mut net, d, Some(SESSION), now_s()).await;
-    reply_to(kind::SEPARATE, ended);
+    reply_to(kind::SEPARATE, None, ended);
     assert_eq!(
         reply_types(),
         ["progress", "unstored"],

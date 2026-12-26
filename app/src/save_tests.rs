@@ -1427,6 +1427,7 @@ async fn an_m4a_encode_error_names_m4a_encoding() {
         stem_protocol::Reply::Error {
             of: stem_protocol::kind::ALAC.into(),
             text: "ALAC encoder: the stem has no samples".into(),
+            path: None,
         },
     );
     let status = app.status.clone();
@@ -1520,6 +1521,7 @@ async fn an_aac_encode_error_names_aac_encoding() {
         stem_protocol::Reply::Error {
             of: stem_protocol::kind::AAC.into(),
             text: "AAC encoder: this browser has no AAC encoder".into(),
+            path: None,
         },
     );
     let status = app.status.clone();

@@ -11701,6 +11701,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                     let (reply, _) = Reply::Error {
                         of: stem_protocol::kind::SEPARATE.into(),
                         text: "the GPU is lost".into(),
+                        path: None,
                     }
                     .to_js();
                     deliver(
@@ -11749,6 +11750,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let (reply, _) = Reply::Error {
             of: stem_protocol::kind::SEPARATE.into(),
             text: "the GPU is lost".into(),
+            path: None,
         }
         .to_js();
         deliver(

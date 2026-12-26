@@ -710,6 +710,7 @@ pub(super) fn failures() -> [Cause; 4] {
                 Reply::Error {
                     of: kind::SEPARATE.into(),
                     text: "the GPU is lost".into(),
+                    path: None,
                 },
             )
         }),

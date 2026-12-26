@@ -1304,14 +1304,18 @@ fn replies_arrive_intact() {
             other => panic!("{other:?}"),
         }
     }
-    match reply_trip(&Reply::Error {
-        of: "separate".into(),
-        text: "GPU lost".into(),
-    }) {
-        Reply::Error { of, text } => {
-            assert_eq!((of.as_str(), text.as_str()), ("separate", "GPU lost"))
+    for (kind, out) in [("separate", None), ("flac", Some("encodes/bass.flac"))] {
+        match reply_trip(&Reply::Error {
+            of: kind.into(),
+            text: "GPU lost".into(),
+            path: out.map(String::from),
+        }) {
+            Reply::Error { of, text, path } => {
+                assert_eq!((of.as_str(), text.as_str()), (kind, "GPU lost"));
+                assert_eq!(path.as_deref(), out, "{kind}");
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
     for (r, want) in [
         (Reply::Status("s".into()), "status"),

@@ -401,6 +401,7 @@ async fn a_part_written_block_of_a_growing_song_opens_it_with_no_stems() {
         Reply::Error {
             of: stem_protocol::kind::SEPARATE.into(),
             text: stem_protocol::CAPTURE_KEPT_NOTHING.into(),
+            path: None,
         },
     );
     assert!(link.core.failed(), "the worker's error fails the link");
@@ -674,6 +675,7 @@ fn an_error_of_a_capture_that_kept_nothing_sets_no_status() {
         Reply::Error {
             of: stem_protocol::kind::SEPARATE.into(),
             text: stem_protocol::CAPTURE_KEPT_NOTHING.into(),
+            path: None,
         },
     );
     app.poll_separator(&egui::Context::default());

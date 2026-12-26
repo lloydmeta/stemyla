@@ -157,8 +157,6 @@ pub(crate) struct Encoder {
 
 /// An encode that the worker has not answered.
 struct Waiting {
-    /// The kind of its request, for an `error`, which names no file.
-    kind: &'static str,
     out: String,
     given: Answer<()>,
 }
@@ -179,7 +177,6 @@ impl Encoder {
         self.check()?;
         let (given, ended) = answer();
         *self.waiting.borrow_mut() = Some(Waiting {
-            kind: request.kind(),
             out: out.into(),
             given,
         });
@@ -189,36 +186,32 @@ impl Encoder {
         ended.await
     }
 
-    /// Ends the encode that waits, if `reply` answers it.  True when the
-    /// reply is for that encode only.
+    /// Ends the encode that waits, if `reply` names its file: whether it
+    /// does.  An `error` with no file is for another request, such as a save
+    /// of the memory path.
     fn take_reply(&self, reply: &Reply) -> bool {
         let (path, result) = match reply {
             Reply::Mp3 { file, .. }
             | Reply::Flac { file, .. }
             | Reply::Alac { file, .. }
             | Reply::Aac { file, .. } => match file {
-                Encoded::Stored { path } => (Some(path), Ok(())),
-                Encoded::Failed { path, text, .. } => (Some(path), Err(text.clone())),
+                Encoded::Stored { path } => (path, Ok(())),
+                Encoded::Failed { path, text, .. } => (path, Err(text.clone())),
                 _ => return false,
             },
-            Reply::Error { text, .. } => (None, Err(text.clone())),
+            Reply::Error {
+                text,
+                path: Some(path),
+                ..
+            } => (path, Err(text.clone())),
             _ => return false,
         };
-        let waiting = self
-            .waiting
-            .borrow_mut()
-            .take_if(|waiting| match (path, reply) {
-                (Some(path), _) => *path == waiting.out,
-                (None, Reply::Error { of, .. }) => of == waiting.kind,
-                _ => false,
-            });
-        match waiting {
-            Some(waiting) => {
-                waiting.given.give(result);
-                path.is_some()
-            }
-            None => false,
-        }
+        let mut waiting = self.waiting.borrow_mut();
+        let Some(waiting) = waiting.take_if(|waiting| waiting.out == *path) else {
+            return false;
+        };
+        waiting.given.give(result);
+        true
     }
 
     /// The worker ended: the encode that waits ends with `Err`.
@@ -630,10 +623,10 @@ impl Separator {
                 }
                 // An error of a request other than `separate` leaves a
                 // running separation be.
-                Reply::Error { of, text } if of != kind::SEPARATE => {
+                Reply::Error { of, text, .. } if of != kind::SEPARATE => {
                     Some(Event::Error { of, text })
                 }
-                Reply::Error { of, text } => {
+                Reply::Error { of, text, .. } => {
                     let ended = posted.borrow_mut().pop_front();
                     if let Some(growing) = ended.as_ref().and_then(Posted::growing) {
                         growing.fail();
@@ -2318,6 +2311,7 @@ export function spy_on_post(worker) {
                 let (reply, _) = Reply::Error {
                     of: kind::SEPARATE.into(),
                     text: "the GPU is lost".into(),
+                    path: None,
                 }
                 .to_js();
                 deliver(&sep.worker, &reply);

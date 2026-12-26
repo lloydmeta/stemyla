@@ -545,6 +545,7 @@ async fn handle(msg: JsValue) {
         None
     };
     let request = ToWorker::from_js(&msg);
+    let out = protocol::out_of(&msg);
     // The request holds what it needs; a transferred mix is then held only
     // by it, and freed once copied in.
     drop(msg);
@@ -557,7 +558,7 @@ async fn handle(msg: JsValue) {
             serve(request, &settings).await
         }
     };
-    reply_to(&kind, result);
+    reply_to(&kind, out, result);
 }
 
 async fn serve(request: Request, s: &Settings) -> Result<(), String> {
@@ -1672,12 +1673,14 @@ async fn emit(
     Ok(())
 }
 
-/// Sends `error` for a request of type `kind` that failed.
-fn reply_to(kind: &str, result: Result<(), String>) {
+/// Sends `error` for a request of type `kind` that failed.  `out` is the
+/// output of a stored encode.
+fn reply_to(kind: &str, out: Option<String>, result: Result<(), String>) {
     if let Err(text) = result {
         send(Reply::Error {
             of: kind.into(),
             text,
+            path: out,
         });
     }
 }

@@ -79,7 +79,8 @@
 //!   is not a whole number from 1 to `u32::MAX` is refused.  The worker
 //!   also refuses a `wav` or `out`
 //!   outside those folders, and a `wav` equal to `out`.  Each refusal gives
-//!   `error`, and the worker removes nothing.
+//!   `error` with the `out` of the request, if it has one, and the worker
+//!   removes nothing.
 //!
 //! Replies ([`Reply`], worker to page):
 //! * `{type: "alive"}` once the worker listens.
@@ -126,8 +127,10 @@
 //!   mix (missing, of the wrong size, or not readable).  The worker
 //!   stopped the separation and removed its partial stem files.  It ends
 //!   the request, as `done` and `error` do.
-//! * `{type: "done", secs}`, or `{type: "error", of, text}` where `of` is
-//!   the request's type; a separation stops with an error as soon as
+//! * `{type: "done", secs}`, or `{type: "error", of, text, path?}` where
+//!   `of` is the request's type.  `path` is the `out` of a stored encode
+//!   that the worker refused, so the page knows which encode it was.  No
+//!   other `error` has it.  A separation stops with an error as soon as
 //!   WebGPU reports one (an invalid kernel would otherwise produce silent
 //!   garbage).
 //! * `{type: "status", text}`, `{type: "log", text}`,
@@ -624,6 +627,12 @@ pub struct Malformed {
     pub text: String,
 }
 
+/// The `out` of a request, also of one that cannot be read: the file that
+/// its refusal names.
+pub fn out_of(msg: &JsValue) -> Option<String> {
+    string(msg, field::OUT)
+}
+
 /// The `type` of a message, or `""`.
 pub fn kind_of(msg: &JsValue) -> String {
     string(msg, field::TYPE).unwrap_or_default()
@@ -886,10 +895,12 @@ pub enum Reply {
     Done {
         secs: f64,
     },
-    /// The request of type `of` failed.
+    /// The request of type `of` failed.  `path` is the `out` of a stored
+    /// encode that the worker refused.  The worker removed nothing.
     Error {
         of: String,
         text: String,
+        path: Option<String>,
     },
     Status(String),
     Log(String),
@@ -1002,9 +1013,12 @@ impl Reply {
             }
             Self::Unstored { text } => set(&o, field::TEXT, text.as_str()),
             Self::Done { secs } => set(&o, field::SECS, *secs),
-            Self::Error { of, text } => {
+            Self::Error { of, text, path } => {
                 set(&o, field::OF, of.as_str());
                 set(&o, field::TEXT, text.as_str());
+                if let Some(path) = path {
+                    set(&o, field::PATH, path.as_str());
+                }
             }
             Self::Status(text) | Self::Log(text) | Self::Bench(text) => {
                 set(&o, field::TEXT, text.as_str())
@@ -1123,6 +1137,7 @@ impl Reply {
             kind::ERROR => Self::Error {
                 of: string(msg, field::OF).unwrap_or_default(),
                 text: text(),
+                path: string(msg, field::PATH),
             },
             kind::STATUS => Self::Status(text()),
             kind::LOG => Self::Log(text()),
@@ -1482,6 +1497,7 @@ mod tests {
             Reply::Error {
                 of: kind::SEPARATE.into(),
                 text: text(),
+                path: None,
             },
             Reply::Status(text()),
             Reply::Log(text()),

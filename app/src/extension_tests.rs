@@ -402,16 +402,9 @@ async fn a_failed_encode_leaves_no_file_and_the_next_one_runs() {
     }
     let first = first.await;
     let left = (names("encodes").await, names(store::SAVES).await);
-    // A worker that cannot read the request names no file.
+    // A worker that refuses the request names its output.
     let two = asked(&worker).await;
-    let error = stem_protocol::Reply::Error {
-        of: "flac".into(),
-        text: "a bad request".into(),
-    };
-    sv_deliver(
-        app.separator.as_ref().expect("a separator").worker(),
-        &error.to_js().0,
-    );
+    refuse(&app, two.as_ref().map(|two| two.3.clone()));
     let second = second.await;
     let three = asked(&worker).await;
     if let Some(three) = &three {
@@ -430,6 +423,55 @@ async fn a_failed_encode_leaves_no_file_and_the_next_one_runs() {
         !saves.unwrap_or_default().contains(' '),
         "at most the next WAV"
     );
+}
+
+/// An `error` of an encode of the same kind ends no encode of the extension
+/// when it is for another request: one of the memory path of the Save menu
+/// names no file, and one of its storage path names its own.  The Save menu
+/// gets both, and not the one for the extension.
+#[wasm_bindgen_test]
+async fn an_error_of_another_save_ends_no_encode_of_the_extension() {
+    let id = "extension-other-save";
+    let (mut app, worker) = encode_page(id).await;
+    let encode = in_frame(&mut app, |host| host.encode(0, LaneFormat::Flac, "a.flac"));
+    let one = asked(&worker).await.expect("a request");
+    refuse(&app, None);
+    refuse(&app, Some("saves/1-1.flac".into()));
+    let of_the_menu = errors(&mut app);
+    answer_it(&app, &one, None);
+    let ended = encode.await;
+    let refused = in_frame(&mut app, |host| host.encode(1, LaneFormat::Flac, "b.flac"));
+    let two = asked(&worker).await.expect("a request");
+    refuse(&app, Some(two.3));
+    let refused = refused.await;
+    let of_the_extension = errors(&mut app);
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    assert_eq!(ended, Ok("encodes/a.flac".into()));
+    assert_eq!(of_the_menu, 2, "the Save menu gets its errors");
+    assert_eq!(refused, Err("a bad request".into()));
+    assert_eq!(of_the_extension, 0, "the error is for the extension only");
+}
+
+/// Delivers the refusal of a FLAC encode into `path` from the worker.
+fn refuse(app: &StemApp, path: Option<String>) {
+    let error = stem_protocol::Reply::Error {
+        of: "flac".into(),
+        text: "a bad request".into(),
+        path,
+    };
+    let sep = app.separator.as_ref().expect("a separator");
+    sv_deliver(sep.worker(), &error.to_js().0);
+}
+
+/// The errors that the page took from the worker since the last call.
+fn errors(app: &mut StemApp) -> usize {
+    let sep = app.separator.as_mut().expect("a separator");
+    let error = |event: &separator::Event| matches!(event, separator::Event::Error { .. });
+    sep.take_events()
+        .iter()
+        .filter(|event| error(event))
+        .count()
 }
 
 /// A worker that stops ends the encode that it runs and the ones that wait,

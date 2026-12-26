@@ -18,8 +18,8 @@
 //! fails.  A failed stored
 //! encode also removes its output, and replies with the reason
 //! ([`Encoded::Failed`]), not with `error`.  So the page knows which save
-//! failed.  A malformed request gives `error`, and the worker removes
-//! nothing.  So does a WAV outside `saves/`, or an output outside `saves/`
+//! failed.  A malformed request gives `error` with its `out`, and the
+//! worker removes nothing.  So does a WAV outside `saves/`, or an output outside `saves/`
 //! and `encodes/`, the folder of the encodes of an extension of the page.
 //!
 //! A FLAC encode first reserves the length of its stream header with zeros,

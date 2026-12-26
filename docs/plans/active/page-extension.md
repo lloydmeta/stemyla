@@ -160,6 +160,7 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: step 2.  `a_chrome_arg_reaches_chrome_with_one_disable_features` first failed with two `--disable-features` switches.
 * [x] 2026-12-26: step 3.  The tests of `app/tests/extension.rs` and `app/src/extension_tests.rs` first failed with a host that saw nothing.
 * [x] 2026-12-26: step 4.  Each new test first failed, with an `encode` that refused all calls, and with a worker and a protocol of before.  In Chrome, an MP3 of 60 s at 256 kbit/s held 3.37 times its size (TD-59).
+* [x] 2026-12-26: the refusal of a stored encode names its `out`.  Before, `an_error_of_another_save_ends_no_encode_of_the_extension` failed: an `error` of a save ended the encode of the extension.
 * [ ] Steps 5 to 7.
 * [ ] The review rounds.
 
@@ -182,6 +183,7 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: `stem-protocol` has `MP3_DELAY`, the folder names and the test of a file name.  Reason: it is the one crate that the page and the worker share (LAYER-1).
 * 2026-12-26, agent: the message `mp3` with no `kbps`, or with one that is not a whole number from 1 to 320, is refused.  Reason: a default would hide a page and a worker that differ.  `encode` refuses the same numbers first.
 * 2026-12-26, agent: the page keeps an encode that ends in `encodes/` until the extension removes it.  A reload leaves the file.  Reason: the page cannot know when the extension has read it.
+* 2026-12-26, agent: an `error` of a stored encode has its `out` as `path`, and one with no `path` never ends an encode of the extension.  Reason: an `error` of a save of the memory path has the same kind.  `error` stays, and not `failed`, since `failed` says that the worker removed the files.
 
 ## Outcomes and retrospective
 
