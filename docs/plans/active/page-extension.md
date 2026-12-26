@@ -1,0 +1,177 @@
+# An extension point for a page that embeds the app
+
+## Purpose
+
+Today a page can only start the app as it is.  After this plan, a page of another crate can add its own controls to the app.  It can read the shown song, encode its stems, and open a song whose stems arrive one at a time.  The app of this repo starts with no extension, and does not change for a person who uses it.
+
+## Context and orientation
+
+* `app/src/lib.rs`: `start_web()` makes a `StemApp`, and `eframe` calls its `ui` in each frame.
+* `StemApp` holds the shown song (`Shown`), its session in browser storage and its name.  `engine::SharedParams` holds the mutes, the volumes, the loop and the tempo.
+* The reader of `app/src/playback.rs` fails a lane for good when its file is missing.
+* The Save menu writes a WAV in `saves/`, and `stem-worker` encodes it (`worker/src/web/encode.rs`).  The worker takes only paths in `saves/`.  The MP3 rate is 192 kbit/s.
+* `app/src/store.rs` holds the sessions.  Its guards know only their own tab.
+
+Terms:
+
+* Extension: the code of the page that the app calls.
+* Copy: a song in browser storage that the extension can give again.  So the browser can remove it.
+* Arriving song: a copy of which some stems are not here yet.
+
+## The interface
+
+All types are in `app::extension`.
+
+```rust
+/// What a page adds to the app.
+pub trait Extension {
+    /// The app calls it one time in each frame, in the top bar.
+    fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host<'_>);
+}
+
+/// `start_web()` starts the app with no extension.
+pub fn start_web_with(extension: Box<dyn Extension>);
+
+impl Host<'_> {
+    /// The shown song.  `None` with no song, and while a song grows.
+    pub fn song(&self) -> Option<SongView<'_>>;
+    /// Sets the mix of the shown song, and the tempo of the page with it.
+    /// A lane that `mix` does not name stays.
+    pub fn set_mix(&mut self, mix: &Mix);
+    /// `None` until the probe of the encoder ends.
+    pub fn encodes_aac(&self) -> Option<bool>;
+    /// Encodes one lane of the shown song into `encodes/<name>`, and gives
+    /// that path.  The caller removes the file.  The call takes the lane, so
+    /// the encode goes on when another song opens.  A decoded MP3 starts
+    /// `MP3_DELAY` frames late, and holds each frame of the lane after that.
+    pub fn encode(&mut self, lane: usize, format: LaneFormat, name: &str)
+        -> impl Future<Output = Result<String, String>> + 'static;
+    /// The songs in browser storage.  `None` until the page has read them.
+    /// The page reads them again after `open_copy` and `trim_copies`.
+    pub fn kept(&self) -> Option<Vec<KeptSong<'_>>>;
+    /// `Err` if the song is not in browser storage any more.
+    pub fn open_kept(&mut self, id: &str)
+        -> impl Future<Output = Result<(), String>> + 'static;
+    /// Opens a song whose stems are not here yet.  Its lanes draw at once.
+    pub fn open_copy(&mut self, copy: NewCopy)
+        -> impl Future<Output = Result<String, String>> + 'static;
+    /// Gives the file of one stem of the copy `id`.
+    pub fn give_stem(&mut self, id: &str, stem: &str, file: web_sys::Blob)
+        -> impl Future<Output = Result<(), String>> + 'static;
+    /// Removes copies, the least recently used first, until they fit in `bytes`.
+    pub fn trim_copies(&mut self, bytes: u64)
+        -> impl Future<Output = ()> + 'static;
+}
+
+pub struct SongView<'a> {
+    /// A new number after each load that resets the mix, also of the same
+    /// song.  A stem that arrives keeps the number and the mix.
+    pub load: u64,
+    /// Its session in browser storage.
+    pub id: Option<&'a str>,
+    /// The key that `NewCopy` gave, for a copy.
+    pub copy_of: Option<&'a str>,
+    pub title: &'a str,
+    pub sample_rate: u32,
+    pub frames: usize,
+    pub lanes: Vec<LaneView<'a>>,
+    pub mix: Mix,
+}
+/// `here` is false for a stem that did not arrive.
+pub struct LaneView<'a> { pub name: &'a str, pub peaks: &'a [(f32, f32)], pub here: bool }
+pub struct Mix { pub tempo: f32, pub looped: Option<(u64, u64)>, pub lanes: Vec<LaneMix> }
+pub struct LaneMix { pub name: String, pub volume: f32, pub muted: bool }
+/// The frames of silence at the start of a decoded MP3 of the app.
+pub const MP3_DELAY: usize = 1_057;
+pub enum LaneFormat { Flac, Aac, Mp3 { kbps: u32 } }
+pub struct KeptSong<'a> { pub id: &'a str, pub copy_of: Option<&'a str> }
+pub struct NewCopy { pub key: String, pub title: String, pub frames: usize, pub stems: Vec<CopyStem> }
+/// `extension` is that of the file, such as `flac`.  `peaks` has one column
+/// or more: the app fits them to the columns of `frames`.
+pub struct CopyStem { pub name: String, pub extension: String, pub peaks: Vec<(f32, f32)> }
+```
+
+Rules:
+
+* One trait method, and no event.  The app draws a frame after each change, so the extension compares the title and the mix with those of its last frame.
+* `load` tells a reset of the mix from a change by the person.
+* A call takes what it needs from the app at once.  So one frame can call `encode` for each stem.
+* The encodes run one at a time, in the order of the calls.  An MP3 holds about 3.5 times its file in the memory of the worker (TD-59).
+* The work goes on from the messages of the workers and not from a frame.  A hidden tab draws no frame.
+* Each future ends.  It gives `Err` when the worker stops, and when the person deletes all the data of the page.
+* `open_copy`, `open_kept` and `give_stem` refuse during a capture and during that delete.
+* `Extension`, `Host::song` and `Host::set_mix` compile on each target.  The other methods compile for wasm32 only.
+
+## Plan of work
+
+Each step is a commit, and each new test fails first.
+
+1. The lint rule of MEM-1 on JS arrays takes each member with a dependency on `js-sys` that is not optional.  The list `MEM1_JS_CRATES` goes.  Acceptance: the test of the rule fails for a crate with `js-sys` and with no JS path in its `clippy.toml`.
+2. `xtask e2e` takes `--chrome-arg`, as `web-test` does.  A given `--disable-features` and that of the capture scenario become one switch with both names, since Chrome reads only one.  Acceptance: a native test of the arguments.
+3. The extension point and what it reads: `ui`, `song`, `set_mix`, `kept` and `open_kept`.  Acceptance, with a fake extension:
+   * Native tests hold the peaks, the mix, a later change of it and `set_mix`.
+   * Browser tests hold the title, a later change of it, `kept` (also before the list is read) and `open_kept`, with a session that is gone.
+   * The classic drums on a song give a new `load`.
+   * With no extension, the tests of today pass with no change, and the page writes the same files to browser storage.
+4. `encode`, the field `kbps` of the message `mp3`, and the output folder `encodes/` (PROTO-1).
+   * The page, the worker and the scripts of `xtask e2e` change together.  The page makes the folder.  The worker still refuses each other output, such as one in `sessions/`.
+   * The page writes the WAV of the lane in a loop of its own, since `step_save` runs in a frame.
+   * The MP3 encoder gets `MP3_DELAY` frames of silence after the last sample.  The Save menu gets them too.
+   * Acceptance: a browser test encodes a lane as FLAC and as MP3 at 256 kbit/s, and reads the rate in the frame header.  The Save menu still gives 192 kbit/s.
+   * A decoded MP3 has each source frame after the shift, for a signal that sounds until its last frame, at both bitrates.  One length is a whole number of MP3 frames.
+   * Six calls in one frame give six files, also after another song opens, and with no frame after the calls.
+   * A refused name, a worker that stops and a delete of all data each give `Err`.
+   * TD-59 gets the number for 256 kbit/s.
+5. An arriving song: `open_copy` and `give_stem`.
+   * The session has its `file` lines and the overviews from the given peaks.  The format of `meta` does not change, since an old build removes a line that it does not know.
+   * `open_copy` writes the key and the frames one time, to a small file of their own in the session.  The last use is a second small file, only for a copy.
+   * The number of columns depends on the exact frames.  So a native test fits 4,096 columns of 9,998,336 frames to 9,999,393 frames, which have 4,095.
+   * A new `LaneAudio::Arriving` holds only the overview.  Its lane draws, and plays silence.
+   * `give_stem` writes the file into `src/`, only if the session folder is there, and holds the session as a save does.  So a "Forget" waits for it, and it cannot bring a removed folder back.
+   * A new request of the decode worker decodes one source to a given number of frames (PROTO-1).  Then the lane plays from its file.
+   * The load after a stem carries the playhead, the play state and the loop as `Carried` does today.  New code also carries the volumes, the mutes and the solos, by the name of the lane.
+   * The shown song protects its session also when no stem is here.
+   * While a stem is missing, the controls that read each lane are off, as for a growing song.
+   * After the last stem, the page writes the mix file and the overview of the mix with the calls of today.  Then the session opens as any other.
+   * Acceptance, in a browser with a fake extension: the lanes draw before the first stem.  The song plays with two of six stems, and a third stem arrives during the play.  The position, the play state, the loop, a muted lane, a solo, a volume that is not 1, a tempo that is not 100 % and `load` stay.
+   * A song above the limit of the memory path does the same.  A rewind after the last stem plays each lane from frame 0.
+   * A reload with three stems shows three as missing.  A "Forget" and a delete of all data during a `give_stem` leave no folder of the song.
+6. `trim_copies`.  A pure function chooses the copies, from their last use, their bytes and whether they are in use.  Each open of a copy writes its last use.  A page holds a shared Web Lock for the session that it shows, and the trim skips a session whose lock is held.  Acceptance:
+   * A native test holds the order and the budget.
+   * A session with no key is never a candidate.  Tests hold a session of today, a crash in the middle of `open_copy`, and a key file that is empty or damaged.
+   * Browser tests show that these stay: the shown song, a song that opens or separates, a copy with a stem on its way, a song with a held lock, and a song with no key.
+7. A decision record (proposed), `docs/ARCHITECTURE.md`, and the invariants if a step changes them.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push`.
+* `cargo run -p xtask -- web-test` in Chrome.
+* `e2e smoke`, `e2e save` and `e2e decode` in Chrome.
+* The tests of today pass with no change of their expected values.
+
+## Idempotence and recovery
+
+Each step is a commit, and a revert undoes it.  A song that a person keeps today has no key, so no step removes it.
+
+## Progress
+
+* [x] 2026-12-26: this plan.
+* [ ] Steps 1 to 7.
+* [ ] The review rounds.
+
+## Surprises and discoveries
+
+* 2026-12-26: an MP3 of `rusty_mp3` 1.0.0, decoded by `engine`, starts 1,057 frames (24 ms at 44.1 kHz) late, and loses up to 1,057 frames at its end.  A noise that sounds until its last frame showed it, at 44.1 and 48 kHz and at 192 and 256 kbit/s.  With 1,057 frames of silence after the last sample, no length lost a frame.  The file grew by one MP3 frame at most.
+
+## Decision log
+
+* 2026-12-26, agent: the extension reads the song in each frame, with no event.  Reason: the app already draws after each change, and a second path for changes could miss one.
+* 2026-12-26, agent: a copy is a session of source files, and a stem plays when it is whole.  Reason: a complete copy then opens, saves and reloads with the code of today.  The cost is 8 bytes for each frame and lane, as for each song of several files.
+* 2026-12-26, agent: an encode of the extension does not share the slot of the Save menu.  Reason: that save stops when another song opens, and an encode of six stems takes minutes.
+* 2026-12-26, agent: the Save menu gets the silence at the end of an MP3 too.  Reason: its files lose the same frames, and one encoder with one behaviour is simpler.
+* 2026-12-26, agent: the key and the last use of a copy are not in `meta`.  Reason: a write of `meta` on each open can race with another tab, whose lock is its own.
+* 2026-12-26, agent: a Web Lock protects a song that another tab plays.  Reason: the trim is automatic, and a removed file makes the lanes of that tab silent.
+
+## Outcomes and retrospective
+
+Not yet.
