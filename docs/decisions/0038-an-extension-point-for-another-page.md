@@ -6,7 +6,7 @@ Status: proposed (2026-12-26, by an agent)
 
 A page of another crate can start the app, but it cannot add a control to it or read the shown song.  `docs/plans/active/page-extension.md` lists what such a page needs.  It must read the song and its mix, encode a lane, and open a song before each stem of it is there.
 
-The page of this repo must stay as it is, also in what it writes to browser storage.  Two exceptions are part of the change.  Each MP3 of the Save menu ends with a short silence, so that its last frames are not lost.  The refusal of a wrong output path names "saves/ or encodes/".
+The page of this repo must stay as it is, also in what it writes to browser storage.  Three exceptions are part of the change.  Each MP3 of the Save menu ends with a short silence, so that its last frames are not lost.  The refusal of a wrong output path names "saves/ or encodes/".  A save whose encode starts before the worker listens now waits for the worker.  Before, that save never ended.
 
 ## Options
 

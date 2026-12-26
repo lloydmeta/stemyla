@@ -4289,9 +4289,12 @@ impl StemApp {
             return;
         };
         let old = self.name_now(id);
+        // Before the end of this frame, so another tab removes no copy that
+        // this writes into.
+        let write = store::rename(id, &name);
         let (pending, repaint, id) = (self.pending.clone(), self.ctx.clone(), id.to_string());
         wasm_bindgen_futures::spawn_local(async move {
-            let new = match store::rename(&id, &name).await {
+            let new = match write.await {
                 Ok(()) => Ok(name),
                 Err(e) => Err(format!("{e:#}")),
             };

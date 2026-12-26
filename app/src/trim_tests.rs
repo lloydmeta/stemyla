@@ -10,10 +10,11 @@ use wasm_bindgen_test::*;
 
 #[wasm_bindgen(inline_js = r#"
 const NAME = "stemyla-copy-";
-// Holds the shared lock of session `id`, as another tab that shows it does.
-export function tt_hold(id) {
+// Holds the lock of session `id`: "shared" as another tab that shows it
+// does, "exclusive" as a trim of another tab does.
+export function tt_hold(id, mode) {
   return new Promise((held) => {
-    navigator.locks.request(NAME + id, { mode: "shared" }, () => new Promise((release) => held(release)));
+    navigator.locks.request(NAME + id, { mode }, () => new Promise((release) => held(release)));
   });
 }
 // Whether no page holds the lock of session `id`.
@@ -26,7 +27,7 @@ export function tt_hide_locks() {
 export function tt_show_locks() { delete navigator.locks; }
 "#)]
 extern "C" {
-    async fn tt_hold(id: &str) -> JsValue;
+    async fn tt_hold(id: &str, mode: &str) -> JsValue;
     async fn tt_free(id: &str) -> JsValue;
     fn tt_hide_locks();
     fn tt_show_locks();
@@ -62,6 +63,19 @@ async fn sessions() -> Vec<String> {
         .split(' ')
         .filter(|n| !n.is_empty() && *n != "current");
     ids.map(String::from).collect()
+}
+
+/// Runs frames of `app`, up to 5 s, until it releases the lock of session
+/// `id`: whether it did.
+async fn released(app: &StemApp, id: &str) -> bool {
+    for _ in 0..250 {
+        app.publish_separating();
+        if tt_free(id).await.as_bool() == Some(true) {
+            return true;
+        }
+        sleep(20).await;
+    }
+    false
 }
 
 /// A separation of the session `session`, started on the shown song.
@@ -292,6 +306,90 @@ async fn an_open_during_a_trim_never_shows_a_removed_song() {
     );
 }
 
+/// The page takes the lock of a stored copy that it opens, and holds it
+/// while the copy shows.
+#[wasm_bindgen_test]
+async fn an_open_of_a_stored_copy_holds_its_lock() {
+    store::test_wipe().await;
+    let mut app = page().await;
+    let id = opened(&mut app, &["drums"]).await;
+    seen(&mut app);
+    app.close_song();
+    let closed = released(&app, &id).await;
+    let open = {
+        let id = id.clone();
+        in_frame(&mut app, move |host| host.open_kept(&id)).await
+    };
+    let shows = seen(&mut app).is_some();
+    app.publish_separating();
+    // The browser frees a lock some time after its release.
+    sleep(50).await;
+    let free = tt_free(&id).await.as_bool();
+    end(app).await;
+    assert!(closed, "the control: free after the song closed");
+    assert_eq!((open, shows), (Ok(()), true));
+    assert_eq!(free, Some(false), "the lock of the shown copy");
+}
+
+/// An open waits for the lock that a trim of another tab holds alone.  Then
+/// it finds no session.
+#[wasm_bindgen_test]
+async fn an_open_waits_for_a_trim_that_removes_its_copy() {
+    store::test_wipe().await;
+    let mut app = page().await;
+    plant("1000", Some("1")).await;
+    let release: js_sys::Function = tt_hold("1000", "exclusive").await.unchecked_into();
+    let open = in_frame(&mut app, |host| host.open_kept("1000"));
+    let ended = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let end_of_open = std::rc::Rc::clone(&ended);
+    wasm_bindgen_futures::spawn_local(async move {
+        *end_of_open.borrow_mut() = Some(open.await);
+    });
+    sleep(300).await;
+    let during = ended.borrow().clone();
+    let removed = store::test_remove("sessions/1000").await;
+    let _ = release.call0(&JsValue::NULL);
+    for _ in 0..250 {
+        if ended.borrow().is_some() {
+            break;
+        }
+        sleep(20).await;
+    }
+    let after = ended.take();
+    end(app).await;
+    assert_eq!(during, None, "the open waits for the lock");
+    assert!(removed, "the control: the trim removed the copy");
+    assert!(matches!(after, Some(Err(_))), "{after:?}");
+}
+
+/// A rename writes `meta` of a copy that need not be open.  The page holds
+/// the lock of the copy until the write ends.
+#[wasm_bindgen_test]
+async fn a_rename_of_a_copy_holds_its_lock_until_the_write_ends() {
+    store::test_wipe().await;
+    let mut app = page().await;
+    plant("1000", Some("1")).await;
+    let before = tt_free("1000").await.as_bool();
+    // The rename waits for `meta`, so the test sees the time before the
+    // write.
+    let meta = store::test_hold_meta("1000").await;
+    app.rename_song("1000", "beachape");
+    app.publish_separating();
+    sleep(50).await;
+    app.publish_separating();
+    sleep(50).await;
+    let during = tt_free("1000").await.as_bool();
+    drop(meta);
+    store::test_settled("1000").await;
+    let released = released(&app, "1000").await;
+    let kept = store::list().await;
+    end(app).await;
+    assert_eq!(before, Some(true), "the control: no lock before the rename");
+    assert_eq!(during, Some(false), "the lock during the rename");
+    assert!(released, "the lock after the rename");
+    assert_eq!(kept[0].1.name, "beachape");
+}
+
 /// A copy whose lane an encode reads stays, also when its song shows no more.
 /// After the encode it goes.
 #[wasm_bindgen_test]
@@ -367,15 +465,7 @@ async fn the_lock_stays_until_the_stems_are_kept(
     drop(meta);
     store::test_settled(&id).await;
     let after = stem_lines(&id).await;
-    let mut released = false;
-    for _ in 0..250 {
-        app.publish_separating();
-        released = tt_free(&id).await.as_bool() == Some(true);
-        if released {
-            break;
-        }
-        sleep(20).await;
-    }
+    let released = released(&app, &id).await;
     end(app).await;
     assert_eq!(before, [""; 0], "the control: no `stem` line yet");
     assert_eq!(free, Some(false), "{stage:?}: the lock during the save");
@@ -387,6 +477,26 @@ async fn the_lock_stays_until_the_stems_are_kept(
 #[wasm_bindgen_test]
 async fn a_storage_separation_that_ends_holds_the_lock_until_its_stems_are_kept() {
     the_lock_stays_until_the_stems_are_kept(JobStage::Storage, |app| {
+        let names = vec!["bass".into(), "drums".into()];
+        let ctx = egui::Context::default();
+        app.separation_stored(names, separation_tests::FRAMES, 1.0, &ctx);
+    })
+    .await;
+}
+
+/// The storage path of a song of a file that grows, whose reader pauses for
+/// the moves ([`the_lock_stays_until_the_stems_are_kept`]).
+#[wasm_bindgen_test]
+async fn a_growing_song_that_ends_holds_the_lock_until_its_stems_are_kept() {
+    the_lock_stays_until_the_stems_are_kept(JobStage::Storage, |app| {
+        app.growing = Some(listen::growing::LiveSong::File {
+            core: listen::growing::StemGrowth::new(2, playback::Start::Cancelled),
+            before: std::rc::Rc::new(Shown::in_memory(Song {
+                sample_rate: 44_100,
+                frames: separation_tests::FRAMES,
+                stems: stems(separation_tests::FRAMES),
+            })),
+        });
         let names = vec!["bass".into(), "drums".into()];
         let ctx = egui::Context::default();
         app.separation_stored(names, separation_tests::FRAMES, 1.0, &ctx);
@@ -442,7 +552,7 @@ async fn the_trim_keeps_a_copy_whose_lock_is_held() {
     let mut app = page().await;
     plant("1000", Some("1")).await;
     plant("2000", Some("1")).await;
-    let release: js_sys::Function = tt_hold("1000").await.unchecked_into();
+    let release: js_sys::Function = tt_hold("1000", "shared").await.unchecked_into();
     trim(&mut app, 0).await;
     let held = sessions().await;
     let _ = release.call0(&JsValue::NULL);

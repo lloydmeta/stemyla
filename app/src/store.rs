@@ -1713,17 +1713,26 @@ pub async fn clear_decoded(id: &str) -> Result<()> {
 /// Writes `name` into the `name` line of the `meta` of session `id` (M5 of
 /// `plans/completed/listen-along.md`).  Each other line stays, also the
 /// `file` line, since the lanes take their names from it.  It holds the
-/// session as a save, so [`forget`] waits for it.  It never makes a
+/// session as a save from this call on, so [`forget`] waits for it.  It
+/// holds the lock of a copy too ([`copies::hold`]).  It never makes a
 /// forgotten session again.  The caller gives a name of
 /// [`crate::store_meta::new_name`].
-pub async fn rename(id: &str, name: &str) -> Result<()> {
-    saving(id, async {
+pub fn rename(
+    id: &str,
+    name: &str,
+) -> impl std::future::Future<Output = Result<()>> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    let name = name.to_string();
+    async move {
+        let id = held.0.as_str();
+        if copies::key_of(id).await.is_some() {
+            copies::hold(id).await;
+        }
         let _meta = lock_meta(id).await;
         let mut meta = meta_now(id).await?;
-        meta.name = name.to_string();
+        meta.name = name;
         write_bytes(&session_folder(id), "meta", meta.to_text().as_bytes()).await
-    })
-    .await
+    }
 }
 
 /// Whether a mix write ([`write_mix`]) into session `id` runs now.

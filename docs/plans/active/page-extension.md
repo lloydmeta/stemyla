@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Today a page can only start the app as it is.  After this plan, a page of another crate can add its own controls to the app.  It can read the shown song, encode its stems, and open a song whose stems arrive one at a time.  The app of this repo starts with no extension, and does not change for a person who uses it, with two exceptions.  Each MP3 of the Save menu ends with a short silence (step 4).  The refusal of a wrong output path names "saves/ or encodes/".
+Today a page can only start the app as it is.  After this plan, a page of another crate can add its own controls to the app.  It can read the shown song, encode its stems, and open a song whose stems arrive one at a time.  The app of this repo starts with no extension, and does not change for a person who uses it, with three exceptions.  Each MP3 of the Save menu ends with a short silence (step 4).  The refusal of a wrong output path names "saves/ or encodes/".  A save whose encode starts before the worker listens now waits for the worker.  Before, that save never ended.
 
 ## Context and orientation
 
@@ -174,6 +174,7 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [ ] The review rounds.
   * [x] 2026-12-26: the fixes of round 1.  Each new test of a behaviour failed on an assert before its fix.
   * [x] 2026-12-27: the fixes of round 2.  Each new test of a behaviour failed on an assert before its fix.
+  * [x] 2026-12-27: the fixes of round 3.  The new test of the rename failed on an assert before its fix.
 
 ## Surprises and discoveries
 
@@ -209,6 +210,7 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: a copy with no last use, or with a damaged one, counts from the start of its session.  Reason: its id has that time.
 * 2026-12-26, agent: a stop in the middle of `open_copy` leaves a small folder with no `meta`, which no list shows and no trim removes.  Reason: in doubt, a session stays.  The delete of all data removes it.
 * 2026-12-26, agent: the trim keeps a copy whose `meta` has `stem` lines, or whose `meta` cannot be read.  Reason: the person made these stems with a separation, and the extension cannot give them again.  The cost is that the copies can hold more than the budget.
+* 2026-12-27, agent: an encode of the Save menu also waits until the worker listens.  Reason: the fix is the same held list as that of the extension.
 
 ## Outcomes and retrospective
 

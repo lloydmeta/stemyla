@@ -669,6 +669,15 @@ It concerns VERIFY-1 and the rename dialog of M5 of `plans/completed/listen-alon
 
 ## Known breaches
 
+### TD-133: after the stem worker stops, the page still sends it work on the model
+
+It breaks no rule.  After a stop of the stem worker, `send_model_file`, the callback of `pick_model_file` and `forget_model` in `app/src/separator.rs` still post to it.  Such a post does not throw, and no reply comes.
+
+* A dropped model file replaces the text of the stop with "Loading model ...", and that never ends.
+* "Remove the model from this browser" removes nothing and gives no text.
+* What guards it: nothing.  The toolbar still says that the separation stopped.
+* Fix: refuse in the three functions once the worker stopped.  Add `stopped` to the condition of the menu entry in `app/src/lib.rs`.
+
 ### TD-123: a rename in another tab can race a write of `meta` in this tab
 
 It breaks no rule.  It concerns M5 of `plans/completed/listen-along.md`.  `store::lock_meta` holds the `meta` of a session for this page only (`META_HELD` is `thread_local`).  A rename in a second tab of the same browser can come between a read of `meta` and its write in the first tab.  Such writers are `keep_stored_now`, `save_stems_now`, `keep_decoded`, `write_mix_now`, `forget_mix`, `keep_stem_overviews` and `clear_decoded`.  Then the last write wins.  The rename is lost, or a line of the other tab goes back to its old value.  The next open or separation writes that line again.  The window is the time between one read of `meta` and its write.  TD-112 is a near case.

@@ -79,9 +79,9 @@ impl StemApp {
         }
     }
 
-    /// Lets another tab remove each copy that this page does not use.  It
-    /// tells the store which session shows first.  The song before a capture
-    /// can show again, so a capture releases none.
+    /// Lets another tab remove each copy that this page does not use.  First,
+    /// it tells the store which session shows.  The song before a capture can
+    /// show again, so a capture releases none.
     pub(crate) fn release_copies(&self) {
         store::copies::set_shown(self.session.clone());
         if !self.listening() {

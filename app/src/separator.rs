@@ -146,9 +146,9 @@ impl Event {
     }
 }
 
-/// What the page needs to encode: the worker, the encodes that it does not
-/// hear yet, and the encode of an extension that waits for its reply
-/// ([`crate::encodes`]).
+/// What the page needs to encode.  It has the worker, and the encodes that
+/// the worker does not hear yet.  It also has the encode of an extension that
+/// waits for its reply ([`crate::encodes`]).
 pub(crate) struct Encoder {
     worker: Worker,
     /// The worker said `alive`: it hears what the page posts.
@@ -2860,7 +2860,10 @@ export function spy_on_post(worker) {
             rate: 44_100,
         };
         sep.encode_flac("lloyd.flac", source());
+        let held = sep.encoder.held.borrow().len();
         sep.stop();
+        assert_eq!(held, 1, "the control: the encode waits");
+        assert!(sep.encoder.held.borrow().is_empty(), "dropped at the stop");
         sep.encode_flac("lloyd.flac", source());
         deliver(&sep.worker, &Reply::Alive.to_js().0);
         let kinds = kinds(&posts);
