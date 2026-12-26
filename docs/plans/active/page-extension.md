@@ -45,22 +45,22 @@ impl Host<'_> {
     /// the encode goes on when another song opens.  A decoded MP3 starts
     /// `MP3_DELAY` frames late, and holds each frame of the lane after that.
     pub fn encode(&mut self, lane: usize, format: LaneFormat, name: &str)
-        -> impl Future<Output = Result<String, String>> + 'static;
+        -> impl Future<Output = Result<String, String>> + 'static + use<>;
     /// The songs in browser storage.  `None` until the page has read them.
     /// The page reads them again after `open_copy` and `trim_copies`.
     pub fn kept(&self) -> Option<Vec<KeptSong<'_>>>;
     /// `Err` if the song is not in browser storage any more.
     pub fn open_kept(&mut self, id: &str)
-        -> impl Future<Output = Result<(), String>> + 'static;
+        -> impl Future<Output = Result<(), String>> + 'static + use<>;
     /// Opens a song whose stems are not here yet.  Its lanes draw at once.
     pub fn open_copy(&mut self, copy: NewCopy)
-        -> impl Future<Output = Result<String, String>> + 'static;
+        -> impl Future<Output = Result<String, String>> + 'static + use<>;
     /// Gives the file of one stem of the copy `id`.
     pub fn give_stem(&mut self, id: &str, stem: &str, file: web_sys::Blob)
-        -> impl Future<Output = Result<(), String>> + 'static;
+        -> impl Future<Output = Result<(), String>> + 'static + use<>;
     /// Removes copies, the least recently used first, until they fit in `bytes`.
     pub fn trim_copies(&mut self, bytes: u64)
-        -> impl Future<Output = ()> + 'static;
+        -> impl Future<Output = ()> + 'static + use<>;
 }
 
 pub struct SongView<'a> {
@@ -158,7 +158,8 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: this plan.
 * [x] 2026-12-26: step 1.  `a_crate_with_js_sys_and_no_js_path_is_a_problem` first failed with the old list: 0 problems, not 2.
 * [x] 2026-12-26: step 2.  `a_chrome_arg_reaches_chrome_with_one_disable_features` first failed with two `--disable-features` switches.
-* [ ] Steps 3 to 7.
+* [x] 2026-12-26: step 3.  The tests of `app/tests/extension.rs` and `app/src/extension_tests.rs` first failed with a host that saw nothing.
+* [ ] Steps 4 to 7.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
@@ -173,6 +174,9 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: the Save menu gets the silence at the end of an MP3 too.  Reason: its files lose the same frames, and one encoder with one behaviour is simpler.
 * 2026-12-26, agent: the key and the last use of a copy are not in `meta`.  Reason: a write of `meta` on each open can race with another tab, whose lock is its own.
 * 2026-12-26, agent: a Web Lock protects a song that another tab plays.  Reason: the trim is automatic, and a removed file makes the lanes of that tab silent.
+* 2026-12-26, agent: each future of `Host` has `+ use<>` in its type.  Reason: in edition 2024, the type without it keeps the borrow of the call.  Then one frame cannot call `encode` for each stem.
+* 2026-12-26, agent: `open_kept` also refuses while another stored song opens, and gives `Err` when a newer open replaces it.  Reason: the Storage menu opens one song at a time, and the song of an older open does not show.
+* 2026-12-26, agent: `StemApp::with_extension` gives the extension to the app.  Reason: a native test has no `start_web_with`.
 
 ## Outcomes and retrospective
 

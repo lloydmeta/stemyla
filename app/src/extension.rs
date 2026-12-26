@@ -1,0 +1,273 @@
+//! The extension point: a page of another crate adds its own controls to
+//! the app.  [`start_web_with`] starts the app with an [`Extension`], which
+//! the app calls in each frame.  The extension reads and changes the app
+//! only through its [`Host`].  `start_web` starts the app with none.
+
+use crate::StemApp;
+use eframe::egui;
+
+#[cfg(target_arch = "wasm32")]
+pub use web::*;
+
+/// What a page adds to the app.
+pub trait Extension {
+    /// The app calls it one time in each frame, in the top bar.
+    fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host<'_>);
+}
+
+/// The app, as an [`Extension`] sees it in one frame.
+pub struct Host<'a> {
+    app: &'a mut StemApp,
+    ctx: egui::Context,
+}
+
+/// The shown song.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongView<'a> {
+    /// A new number after each load that resets the mix, also of the same
+    /// song.
+    pub load: u64,
+    /// Its session in browser storage.
+    pub id: Option<&'a str>,
+    /// The key that the extension gave, for a copy.
+    pub copy_of: Option<&'a str>,
+    pub title: &'a str,
+    pub sample_rate: u32,
+    pub frames: usize,
+    pub lanes: Vec<LaneView<'a>>,
+    pub mix: Mix,
+}
+
+/// One lane of the shown song.  The mix lane is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneView<'a> {
+    pub name: &'a str,
+    /// The smallest and the largest sample of each column.
+    pub peaks: &'a [(f32, f32)],
+    /// False for a stem that did not arrive.
+    pub here: bool,
+}
+
+/// How the shown song plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mix {
+    /// 1.0 is the speed of the song.
+    pub tempo: f32,
+    /// The first frame of the loop, and the frame after its last.
+    pub looped: Option<(u64, u64)>,
+    pub lanes: Vec<LaneMix>,
+}
+
+/// How one lane plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneMix {
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+impl StemApp {
+    /// The app with `extension`, which each frame calls.
+    pub fn with_extension(self, extension: Box<dyn Extension>) -> Self {
+        Self {
+            extension: Some(extension),
+            ..self
+        }
+    }
+
+    /// Calls the extension, if there is one.  The extension leaves the app
+    /// for the call, so that its [`Host`] can borrow the app.
+    pub(crate) fn extension_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut extension) = self.extension.take() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        extension.ui(ui, &mut Host { app: self, ctx });
+        self.extension = Some(extension);
+    }
+}
+
+impl Host<'_> {
+    /// The shown song.  `None` with no song, and while a song grows.
+    pub fn song(&self) -> Option<SongView<'_>> {
+        let app = &*self.app;
+        if app.growing_now() {
+            return None;
+        }
+        let (song, params) = (app.song.as_ref()?, app.params.as_ref()?);
+        // Each lane but the mix lane, in the order of the song's lanes.
+        let lanes = app.lanes.iter().filter(|lane| lane.stem.is_some());
+        Some(SongView {
+            load: app.lanes_generation,
+            id: app.shown_session(),
+            copy_of: None,
+            title: app.title(),
+            sample_rate: song.sample_rate,
+            frames: song.frames,
+            lanes: lanes
+                .map(|lane| LaneView {
+                    name: &lane.name,
+                    peaks: &lane.columns,
+                    here: true,
+                })
+                .collect(),
+            mix: Mix {
+                tempo: params.tempo(),
+                looped: params.loop_region(),
+                lanes: song
+                    .lanes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, lane)| LaneMix {
+                        name: lane.name.clone(),
+                        volume: params.stems[i].volume.get(),
+                        muted: params.is_muted(i),
+                    })
+                    .collect(),
+            },
+        })
+    }
+
+    /// Sets the mix of the shown song, and the tempo of the page with it.
+    /// A lane that `mix` does not name stays.
+    pub fn set_mix(&mut self, mix: &Mix) {
+        if self.app.growing_now() {
+            return;
+        }
+        let (Some(song), Some(params)) = (&self.app.song, &self.app.params) else {
+            return;
+        };
+        for set in &mix.lanes {
+            if let Some(i) = song.lanes.iter().position(|lane| lane.name == set.name) {
+                params.set_volume(i, set.volume);
+                params.set_muted(i, set.muted);
+            }
+        }
+        match mix.looped {
+            Some((start, end)) => params.set_loop(start, end.min(song.frames as u64)),
+            None => params.clear_loop(),
+        }
+        params.set_tempo(mix.tempo);
+        // The slider, which the next load reads.
+        self.app.tempo_pct = params.tempo() * 100.0;
+        self.ctx.request_repaint();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::*;
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::rc::Rc;
+    use std::task::{Poll, Waker};
+
+    /// Why a call refuses while a reset runs.
+    const DELETING: &str = "The page deletes its data now.";
+
+    /// Gives one result to the future that [`answer`] made with it.  A drop
+    /// with no result gives `Err`, so each future ends.
+    pub(crate) struct Answer<T>(Rc<RefCell<Slot<T>>>);
+
+    struct Slot<T> {
+        result: Option<Result<T, String>>,
+        waker: Option<Waker>,
+    }
+
+    /// An [`Answer`] and the future of its result.  The future does not
+    /// need a frame.
+    pub(crate) fn answer<T>() -> (Answer<T>, impl Future<Output = Result<T, String>>) {
+        let slot = Rc::new(RefCell::new(Slot {
+            result: None,
+            waker: None,
+        }));
+        let answer = Answer(Rc::clone(&slot));
+        let future = std::future::poll_fn(move |cx| {
+            let mut slot = slot.borrow_mut();
+            match slot.result.take() {
+                Some(result) => Poll::Ready(result),
+                None => {
+                    slot.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        });
+        (answer, future)
+    }
+
+    impl<T> Answer<T> {
+        /// Ends the future with `result`.
+        pub(crate) fn give(self, result: Result<T, String>) {
+            self.0.borrow_mut().result = Some(result);
+        }
+    }
+
+    impl<T> Drop for Answer<T> {
+        fn drop(&mut self) {
+            let waker = {
+                let mut slot = self.0.borrow_mut();
+                slot.result
+                    .get_or_insert_with(|| Err("The work stopped.".into()));
+                slot.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+    }
+
+    /// Starts the app with `extension`, as `start_web` starts it with none.
+    #[cfg_attr(mutants, mutants::skip)]
+    pub fn start_web_with(extension: Box<dyn Extension>) {
+        crate::start(Some(extension));
+    }
+
+    /// A song in browser storage.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct KeptSong<'a> {
+        pub id: &'a str,
+        /// The key that the extension gave, for a copy.
+        pub copy_of: Option<&'a str>,
+    }
+
+    impl Host<'_> {
+        /// The songs in browser storage.  `None` until the page has read
+        /// them.
+        pub fn kept(&self) -> Option<Vec<KeptSong<'_>>> {
+            // As the Storage menu, it leaves out the session that a capture
+            // writes now.
+            let capturing = self.app.listen.session();
+            self.app.sessions_read.then(|| {
+                self.app
+                    .sessions
+                    .iter()
+                    .filter(|(id, _)| Some(id) != capturing.as_ref())
+                    .map(|(id, _)| KeptSong { id, copy_of: None })
+                    .collect()
+            })
+        }
+
+        /// Opens the song of session `id`.  `Err` if the song is not in
+        /// browser storage any more.
+        pub fn open_kept(
+            &mut self,
+            id: &str,
+        ) -> impl Future<Output = Result<(), String>> + 'static + use<> {
+            let app = &mut *self.app;
+            let refused = if crate::resetting(&app.decoder) {
+                Some(DELETING)
+            } else if app.listening() {
+                Some(crate::listen::LISTENING_HOVER)
+            } else if app.opening.is_some() {
+                Some("Another song opens now.")
+            } else {
+                None
+            };
+            let opened = match refused {
+                Some(why) => Err(why.to_string()),
+                None => Ok(app.open_from_storage(id.into())),
+            };
+            async move { opened?.await }
+        }
+    }
+}

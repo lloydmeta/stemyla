@@ -1,7 +1,10 @@
 //! Stem explorer: waveform lanes for a song and its stems, with mute, solo,
 //! volume, tempo, a loop region and click-to-seek.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+/// The `egui` of the app, for a page that extends the app
+/// ([`extension::Extension`]).
+pub use eframe::egui;
+use eframe::egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use engine::mixdown::MixRecipe;
 use engine::overview::lane_columns;
 use engine::{Player, PlayerConfig, SharedParams, Song, Stem, StretcherKind};
@@ -15,6 +18,7 @@ pub mod aac_probe;
 pub mod assemble;
 pub mod decoder;
 pub mod export;
+pub mod extension;
 pub mod lane_store;
 pub mod lanes;
 pub mod listen;
@@ -1766,6 +1770,9 @@ pub struct StemApp {
     /// Songs kept in browser storage (id, meta), newest first.
     #[cfg(target_arch = "wasm32")]
     sessions: Vec<(String, store_meta::Meta)>,
+    /// Whether `sessions` is a list that the page read.
+    #[cfg(target_arch = "wasm32")]
+    sessions_read: bool,
     /// The name of each session that this page renamed or opened since a
     /// rename, with the token of the newest open when it applied (M5 of
     /// listen-along).  An open with a token up to it can have read the old
@@ -1871,6 +1878,8 @@ pub struct StemApp {
     /// menu does not offer AAC until then.
     #[cfg(target_arch = "wasm32")]
     aac_encoder: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    /// What the page adds to the app: none for the page of this repo.
+    extension: Option<Box<dyn extension::Extension>>,
 }
 
 /// What a save makes: its file's name and format, and what it reads (D8
@@ -2586,6 +2595,8 @@ impl Default for StemApp {
             #[cfg(target_arch = "wasm32")]
             sessions: Vec::new(),
             #[cfg(target_arch = "wasm32")]
+            sessions_read: false,
+            #[cfg(target_arch = "wasm32")]
             renamed: std::collections::HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             rename: None,
@@ -2635,6 +2646,7 @@ impl Default for StemApp {
             save_reports: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             aac_encoder: std::rc::Rc::default(),
+            extension: None,
         }
     }
 }
@@ -3655,6 +3667,22 @@ impl StemApp {
         }
     }
 
+    /// The name of the shown song, or "song" for one with no name.
+    fn title(&self) -> &str {
+        #[cfg(target_arch = "wasm32")]
+        return self.song_name.as_deref().unwrap_or("song");
+        #[cfg(not(target_arch = "wasm32"))]
+        "song"
+    }
+
+    /// The browser-storage session of the shown song: none natively.
+    fn shown_session(&self) -> Option<&str> {
+        #[cfg(target_arch = "wasm32")]
+        return self.session.as_deref();
+        #[cfg(not(target_arch = "wasm32"))]
+        None
+    }
+
     /// Whether the shown song grows (M3 of listen-along).
     pub fn growing_now(&self) -> bool {
         self.grows() != listen::Grows::No
@@ -4089,10 +4117,15 @@ impl StemApp {
     }
 
     /// Opens the stored session `id` from the Storage menu, with a token
-    /// of its own (D12 of the M7 plan).
+    /// of its own (D12 of the M7 plan).  The open goes on when the caller
+    /// drops the future, which gives how it ended.  The song shows in the
+    /// next frame.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn open_from_storage(&mut self, id: String) {
+    fn open_from_storage(
+        &mut self,
+        id: String,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static + use<> {
         self.status = "Opening the stored song…".into();
         let token = self.next_open();
         self.opening = Some((token, id.clone()));
@@ -4101,24 +4134,23 @@ impl StemApp {
         let (decoder, memory_limit) = (self.decoder.clone(), self.memory_limit);
         // The result shows at once, not at the next input event.
         let repaint = self.ctx.clone();
+        const GONE: &str = "that song is no longer in browser storage";
+        let (answer, opened) = extension::answer();
         wasm_bindgen_futures::spawn_local(async move {
-            let Some(r) = restore_stored(&id, &decoder, memory_limit).await else {
-                {
-                    let mut inbox = pending.borrow_mut();
-                    inbox.put_song(
-                        token,
-                        Err(anyhow::anyhow!("that song is no longer in browser storage")),
-                    );
-                    inbox.open_done = Some(token);
-                }
-                refresh_storage(&pending).await;
-                return;
+            let r = restore_stored(&id, &decoder, memory_limit).await;
+            let ended = match &r {
+                None => Err(GONE.into()),
+                Some(Err(e)) => Err(format!("{e:#}")),
+                Some(Ok(_)) if resetting(&decoder) => Err("a reset stopped the open".into()),
+                Some(Ok(_)) if token != opens.get() => Err("Another song opened.".into()),
+                Some(Ok(_)) => Ok(()),
             };
             {
                 let mut inbox = pending.borrow_mut();
                 inbox.open_done = Some(token);
                 match r {
-                    Ok((opened, meta, note)) => {
+                    None => inbox.put_song(token, Err(anyhow::anyhow!(GONE))),
+                    Some(Ok((opened, meta, note))) => {
                         let text = format!("Opened \"{}\" from this browser.", meta.name);
                         let text = match note {
                             Some(note) => format!("{text}  It was {note}."),
@@ -4127,16 +4159,18 @@ impl StemApp {
                         inbox.status_of_open(token, opens.get(), Some(text));
                         inbox.put_song(token, Ok(opened));
                     }
-                    Err(e) => {
+                    Some(Err(e)) => {
                         inbox.put_song(token, Err(e.context("could not open the stored song")));
                     }
                 }
             }
+            answer.give(ended);
             if let Some(ctx) = &repaint {
                 ctx.request_repaint();
             }
             refresh_storage(&pending).await;
         });
+        opened
     }
 
     /// Renames the kept song of session `id` to `text`, as
@@ -5335,7 +5369,7 @@ impl StemApp {
         let pending = self.pending.clone();
         if let Some(id) = open {
             let _ = pending;
-            self.open_from_storage(id);
+            drop(self.open_from_storage(id));
         } else if let Some(id) = forget {
             if self.session.as_deref() == Some(id.as_str()) {
                 self.session = None;
@@ -6356,6 +6390,7 @@ impl StemApp {
         }
         if let Some(s) = inbox.sessions {
             self.sessions = s;
+            self.sessions_read = true;
         }
         if let Some((choice, failure)) = inbox.reset_failed {
             self.reset = ResetStage::Failed(choice, failure);
@@ -6800,7 +6835,7 @@ impl StemApp {
         let (Some(song), Some(params)) = (self.song.clone(), self.params.clone()) else {
             return;
         };
-        let base = self.song_name.as_deref().unwrap_or("song");
+        let base = self.title();
         let recipe = MixRecipe::as_heard(&params);
         let name = match stem {
             Some(i) => format!("{base} - {}", song.lanes[i].name),
@@ -7584,6 +7619,7 @@ impl eframe::App for StemApp {
         egui::Panel::top("transport").show(ui, |ui| {
             ui.add_space(4.0);
             self.transport(ui);
+            self.extension_ui(ui);
             #[cfg(target_arch = "wasm32")]
             self.listen_status(ui);
             ui.add_space(4.0);
@@ -7855,10 +7891,17 @@ pub fn web_options(
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 pub fn start_web() {
+    start(None);
+}
+
+/// Starts the app on the page's canvas, with `extension` if there is one.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+fn start(extension: Option<Box<dyn extension::Extension>>) {
     use wasm_bindgen::JsCast;
     console_error_panic_hook::set_once();
     let _ = eframe::WebLogger::init(log::LevelFilter::Info);
-    wasm_bindgen_futures::spawn_local(async {
+    wasm_bindgen_futures::spawn_local(async move {
         let document = web_sys::window().unwrap().document().unwrap();
         let canvas = document
             .get_element_by_id("stem_explorer")
@@ -7871,9 +7914,8 @@ pub fn start_web() {
                 canvas,
                 options,
                 Box::new(|cc| {
-                    Ok(Box::new(
-                        StemApp::new(cc).with_keyboard_flag(keyboard_wanted),
-                    ))
+                    let app = StemApp::new(cc).with_keyboard_flag(keyboard_wanted);
+                    Ok(Box::new(StemApp { extension, ..app }))
                 }),
             )
             .await;
@@ -12935,3 +12977,8 @@ mod playback_tests;
 /// lifetime of save files.
 #[cfg(all(test, target_arch = "wasm32"))]
 mod save_tests;
+
+/// Browser tests of the extension point ([`extension`]), with a fake
+/// extension.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod extension_tests;
