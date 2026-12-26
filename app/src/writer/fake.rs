@@ -1,6 +1,6 @@
 //! A page-side fake of the write worker, for the browser tests (M5.1 of
-//! `docs/plans/completed/gpu-speed.md`): the test runner serves no worker
-//! build.  It sends `write-ready`, takes each request through a
+//! `docs/plans/completed/gpu-speed.md`).  With it, the tests that write
+//! files can watch the write streams and refuse them.  It sends `write-ready`, takes each request through a
 //! structured clone with its transfers, as `postMessage` does, and serves
 //! it with write streams, as the page wrote before the write worker: a
 //! whole file with `st_write`, and the blocks of a file through one stream,

@@ -236,7 +236,7 @@ async fn decode_stem<S: Session>(
     open: &mut Open<S::Part>,
 ) -> Result<DecodeReply, Failed> {
     let folder = &req.session;
-    let file = (format!("{folder}/{}", req.file), req.ext.as_str());
+    let file = (folder.as_str(), req.file.as_str(), req.ext.as_str());
     let out = format!("{folder}/{}", req.out);
     let (at, decoded) = decode_source(session, file, out, req.frames, open, staging).await?;
     pad(
@@ -298,12 +298,12 @@ fn planned_parts(req: &DecodeRequest) -> Vec<String> {
     paths.into_iter().map(|p| p + PART).collect()
 }
 
-/// Decodes the source at `file`, a path with its extension, into the new
-/// part file `out`, up to `most` frames.  Gives the index of the part file
-/// in `open`, and what the decoder gave.
+/// Decodes the source `file` of the session folder `folder`, with its
+/// extension, into the new part file `out`, up to `most` frames.  Gives the
+/// index of the part file in `open`, and what the decoder gave.
 async fn decode_source<S: Session>(
     session: &mut S,
-    (file, ext): (String, &str),
+    (folder, file, ext): (&str, &str, &str),
     out: String,
     most: u64,
     open: &mut Open<S::Part>,
@@ -316,7 +316,7 @@ async fn decode_source<S: Session>(
             .map(|text| Failed::Unstored(format!("{file}: {text}")))
     };
     let media = session
-        .source(&file, failure.clone())
+        .source(&format!("{folder}/{file}"), failure.clone())
         .await
         .map_err(Failed::Unstored)?;
     let decoder = match Decoder::new(media, Some(ext)) {
@@ -383,7 +383,7 @@ async fn decode<S: Session>(
         } else {
             decoded_path(s, source.index)
         };
-        let file = (format!("{s}/{}", source.file), source.ext.as_str());
+        let file = (s.as_str(), source.file.as_str(), source.ext.as_str());
         let (at, decoded) = decode_source(
             session,
             file,

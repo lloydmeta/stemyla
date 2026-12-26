@@ -149,6 +149,29 @@ async fn the_trim_never_removes_a_session_with_no_key() {
     assert!(after.iter().any(|(id, _)| *id == today));
 }
 
+/// A copy with separated stems stays, since the person made them.  It still
+/// counts, so the copies can hold more than the number of bytes.
+#[wasm_bindgen_test]
+async fn the_trim_keeps_a_copy_with_separated_stems() {
+    store::test_wipe().await;
+    let mut app = page().await;
+    for id in ["1000", "2000", "3000"] {
+        plant(id, Some(id)).await;
+    }
+    let mut separated = Vec::from(META);
+    separated.extend(b"stem\tbass\nstem\tvocals\n");
+    store::test_write("sessions/1000/meta", &separated)
+        .await
+        .expect("planted");
+    trim(&mut app, 25_000).await;
+    let first = sessions().await;
+    trim(&mut app, 0).await;
+    let last = sessions().await;
+    end(app).await;
+    assert_eq!(first, ["1000", "3000"], "the next one goes in its place");
+    assert_eq!(last, ["1000"]);
+}
+
 /// The shown song stays, with no stem here, and so does each copy that opens
 /// or gets a stem when the trim runs.  A copy that nothing uses goes.
 #[wasm_bindgen_test]
@@ -305,10 +328,11 @@ async fn the_trim_keeps_a_copy_whose_lock_is_held() {
     app.listen = ListenStage::Starting(listen::Source::Tab);
     app.close_song();
     app.publish_separating();
+    // The browser frees a lock some time after its release.
+    sleep(50).await;
     let captures = tt_free(&id).await;
     app.listen = ListenStage::Closed;
     app.publish_separating();
-    // The browser frees a lock some time after its release.
     sleep(50).await;
     let closed = tt_free(&id).await;
     end(app).await;

@@ -6,8 +6,8 @@
 //! `decode-unstored` (D6, D9).  It makes its working set ([`Buffers`])
 //! once, when it starts (D12).
 //!
-//! It takes the requests `decode`, `overviews` and `classic`
-//! (`stem_protocol::decode::WorkerRequest`).  It reads each source, a
+//! It takes the requests `decode`, `decode-stem`, `overviews` and
+//! `classic` (`stem_protocol::decode::WorkerRequest`).  It reads each source, a
 //! kept `mix.f32` and each lane file with `getFile` and `FileReaderSync`,
 //! so a running separation's reads see no lock (D7).  It
 //! writes each part file through one `FileSystemSyncAccessHandle`, each

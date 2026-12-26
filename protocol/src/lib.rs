@@ -1617,6 +1617,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_names_a_file_in_its_folder() {
+        for (name, is_one) in [
+            ("", false),
+            ("a", true),
+            ("a/b", false),
+            (".", false),
+            ("..", false),
+            ("..a", true),
+        ] {
+            assert_eq!(is_file_name(name), is_one, "{name:?}");
+        }
+    }
+
+    #[test]
     fn the_query_sets_numbers_strings_and_flags() {
         let s = Settings::from_query(
             "?chunk=16384&overlap=2&mm=s64&model_url=/x.safetensors&profile=1&bench_quick=0&selftest",

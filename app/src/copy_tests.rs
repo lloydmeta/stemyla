@@ -124,6 +124,24 @@ async fn heard(app: &mut StemApp, playing: &[usize]) -> (f32, f32) {
     (last, want)
 }
 
+/// Runs the player up to 5 s until a call has a sound: the loudest sample
+/// of that call.
+async fn first_sound(app: &mut StemApp) -> f32 {
+    let (mut l, mut r) = (vec![0.0; CALLBACK], vec![0.0; CALLBACK]);
+    for _ in 0..500 {
+        let Some(Output::Silent(player)) = &mut app.output else {
+            panic!("a silent output");
+        };
+        player.process(&mut l, &mut r);
+        let loudest = l.iter().fold(0.0f32, |most, x| most.max(x.abs()));
+        if loudest > 0.0 {
+            return loudest;
+        }
+        sleep(10).await;
+    }
+    0.0
+}
+
 /// The end of a test: no song shows, and no session stays.
 pub(crate) async fn end(mut app: StemApp) {
     app.close_song();
@@ -276,6 +294,60 @@ async fn a_long_copy_plays_while_its_stems_arrive() {
     six_stems_arrive(FRAMES / 2).await;
 }
 
+/// A stem that arrives gives a new player, which starts at the gains of the
+/// old one.  So a loud lane that is muted makes no sound, not even a short one.
+#[wasm_bindgen_test]
+async fn a_stem_that_arrives_never_sounds_a_muted_lane() {
+    let mut app = page().await;
+    let id = opened(&mut app, &STEMS).await;
+    let loud = [0, 1, 2];
+    for k in [0, 1, 2, 4] {
+        assert_eq!(give(&mut app, &id, k, FRAMES).await, Ok(()));
+    }
+    here(&mut app);
+    for k in loud {
+        params(&app).set_muted(k, true);
+    }
+    params(&app).playing.store(true, Relaxed);
+    let (got, want) = heard(&mut app, &[4]).await;
+    let given = give(&mut app, &id, 5, FRAMES).await;
+    let shown = here(&mut app);
+    let first = first_sound(&mut app).await;
+    end(app).await;
+    assert_eq!(got, want, "the muted lanes are silent before");
+    assert_eq!(given, Ok(()));
+    assert_eq!(shown, [true, true, true, false, true, true]);
+    let most = level(4) + level(5) + 1e-4;
+    assert!(first > 0.0, "the song plays on");
+    assert!(first <= most, "{first} is louder than {most}");
+}
+
+/// One frame can give the last stem two times.  Each call gives `Ok`, and
+/// the copy is complete, since the calls change its files one at a time.
+#[wasm_bindgen_test]
+async fn the_last_stem_given_two_times_in_one_frame_completes_the_copy() {
+    let mut app = page().await;
+    let id = opened(&mut app, &STEMS[..2]).await;
+    assert_eq!(give(&mut app, &id, 0, FRAMES).await, Ok(()));
+    let (first, second) = {
+        let id = id.clone();
+        in_frame(&mut app, move |host| {
+            (
+                host.give_stem(&id, STEMS[1], wav(1, FRAMES)),
+                host.give_stem(&id, STEMS[1], wav(1, FRAMES)),
+            )
+        })
+    };
+    let ends = (first.await, second.await);
+    let shown = here(&mut app);
+    let stored = store::open_stored(&id).await;
+    let complete = matches!(stored, Some(Ok(store::StoredSong::Complete { .. })));
+    end(app).await;
+    assert_eq!(ends, (Ok(()), Ok(())));
+    assert_eq!(shown, [true, true]);
+    assert!(complete, "the session is complete");
+}
+
 /// A page that reloads with three stems shows the others as missing, and
 /// they can still arrive.  The list of songs has the key.
 #[wasm_bindgen_test]
@@ -411,10 +483,17 @@ async fn a_stem_with_no_decode_worker_gives_an_error() {
     let mut app = page().await;
     let id = opened(&mut app, &STEMS).await;
     app.decoder = decoder::DecodeClient::new("./no-such-decode-worker.js");
+    // A part file as a worker that stops leaves it.
+    let decoded = format!("sessions/{id}/decoded");
+    store::test_write(&format!("{decoded}/0.f32.decode.part"), b"half")
+        .await
+        .expect("planted");
     let given = give(&mut app, &id, 0, FRAMES).await;
+    let left = names(&decoded).await;
     let missing = here(&mut app);
     end(app).await;
     assert!(given.is_err(), "{given:?}");
+    assert_eq!(left.as_deref(), Some(""), "no part file");
     assert_eq!(missing, [false; 6]);
 }
 
@@ -481,10 +560,42 @@ async fn a_delete_of_all_data_during_a_give_leaves_no_folder() {
     assert_eq!(capture, Err(listening.clone()));
     assert_eq!(copy_in_capture, Err(listening));
     assert!(ends.0.is_err() && ends.1.is_err(), "{ends:?}");
-    let deleting = "The page deletes its data now.".to_string();
+    let deleting = "The page resets now.".to_string();
     assert_eq!(late, Err(deleting.clone()));
     assert_eq!(late_copy, Err(deleting));
     assert_eq!(left, None, "no folder");
+}
+
+/// A delete of all data that meets the last stem ends the call with `Err`,
+/// also when the stem is in its file.
+#[wasm_bindgen_test]
+async fn a_delete_of_all_data_ends_the_give_of_the_last_stem() {
+    let mut app = page().await;
+    let id = opened(&mut app, &["drums"]).await;
+    assert_eq!(give(&mut app, &id, 0, FRAMES).await, Ok(()));
+    // As a stop before the end of the last stem left it.
+    let path = format!("sessions/{id}/meta");
+    let meta = store::test_read(&path).await.expect("a meta");
+    let meta = String::from_utf8(meta).expect("text");
+    let stopped: String = meta
+        .lines()
+        .filter(|line| !line.starts_with("decoded\t"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    store::test_write(&path, stopped.as_bytes())
+        .await
+        .expect("planted");
+    let given = {
+        let id = id.clone();
+        in_frame(&mut app, move |host| {
+            host.give_stem(&id, "drums", wav(0, FRAMES))
+        })
+    };
+    app.prepare_reset();
+    let given = given.await;
+    end(app).await;
+    assert_ne!(stopped, meta, "the copy was complete");
+    assert!(given.is_err(), "{given:?}");
 }
 
 /// An `open_copy` that ends with `Err` leaves no session: one with a wrong

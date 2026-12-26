@@ -599,6 +599,42 @@ mod tests {
     }
 
     #[test]
+    fn each_request_names_its_type() {
+        let text = || "t".to_string();
+        let kinds: Vec<&str> = [
+            WorkerRequest::Decode(DecodeRequest {
+                session: text(),
+                sources: Vec::new(),
+                mix_frames: None,
+            }),
+            WorkerRequest::Stem(StemRequest {
+                session: text(),
+                file: text(),
+                ext: text(),
+                frames: 1,
+                out: text(),
+            }),
+            WorkerRequest::Overviews(OverviewsRequest {
+                session: text(),
+                frames: 1,
+                lanes: Vec::new(),
+                mix: None,
+            }),
+            WorkerRequest::Classic(ClassicRequest {
+                session: text(),
+                frames: 1,
+                lanes: Vec::new(),
+                wav: text(),
+                overview: text(),
+            }),
+        ]
+        .iter()
+        .map(WorkerRequest::kind)
+        .collect();
+        assert_eq!(kinds, ["decode", "decode-stem", "overviews", "classic"]);
+    }
+
+    #[test]
     fn no_type_is_a_type_of_the_stem_worker() {
         let stem_worker = [
             crate::kind::INIT,

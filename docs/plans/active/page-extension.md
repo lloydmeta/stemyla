@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Today a page can only start the app as it is.  After this plan, a page of another crate can add its own controls to the app.  It can read the shown song, encode its stems, and open a song whose stems arrive one at a time.  The app of this repo starts with no extension, and does not change for a person who uses it.
+Today a page can only start the app as it is.  After this plan, a page of another crate can add its own controls to the app.  It can read the shown song, encode its stems, and open a song whose stems arrive one at a time.  The app of this repo starts with no extension, and does not change for a person who uses it, with two exceptions.  Each MP3 of the Save menu ends with a short silence (step 4).  The refusal of a wrong output path names "saves/ or encodes/".
 
 ## Context and orientation
 
@@ -59,6 +59,7 @@ impl Host<'_> {
     pub fn give_stem(&mut self, id: &str, stem: &str, file: web_sys::Blob)
         -> impl Future<Output = Result<(), String>> + 'static + use<>;
     /// Removes copies, the least recently used first, until they fit in `bytes`.
+    /// A copy that the person separated stays.
     pub fn trim_copies(&mut self, bytes: u64)
         -> impl Future<Output = ()> + 'static + use<>;
 }
@@ -97,20 +98,24 @@ Rules:
 * `load` tells a reset of the mix from a change by the person.
 * A call takes what it needs from the app at once.  So one frame can call `encode` for each stem.
 * The encodes run one at a time, in the order of the calls.  An MP3 holds about 3.5 times its file in the memory of the worker (TD-59).
+* An encode that waits holds only its own lane.  So a song in memory frees its other lanes when another song opens (MEM-4).
+* `encode` replaces a file with the same name, and removes it on a failure.  Two tabs need names of their own.
 * The work goes on from the messages of the workers and not from a frame.  A hidden tab draws no frame.
-* Each future ends.  It gives `Err` when the worker stops, and when the person deletes all the data of the page.
-* `open_copy`, `open_kept` and `give_stem` refuse during a capture and during that delete.
+* Each future ends.  Each but that of `trim_copies` gives `Err` when its work stops, such as at a stop of the worker or at a reset.
+* A reset is a delete of all data, or "Refresh app files and reload".
+* `open_copy`, `open_kept` and `give_stem` refuse during a capture and during a reset.  `encode` refuses during a reset.  `trim_copies` then does nothing.
+* `open_copy` and `open_kept` also refuse while another stored song opens.  They give `Err` when a newer open replaces them, also an open of files.
 * `Extension`, `Host::song` and `Host::set_mix` compile on each target.  The other methods compile for wasm32 only.
 
 ## Plan of work
 
-Each step is a commit, and each new test fails first.
+Each step is a commit, and each new test fails first.  The steps are not milestones, and one agent does them on one branch.  So the plan has no "How the work runs" and no "Decisions for the maintainer" (`docs/plans/PLANS.md`).
 
 1. The lint rule of MEM-1 on JS arrays takes each member with a dependency on `js-sys` that is not optional.  The list `MEM1_JS_CRATES` goes.  Acceptance: the test of the rule fails for a crate with `js-sys` and with no JS path in its `clippy.toml`.
 2. `xtask e2e` takes `--chrome-arg`, as `web-test` does.  A given `--disable-features` and that of the capture scenario become one switch with both names, since Chrome reads only one.  Acceptance: a native test of the arguments.
 3. The extension point and what it reads: `ui`, `song`, `set_mix`, `kept` and `open_kept`.  Acceptance, with a fake extension:
    * Native tests hold the peaks, the mix, a later change of it and `set_mix`.
-   * Browser tests hold the title, a later change of it, `kept` (also before the list is read) and `open_kept`, with a session that is gone.
+   * Browser tests hold the title, a later change of it, and `kept`, also before the list is read.  They hold `open_kept` too, with a session that is gone.
    * The classic drums on a song give a new `load`.
    * With no extension, the tests of today pass with no change, and the page writes the same files to browser storage.
 4. `encode`, the field `kbps` of the message `mp3`, and the output folder `encodes/` (PROTO-1).
@@ -133,13 +138,13 @@ Each step is a commit, and each new test fails first.
    * The shown song protects its session also when no stem is here.
    * While a stem is missing, the controls that read each lane are off, as for a growing song.
    * After the last stem, the page writes the mix file and the overview of the mix with the calls of today.  Then the session opens as any other.
-   * Acceptance, in a browser with a fake extension: the lanes draw before the first stem.  The song plays with two of six stems, and a third stem arrives during the play.  The position, the play state, the loop, a muted lane, a solo, a volume that is not 1, a tempo that is not 100 % and `load` stay.
+   * Acceptance, in a browser with a fake extension: the lanes draw before the first stem.  The song plays with two of six stems, and a third stem arrives during the play.  The position, the play state, the loop and `load` stay.  So do a muted lane, a solo, a volume that is not 1 and a tempo that is not 100 %.
    * A song above the limit of the memory path does the same.  A rewind after the last stem plays each lane from frame 0.
    * A reload with three stems shows three as missing.  A "Forget" and a delete of all data during a `give_stem` leave no folder of the song.
 6. `trim_copies`.  A pure function chooses the copies, from their last use, their bytes and whether they are in use.  Each open of a copy writes its last use.  A page holds a shared Web Lock for the session that it shows, and the trim skips a session whose lock is held.  Acceptance:
    * A native test holds the order and the budget.
    * A session with no key is never a candidate.  Tests hold a session of today, a crash in the middle of `open_copy`, and a key file that is empty or damaged.
-   * Browser tests show that these stay: the shown song, a song that opens or separates, a copy with a stem on its way, a song with a held lock, and a song with no key.
+   * Browser tests show that these stay: the shown song, a song that opens or separates, and a copy with a stem on its way.  A song with a held lock and a song with no key stay too.
 7. A decision record (proposed), `docs/ARCHITECTURE.md`, and the invariants if a step changes them.
 
 ## Validation and acceptance
@@ -147,7 +152,7 @@ Each step is a commit, and each new test fails first.
 * `cargo run -p xtask -- check --tier push`.
 * `cargo run -p xtask -- web-test` in Chrome.
 * `e2e smoke`, `e2e save` and `e2e decode` in Chrome.
-* The tests of today pass with no change of their expected values.
+* The tests of today pass with no change of their expected values, with two exceptions.  An MP3 is longer by the silence at its end.  The refusal of a wrong output path names "saves/ or encodes/".
 
 ## Idempotence and recovery
 
@@ -164,15 +169,15 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: `the_real_stem_worker_encodes_a_lane` joins `Host::encode` with the stem worker of the built page.  With a page that asked for 192 kbit/s, it failed at the rate in the frame header.
 * [x] 2026-12-26: step 5.  The tests of `app/src/copy_tests.rs` first failed with an `open_copy` and a `give_stem` that did nothing.  The native tests of `app/src/copies.rs`, `decoder` and `protocol` first failed with stubs.
 * [x] 2026-12-26: step 6.  The tests of `app/src/trim_tests.rs` first failed twice: with a trim that removed nothing, and with a trim that checked no key, no use and no lock.
-* [x] 2026-12-26: step 7.  Decision 0038 is `proposed`.  No step changed an invariant: only the list of tests of PROTO-1 grew.
+* [x] 2026-12-26: step 7.  Decision 0038 is `proposed`.  No step changed the text of a rule.  Step 1 changed what enforces MEM-1, and the list of tests of PROTO-1 grew.
 * [x] 2026-12-26: the whole `web-test`, and `e2e smoke`, `e2e decode` and `e2e save`, pass in Chrome on the M2 Pro after step 6.
 * [ ] The review rounds.
+  * [x] 2026-12-26: the fixes of round 1.  Each new test of a behaviour failed on an assert before its fix.
 
 ## Surprises and discoveries
 
-* 2026-12-26: an MP3 of `rusty_mp3` 1.0.0, decoded by `engine`, starts 1,057 frames (24 ms at 44.1 kHz) late, and loses up to 1,057 frames at its end.  A noise that sounds until its last frame showed it, at 44.1 and 48 kHz and at 192 and 256 kbit/s.  With 1,057 frames of silence after the last sample, no length lost a frame.  The file grew by one MP3 frame at most.
+* 2026-12-26: `engine` decodes an MP3 of `rusty_mp3` 1.0.0 with a start that is 1,057 frames late (24 ms at 44.1 kHz).  The MP3 loses up to 1,057 frames at its end.  A noise that sounds until its last frame showed it, at 44.1 and 48 kHz and at 192 and 256 kbit/s.  With 1,057 frames of silence after the last sample, no length lost a frame.  The file grew by one MP3 frame at most.
 * 2026-12-26: no script of `xtask e2e` writes an `mp3` message by hand, so step 4 changes none.
-
 * 2026-12-26: Chrome frees a Web Lock some time after its release.  A test that asked for the lock at once did not get it.  The trim then keeps the copy, so the error is on the safe side.
 
 ## Decision log
@@ -196,12 +201,13 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: the last request of a copy makes the overview of each stem again, from the files.  Reason: one request gives them all with that of the mix, and a damaged overview from the start gets its repair.
 * 2026-12-26, agent: a copy whose mix file cannot be written, such as for a full disk, still plays each stem.  Each control is on, and the next open completes the session.  Reason: the stems are there.
 * 2026-12-26, agent: an `open_copy` that ends with `Err` removes its session, also when a newer open replaced it.  Reason: the caller has no id for it.
-* 2026-12-26, agent: a `give_stem` of a stem that is here gives `Ok` and writes nothing, and it puts the stem into the shown song if that song still shows it as missing.  Reason: the extension reads `here`, and can only answer it with the stem.
+* 2026-12-26, agent: a `give_stem` of a stem that is here gives `Ok` and writes nothing.  It puts the stem into the shown song if that song still shows it as missing.  Reason: the extension reads `here`, and can only answer it with the stem.
 * 2026-12-26, agent: with no Web Locks, the trim removes nothing.  Reason: the page cannot see that another tab shows a copy, and a copy that stays costs only space.
 * 2026-12-26, agent: the lock follows each use of a copy by the page, not only the shown song.  Reason: a separation, an encode or a stem on its way can go on after another song opens.
 * 2026-12-26, agent: a page releases the lock in a frame or at its own trim.  Reason: one place decides, and a hidden tab only keeps a copy longer.  A capture releases none, since the song before it can show again.
 * 2026-12-26, agent: a copy with no last use, or with a damaged one, counts from the start of its session.  Reason: its id has that time.
 * 2026-12-26, agent: a stop in the middle of `open_copy` leaves a small folder with no `meta`, which no list shows and no trim removes.  Reason: in doubt, a session stays.  The delete of all data removes it.
+* 2026-12-26, agent: the trim keeps a copy whose `meta` has `stem` lines, or whose `meta` cannot be read.  Reason: the person made these stems with a separation, and the extension cannot give them again.  The cost is that the copies can hold more than the budget.
 
 ## Outcomes and retrospective
 

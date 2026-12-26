@@ -20,6 +20,9 @@ type SeenLane = (String, Vec<(f32, f32)>, bool);
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
     load: u64,
+    id: Option<String>,
+    copy_of: Option<String>,
+    title: String,
     rate: u32,
     frames: usize,
     lanes: Vec<SeenLane>,
@@ -47,6 +50,9 @@ impl Extension for Fake {
         }
         shared.seen = host.song().map(|song| Seen {
             load: song.load,
+            id: song.id.map(String::from),
+            copy_of: song.copy_of.map(String::from),
+            title: song.title.to_string(),
             rate: song.sample_rate,
             frames: song.frames,
             lanes: song
@@ -126,7 +132,8 @@ fn an_extension_draws_and_sees_no_song_before_one_opens() {
 }
 
 /// The extension sees each stem with the columns of its lane, and the mix
-/// that a new song starts with.  The mix lane is not one of its lanes.
+/// that a new song starts with.  The mix lane is not one of its lanes.  A
+/// native song has no name, no session and no key.
 #[test]
 fn an_extension_sees_the_peaks_and_the_mix() {
     let (h, shared) = harness(Some(song()));
@@ -136,6 +143,8 @@ fn an_extension_sees_the_peaks_and_the_mix() {
         .map(|l| (l.name.clone(), l.columns.clone(), true))
         .collect();
     assert_eq!((seen.rate, seen.frames), (44_100, FRAMES));
+    assert_eq!(seen.title, "song");
+    assert_eq!((&seen.id, &seen.copy_of), (&None, &None));
     assert_eq!(seen.lanes, columns);
     let loudest = |k: usize| {
         let peaks: &Vec<(f32, f32)> = &seen.lanes[k].1;
@@ -280,6 +289,8 @@ fn a_missing_stem_draws_its_peaks_and_turns_off_the_readers_of_each_lane() {
         "the readers of each lane"
     );
     assert!(!h.state().growing_now());
+    // No mix is made of a part of the stems.
+    assert!(h.state().lanes[0].columns.is_empty(), "the mix lane");
     let Some(app::Output::Silent(player)) = &mut h.state_mut().output else {
         panic!("a silent output");
     };

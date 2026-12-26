@@ -11,8 +11,12 @@ all_features = true
 # These files compile for wasm32 only.  No native test can catch a mutant
 # in them.  Each pattern names a whole file.
 exclude_globs = [
+    "app/src/arriving.rs",
+    "app/src/copy_tests.rs",
     "app/src/decode_tests.rs",
     "app/src/decoder/client.rs",
+    "app/src/encodes.rs",
+    "app/src/extension_tests.rs",
     "app/src/listen/devices.rs",
     "app/src/listen/growing.rs",
     "app/src/listen/web.rs",
@@ -25,7 +29,9 @@ exclude_globs = [
     "app/src/save_tests.rs",
     "app/src/separator.rs",
     "app/src/store.rs",
+    "app/src/store/copies.rs",
     "app/src/streamtest.rs",
+    "app/src/trim_tests.rs",
     "app/src/writer/client.rs",
     "app/src/writer/client/tests.rs",
     "app/src/writer/fake.rs",

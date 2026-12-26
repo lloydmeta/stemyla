@@ -8661,22 +8661,26 @@ mod mem1_tests {
                 r#"{{"id": "{name} 0.1.0", "name": "{name}", "source": null, "manifest_path": "/r/web/{name}/Cargo.toml", "features": {{}}, "dependencies": [{dependencies}]}}"#
             )
         };
-        let js_sys = |optional: bool, target: &str| {
+        let js_sys_of = |kind: &str, optional: bool, target: &str| {
             format!(
-                r#"{{"name": "js-sys", "source": "registry", "rename": null, "kind": null, "target": {target}, "optional": {optional}}}"#
+                r#"{{"name": "js-sys", "source": "registry", "rename": null, "kind": {kind}, "target": {target}, "optional": {optional}}}"#
             )
         };
+        let js_sys = |optional: bool, target: &str| js_sys_of("null", optional, target);
         let metadata = format!(
-            r#"{{"workspace_root": "/r", "resolve": null, "workspace_members": ["page 0.1.0", "sound 0.1.0", "plain 0.1.0"], "packages": [{}]}}"#,
+            r#"{{"workspace_root": "/r", "resolve": null, "workspace_members": ["page 0.1.0", "sound 0.1.0", "plain 0.1.0", "tests 0.1.0"], "packages": [{}]}}"#,
             [
                 package("page", &js_sys(false, r#""cfg(target_arch = \"wasm32\")""#)),
                 package("sound", &js_sys(true, "null")),
                 package("plain", ""),
+                package("tests", &js_sys_of(r#""dev""#, false, "null")),
                 package("outside", &js_sys(false, "null")),
             ]
             .join(",")
         );
         let js = js_sys_members(&metadata).unwrap();
+        assert_eq!(js, ["web/page", "web/tests"]);
+        let js = [js[0].clone()];
         let members: Vec<String> = MEM1_EXEMPT
             .iter()
             .map(|(dir, _)| dir.to_string())

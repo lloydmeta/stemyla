@@ -116,9 +116,10 @@ fn in_use(id: &str) -> bool {
 }
 
 /// Removes copies, the least recently used first, until all the copies fit
-/// in `most` bytes.  It never removes a session with no valid key file, or a
-/// copy that this page or another tab uses.  With no Web Locks, it cannot
-/// see the use of another tab, so it removes nothing.
+/// in `most` bytes.  It never removes a session with no valid key file, a
+/// copy with separated stems, or a copy that this page or another tab uses.
+/// So the copies can hold more than `most`.  With no Web Locks, it cannot see
+/// the use of another tab, so it removes nothing.
 pub async fn trim(most: u64) {
     if !cp_has_locks() {
         log::warn!("store: this browser has no Web Locks, so each copy stays");
@@ -151,11 +152,24 @@ pub async fn trim(most: u64) {
     }
 }
 
-/// Removes the copy `id`, unless it is in use: whether it is gone.
+/// Whether the person separated the copy `id`: its `meta` has `stem` lines.
+/// A `meta` that cannot be read counts as separated, so the copy stays.
+async fn is_separated(id: &str) -> bool {
+    meta_now(id)
+        .await
+        .map_or(true, |meta| !meta.stems.is_empty())
+}
+
+/// Removes the copy `id`, unless it is in use or separated: whether it is
+/// gone.
 async fn remove(id: &str) -> bool {
     let Some(_alone) = WebLock::of(id, cp_at_once()).await else {
         return false;
     };
+    // Under the lock, since another tab can have separated it until now.
+    if is_separated(id).await {
+        return false;
+    }
     // An open can have started since the list.  Nothing else runs between
     // this check and the start of the removal: `forget` waits only for a
     // save, and `in_use` saw none.  A later open waits for the lock, and
@@ -275,6 +289,8 @@ pub fn give(
             let placed = place(id, &key, source, &out, file, &decoder);
             if let Err(e) = placed.await {
                 st_remove(&format!("{base}/{}", source.file)).await;
+                // A decode worker that stopped leaves its part file.
+                st_remove(&format!("{base}/{out}{DECODE_PART}")).await;
                 return Err(e);
             }
         }

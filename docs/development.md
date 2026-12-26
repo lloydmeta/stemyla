@@ -70,7 +70,7 @@ cargo run -p xtask -- e2e smoke                 # the built page over WebDriver
 cargo run -p xtask -- e2e selftest --weights bs_roformer_sw.f16.safetensors
 ```
 
-Some tests of `app` in `web-test` start the workers of the built page, from `app/dist`.  They fail when the page is not built.  Build the page again after a change of a worker or of `stem-protocol`.
+Some tests of `app` in `web-test` start the workers of the built page, from `app/dist`.  They fail when the page is not built.  Build the page again after a change of a worker or of a crate that it uses.
 
 The scenarios `smoke`, `decode`, `playback`, `old-session`, `audio-resume`, `capture`, `capture-input`, `storage`, `flac`, `touch` and `save` need no model, and CI runs them.  `touch` runs in Chrome only.  `bench` needs WebGPU only.  `selftest`, `separate`, `separate-play`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play`, `weights` and `perf` need a GPU and the model (`--weights`).  The module docs of `xtask/src/e2e.rs` give what each scenario checks and its options.  `scenario_limit_secs` there gives its time limit.  Those of `xtask/src/web_test.rs` do the same for `web-test`.
 

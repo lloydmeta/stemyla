@@ -678,6 +678,26 @@ pub(crate) mod tests {
         assert_eq!(shown.duration_s(), 1_000.0 / 48_000.0);
     }
 
+    /// A song in memory needs no session.  One with a stem that is still to
+    /// arrive, or with a stored lane, does.
+    #[test]
+    fn a_song_needs_its_session_for_a_stored_lane_and_for_a_missing_stem() {
+        let memory = Shown::in_memory(Song::clone(&song(10)));
+        let with = |audio: LaneAudio| {
+            let mut shown = memory.clone();
+            shown.lanes[1].audio = audio;
+            shown
+        };
+        let arriving = with(LaneAudio::Arriving(Rc::new(Overview {
+            columns: Vec::new(),
+            scale: 1.0,
+        })));
+        let stored = with(stored_f32(&MemoryStore::new(), "a.f32", &[0.5], &[0.5]));
+        assert!(!memory.has_stored_lane());
+        assert!(arriving.has_stored_lane());
+        assert!(stored.has_stored_lane());
+    }
+
     /// An f32 lane file of the two sides, as the decode worker writes one.
     pub(crate) fn f32_file(left: &[f32], right: &[f32]) -> Vec<u8> {
         left.iter()

@@ -29,7 +29,7 @@ pub struct Host<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SongView<'a> {
     /// A new number after each load that resets the mix, also of the same
-    /// song.
+    /// song.  A stem that arrives keeps the number and the mix.
     pub load: u64,
     /// Its session in browser storage.
     pub id: Option<&'a str>,
@@ -183,6 +183,7 @@ impl Host<'_> {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 mod web {
     use super::*;
     use crate::encodes::Order;
@@ -192,8 +193,9 @@ mod web {
     use std::rc::Rc;
     use std::task::{Poll, Waker};
 
-    /// Why a call refuses while a reset runs.
-    const DELETING: &str = "The page deletes its data now.";
+    /// Why a call refuses while a reset runs: a delete of all data, or
+    /// "Refresh app files and reload".
+    const RESETTING: &str = "The page resets now.";
 
     /// The format of an encoded lane.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,7 +261,6 @@ mod web {
     }
 
     /// Starts the app with `extension`, as `start_web` starts it with none.
-    #[cfg_attr(mutants, mutants::skip)]
     pub fn start_web_with(extension: Box<dyn Extension>) {
         crate::start(Some(extension));
     }
@@ -293,7 +294,9 @@ mod web {
         }
 
         /// Opens the song of session `id`.  `Err` if the song is not in
-        /// browser storage any more.
+        /// browser storage any more, and while another stored song opens.
+        /// Also `Err` if a newer open replaces this one, such as an open of
+        /// files.
         pub fn open_kept(
             &mut self,
             id: &str,
@@ -306,8 +309,11 @@ mod web {
 
         /// Makes a song in browser storage whose stems arrive later, opens
         /// it, and gives its session.  Its lanes draw at once, and the song
-        /// plays with the stems that are here.  With an `Err`, no song
-        /// stays.
+        /// plays with the stems that are here.
+        ///
+        /// `Err` while another stored song opens, and if a newer open
+        /// replaces this one, such as an open of files.  With an `Err`, no
+        /// song stays.  A reset that keeps the songs can keep the copy too.
         pub fn open_copy(
             &mut self,
             copy: NewCopy,
@@ -334,8 +340,10 @@ mod web {
 
         /// Removes copies from browser storage, the least recently used
         /// first, until all of them fit in `bytes`.  A copy that a page of
-        /// this browser uses stays, and so does each song that is not a
-        /// copy.  With no Web Locks in the browser, each copy stays.
+        /// this browser uses stays.  So does a copy that the person
+        /// separated, and each song that is not a copy.  So the copies can
+        /// hold more than `bytes`.  With no Web Locks in the browser, each
+        /// copy stays.  During a reset, the call does nothing.
         pub fn trim_copies(&mut self, bytes: u64) -> impl Future<Output = ()> + 'static + use<> {
             let deletes = crate::resetting(&self.app.decoder);
             let trimmed = (!deletes).then(|| self.app.trim_copies(bytes));
@@ -349,7 +357,7 @@ mod web {
         /// Why no song goes to browser storage now.
         fn may_store(&self) -> Result<(), String> {
             if crate::resetting(&self.app.decoder) {
-                Err(DELETING.into())
+                Err(RESETTING.into())
             } else if self.app.listening() {
                 Err(crate::listen::LISTENING_HOVER.into())
             } else {
@@ -375,7 +383,12 @@ mod web {
         /// `encodes/<name>` of browser storage, and gives that path.  The
         /// caller removes the file.  The call takes the lane, so the encode
         /// goes on when another song opens.  The encodes run one at a time,
-        /// in the order of the calls, and need no frame.
+        /// in the order of the calls, and need no frame.  `Err` during a
+        /// reset.
+        ///
+        /// The encode replaces a file with that name, and removes it on a
+        /// failure.  Two tabs share the folder, so each needs names of its
+        /// own.
         ///
         /// A decoded MP3 starts [`MP3_DELAY`] frames late, and holds each
         /// frame of the lane after that.
@@ -395,7 +408,7 @@ mod web {
         fn order(&self, lane: usize, format: LaneFormat, name: &str) -> Result<Order, String> {
             let app = &*self.app;
             if crate::resetting(&app.decoder) {
-                return Err(DELETING.into());
+                return Err(RESETTING.into());
             }
             if !stem_protocol::is_file_name(name) {
                 return Err(format!("{name:?} is not a file name"));
@@ -405,7 +418,7 @@ mod web {
             {
                 return Err(format!("an MP3 has no bitrate of {kbps} kbit/s"));
             }
-            let (Some(song), Some(params)) = (&app.song, &app.params) else {
+            let Some(song) = &app.song else {
                 return Err("No song shows now.".into());
             };
             if app.growing_now() {
@@ -415,7 +428,10 @@ mod web {
             let Some(stem) = stem else {
                 return Err(format!("the song has no lane {lane}"));
             };
-            if matches!(song.lanes[stem].audio, LaneAudio::Arriving(_)) {
+            // Only this lane, so an order holds no other lane of a song in
+            // memory (MEM-4).
+            let audio = song.lanes[stem].audio.clone();
+            if matches!(audio, LaneAudio::Arriving(_)) {
                 return Err("The stem did not arrive.".into());
             }
             let Some(worker) = &app.separator else {
@@ -423,11 +439,11 @@ mod web {
             };
             Ok(Order {
                 source: SaveSource {
-                    audio: song.audio(),
+                    audio: vec![audio],
                     frames: song.frames,
                     rate: song.sample_rate,
-                    stem: Some(stem),
-                    recipe: MixRecipe::as_heard(params),
+                    stem: Some(0),
+                    recipe: MixRecipe::new(vec![1.0]),
                 },
                 _guard: app.shown_session().map(crate::store::OpenGuard::new),
                 format,

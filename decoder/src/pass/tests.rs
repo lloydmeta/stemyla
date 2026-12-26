@@ -820,6 +820,9 @@ fn a_read_that_fails_ends_with_unstored_in_the_probe_and_in_the_middle() {
             is_unstored(&reply, "src/1.wav: bytes") && is_unstored(&reply, "NotReadableError"),
             "{case}: {reply:?}"
         );
+        let short =
+            matches!(&reply, DecodeReply::Unstored { text } if text.starts_with("src/1.wav: "));
+        assert!(short, "{case}: the short name comes first: {reply:?}");
         no_part_is_left(&memory, case);
     }
     // A missing source is a storage failure too.

@@ -15,12 +15,12 @@
 //! `FileSystemSyncAccessHandle`, each write a whole new `Uint8Array`
 //! (MEM-5).  It replies with the path ([`Encoded::Stored`]).  At the end of
 //! a stored encode, the worker removes the WAV file, also when the encode
-//! fails.  A failed stored
-//! encode also removes its output, and replies with the reason
-//! ([`Encoded::Failed`]), not with `error`.  So the page knows which save
-//! failed.  A malformed request gives `error` with its `out`, and the
-//! worker removes nothing.  So does a WAV outside `saves/`, or an output outside `saves/`
-//! and `encodes/`, the folder of the encodes of an extension of the page.
+//! fails.  A failed stored encode also removes its output, and replies with
+//! the reason ([`Encoded::Failed`]), not with `error`.  So the page knows
+//! which save failed.  A malformed request gives `error` with its `out`,
+//! and the worker removes nothing.  So does a WAV outside `saves/`, or an
+//! output outside `saves/` and `encodes/`, the folder of the encodes of an
+//! extension of the page.
 //!
 //! A FLAC encode first reserves the length of its stream header with zeros,
 //! since the frame count is not known yet.  It then puts each frame as it

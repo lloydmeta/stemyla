@@ -13,8 +13,9 @@
 //! with a [`Stop`] that wakes the task when the page drops the save.  So a
 //! dropped save drops its job at once (D3 of M8 removes its file), and the
 //! task ends at its next slice.  When the job is done, the task calls
-//! `ended` (a repaint for the Save menu), and again at each signal until the page drops the
-//! save: the UI frame runs the end stage, whose writes signal too.
+//! `ended` (a repaint for the Save menu), and again at each signal until
+//! the page drops the save: the UI frame runs the end stage, whose writes
+//! signal too.
 
 use crate::export::{ExportJob, Sink};
 use std::cell::{Cell, RefCell};

@@ -37,11 +37,15 @@ impl StemApp {
         stem: &str,
         file: web_sys::Blob,
     ) -> impl Future<Output = Result<(), String>> + 'static + use<> {
-        let given = store::copies::give(id, stem.into(), file, self.decoder.clone());
+        let decoder = self.decoder.clone();
+        let given = store::copies::give(id, stem.into(), file, decoder.clone());
         let (pending, repaint, session) = (self.pending.clone(), self.ctx.clone(), id.to_string());
         let (answer, done) = extension::answer();
         wasm_bindgen_futures::spawn_local(async move {
-            let given = given.await.map_err(|e| format!("{e:#}"));
+            let given = match given.await {
+                Ok(_) if resetting(&decoder) => Err("a reset stopped the stem".into()),
+                given => given.map_err(|e| format!("{e:#}")),
+            };
             answer.give(given.map(|song| {
                 pending
                     .borrow_mut()
@@ -112,19 +116,21 @@ impl StemApp {
         let chipmunk = self.params.as_ref().map(|p| p.chipmunk.load(Relaxed));
         let status = std::mem::take(&mut self.status);
         self.arrivals += 1;
-        self.carry_across(|carried| carried, |app| app.load_song(song));
-        self.status = status;
-        let (Some(song), Some(params)) = (&self.song, &self.params) else {
-            return;
-        };
-        params.chipmunk.store(chipmunk.unwrap_or_default(), Relaxed);
-        for lane in controls {
-            if let Some(i) = song.stem_index(&lane.name) {
-                params.set_volume(i, lane.volume);
-                params.set_muted(i, lane.muted);
-                params.set_soloed(i, lane.soloed);
+        let set_controls = |song: &Shown, params: &SharedParams| {
+            params.chipmunk.store(chipmunk.unwrap_or_default(), Relaxed);
+            for lane in controls {
+                if let Some(i) = song.stem_index(&lane.name) {
+                    params.set_volume(i, lane.volume);
+                    params.set_muted(i, lane.muted);
+                    params.set_soloed(i, lane.soloed);
+                }
             }
-        }
+        };
+        self.carry_across(
+            |carried| carried,
+            |app| app.load_song_with(song, None, set_controls),
+        );
+        self.status = status;
     }
 
     fn controls_by_name(&self) -> Vec<LaneControls> {

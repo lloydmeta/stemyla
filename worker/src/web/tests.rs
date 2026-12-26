@@ -1203,7 +1203,11 @@ async fn a_decoded_mp3_holds_each_frame_of_its_source_after_the_delay() {
             let Encoded::Bytes(bytes) = last_file("mp3") else {
                 panic!("the bytes of an MP3");
             };
-            let (_, channels, _) = decode_as("mp3", bytes.to_vec());
+            let bytes = bytes.to_vec();
+            let rates = mp3_bitrates(&bytes);
+            assert!(rates.len() >= 40, "{} frames", rates.len());
+            assert!(rates.iter().all(|&r| r == kbps), "{kbps}: {rates:?}");
+            let (_, channels, _) = decode_as("mp3", bytes);
             let got = channels[0].len();
             assert!(
                 (MP3_DELAY + frames..=frames + 2 * 1152).contains(&got),

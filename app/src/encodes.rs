@@ -10,6 +10,8 @@
 //!
 //! An order holds its lane and guards its session.  So the encode goes on
 //! when another song opens, and no removal takes the files that it reads.
+//! It holds no other lane of the song.  So for a song in memory, an order
+//! keeps the samples of one lane at most, until its encode ends (MEM-4).
 
 use crate::export::{ExportJob, Finish, StoredWav};
 use crate::extension::{Answer, LaneFormat, answer};

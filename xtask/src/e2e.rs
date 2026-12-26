@@ -703,24 +703,28 @@ fn session_args(o: &Opts, scenario: &[&str], phone: bool) -> Vec<String> {
         args.push(format!("--window-size={},{}", VIEWPORT.0, VIEWPORT.1));
     }
     args.extend(o.chrome_args.iter().cloned());
-    one_disable_features(args)
+    one_switch_of_features(args)
 }
 
-/// `args` with one `--disable-features` that has the names of all, at the
-/// place of the first.  Chrome reads only the last such switch.
-fn one_disable_features(args: Vec<String>) -> Vec<String> {
-    const SWITCH: &str = "--disable-features=";
-    let names: Vec<&str> = args
-        .iter()
-        .filter_map(|arg| arg.strip_prefix(SWITCH))
-        .collect();
-    let mut one = Some(format!("{SWITCH}{}", names.join(",")));
-    args.iter()
-        .filter_map(|arg| match arg.starts_with(SWITCH) {
-            true => one.take(),
-            false => Some(arg.clone()),
+/// `args` with one `--enable-features` and one `--disable-features`, each
+/// with the names of all of its kind, at the place of the first.  Chrome
+/// reads only the last switch of each kind.
+fn one_switch_of_features(args: Vec<String>) -> Vec<String> {
+    ["--enable-features=", "--disable-features="]
+        .into_iter()
+        .fold(args, |args, switch| {
+            let names: Vec<&str> = args
+                .iter()
+                .filter_map(|arg| arg.strip_prefix(switch))
+                .collect();
+            let mut one = Some(format!("{switch}{}", names.join(",")));
+            args.iter()
+                .filter_map(|arg| match arg.starts_with(switch) {
+                    true => one.take(),
+                    false => Some(arg.clone()),
+                })
+                .collect()
         })
-        .collect()
 }
 
 /// One browser on one page, with the page's console as it arrives.
@@ -4784,6 +4788,20 @@ mod tests {
             session_args(&none, &[], true),
             ["--enable-unsafe-swiftshader"]
         );
+    }
+
+    /// Chrome reads only one `--enable-features` too, so a given one and
+    /// that of `--swiftshader` become one switch.
+    #[test]
+    fn a_chrome_arg_reaches_chrome_with_one_enable_features() {
+        let o = Opts::parse(&args(
+            "smoke --browser chrome --swiftshader --headed --chrome-arg --enable-features=A,B --chrome-arg --disable-features=C",
+        ))
+        .unwrap();
+        let mut want = SWIFTSHADER.map(str::to_string);
+        want[1] = "--enable-features=Vulkan,A,B".into();
+        let rest = ["--enable-unsafe-swiftshader", "--disable-features=C"].map(str::to_string);
+        assert_eq!(session_args(&o, &[], true), [&want[..], &rest[..]].concat());
     }
 
     #[test]

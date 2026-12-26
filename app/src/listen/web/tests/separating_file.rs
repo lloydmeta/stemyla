@@ -94,7 +94,7 @@ fn separating_app() -> (StemApp, Rc<StemGrowth>) {
         core: Rc::clone(&core),
         status: "The stems grow".into(),
     };
-    app.load_song_with(shown, Some(growing));
+    app.load_song_with(shown, Some(growing), |_, _| {});
     app.growing = Some(LiveSong::File {
         core: Rc::clone(&core),
         before: Rc::new(source),

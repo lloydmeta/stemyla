@@ -495,6 +495,9 @@ pub(crate) fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Opt
         let stop = sep.worker().onerror().expect("an error handler");
         sep.worker().set_onerror(None);
         let posts = sv_spy_posts(sep.worker());
+        sv_deliver(sep.worker(), &stem_protocol::Reply::Alive.to_js().0);
+        // The `init` that the page posts then.
+        posts.set_length(0);
         app.separator = Some(sep);
         FakeWorker { posts, stop }
     });

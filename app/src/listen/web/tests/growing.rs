@@ -197,7 +197,7 @@ fn the_open_of_a_growing_song_takes_the_controls_of_its_core() {
         core: Rc::clone(&core),
         status: "The stems grow".into(),
     };
-    app.load_song_with(shown, Some(growing));
+    app.load_song_with(shown, Some(growing), |_, _| {});
     let params = app.params.clone().expect("params");
     assert!(Arc::ptr_eq(&params, &core.params), "the core's params");
     assert_eq!(

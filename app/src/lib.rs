@@ -3030,7 +3030,7 @@ impl StemApp {
         };
         self.carry_across(
             |carried| carried.at_open(edge, crossfade),
-            |app| app.load_song_with(song, Some(growing)),
+            |app| app.load_song_with(song, Some(growing), |_, _| {}),
         );
         core.growth.set_paths(paths);
         self.growing = Some(listen::growing::LiveSong::File { core, before });
@@ -3279,7 +3279,7 @@ impl StemApp {
     /// with a file plays from browser storage through the read-ahead
     /// buffer (D8 of M6).
     pub fn load_song(&mut self, song: Shown) {
-        self.load_song_with(song, None);
+        self.load_song_with(song, None, |_, _| {});
     }
 
     /// The lanes of `song`, with their columns, as `load_song` makes them.
@@ -3340,7 +3340,14 @@ impl StemApp {
     /// and the reader state of its core, which set `growing` and the
     /// ready count.  The caller makes the core with the lanes of `song`.
     /// The status line starts with the text that the caller gives.
-    fn load_song_with(&mut self, song: Shown, growing: Option<Growing>) {
+    /// `set_controls` sets the new controls of the song before the player
+    /// starts at their gains.
+    fn load_song_with(
+        &mut self,
+        song: Shown,
+        growing: Option<Growing>,
+        set_controls: impl FnOnce(&Shown, &SharedParams),
+    ) {
         // `e2e capture-separate` reads the lanes of the shown song here.
         log::info!("song: {} lanes shown", song.lanes.len());
         // The old lanes' jobs go before the new lanes are made.  The old
@@ -3388,6 +3395,7 @@ impl StemApp {
                 params.set_muted(i, true);
             }
         }
+        set_controls(&song, &params);
         // The mix lane shows every source stem at full volume, which is
         // what the new params play.  An empty mix lane shows no mix yet.
         // A growing song has no follower: only its reader reads its lane
@@ -6017,7 +6025,7 @@ impl StemApp {
             core: std::rc::Rc::clone(&core),
             status: source.growing_status().to_string(),
         };
-        self.load_song_with(shown, Some(growing));
+        self.load_song_with(shown, Some(growing), |_, _| {});
         let link = std::rc::Rc::new(listen::growing::CaptureLink::new(
             core,
             earlier,

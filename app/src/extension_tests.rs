@@ -180,7 +180,7 @@ async fn an_extension_opens_no_song_during_a_capture_or_a_delete() {
     finish(app, &id).await;
     assert_eq!(listening, Err(listen::LISTENING_HOVER.into()));
     assert!(met.is_err(), "an open that a delete meets");
-    assert_eq!(after, Err("The page deletes its data now.".into()));
+    assert_eq!(after, Err("The page resets now.".into()));
 }
 
 /// An open that a newer one replaced gives `Err`, since its song does not
@@ -345,6 +345,70 @@ async fn six_encodes_of_one_frame_give_six_files_with_no_later_frame() {
     assert!(guarded, "the encodes keep the files of the song");
     assert!(!still_guarded, "the last encode releases them");
     assert_eq!(events, Some(0), "the Save menu sees no reply of them");
+}
+
+/// An encode holds the samples of its own lane only, so the other lanes of a
+/// song in memory go when another song opens (MEM-4).  Its WAV has the
+/// samples of the lane.
+#[wasm_bindgen_test]
+async fn an_encode_holds_only_its_lane_after_another_song_opens() {
+    let id = "extension-memory";
+    store::test_remove("encodes").await;
+    let level = |k: usize| 0.125 * (k + 1) as f32;
+    let stems: Vec<Stem> = ["bass", "drums", "vocals"]
+        .iter()
+        .enumerate()
+        .map(|(k, name)| Stem {
+            name: name.to_string(),
+            left: vec![level(k); FRAMES].into(),
+            right: vec![-level(k); FRAMES].into(),
+        })
+        .collect();
+    let held: Vec<_> = stems
+        .iter()
+        .map(|stem| (stem.left.clone(), stem.right.clone()))
+        .collect();
+    let handles = || -> Vec<(usize, usize)> {
+        let handles = held.iter().map(|(l, r)| (l.handles(), r.handles()));
+        handles.collect()
+    };
+    let song = lanes::Shown::in_memory(Song {
+        sample_rate: 44_100,
+        frames: FRAMES,
+        stems,
+    });
+    let (mut app, worker) = save_tests::page(id, song, true);
+    let worker = worker.expect("a worker");
+    // The first one runs, and the second one waits.
+    let (runs, waits) = in_frame(&mut app, |host| {
+        (
+            host.encode(1, LaneFormat::Flac, "a.flac"),
+            host.encode(2, LaneFormat::Flac, "b.flac"),
+        )
+    });
+    let one = asked(&worker).await.expect("a request");
+    app.load_demo();
+    let during = handles();
+    let wav = store::test_read(&one.2).await;
+    answer_it(&app, &one, None);
+    let runs = runs.await;
+    let two = asked(&worker).await.expect("a request");
+    answer_it(&app, &two, None);
+    let waits = waits.await;
+    let after = handles();
+    for asked in [&one, &two] {
+        store::test_remove(&asked.2).await;
+    }
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    let (left, right) = &held[1];
+    let want = engine::wav::encode_pcm16(left, right, 44_100);
+    assert!(wav == Some(want), "the WAV of the lane");
+    assert_eq!(during[0], (1, 1), "the lane that no encode reads is free");
+    assert!(during[1].0 > 1 && during[2].0 > 1, "{during:?}");
+    assert_eq!(after, [(1, 1); 3], "after the encodes");
+    assert_eq!(runs, Ok("encodes/a.flac".into()));
+    assert_eq!(waits, Ok("encodes/b.flac".into()));
 }
 
 /// The URL of a file of the built page, `app/dist`.  The test runner serves
@@ -607,7 +671,7 @@ async fn a_delete_of_all_data_ends_each_encode() {
         store::test_remove("encodes").await;
         assert!(runs.is_err(), "{runs:?}");
         assert!(waits.is_err(), "{waits:?}");
-        assert_eq!(later, Err("The page deletes its data now.".into()));
+        assert_eq!(later, Err("The page resets now.".into()));
     }
 }
 
