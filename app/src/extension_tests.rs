@@ -5,7 +5,7 @@
 use super::save_tests::{self, FakeWorker, requests, stored_song, sv_deliver};
 use super::separation_tests::{app_with_a_stored_song, finish, sleep};
 use super::*;
-use extension::{Extension, Host, LaneFormat};
+use extension::{Extension, Host, LaneFormat, MP3_DELAY};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen_test::*;
@@ -342,6 +342,80 @@ async fn six_encodes_of_one_frame_give_six_files_with_no_later_frame() {
     assert!(guarded, "the encodes keep the files of the song");
     assert!(!still_guarded, "the last encode releases them");
     assert_eq!(events, Some(0), "the Save menu sees no reply of them");
+}
+
+/// The URL of a file of the built page, `app/dist`.  The test runner serves
+/// the folder of the crate.  A page that is not built fails the test.
+async fn built(file: &str) -> String {
+    let url = format!("./dist/{file}");
+    let window = web_sys::window().expect("a window");
+    let answer = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(&url)).await;
+    let ok = js_sys::Reflect::get(&answer.expect("an answer"), &"ok".into());
+    assert_eq!(
+        ok.expect("a response").as_bool(),
+        Some(true),
+        "{url}: build the page first: (cd app && trunk build --release)"
+    );
+    url
+}
+
+/// The stem worker of the built page encodes a lane as FLAC and as an MP3 at
+/// 256 kbit/s for `encode`.  The files hold the lane.
+#[wasm_bindgen_test]
+async fn the_real_stem_worker_encodes_a_lane() {
+    let id = "extension-real-worker";
+    let (song, _) = stored_song(id, FRAMES, 3).await;
+    store::test_remove("encodes").await;
+    let (mut app, _) = save_tests::page(id, song, false);
+    let url = built("stem-worker_loader.js").await;
+    let separator = separator::Separator::at(&url, egui::Context::default());
+    app.separator = Some(separator.expect("a worker"));
+    let (flac, mp3) = in_frame(&mut app, |host| {
+        (
+            host.encode(1, LaneFormat::Flac, "drums.flac"),
+            host.encode(1, LaneFormat::Mp3 { kbps: 256 }, "drums.mp3"),
+        )
+    });
+    let (flac, mp3) = (flac.await, mp3.await);
+    let lane = store::test_read(&format!("sessions/{id}/stems/drums.wav")).await;
+    let mut files = Vec::new();
+    for path in ["encodes/drums.flac", "encodes/drums.mp3"] {
+        files.push(store::test_read(path).await);
+    }
+    let left = (names("encodes").await, names(store::SAVES).await);
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    assert_eq!(flac, Ok("encodes/drums.flac".into()));
+    assert_eq!(mp3, Ok("encodes/drums.mp3".into()));
+    assert_eq!(left.0.as_deref(), Some("drums.flac drums.mp3"));
+    assert_eq!(left.1.unwrap_or_default(), "", "no WAV stays");
+    let decoded = |file: Option<Vec<u8>>, ext: &str| {
+        engine::decode::decode_bytes(file.expect("a file"), Some(ext)).expect("decoded")
+    };
+    let mp3 = files.pop().flatten();
+    // The rate of an MPEG-1 Layer III frame is in its third byte: 13 is
+    // 256 kbit/s, and 0 is 44.1 kHz.
+    let head = mp3.as_ref().and_then(|mp3| mp3.get(..3).map(|h| h[2] >> 2));
+    assert_eq!(head, Some(13 << 2), "256 kbit/s at 44.1 kHz");
+    let (lane, flac) = (decoded(lane, "wav"), decoded(files.pop().flatten(), "flac"));
+    assert!(
+        flac.channels == lane.channels,
+        "the FLAC is the lane, bit for bit"
+    );
+    let mp3 = decoded(mp3, "mp3").channels;
+    assert!(
+        mp3[0].len() >= MP3_DELAY + FRAMES,
+        "{} frames",
+        mp3[0].len()
+    );
+    let (heard, lane) = (&mp3[0][MP3_DELAY..][..FRAMES], &lane.channels[0]);
+    let square = |a: f32| f64::from(a) * f64::from(a);
+    let power: f64 = lane.iter().map(|a| square(*a)).sum();
+    let noise: f64 = heard.iter().zip(lane).map(|(a, b)| square(a - b)).sum();
+    assert!(
+        noise < power / 100.0,
+        "the MP3 is the lane: {noise} of {power}"
+    );
 }
 
 /// A name, a lane or a bitrate that cannot be gives `Err`.  So does a page

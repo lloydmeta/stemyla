@@ -64,11 +64,13 @@ cargo run -p xtask -- setup wasm-bindgen-cli
 They also need a browser's WebDriver.  On macOS, use Safari's: turn it on once with `safaridriver --enable` and Develop > "Allow Remote Automation" in Safari.  Otherwise, or with `--browser chrome`, use a ChromeDriver of Chrome's major version ([Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/)) in `CHROMEDRIVER` or on `PATH`.  safaridriver starts no session while the screen is locked (`docs/references/local-browser-testing.md`).
 
 ```bash
-cargo run -p xtask -- web-test                  # browser storage, audio output, the workers, the resampler (wasm-bindgen-test)
 (cd app && trunk build --release)
+cargo run -p xtask -- web-test                  # browser storage, audio output, the workers, the resampler (wasm-bindgen-test)
 cargo run -p xtask -- e2e smoke                 # the built page over WebDriver
 cargo run -p xtask -- e2e selftest --weights bs_roformer_sw.f16.safetensors
 ```
+
+Some tests of `app` in `web-test` start the workers of the built page, from `app/dist`.  They fail when the page is not built.  Build the page again after a change of a worker or of `stem-protocol`.
 
 The scenarios `smoke`, `decode`, `playback`, `old-session`, `audio-resume`, `capture`, `capture-input`, `storage`, `flac`, `touch` and `save` need no model, and CI runs them.  `touch` runs in Chrome only.  `bench` needs WebGPU only.  `selftest`, `separate`, `separate-play`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play`, `weights` and `perf` need a GPU and the model (`--weights`).  The module docs of `xtask/src/e2e.rs` give what each scenario checks and its options.  `scenario_limit_secs` there gives its time limit.  Those of `xtask/src/web_test.rs` do the same for `web-test`.
 

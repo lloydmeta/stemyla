@@ -226,9 +226,10 @@ jobs:
           sha256: ${{ env.TRUNK_SHA256 }}
       # The runner image has Chrome and a matching ChromeDriver, in
       # $CHROMEWEBDRIVER, which xtask finds by itself.
-      - run: cargo run --locked -p xtask -- web-test --browser chrome
+      # Before `web-test`: a test of `app` starts the workers of the built page.
       - run: trunk build --release
         working-directory: app
+      - run: cargo run --locked -p xtask -- web-test --browser chrome
       - run: cargo run --locked -p xtask -- e2e smoke --browser chrome
       - run: cargo run --locked -p xtask -- e2e decode --browser chrome
       - run: cargo run --locked -p xtask -- e2e playback --browser chrome
@@ -322,6 +323,9 @@ jobs:
         run: cargo run --locked -p xtask -- setup wasm32 trunk wasm-bindgen-cli
       - name: Turn on Safari's WebDriver
         run: sudo safaridriver --enable
+      # Before `web-test`: a test of `app` starts the workers of the built page.
+      - run: trunk build --release
+        working-directory: app
       # TD-98: on the macOS runner, `wasm-bindgen-test-runner` sometimes
       # waits its 900 s limit for a test page that never reports, in Safari
       # and in Chrome.  `web-test` then exits with 75 when each failed crate
@@ -344,8 +348,6 @@ jobs:
           timeout_minutes: 35
           retry_on_exit_code: 75
           warning_on_retry: true
-      - run: trunk build --release
-        working-directory: app
       - run: cargo run --locked -p xtask -- e2e smoke --browser safari
       - run: cargo run --locked -p xtask -- e2e decode --browser safari
       - run: cargo run --locked -p xtask -- e2e playback --browser safari

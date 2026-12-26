@@ -447,6 +447,11 @@ fn place_stems(
 
 impl Separator {
     pub fn new(ctx: egui::Context) -> Result<Self, String> {
+        Self::at(WORKER_URL, ctx)
+    }
+
+    /// [`Self::new`] with the worker script at `url`.
+    pub(crate) fn at(url: &str, ctx: egui::Context) -> Result<Self, String> {
         // Ask the browser not to evict the cached model under storage
         // pressure (granted or refused silently, by its own heuristics).
         if let Some(w) = web_sys::window() {
@@ -454,7 +459,7 @@ impl Separator {
         }
         let opts = WorkerOptions::new();
         opts.set_type(WorkerType::Module);
-        let worker = Worker::new_with_options(WORKER_URL, &opts).map_err(|e| format!("{e:?}"))?;
+        let worker = Worker::new_with_options(url, &opts).map_err(|e| format!("{e:?}"))?;
         let events: Rc<RefCell<VecDeque<Event>>> = Default::default();
         let encoder = Rc::new(Encoder {
             worker: worker.clone(),

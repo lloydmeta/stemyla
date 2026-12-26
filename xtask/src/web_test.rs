@@ -10,6 +10,9 @@
 //! whose test binary has no wasm test, unless a filter is given.  With a
 //! filter, it fails when no crate run ran a test.
 //!
+//! Some tests of `app` start the workers of the built page (`app/dist`), which
+//! the test runner serves.  They fail when the page is not built.
+//!
 //! A wasm test reads the `STEMYLA_REQUIRE` of its build, and each crate
 //! run builds with the environment of `web-test`.  So
 //! `STEMYLA_REQUIRE=gpu cargo run -p xtask -- web-test` fails a GPU test
