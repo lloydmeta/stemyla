@@ -2,7 +2,7 @@
 //! it removes, and above all what it never removes.
 
 use super::copy_tests::{end, give, new_copy, opened, page, seen, wav};
-use super::extension_tests::{in_frame, names};
+use super::extension_tests::{built, in_frame, names};
 use super::separation_tests::sleep;
 use super::*;
 use wasm_bindgen::prelude::*;
@@ -220,6 +220,33 @@ async fn an_open_during_a_trim_never_shows_a_removed_song() {
         results.iter().all(|(open, stays)| open == stays),
         "{results:?}"
     );
+}
+
+/// A copy whose lane an encode reads stays, also when its song shows no more.
+/// After the encode it goes.
+#[wasm_bindgen_test]
+async fn the_trim_keeps_a_copy_until_its_encode_ends() {
+    store::test_wipe().await;
+    let mut app = page().await;
+    let url = built("stem-worker_loader.js").await;
+    let separator = separator::Separator::at(&url, egui::Context::default());
+    app.separator = Some(separator.expect("a worker"));
+    let id = opened(&mut app, &["drums"]).await;
+    assert_eq!(give(&mut app, &id, 0, 200_000).await, Ok(()));
+    seen(&mut app);
+    let format = extension::LaneFormat::Flac;
+    let encoded = in_frame(&mut app, move |host| host.encode(0, format, "a.flac"));
+    app.close_song();
+    app.publish_separating();
+    trim(&mut app, 0).await;
+    let during = sessions().await;
+    let encoded = encoded.await;
+    trim(&mut app, 0).await;
+    let after = sessions().await;
+    end(app).await;
+    assert_eq!(during, [id], "during the encode");
+    assert_eq!(encoded, Ok("encodes/a.flac".into()));
+    assert_eq!(after, [""; 0], "after the encode");
 }
 
 /// A copy that a separation of any stage names stays after another song

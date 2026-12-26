@@ -331,6 +331,48 @@ async fn a_copy_of_one_stem_is_complete_after_it() {
     assert_eq!(mix, Some(FRAMES));
 }
 
+/// A page that stops after the last stem, before the mix file, leaves a copy
+/// that the next open completes.
+#[wasm_bindgen_test]
+async fn an_open_completes_a_copy_that_a_stop_left_with_each_stem() {
+    let mut app = page().await;
+    let id = opened(&mut app, &STEMS[..2]).await;
+    for k in 0..2 {
+        assert_eq!(give(&mut app, &id, k, FRAMES).await, Ok(()));
+    }
+    app.close_song();
+    let path = format!("sessions/{id}/meta");
+    let meta = store::test_read(&path).await.expect("a meta");
+    let meta = String::from_utf8(meta).expect("text");
+    let stopped: String = meta
+        .lines()
+        .filter(|line| !line.starts_with("mix\t") && !line.starts_with("decoded\t"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(stopped, meta, "the copy was complete");
+    store::test_write(&path, stopped.as_bytes())
+        .await
+        .expect("planted");
+    store::test_remove(&format!("sessions/{id}/mix.f32")).await;
+    let before = store::stored_mix_frames(&id).await;
+    let mut app = page().await;
+    let again = {
+        let id = id.clone();
+        in_frame(&mut app, move |host| host.open_kept(&id))
+    };
+    let again = again.await;
+    let shown = here(&mut app);
+    let stored = store::open_stored(&id).await;
+    let complete = matches!(stored, Some(Ok(store::StoredSong::Complete { .. })));
+    let mix = store::stored_mix_frames(&id).await;
+    end(app).await;
+    assert_eq!(before, None, "no mix after the stop");
+    assert_eq!(again, Ok(()));
+    assert_eq!(shown, [true, true]);
+    assert!(complete);
+    assert_eq!(mix, Some(FRAMES));
+}
+
 /// A stem that cannot be decoded gives `Err` and leaves the lane missing,
 /// with no file, and the extension can give it again.  So does a stem that
 /// the song does not have.  A stem that is here stays.
