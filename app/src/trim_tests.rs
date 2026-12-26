@@ -390,6 +390,49 @@ async fn a_rename_of_a_copy_holds_its_lock_until_the_write_ends() {
     assert_eq!(kept[0].1.name, "beachape");
 }
 
+/// A rename counts as a use of the copy from the call.  So the page keeps the
+/// lock that it has, also when the song closes in the same frame.
+#[wasm_bindgen_test]
+async fn a_rename_in_the_frame_that_closes_a_copy_keeps_its_lock() {
+    store::test_wipe().await;
+    let mut app = page().await;
+    let id = opened(&mut app, &["drums"]).await;
+    seen(&mut app);
+    app.publish_separating();
+    // A trim of another tab waits, so it gets the lock at the first release.
+    let taken = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (waits, of) = (std::rc::Rc::clone(&taken), id.clone());
+    wasm_bindgen_futures::spawn_local(async move {
+        let release: js_sys::Function = tt_hold(&of, "exclusive").await.unchecked_into();
+        waits.set(true);
+        let _ = release.call0(&JsValue::NULL);
+    });
+    sleep(50).await;
+    let before = taken.get();
+    // The rename waits for `meta`, so the test sees the time before the
+    // write.
+    let meta = store::test_hold_meta(&id).await;
+    app.rename_song(&id, "beachape");
+    app.close_song();
+    app.publish_separating();
+    sleep(100).await;
+    let during = taken.get();
+    drop(meta);
+    store::test_settled(&id).await;
+    for _ in 0..250 {
+        app.publish_separating();
+        if taken.get() {
+            break;
+        }
+        sleep(20).await;
+    }
+    let after = taken.get();
+    end(app).await;
+    assert!(!before, "the control: the shown copy has its lock");
+    assert!(!during, "the lock went before the write");
+    assert!(after, "the lock after the rename");
+}
+
 /// A copy whose lane an encode reads stays, also when its song shows no more.
 /// After the encode it goes.
 #[wasm_bindgen_test]
