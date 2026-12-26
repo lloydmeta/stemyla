@@ -6,8 +6,9 @@
 use app::StemApp;
 use app::egui;
 use app::extension::{Extension, Host, LaneMix, Mix};
+use app::lanes::{LaneAudio, Overview, Shown};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use engine::{Song, Stem};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -243,4 +244,51 @@ fn classic_drums_give_a_new_load() {
             lane("classic drums", 1.0, true),
         ]
     );
+}
+
+/// A stem that did not arrive has the lane of its peaks, plays silence, and
+/// turns off the controls that read each lane.  The extension still sees
+/// the song, and sets its mix.
+#[test]
+fn a_missing_stem_draws_its_peaks_and_turns_off_the_readers_of_each_lane() {
+    let (mut h, shared) = harness(None);
+    let peaks = vec![(-0.25, 0.5); 100];
+    let mut shown = Shown::in_memory(song());
+    shown.lanes[1].audio = LaneAudio::Arriving(Rc::new(Overview {
+        columns: peaks.clone(),
+        scale: 2.0,
+    }));
+    h.state_mut().open_song(shown);
+    let mut mix = {
+        h.run();
+        seen(&shared).mix
+    };
+    mix.lanes[0].muted = true;
+    shared.borrow_mut().set = Some(mix.clone());
+    h.run();
+    let seen = seen(&shared);
+    let last = &seen.lanes[1];
+    assert_eq!(seen.lanes.len(), 2);
+    assert_eq!((last.0.as_str(), last.2), ("vocals", false));
+    assert_eq!(last.1, peaks);
+    assert!(seen.lanes[0].2, "the bass is here");
+    assert_eq!(seen.mix, mix);
+    let off = |label: &str| h.get_by_label(label).accesskit_node().is_disabled();
+    assert_eq!(
+        ["Classic drums", "Spectrograms"].map(off),
+        [true, true],
+        "the readers of each lane"
+    );
+    assert!(!h.state().growing_now());
+    let Some(app::Output::Silent(player)) = &mut h.state_mut().output else {
+        panic!("a silent output");
+    };
+    player
+        .params()
+        .playing
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let [left, _] = player.render(8_192);
+    // The mute of the bass fades it out first.
+    let silent = left[4_096..].iter().all(|x| *x == 0.0);
+    assert!(silent, "the missing stem is silent");
 }

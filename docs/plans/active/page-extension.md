@@ -162,7 +162,8 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: step 4.  Each new test first failed, with an `encode` that refused all calls, and with a worker and a protocol of before.  In Chrome, an MP3 of 60 s at 256 kbit/s held 3.37 times its size (TD-59).
 * [x] 2026-12-26: the refusal of a stored encode names its `out`.  Before, `an_error_of_another_save_ends_no_encode_of_the_extension` failed: an `error` of a save ended the encode of the extension.
 * [x] 2026-12-26: `the_real_stem_worker_encodes_a_lane` joins `Host::encode` with the stem worker of the built page.  With a page that asked for 192 kbit/s, it failed at the rate in the frame header.
-* [ ] Steps 5 to 7.
+* [x] 2026-12-26: step 5.  The tests of `app/src/copy_tests.rs` first failed with an `open_copy` and a `give_stem` that did nothing.  The native tests of `app/src/copies.rs`, `decoder` and `protocol` first failed with stubs.
+* [ ] Steps 6 and 7.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
@@ -186,6 +187,12 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: the page keeps an encode that ends in `encodes/` until the extension removes it.  A reload leaves the file.  Reason: the page cannot know when the extension has read it.
 * 2026-12-26, agent: an `error` of a stored encode has its `out` as `path`, and one with no `path` never ends an encode of the extension.  Reason: an `error` of a save of the memory path has the same kind.  `error` stays, and not `failed`, since `failed` says that the worker removed the files.
 * 2026-12-26, agent: a browser test starts the workers of the built page from `app/dist`.  CI builds the page before `web-test`.  Reason: the test runner serves the folder of the crate, and the page of an `e2e` scenario has no extension.  The test fails, and does not skip, when the page is not built.
+* 2026-12-26, agent: a new stem of a copy resets no control, so the load also carries "Chipmunk".  Reason: a load makes new controls, and the plan did not name this one.
+* 2026-12-26, agent: a stem is here when its session file has all the frames, and no file records it.  Reason: a part file moves onto its name when it is whole, so a second record could only differ.
+* 2026-12-26, agent: the last request of a copy makes the overview of each stem again, from the files.  Reason: one request gives them all with that of the mix, and a damaged overview from the start gets its repair.
+* 2026-12-26, agent: a copy whose mix file cannot be written, such as for a full disk, still plays each stem.  Each control is on, and the next open completes the session.  Reason: the stems are there.
+* 2026-12-26, agent: an `open_copy` that ends with `Err` removes its session, also when a newer open replaced it.  Reason: the caller has no id for it.
+* 2026-12-26, agent: a `give_stem` of a stem that is here gives `Ok` and writes nothing, and it puts the stem into the shown song if that song still shows it as missing.  Reason: the extension reads `here`, and can only answer it with the stem.
 
 ## Outcomes and retrospective
 

@@ -988,6 +988,7 @@ async fn a_stored_song_with_no_read_ahead_plays_silence_and_says_so() {
                 note: Some("acme".into()),
                 guard: None,
                 new_session: false,
+                copy: None,
             }),
         );
     }

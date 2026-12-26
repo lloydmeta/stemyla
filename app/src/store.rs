@@ -104,9 +104,12 @@ use engine::{Samples, Song, Stem};
 use js_sys::{Array, Uint8Array};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
 use stem_protocol::stem_file;
 use stem_protocol::write::{Body, Outcome, WriteRequest};
 use wasm_bindgen::prelude::*;
+
+pub mod copies;
 
 #[wasm_bindgen(inline_js = r#"
 async function dir(path, create, from) {
@@ -1969,6 +1972,11 @@ pub enum StoredSong {
 /// it has no `meta`.  It waits for the saves into the session first.
 pub async fn open_stored(id: &str) -> Option<Result<StoredSong>> {
     settled(id).await;
+    stored_now(id).await
+}
+
+/// [`open_stored`], with no wait for the saves into the session.
+async fn stored_now(id: &str) -> Option<Result<StoredSong>> {
     let base = session_folder(id);
     let meta = Meta::parse(&String::from_utf8_lossy(
         &read(&format!("{base}/meta")).await?,

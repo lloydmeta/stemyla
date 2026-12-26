@@ -226,6 +226,12 @@ async fn handle(msg: &JsValue) -> DecodeReply {
             };
             pass::run(&mut opfs, req, &mut bufs).await
         }
+        WorkerRequest::Stem(req) => {
+            let mut opfs = Opfs {
+                session: req.session.clone(),
+            };
+            pass::stem(&mut opfs, req, &mut bufs).await
+        }
         WorkerRequest::Overviews(req) => {
             let mut opfs = Opfs {
                 session: req.session.clone(),

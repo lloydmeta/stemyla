@@ -14,6 +14,11 @@
 //!   `Song::from_audio`.  `mix_frames`, if there, is the frames of a usable
 //!   `mix.f32` of the session, which the worker does not write again.
 //!
+//! * `{type: "decode-stem", session, file, ext, frames, out}`
+//!   ([`StemRequest`]): decode the stored source `file` into the part file
+//!   `out`, both from the session folder.  The part file has `frames`
+//!   frames: a longer source is cut, and a shorter one ends in silence.
+//!
 //! The other requests ([`WorkerRequest`], D7 and D8 of
 //! `docs/plans/completed/stream-from-storage-m7.md`).  A lane is `{path,
 //! format, data_offset, data_frames}`: its path from the session folder,
@@ -42,8 +47,10 @@
 //! * `{type: "classic-made"}`: the WAV and its overview are in their part
 //!   files.
 //!
-//! A `decode` request ends with exactly one of `decoded`, `undecodable`
-//! and `decode-unstored`.  An `overviews` request ends with exactly one
+//! A `decode` or `decode-stem` request ends with exactly one of `decoded`,
+//! `undecodable` and `decode-unstored`.  The `decoded` of a `decode-stem`
+//! has the `frames` of the request, no new mix, and the channels of the one
+//! source.  An `overviews` request ends with exactly one
 //! of `overviews-made` and `decode-unstored`, and a `classic` request
 //! with exactly one of `classic-made` and `decode-unstored`.  A missing
 //! or wrong field is an error, never a default (TD-16).
@@ -56,6 +63,7 @@ use crate::{Malformed, get, kind_of, set, typed};
 /// The `type` of each message.
 pub mod kind {
     pub const DECODE: &str = "decode";
+    pub const DECODE_STEM: &str = "decode-stem";
     pub const ALIVE: &str = "decode-alive";
     pub const DECODED: &str = "decoded";
     pub const UNDECODABLE: &str = "undecodable";
@@ -88,6 +96,7 @@ mod field {
     pub const OVERVIEW: &str = "overview";
     pub const MIX: &str = "mix";
     pub const WAV: &str = "wav";
+    pub const OUT: &str = "out";
 }
 
 /// One stored source of a song.
@@ -112,6 +121,21 @@ pub struct DecodeRequest {
     pub sources: Vec<Source>,
     /// The frames of a usable `mix.f32`, which the worker keeps.
     pub mix_frames: Option<u64>,
+}
+
+/// A request to decode one stored source to a given number of frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StemRequest {
+    /// The session folder from the root of the private file system.
+    pub session: String,
+    /// The path from the session folder, such as `"src/0.flac"`.
+    pub file: String,
+    /// The extension, such as `"flac"`, for the format probe.
+    pub ext: String,
+    /// The frames that the part file has.
+    pub frames: u64,
+    /// The part path from the session folder.
+    pub out: String,
 }
 
 /// How a lane file holds its frames.
@@ -172,6 +196,7 @@ pub struct ClassicRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerRequest {
     Decode(DecodeRequest),
+    Stem(StemRequest),
     Overviews(OverviewsRequest),
     Classic(ClassicRequest),
 }
@@ -225,6 +250,7 @@ impl WorkerRequest {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Decode(_) => kind::DECODE,
+            Self::Stem(_) => kind::DECODE_STEM,
             Self::Overviews(_) => kind::OVERVIEWS,
             Self::Classic(_) => kind::CLASSIC,
         }
@@ -234,6 +260,15 @@ impl WorkerRequest {
     pub fn to_js(&self) -> (Object, Array) {
         let req = match self {
             Self::Decode(req) => return req.to_js(),
+            Self::Stem(req) => {
+                let o = typed(kind::DECODE_STEM);
+                set(&o, field::SESSION, req.session.as_str());
+                set(&o, field::FILE, req.file.as_str());
+                set(&o, field::EXT, req.ext.as_str());
+                set(&o, field::FRAMES, req.frames as f64);
+                set(&o, field::OUT, req.out.as_str());
+                o
+            }
             Self::Overviews(req) => {
                 let o = typed(kind::OVERVIEWS);
                 set(&o, field::SESSION, req.session.as_str());
@@ -284,6 +319,13 @@ impl WorkerRequest {
         };
         match kind.as_str() {
             kind::DECODE => DecodeRequest::from_js(msg).map(Self::Decode),
+            kind::DECODE_STEM => Ok(Self::Stem(StemRequest {
+                session: text_field(msg, field::SESSION).map_err(bad)?,
+                file: text_field(msg, field::FILE).map_err(bad)?,
+                ext: text_field(msg, field::EXT).map_err(bad)?,
+                frames: whole(msg, field::FRAMES, MAX_SAFE).map_err(bad)? as u64,
+                out: text_field(msg, field::OUT).map_err(bad)?,
+            })),
             kind::OVERVIEWS => {
                 let lanes = list_field(msg, field::LANES)
                     .and_then(|entries| {

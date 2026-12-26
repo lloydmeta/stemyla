@@ -15,7 +15,11 @@ use std::sync::atomic::Ordering::Relaxed;
 
 #[cfg(target_arch = "wasm32")]
 pub mod aac_probe;
+#[cfg(target_arch = "wasm32")]
+mod arriving;
 pub mod assemble;
+#[cfg(any(target_arch = "wasm32", test))]
+mod copies;
 pub mod decoder;
 #[cfg(target_arch = "wasm32")]
 mod encodes;
@@ -494,6 +498,10 @@ pub struct Inbox {
     renamed: Vec<Renamed>,
     /// Saves of the stems of memory-path separations that ended.
     memory_saved: Vec<MemorySaved>,
+    /// The keys of the songs of `sessions` that are copies, by session.
+    copies: std::collections::HashMap<String, String>,
+    /// Stems of copies that came to browser storage.
+    arrivals: Vec<arriving::Arrival>,
 }
 
 /// A rename of a kept song that ended (M5 of listen-along): its session,
@@ -671,6 +679,8 @@ struct Opened {
     /// A session made for this open: the page logs that it is kept once it
     /// is current (D12 of M5).
     new_session: bool,
+    /// The key of the extension, for a copy.
+    copy: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -686,6 +696,7 @@ impl Opened {
             note: None,
             guard: None,
             new_session: false,
+            copy: None,
         }
     }
 }
@@ -874,7 +885,14 @@ fn storage_full_text(name: &str, why: &str) -> String {
 async fn refresh_storage(pending: &std::rc::Rc<std::cell::RefCell<Inbox>>) {
     let usage = store::usage().await;
     let sessions = store::list().await;
+    let mut copies = std::collections::HashMap::new();
+    for (id, _) in &sessions {
+        if let Some(copy) = store::copies::key_of(id).await {
+            copies.insert(id.clone(), copy.key);
+        }
+    }
     let mut inbox = pending.borrow_mut();
+    inbox.copies = copies;
     inbox.usage = Some(usage);
     inbox.sessions = Some(sessions);
 }
@@ -1273,6 +1291,7 @@ async fn open_saved(
                 note: None,
                 guard: Some(guard),
                 new_session: false,
+                copy: None,
             })
         }
         Decode::Undecodable(text) => {
@@ -1522,6 +1541,10 @@ async fn restore_stored(
         Ok(stored) => stored,
         Err(e) => return Some(Err(e)),
     };
+    let copy = store::copies::key_of(id).await;
+    if copy.is_some() {
+        store::copies::used_now(id).await;
+    }
     let (meta, sources, source) = match stored {
         store::StoredSong::Complete {
             meta,
@@ -1539,6 +1562,15 @@ async fn restore_stored(
             }
         }
         store::StoredSong::NeedsDecode { meta, sources, .. } => (meta, sources, None),
+    };
+    // A copy is never decoded as a whole: a stem can be missing, and each
+    // stem has the frames of the key file.
+    let source = match (source, &copy) {
+        (None, Some(key)) => match store::copies::open(id, key, decoder).await {
+            Ok(song) => Some(song),
+            Err(e) => return Some(Err(e)),
+        },
+        (source, _) => source,
     };
     let mut note = None;
     // D2 of the M7 plan: lanes that do not fit the read-ahead buffer open
@@ -1617,6 +1649,7 @@ async fn restore_stored(
         note: original_note,
         guard: Some(guard),
         new_session: false,
+        copy: copy.map(|copy| copy.key),
     };
     Some(Ok((opened, meta, note)))
 }
@@ -1712,6 +1745,9 @@ pub struct StemApp {
     /// later for the shown song is applied only to the lanes it started on
     /// (D1 of the M7 plan).
     lanes_generation: u64,
+    /// Counts the loads of `lanes_generation` that only put a stem of a
+    /// copy into the shown song.
+    arrivals: u64,
     pub params: Option<Arc<SharedParams>>,
     pub lanes: Vec<Lane>,
     /// Screen rectangles of the lanes drawn in the last frame (mix first).
@@ -1775,6 +1811,12 @@ pub struct StemApp {
     /// Whether `sessions` is a list that the page read.
     #[cfg(target_arch = "wasm32")]
     sessions_read: bool,
+    /// The key of each session of `sessions` that is a copy.
+    #[cfg(target_arch = "wasm32")]
+    copies: std::collections::HashMap<String, String>,
+    /// The session and the key of the copy that opened last.
+    #[cfg(target_arch = "wasm32")]
+    opened_copy: Option<(String, String)>,
     /// The name of each session that this page renamed or opened since a
     /// rename, with the token of the newest open when it applied (M5 of
     /// listen-along).  An open with a token up to it can have read the old
@@ -2559,6 +2601,7 @@ impl Default for StemApp {
             song: None,
             song_serial: 0,
             lanes_generation: 0,
+            arrivals: 0,
             params: None,
             lanes: Vec::new(),
             lane_rects: Vec::new(),
@@ -2601,6 +2644,10 @@ impl Default for StemApp {
             sessions: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             sessions_read: false,
+            #[cfg(target_arch = "wasm32")]
+            copies: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            opened_copy: None,
             #[cfg(target_arch = "wasm32")]
             renamed: std::collections::HashMap::new(),
             #[cfg(target_arch = "wasm32")]
@@ -3268,7 +3315,9 @@ impl StemApp {
             // its overview (D4).
             let (cols, scale) = match &lane.audio {
                 LaneAudio::Memory { left, right } => lane_columns(left, right),
-                LaneAudio::Stored { overview, .. } => (overview.columns.clone(), overview.scale),
+                LaneAudio::Stored { overview, .. } | LaneAudio::Arriving(overview) => {
+                    (overview.columns.clone(), overview.scale)
+                }
             };
             lanes.push(Lane {
                 name: lane.name.clone(),
@@ -3339,8 +3388,10 @@ impl StemApp {
         // The mix lane shows every source stem at full volume, which is
         // what the new params play.  An empty mix lane shows no mix yet.
         // A growing song has no follower: only its reader reads its lane
-        // files (M3).
-        self.mix_follower = growing.is_none().then(|| follower_of(&song, mix_shown));
+        // files (M3).  A song with a missing stem has none too: its mix is
+        // not that of the song.
+        let follows = growing.is_none() && !song.arriving();
+        self.mix_follower = follows.then(|| follower_of(&song, mix_shown));
         // A save holds its song; it does not outlive the song's lanes.
         // `add_lane` keeps it, because the other lanes stay.
         #[cfg(target_arch = "wasm32")]
@@ -3690,9 +3741,21 @@ impl StemApp {
         None
     }
 
-    /// Whether the shown song grows (M3 of listen-along).
+    /// The key of the shown song, if it is a copy: none natively.
+    fn shown_copy(&self) -> Option<&str> {
+        #[cfg(target_arch = "wasm32")]
+        if let Some((id, key)) = &self.opened_copy
+            && self.session.as_ref() == Some(id)
+        {
+            return Some(key);
+        }
+        None
+    }
+
+    /// Whether the shown song grows (M3 of listen-along).  A copy with a
+    /// missing stem does not.
     pub fn growing_now(&self) -> bool {
-        self.grows() != listen::Grows::No
+        matches!(self.grows(), listen::Grows::Capture | listen::Grows::File)
     }
 
     /// The live edge of the growing song of a capture, if one shows (M3
@@ -3749,15 +3812,13 @@ impl StemApp {
     /// Whether the shown song grows, and what makes its stems.
     pub fn grows(&self) -> listen::Grows {
         #[cfg(target_arch = "wasm32")]
-        {
-            self.growing
-                .as_ref()
-                .map_or(listen::Grows::No, listen::growing::LiveSong::grows)
+        if let Some(live) = &self.growing {
+            return live.grows();
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            listen::Grows::No
+        if self.song.as_ref().is_some_and(|song| song.arriving()) {
+            return listen::Grows::Arriving;
         }
+        listen::Grows::No
     }
 
     /// The controls that the shown song turns on ([`listen::allowed`]).
@@ -4133,9 +4194,25 @@ impl StemApp {
         &mut self,
         id: String,
     ) -> impl std::future::Future<Output = Result<(), String>> + 'static + use<> {
+        let opened = self.open_session(Some(id.clone()), Box::pin(async { Ok(id) }));
+        async { opened.await.map(|_| ()) }
+    }
+
+    /// Opens the session whose id `made` gives, as [`Self::open_from_storage`]
+    /// says, and gives the id.  `id` is that of a kept song.  With none,
+    /// `made` makes the session, and an open that ends with `Err` removes
+    /// it.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn open_session(
+        &mut self,
+        id: Option<String>,
+        made: std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>>>>,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static + use<> {
         self.status = "Opening the stored song…".into();
         let token = self.next_open();
-        self.opening = Some((token, id.clone()));
+        let is_new = id.is_none();
+        self.opening = Some((token, id.unwrap_or_default()));
         let (pending, opens) = (self.pending.clone(), self.opens.clone());
 
         let (decoder, memory_limit) = (self.decoder.clone(), self.memory_limit);
@@ -4144,13 +4221,19 @@ impl StemApp {
         const GONE: &str = "that song is no longer in browser storage";
         let (answer, opened) = extension::answer();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = restore_stored(&id, &decoder, memory_limit).await;
+            let (id, r) = match made.await {
+                Ok(id) => {
+                    let r = restore_stored(&id, &decoder, memory_limit).await;
+                    (id, r)
+                }
+                Err(e) => (String::new(), Some(Err(e))),
+            };
             let ended = match &r {
                 None => Err(GONE.into()),
                 Some(Err(e)) => Err(format!("{e:#}")),
                 Some(Ok(_)) if resetting(&decoder) => Err("a reset stopped the open".into()),
                 Some(Ok(_)) if token != opens.get() => Err("Another song opened.".into()),
-                Some(Ok(_)) => Ok(()),
+                Some(Ok(_)) => Ok(id.clone()),
             };
             {
                 let mut inbox = pending.borrow_mut();
@@ -4170,6 +4253,9 @@ impl StemApp {
                         inbox.put_song(token, Err(e.context("could not open the stored song")));
                     }
                 }
+            }
+            if ended.is_err() && is_new && !id.is_empty() && !resetting(&decoder) {
+                store::forget(&id).await;
             }
             answer.give(ended);
             if let Some(ctx) = &repaint {
@@ -6314,6 +6400,7 @@ impl StemApp {
                         note,
                         guard,
                         new_session,
+                        copy,
                     } = opened;
                     // Stems held for this open: as they arrived (D11 of the
                     // M7 plan).
@@ -6329,6 +6416,7 @@ impl StemApp {
                         None => song,
                     };
                     self.song_name = self.name_of_open(session.as_deref(), name, token);
+                    self.opened_copy = session.clone().zip(copy);
                     self.session = session;
                     if self.name_offer != self.session {
                         self.name_offer = None;
@@ -6397,6 +6485,7 @@ impl StemApp {
         }
         if let Some(s) = inbox.sessions {
             self.sessions = s;
+            self.copies = inbox.copies;
             self.sessions_read = true;
         }
         if let Some((choice, failure)) = inbox.reset_failed {
@@ -6446,6 +6535,7 @@ impl StemApp {
             self.placing_graphs = None;
             self.stored_stems_arrived(stored, ctx);
         }
+        self.stems_arrive(inbox.arrivals);
     }
 
     /// Applies messages from the separation worker.  The order is: the
@@ -10257,7 +10347,7 @@ mod tests {
             LaneAudio::Stored { overview, .. } => {
                 assert_eq!(overview.columns, vec![(-0.5, 0.75); 4])
             }
-            LaneAudio::Memory { .. } => panic!("the original plays from the mix file"),
+            _ => panic!("the original plays from the mix file"),
         }
         let (no_mix, note) = with_original_files(&stored, stems(), None);
         assert_eq!(
@@ -10448,7 +10538,7 @@ mod tests {
         assert_eq!(song.files()[6], file("s/mix.f32"));
         match &song.lanes[6].audio {
             LaneAudio::Stored { overview, .. } => assert_eq!(**overview, *mix_overview()),
-            LaneAudio::Memory { .. } => panic!("the original plays from the mix file"),
+            _ => panic!("the original plays from the mix file"),
         }
         assert!(has_the_mix_overview(&song), "with a mix file");
         assert_eq!(note, None);
@@ -10828,7 +10918,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The samples of lane `k` of `song`, read through the lane reader.
-    async fn lane_samples(song: &Shown, k: usize) -> (Vec<f32>, Vec<f32>) {
+    pub(super) async fn lane_samples(song: &Shown, k: usize) -> (Vec<f32>, Vec<f32>) {
         let pcm = lanes::LanePcm::new(song.lanes[k].audio.clone(), song.frames, song.sample_rate);
         let mut job = export::ExportJob::new(Box::new(pcm), export::VecSink::new(song.frames));
         while !job.run_while(|| true) {
@@ -12993,3 +13083,7 @@ mod save_tests;
 /// extension.
 #[cfg(all(test, target_arch = "wasm32"))]
 mod extension_tests;
+
+/// Browser tests of a copy whose stems arrive, with a fake extension.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod copy_tests;

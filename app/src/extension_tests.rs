@@ -26,7 +26,10 @@ impl<T, F: FnOnce(&mut Host<'_>) -> T> Extension for Once<T, F> {
 
 /// Runs one frame of the page, with an extension that calls `work`: what
 /// `work` gives.
-fn in_frame<T: 'static>(app: &mut StemApp, work: impl FnOnce(&mut Host<'_>) -> T + 'static) -> T {
+pub(crate) fn in_frame<T: 'static>(
+    app: &mut StemApp,
+    work: impl FnOnce(&mut Host<'_>) -> T + 'static,
+) -> T {
     let out = Rc::new(RefCell::new(None));
     app.extension = Some(Box::new(Once {
         work: Some(work),
@@ -263,7 +266,7 @@ fn answer_it(app: &StemApp, asked: &Asked, failed: Option<&str>) {
 }
 
 /// The files in the folder `path`.  `None` with no folder.
-async fn names(path: &str) -> Option<String> {
+pub(crate) async fn names(path: &str) -> Option<String> {
     store::tests::names_in(path).await
 }
 
@@ -346,7 +349,7 @@ async fn six_encodes_of_one_frame_give_six_files_with_no_later_frame() {
 
 /// The URL of a file of the built page, `app/dist`.  The test runner serves
 /// the folder of the crate.  A page that is not built fails the test.
-async fn built(file: &str) -> String {
+pub(crate) async fn built(file: &str) -> String {
     let url = format!("./dist/{file}");
     let window = web_sys::window().expect("a window");
     let answer = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(&url)).await;

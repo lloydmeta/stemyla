@@ -11,7 +11,7 @@
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
 use stem_protocol::decode::{
     ClassicRequest, DecodeReply, DecodeRequest, LaneEncoding, LaneRef, OverviewLane,
-    OverviewsRequest, Source, WorkerRequest,
+    OverviewsRequest, Source, StemRequest, WorkerRequest,
 };
 use stem_protocol::write::{Body, Outcome, WriteReply, WriteRequest};
 use stem_protocol::{
@@ -1853,6 +1853,13 @@ fn worker_requests() -> Vec<WorkerRequest> {
     };
     vec![
         WorkerRequest::Decode(decode_request()),
+        WorkerRequest::Stem(StemRequest {
+            session: "sessions/1792640000000".into(),
+            file: "src/3.flac".into(),
+            ext: "flac".into(),
+            frames: 132_300,
+            out: "decoded/3.f32.decode.part".into(),
+        }),
         WorkerRequest::Overviews(overviews.clone()),
         WorkerRequest::Overviews(OverviewsRequest {
             mix: None,
@@ -1907,6 +1914,34 @@ fn refused_worker_request(text: &str, kind: &str, field: &str) {
             assert!(why.contains(field), "{text}: {why}");
         }
         Ok(r) => panic!("{text} was read as {r:?}"),
+    }
+}
+
+#[wasm_bindgen_test]
+fn a_decode_stem_request_with_a_missing_or_wrong_field_is_refused() {
+    let fields = [
+        ("session", r#""sessions/1""#),
+        ("file", r#""src/0.flac""#),
+        ("ext", r#""flac""#),
+        ("frames", "10"),
+        ("out", r#""decoded/0.f32.decode.part""#),
+    ];
+    let text = |of: &dyn Fn(usize) -> Option<String>| {
+        let mut parts = vec![r#""type": "decode-stem""#.to_string()];
+        parts.extend((0..fields.len()).filter_map(of));
+        format!("{{{}}}", parts.join(", "))
+    };
+    let whole = |i: usize| Some(format!(r#""{}": {}"#, fields[i].0, fields[i].1));
+    let read = WorkerRequest::from_js(&from_json(&text(&whole)));
+    assert!(read.is_ok(), "{read:?}");
+    for (k, (name, _)) in fields.iter().enumerate() {
+        let missing = text(&|i| (i != k).then(|| whole(i)).flatten());
+        refused_worker_request(&missing, "decode-stem", name);
+        let wrong = text(&|i| match i == k {
+            true => Some(format!(r#""{name}": -1"#)),
+            false => whole(i),
+        });
+        refused_worker_request(&wrong, "decode-stem", name);
     }
 }
 

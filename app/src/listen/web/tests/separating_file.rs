@@ -909,7 +909,7 @@ fn original_samples(app: &StemApp) -> Option<(engine::Samples, engine::Samples)>
     let lane = song.lanes.iter().find(|lane| lane.name == "original")?;
     match &lane.audio {
         crate::lanes::LaneAudio::Memory { left, right } => Some((left.clone(), right.clone())),
-        crate::lanes::LaneAudio::Stored { .. } => None,
+        _ => None,
     }
 }
 
@@ -1572,7 +1572,7 @@ async fn a_restore_drops_the_mix_of_the_live_song() {
             crate::lanes::LaneAudio::Memory { left, right } => [left, right]
                 .iter()
                 .any(|side| side.shares(&mix.0) || side.shares(&mix.1)),
-            crate::lanes::LaneAudio::Stored { .. } => false,
+            _ => false,
         })
         .collect();
     let stage = app.separating.as_ref().map(|job| job.stage);

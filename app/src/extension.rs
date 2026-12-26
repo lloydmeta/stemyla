@@ -4,6 +4,7 @@
 //! only through its [`Host`].  `start_web` starts the app with none.
 
 use crate::StemApp;
+use crate::lanes::LaneAudio;
 use eframe::egui;
 
 #[cfg(target_arch = "wasm32")]
@@ -49,6 +50,29 @@ pub struct LaneView<'a> {
     pub peaks: &'a [(f32, f32)],
     /// False for a stem that did not arrive.
     pub here: bool,
+}
+
+/// A song that [`Host::open_copy`] makes.
+#[derive(Clone, Debug)]
+pub struct NewCopy {
+    /// The name that the extension gives the copy.
+    pub key: String,
+    pub title: String,
+    /// The frames of the song at 44.1 kHz.  Each stem is cut or padded to
+    /// them.
+    pub frames: usize,
+    pub stems: Vec<CopyStem>,
+}
+
+/// A stem of a [`NewCopy`], which [`Host::give_stem`] gives later.
+#[derive(Clone, Debug)]
+pub struct CopyStem {
+    pub name: String,
+    /// The extension of its file, such as `flac`.
+    pub extension: String,
+    /// The smallest and the largest sample of each column, in one column
+    /// or more.  The app fits them to the columns of the song.
+    pub peaks: Vec<(f32, f32)>,
 }
 
 /// How the shown song plays.
@@ -99,19 +123,20 @@ impl Host<'_> {
         }
         let (song, params) = (app.song.as_ref()?, app.params.as_ref()?);
         // Each lane but the mix lane, in the order of the song's lanes.
-        let lanes = app.lanes.iter().filter(|lane| lane.stem.is_some());
+        let lanes = app.lanes.iter().filter_map(|lane| Some((lane, lane.stem?)));
+        let here = |stem: usize| !matches!(song.lanes[stem].audio, LaneAudio::Arriving(_));
         Some(SongView {
-            load: app.lanes_generation,
+            load: app.lanes_generation - app.arrivals,
             id: app.shown_session(),
-            copy_of: None,
+            copy_of: app.shown_copy(),
             title: app.title(),
             sample_rate: song.sample_rate,
             frames: song.frames,
             lanes: lanes
-                .map(|lane| LaneView {
+                .map(|(lane, stem)| LaneView {
                     name: &lane.name,
                     peaks: &lane.columns,
-                    here: true,
+                    here: here(stem),
                 })
                 .collect(),
             mix: Mix {
@@ -259,7 +284,10 @@ mod web {
                     .sessions
                     .iter()
                     .filter(|(id, _)| Some(id) != capturing.as_ref())
-                    .map(|(id, _)| KeptSong { id, copy_of: None })
+                    .map(|(id, _)| KeptSong {
+                        id,
+                        copy_of: self.app.copies.get(id).map(String::as_str),
+                    })
                     .collect()
             })
         }
@@ -270,21 +298,58 @@ mod web {
             &mut self,
             id: &str,
         ) -> impl Future<Output = Result<(), String>> + 'static + use<> {
-            let app = &mut *self.app;
-            let refused = if crate::resetting(&app.decoder) {
-                Some(DELETING)
-            } else if app.listening() {
-                Some(crate::listen::LISTENING_HOVER)
-            } else if app.opening.is_some() {
-                Some("Another song opens now.")
-            } else {
-                None
-            };
-            let opened = match refused {
-                Some(why) => Err(why.to_string()),
-                None => Ok(app.open_from_storage(id.into())),
-            };
+            let opened = self
+                .may_open()
+                .map(|()| self.app.open_from_storage(id.into()));
             async move { opened?.await }
+        }
+
+        /// Makes a song in browser storage whose stems arrive later, opens
+        /// it, and gives its session.  Its lanes draw at once, and the song
+        /// plays with the stems that are here.  With an `Err`, no song
+        /// stays.
+        pub fn open_copy(
+            &mut self,
+            copy: NewCopy,
+        ) -> impl Future<Output = Result<String, String>> + 'static + use<> {
+            let opened = self.may_open().map(|()| self.app.open_copy(copy));
+            async move { opened?.await }
+        }
+
+        /// Gives the copy of session `id` the file of its stem `stem`, also
+        /// when another song shows.  A stem that is here stays.  With an
+        /// `Err`, the stem is still missing, and the caller can give it
+        /// again.
+        pub fn give_stem(
+            &mut self,
+            id: &str,
+            stem: &str,
+            file: web_sys::Blob,
+        ) -> impl Future<Output = Result<(), String>> + 'static + use<> {
+            let given = self
+                .may_store()
+                .map(|()| self.app.give_stem(id, stem, file));
+            async move { given?.await }
+        }
+
+        /// Why no song goes to browser storage now.
+        fn may_store(&self) -> Result<(), String> {
+            if crate::resetting(&self.app.decoder) {
+                Err(DELETING.into())
+            } else if self.app.listening() {
+                Err(crate::listen::LISTENING_HOVER.into())
+            } else {
+                Ok(())
+            }
+        }
+
+        /// Why no song opens now.
+        fn may_open(&self) -> Result<(), String> {
+            self.may_store()?;
+            match self.app.opening {
+                Some(_) => Err("Another song opens now.".into()),
+                None => Ok(()),
+            }
         }
 
         /// Whether this browser encodes AAC.  `None` until the page knows.
@@ -336,6 +401,9 @@ mod web {
             let Some(stem) = stem else {
                 return Err(format!("the song has no lane {lane}"));
             };
+            if matches!(song.lanes[stem].audio, LaneAudio::Arriving(_)) {
+                return Err("The stem did not arrive.".into());
+            }
             let Some(worker) = &app.separator else {
                 return Err("The encoding worker is not running.".into());
             };

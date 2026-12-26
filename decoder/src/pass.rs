@@ -1,6 +1,9 @@
 //! The decode of one request into the session files
 //! (`docs/plans/completed/stream-from-storage-m5.md`, D1, D5, D7, D7a, D8).
 //!
+//! [`stem`] decodes one source to a given number of frames, with no second
+//! pass.
+//!
 //! The pass runs over a [`Session`], so the native tests run it on files
 //! in memory and the browser runs it on OPFS.  It writes each file of D1
 //! as `<name>.decode.part`; the page moves each one onto its name.
@@ -21,8 +24,8 @@
 use crate::source::ReadFailure;
 use engine::decode::{Decoder, MediaSource};
 use engine::overview::{OverviewBuilder, column_count};
-use engine::song::{FrameSink, decode_into};
-use stem_protocol::decode::{DecodeReply, DecodeRequest};
+use engine::song::{DecodedSource, FrameSink, decode_into};
+use stem_protocol::decode::{DecodeReply, DecodeRequest, StemRequest};
 
 /// Frames in each block that the pass writes or reads: 1 MiB of
 /// interleaved stereo 32-bit floats.
@@ -162,6 +165,8 @@ struct PartSink<'a, P> {
     staging: &'a mut Vec<u8>,
     /// The byte where the staged bytes go.
     at: u64,
+    /// The frames that the part file still takes; later ones are cut.
+    room: u64,
     /// The first write that failed: a storage failure, not a decode one.
     failed: Option<String>,
 }
@@ -180,7 +185,10 @@ impl<P: PartFile> PartSink<'_, P> {
 
 impl<P: PartFile> FrameSink for PartSink<'_, P> {
     fn put(&mut self, left: &[f32], right: &[f32]) -> anyhow::Result<()> {
-        for (l, r) in left.iter().zip(right) {
+        let room = usize::try_from(self.room).unwrap_or(usize::MAX);
+        let taken = left.len().min(room);
+        self.room -= taken as u64;
+        for (l, r) in left.iter().zip(right).take(taken) {
             self.staging.extend_from_slice(&l.to_le_bytes());
             self.staging.extend_from_slice(&r.to_le_bytes());
             if self.staging.len() >= BLOCK_BYTES
@@ -204,6 +212,54 @@ pub async fn run<S: Session>(
 ) -> DecodeReply {
     let mut open = Open { files: Vec::new() };
     let outcome = decode(session, req, bufs, &mut open).await;
+    end(session, outcome, open, planned_parts(req)).await
+}
+
+/// Decodes the one source of `req` into its part file, cut or padded with
+/// silence to the frames of `req`, and gives the reply that ends it.  On
+/// `undecodable` or `decode-unstored` it removes the part file.
+pub async fn stem<S: Session>(
+    session: &mut S,
+    req: &StemRequest,
+    bufs: &mut Buffers,
+) -> DecodeReply {
+    let mut open = Open { files: Vec::new() };
+    let outcome = decode_stem(session, req, &mut bufs.staging, &mut open).await;
+    let out = format!("{}/{}", req.session, req.out);
+    end(session, outcome, open, vec![out]).await
+}
+
+async fn decode_stem<S: Session>(
+    session: &mut S,
+    req: &StemRequest,
+    staging: &mut Vec<u8>,
+    open: &mut Open<S::Part>,
+) -> Result<DecodeReply, Failed> {
+    let folder = &req.session;
+    let file = (format!("{folder}/{}", req.file), req.ext.as_str());
+    let out = format!("{folder}/{}", req.out);
+    let (at, decoded) = decode_source(session, file, out, req.frames, open, staging).await?;
+    pad(
+        &mut open.files[at].1,
+        staging,
+        decoded.frames as u64,
+        req.frames,
+    )?;
+    Ok(DecodeReply::Decoded {
+        frames: req.frames,
+        new_mix: false,
+        channels: vec![decoded.channels as u8],
+    })
+}
+
+/// Closes the part files of `open`, and gives the reply of `outcome`.  A
+/// failure removes them, and each file of `planned`.
+async fn end<S: Session>(
+    session: &mut S,
+    outcome: Result<DecodeReply, Failed>,
+    open: Open<S::Part>,
+    planned: Vec<String>,
+) -> DecodeReply {
     let mut close_failed = None;
     let paths: Vec<String> = open.files.iter().map(|(path, _)| path.clone()).collect();
     for (_, part) in open.files {
@@ -220,7 +276,7 @@ pub async fn run<S: Session>(
     match outcome {
         Ok(reply) => reply,
         Err(failed) => {
-            for path in planned_parts(req).into_iter().chain(paths) {
+            for path in planned.into_iter().chain(paths) {
                 session.remove(&path).await;
             }
             match failed {
@@ -240,6 +296,57 @@ fn planned_parts(req: &DecodeRequest) -> Vec<String> {
         paths.push(overview_path(s, &source.index.to_string()));
     }
     paths.into_iter().map(|p| p + PART).collect()
+}
+
+/// Decodes the source at `file`, a path with its extension, into the new
+/// part file `out`, up to `most` frames.  Gives the index of the part file
+/// in `open`, and what the decoder gave.
+async fn decode_source<S: Session>(
+    session: &mut S,
+    (file, ext): (String, &str),
+    out: String,
+    most: u64,
+    open: &mut Open<S::Part>,
+    staging: &mut Vec<u8>,
+) -> Result<(usize, DecodedSource), Failed> {
+    let failure = ReadFailure::default();
+    let unstored = |failure: &ReadFailure| {
+        failure
+            .text()
+            .map(|text| Failed::Unstored(format!("{file}: {text}")))
+    };
+    let media = session
+        .source(&file, failure.clone())
+        .await
+        .map_err(Failed::Unstored)?;
+    let decoder = match Decoder::new(media, Some(ext)) {
+        Ok(decoder) => decoder,
+        Err(e) => {
+            return Err(unstored(&failure).unwrap_or(Failed::Undecodable(format!("{e:#}"))));
+        }
+    };
+    let at = open.create(session, out).await?;
+    let mut sink = PartSink {
+        part: &mut open.files[at].1,
+        staging,
+        at: 0,
+        room: most,
+        failed: None,
+    };
+    sink.staging.clear();
+    let decoded = decode_into(decoder, &mut sink);
+    if let Some(failed) = unstored(&failure) {
+        return Err(failed);
+    }
+    if let Some(text) = sink.failed.take() {
+        return Err(Failed::Unstored(format!(
+            "a session file could not be written: {text}"
+        )));
+    }
+    let decoded = decoded.map_err(|e| Failed::Undecodable(format!("{e:#}")))?;
+    sink.flush()
+        .map_err(|text| Failed::Unstored(format!("a session file could not be written: {text}")))?;
+    Ok((at, decoded))
 }
 
 async fn decode<S: Session>(
@@ -276,43 +383,16 @@ async fn decode<S: Session>(
         } else {
             decoded_path(s, source.index)
         };
-        let failure = ReadFailure::default();
-        let unstored = |failure: &ReadFailure| {
-            failure
-                .text()
-                .map(|text| Failed::Unstored(format!("{}: {text}", source.file)))
-        };
-        let media = session
-            .source(&format!("{s}/{}", source.file), failure.clone())
-            .await
-            .map_err(Failed::Unstored)?;
-        let decoder = match Decoder::new(media, Some(&source.ext)) {
-            Ok(decoder) => decoder,
-            Err(e) => {
-                return Err(unstored(&failure).unwrap_or(Failed::Undecodable(format!("{e:#}"))));
-            }
-        };
-        let at = open.create(session, path + PART).await?;
-        let mut sink = PartSink {
-            part: &mut open.files[at].1,
-            staging: &mut bufs.staging,
-            at: 0,
-            failed: None,
-        };
-        sink.staging.clear();
-        let decoded = decode_into(decoder, &mut sink);
-        if let Some(failed) = unstored(&failure) {
-            return Err(failed);
-        }
-        if let Some(text) = sink.failed.take() {
-            return Err(Failed::Unstored(format!(
-                "a session file could not be written: {text}"
-            )));
-        }
-        let decoded = decoded.map_err(|e| Failed::Undecodable(format!("{e:#}")))?;
-        sink.flush().map_err(|text| {
-            Failed::Unstored(format!("a session file could not be written: {text}"))
-        })?;
+        let file = (format!("{s}/{}", source.file), source.ext.as_str());
+        let (at, decoded) = decode_source(
+            session,
+            file,
+            path + PART,
+            u64::MAX,
+            open,
+            &mut bufs.staging,
+        )
+        .await?;
         lanes.push(Lane::Part(at));
         frames.push(Some(decoded.frames as u64));
         channels.push(decoded.channels as u8);

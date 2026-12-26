@@ -678,6 +678,94 @@ fn a_video_mp4_ends_with_undecodable_and_the_video_text() {
     no_part_is_left(&memory, "a video");
 }
 
+/// The request for `src/0.wav` as `frames` frames of `decoded/0.f32`.
+fn stem_request(frames: u64) -> StemRequest {
+    StemRequest {
+        session: SESSION.into(),
+        file: "src/0.wav".into(),
+        ext: "wav".into(),
+        frames,
+        out: format!("decoded/0.f32{PART}"),
+    }
+}
+
+#[test]
+fn a_stem_decodes_to_the_frames_of_its_request() {
+    // More than a block, so the cut is inside a block and at its end.
+    let held = BLOCK_FRAMES + 5_000;
+    let (left, right) = (tone(held, 0.5, 0), tone(held, 0.5, 1));
+    for (channels, count) in [
+        (vec![left.clone(), right.clone()], 2),
+        (vec![left.clone()], 1),
+    ] {
+        let source = wav(&channels, 44_100, true);
+        for frames in [held, held + 200_000, held - 10, BLOCK_FRAMES, 1] {
+            let mut memory = session_of(std::slice::from_ref(&source));
+            let request = stem_request(frames as u64);
+            let reply = ready(stem(&mut memory, &request, &mut Buffers::default()));
+            assert_eq!(
+                reply,
+                DecodeReply::Decoded {
+                    frames: frames as u64,
+                    new_mix: false,
+                    channels: vec![count],
+                },
+                "{frames} frames"
+            );
+            let side = |c: &Vec<f32>| {
+                let mut side = c[..frames.min(held)].to_vec();
+                side.resize(frames, 0.0);
+                side
+            };
+            let want = interleaved(&side(&channels[0]), &side(channels.last().unwrap()));
+            assert!(memory.part("decoded/0.f32") == want, "{frames} frames");
+            assert_eq!(memory.parts(), ["decoded/0.f32"]);
+            let sizes = memory.write_sizes.borrow();
+            assert!(sizes.iter().all(|size| *size <= BLOCK_BYTES), "{sizes:?}");
+        }
+    }
+}
+
+#[test]
+fn a_stem_that_fails_leaves_no_part_file() {
+    let good = wav(&[tone(150_000, 0.5, 0)], 44_100, false);
+    let run = |memory: &mut Memory| {
+        ready(stem(
+            memory,
+            &stem_request(200_000),
+            &mut Buffers::default(),
+        ))
+    };
+    let mut bad = session_of(&[b"not audio at all, lloyd".to_vec()]);
+    let reply = run(&mut bad);
+    assert!(
+        matches!(&reply, DecodeReply::Undecodable { text } if text.contains("unsupported")),
+        "{reply:?}"
+    );
+    no_part_is_left(&bad, "not audio");
+    let mut missing = Memory::default();
+    let reply = run(&mut missing);
+    assert!(is_unstored(&reply, "NotFoundError"), "{reply:?}");
+    let mut unread = session_of(std::slice::from_ref(&good));
+    unread.fail_reads = Some((format!("{SESSION}/src/0.wav"), 100_000));
+    let reply = run(&mut unread);
+    assert!(is_unstored(&reply, "NotReadableError"), "{reply:?}");
+    no_part_is_left(&unread, "a read that fails");
+    let mut unclosed = session_of(std::slice::from_ref(&good));
+    unclosed.fail_close = true;
+    let reply = run(&mut unclosed);
+    assert!(is_unstored(&reply, "could not be closed"), "{reply:?}");
+    no_part_is_left(&unclosed, "a failed close");
+    // The first write holds samples, and the last one is silence.
+    for fail in [1, 2, 3] {
+        let mut full = session_of(std::slice::from_ref(&good));
+        full.fail_write = Some(fail);
+        let reply = run(&mut full);
+        assert!(is_unstored(&reply, "QuotaExceededError"), "{reply:?}");
+        no_part_is_left(&full, "a failed write");
+    }
+}
+
 #[test]
 fn a_failed_write_ends_with_unstored_and_leaves_no_part_file() {
     // More than a block, so the first pass, the padding, the mix and the
