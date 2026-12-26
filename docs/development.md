@@ -72,7 +72,7 @@ cargo run -p xtask -- e2e selftest --weights bs_roformer_sw.f16.safetensors
 
 The scenarios `smoke`, `decode`, `playback`, `old-session`, `audio-resume`, `capture`, `capture-input`, `storage`, `flac`, `touch` and `save` need no model, and CI runs them.  `touch` runs in Chrome only.  `bench` needs WebGPU only.  `selftest`, `separate`, `separate-play`, `worker-check`, `memory-budget`, `stored-stems`, `capture-separate`, `capture-play`, `weights` and `perf` need a GPU and the model (`--weights`).  The module docs of `xtask/src/e2e.rs` give what each scenario checks and its options.  `scenario_limit_secs` there gives its time limit.  Those of `xtask/src/web_test.rs` do the same for `web-test`.
 
-Logs and screenshots go to `target/e2e/<scenario>`.  `cargo run -p xtask -- clean` lists what runs leave, and `clean --yes` removes what it can prove safe.  `--swiftshader` runs WebGPU in software on a machine without a GPU: it is slow, and a compile check, not a verdict on the kernels.
+Logs and screenshots go to `target/e2e/<scenario>`.  `cargo run -p xtask -- clean` lists what runs leave, and `clean --yes` removes what it can prove safe.  `--swiftshader` runs WebGPU in software on a machine without a GPU: it is slow, and a compile check, not a verdict on the kernels.  `--chrome-arg <arg>` gives Chrome one more argument, in `e2e` and in `web-test`.
 
 ## Page options
 
