@@ -30,12 +30,12 @@ fn level(k: usize) -> f32 {
 }
 
 /// A WAV of `frames` frames of the stem `k`.
-fn wav(k: usize, frames: usize) -> web_sys::Blob {
+pub(crate) fn wav(k: usize, frames: usize) -> web_sys::Blob {
     let side = vec![level(k); frames];
     ct_blob(&engine::wav::encode_pcm16(&side, &side, 44_100))
 }
 
-fn new_copy(stems: &[&str]) -> NewCopy {
+pub(crate) fn new_copy(stems: &[&str]) -> NewCopy {
     let stem = |(k, name): (usize, &&str)| CopyStem {
         name: name.to_string(),
         extension: "wav".into(),
@@ -51,7 +51,7 @@ fn new_copy(stems: &[&str]) -> NewCopy {
 }
 
 /// A page with no song, with the decode worker of the built page.
-async fn page() -> StemApp {
+pub(crate) async fn page() -> StemApp {
     let mut app = StemApp {
         want_device: false,
         ..StemApp::default()
@@ -62,14 +62,19 @@ async fn page() -> StemApp {
 }
 
 /// Opens a new copy of `stems` in `app`: its session.
-async fn opened(app: &mut StemApp, stems: &[&str]) -> String {
+pub(crate) async fn opened(app: &mut StemApp, stems: &[&str]) -> String {
     let copy = new_copy(stems);
     in_frame(app, move |host| host.open_copy(copy))
         .await
         .expect("the copy opens")
 }
 
-async fn give(app: &mut StemApp, id: &str, k: usize, frames: usize) -> Result<(), String> {
+pub(crate) async fn give(
+    app: &mut StemApp,
+    id: &str,
+    k: usize,
+    frames: usize,
+) -> Result<(), String> {
     let id = id.to_string();
     in_frame(app, move |host| {
         host.give_stem(&id, STEMS[k], wav(k, frames))
@@ -79,7 +84,7 @@ async fn give(app: &mut StemApp, id: &str, k: usize, frames: usize) -> Result<()
 
 /// What the extension sees of the shown song: its load, its key, and
 /// whether each lane is here.
-fn seen(app: &mut StemApp) -> Option<(u64, Option<String>, Vec<bool>)> {
+pub(crate) fn seen(app: &mut StemApp) -> Option<(u64, Option<String>, Vec<bool>)> {
     in_frame(app, |host| {
         host.song().map(|song| {
             let here = song.lanes.iter().map(|lane| lane.here).collect();
@@ -120,7 +125,7 @@ async fn heard(app: &mut StemApp, playing: &[usize]) -> (f32, f32) {
 }
 
 /// The end of a test: no song shows, and no session stays.
-async fn end(mut app: StemApp) {
+pub(crate) async fn end(mut app: StemApp) {
     app.close_song();
     drop(app);
     store::test_wipe().await;

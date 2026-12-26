@@ -163,13 +163,16 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: the refusal of a stored encode names its `out`.  Before, `an_error_of_another_save_ends_no_encode_of_the_extension` failed: an `error` of a save ended the encode of the extension.
 * [x] 2026-12-26: `the_real_stem_worker_encodes_a_lane` joins `Host::encode` with the stem worker of the built page.  With a page that asked for 192 kbit/s, it failed at the rate in the frame header.
 * [x] 2026-12-26: step 5.  The tests of `app/src/copy_tests.rs` first failed with an `open_copy` and a `give_stem` that did nothing.  The native tests of `app/src/copies.rs`, `decoder` and `protocol` first failed with stubs.
-* [ ] Steps 6 and 7.
+* [x] 2026-12-26: step 6.  The tests of `app/src/trim_tests.rs` first failed twice: with a trim that removed nothing, and with a trim that checked no key, no use and no lock.
+* [ ] Step 7.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
 
 * 2026-12-26: an MP3 of `rusty_mp3` 1.0.0, decoded by `engine`, starts 1,057 frames (24 ms at 44.1 kHz) late, and loses up to 1,057 frames at its end.  A noise that sounds until its last frame showed it, at 44.1 and 48 kHz and at 192 and 256 kbit/s.  With 1,057 frames of silence after the last sample, no length lost a frame.  The file grew by one MP3 frame at most.
 * 2026-12-26: no script of `xtask e2e` writes an `mp3` message by hand, so step 4 changes none.
+
+* 2026-12-26: Chrome frees a Web Lock some time after its release.  A test that asked for the lock at once did not get it.  The trim then keeps the copy, so the error is on the safe side.
 
 ## Decision log
 
@@ -193,6 +196,11 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: a copy whose mix file cannot be written, such as for a full disk, still plays each stem.  Each control is on, and the next open completes the session.  Reason: the stems are there.
 * 2026-12-26, agent: an `open_copy` that ends with `Err` removes its session, also when a newer open replaced it.  Reason: the caller has no id for it.
 * 2026-12-26, agent: a `give_stem` of a stem that is here gives `Ok` and writes nothing, and it puts the stem into the shown song if that song still shows it as missing.  Reason: the extension reads `here`, and can only answer it with the stem.
+* 2026-12-26, agent: with no Web Locks, the trim removes nothing.  Reason: the page cannot see that another tab shows a copy, and a copy that stays costs only space.
+* 2026-12-26, agent: the lock follows each use of a copy by the page, not only the shown song.  Reason: a separation, an encode or a stem on its way can go on after another song opens.
+* 2026-12-26, agent: a page releases the lock in a frame or at its own trim.  Reason: one place decides, and a hidden tab only keeps a copy longer.  A capture releases none, since the song before it can show again.
+* 2026-12-26, agent: a copy with no last use, or with a damaged one, counts from the start of its session.  Reason: its id has that time.
+* 2026-12-26, agent: a stop in the middle of `open_copy` leaves a small folder with no `meta`, which no list shows and no trim removes.  Reason: in doubt, a session stays.  The delete of all data removes it.
 
 ## Outcomes and retrospective
 

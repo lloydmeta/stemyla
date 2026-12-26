@@ -106,6 +106,33 @@ pub fn fit_columns(peaks: &[(f32, f32)], count: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// A copy in browser storage, as the trim sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptCopy {
+    pub id: String,
+    /// Its last use, in milliseconds since 1970.
+    pub used: u64,
+    pub bytes: u64,
+    /// The trim cannot remove it.
+    pub in_use: bool,
+}
+
+/// The copy of `copies` that the trim removes next, so that they fit in
+/// `most` bytes: the one used least recently of those that are not in use.
+/// `None` when they fit, or when each one is in use.
+pub fn next_to_remove(copies: &[KeptCopy], most: u64) -> Option<usize> {
+    let bytes = copies
+        .iter()
+        .fold(0, |sum: u64, c| sum.saturating_add(c.bytes));
+    if bytes <= most {
+        return None;
+    }
+    let unused = copies.iter().enumerate().filter(|(_, copy)| !copy.in_use);
+    unused
+        .min_by_key(|(_, copy)| (copy.used, &copy.id))
+        .map(|(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +249,46 @@ mod tests {
         for (case, change) in cases {
             assert!(with(change).is_err(), "{case}");
         }
+    }
+
+    /// The ids that the trim removes from `copies`, in order.
+    fn removed(mut copies: Vec<KeptCopy>, most: u64) -> Vec<String> {
+        let mut ids = Vec::new();
+        while let Some(i) = next_to_remove(&copies, most) {
+            ids.push(copies.remove(i).id);
+        }
+        ids
+    }
+
+    #[test]
+    fn the_trim_removes_the_least_recently_used_until_the_rest_fit() {
+        let copy = |id: &str, used, bytes, in_use| KeptCopy {
+            id: id.into(),
+            used,
+            bytes,
+            in_use,
+        };
+        let copies = || {
+            vec![
+                copy("1", 40, 100, false),
+                copy("2", 10, 100, true),
+                copy("3", 30, 100, false),
+                copy("4", 20, 100, false),
+            ]
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(removed(copies(), 400), none, "they fit exactly");
+        assert_eq!(removed(copies(), 399), ["4"]);
+        assert_eq!(removed(copies(), 300), ["4"]);
+        assert_eq!(removed(copies(), 299), ["4", "3"]);
+        assert_eq!(removed(copies(), 100), ["4", "3", "1"]);
+        assert_eq!(removed(copies(), 0), ["4", "3", "1"], "one is in use");
+        assert_eq!(removed(Vec::new(), 0), none);
+        // One use at the same time: the older session goes first.
+        let same = vec![copy("6", 5, 10, false), copy("5", 5, 10, false)];
+        assert_eq!(removed(same, 10), ["5"]);
+        let large = vec![copy("7", 1, u64::MAX, false), copy("8", 2, 1, false)];
+        assert_eq!(removed(large, 1), ["7"]);
     }
 
     /// The number of columns depends on the exact frames.

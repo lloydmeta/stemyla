@@ -55,6 +55,33 @@ impl StemApp {
         done
     }
 
+    /// Removes copies until they fit in `bytes`, as [`store::copies::trim`]
+    /// says.  The work needs no frame.
+    pub(crate) fn trim_copies(&mut self, bytes: u64) -> impl Future<Output = ()> + 'static + use<> {
+        self.release_copies();
+        let (pending, repaint) = (self.pending.clone(), self.ctx.clone());
+        let (answer, done) = extension::answer();
+        wasm_bindgen_futures::spawn_local(async move {
+            store::copies::trim(bytes).await;
+            refresh_storage(&pending).await;
+            answer.give(Ok(()));
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint();
+            }
+        });
+        async {
+            let _ = done.await;
+        }
+    }
+
+    /// Lets another tab remove each copy that this page does not use.  The
+    /// song before a capture can show again, so a capture releases none.
+    pub(crate) fn release_copies(&self) {
+        if !self.listening() {
+            store::copies::release_unused();
+        }
+    }
+
     /// Puts each arrival into the shown song, if it is the song of its
     /// session and has more stems here.  An arrival for a song that opens
     /// now waits, since that open can have read the files before the stem.

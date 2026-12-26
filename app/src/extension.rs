@@ -332,6 +332,20 @@ mod web {
             async move { given?.await }
         }
 
+        /// Removes copies from browser storage, the least recently used
+        /// first, until all of them fit in `bytes`.  A copy that a page of
+        /// this browser uses stays, and so does each song that is not a
+        /// copy.  With no Web Locks in the browser, each copy stays.
+        pub fn trim_copies(&mut self, bytes: u64) -> impl Future<Output = ()> + 'static + use<> {
+            let deletes = crate::resetting(&self.app.decoder);
+            let trimmed = (!deletes).then(|| self.app.trim_copies(bytes));
+            async move {
+                if let Some(trimmed) = trimmed {
+                    trimmed.await;
+                }
+            }
+        }
+
         /// Why no song goes to browser storage now.
         fn may_store(&self) -> Result<(), String> {
             if crate::resetting(&self.app.decoder) {

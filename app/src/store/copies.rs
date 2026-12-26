@@ -4,7 +4,7 @@
 //! the key file.
 
 use super::*;
-use crate::copies::{Key, fit_columns, planned};
+use crate::copies::{KeptCopy, Key, fit_columns, next_to_remove, planned};
 use crate::decoder::{DecodeClient, Ended};
 use crate::extension::NewCopy;
 use crate::lanes::{LaneAudio, LanesMix, Overview, Shown, ShownLane};
@@ -20,9 +20,147 @@ const KEY: &str = "copy";
 /// folder.
 const USED: &str = "used";
 
+#[wasm_bindgen(inline_js = r#"
+export function cp_has_locks() { return !!navigator.locks; }
+// Asks for the lock `name`.  Gives a function that releases it, or null
+// when the browser does not give it.
+export function cp_lock(name, options) {
+  return new Promise((given) => {
+    const hold = (lock) => lock ? new Promise((release) => given(release)) : given(null);
+    try { navigator.locks.request(name, options, hold).catch(() => given(null)); }
+    catch (e) { given(null); }
+  });
+}
+export function cp_shared() { return { mode: "shared" }; }
+export function cp_at_once() { return { mode: "exclusive", ifAvailable: true }; }
+// The bytes of the files in the folder `path`, or null if one cannot be read.
+export async function cp_bytes(path) {
+  const of = async (dir) => {
+    let sum = 0;
+    for await (const h of dir.values()) sum += h.kind === "file" ? (await h.getFile()).size : await of(h);
+    return sum;
+  };
+  try {
+    let d = await navigator.storage.getDirectory();
+    for (const p of path.split("/")) d = await d.getDirectoryHandle(p);
+    return await of(d);
+  } catch (e) { return null; }
+}
+"#)]
+extern "C" {
+    fn cp_has_locks() -> bool;
+    async fn cp_lock(name: &str, options: &JsValue) -> JsValue;
+    fn cp_shared() -> JsValue;
+    fn cp_at_once() -> JsValue;
+    async fn cp_bytes(path: &str) -> JsValue;
+}
+
 thread_local! {
     /// The copies whose files change now ([`Turn`]).
     static TURNS: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    /// The shared Web Lock of each copy that this page uses.
+    static LOCKS: RefCell<HashMap<String, WebLock>> = RefCell::default();
+    /// The session of the separation of any stage.
+    static SEPARATES: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// A Web Lock of this page, until it is dropped.
+struct WebLock(js_sys::Function);
+
+impl WebLock {
+    /// The lock of session `id`.  `None` when the browser does not give it.
+    async fn of(id: &str, options: JsValue) -> Option<Self> {
+        let release = cp_lock(&format!("stemyla-copy-{id}"), &options).await;
+        release.dyn_into().ok().map(Self)
+    }
+}
+
+impl Drop for WebLock {
+    fn drop(&mut self) {
+        let _ = self.0.call0(&JsValue::NULL);
+    }
+}
+
+/// Holds the shared Web Lock of the copy `id`, so that no trim of another
+/// tab removes it, until [`release_unused`] finds no use of it here.  The
+/// caller uses the session already.  A trim that removes the copy now holds
+/// the lock, so this waits for it, and the caller then finds no session.
+/// With no Web Locks, no trim removes a copy.
+pub async fn hold(id: &str) {
+    if LOCKS.with_borrow(|locks| locks.contains_key(id)) {
+        return;
+    }
+    if let Some(lock) = WebLock::of(id, cp_shared()).await {
+        LOCKS.with_borrow_mut(|locks| locks.insert(id.to_string(), lock));
+    }
+}
+
+/// Releases the Web Lock of each copy that this page does not use.
+pub fn release_unused() {
+    LOCKS.with_borrow_mut(|locks| locks.retain(|id, _| in_use(id)));
+}
+
+/// Records the session that a separation reads or writes, in any stage.
+pub fn set_separates(id: Option<String>) {
+    SEPARATES.with_borrow_mut(|s| *s = id);
+}
+
+/// Whether this page uses session `id` now: it shows or opens it, encodes a
+/// lane of it, writes a file of it, decodes it or separates it.
+fn in_use(id: &str) -> bool {
+    protected(id)
+        || decoding(id)
+        || mix_in_use(id)
+        || SAVING.with_borrow(|s| s.contains_key(id))
+        || SEPARATES.with_borrow(|s| s.as_deref() == Some(id))
+}
+
+/// Removes copies, the least recently used first, until all the copies fit
+/// in `most` bytes.  It never removes a session with no valid key file, or a
+/// copy that this page or another tab uses.  With no Web Locks, it cannot
+/// see the use of another tab, so it removes nothing.
+pub async fn trim(most: u64) {
+    if !cp_has_locks() {
+        log::warn!("store: this browser has no Web Locks, so each copy stays");
+        return;
+    }
+    let mut copies = Vec::new();
+    for (id, _) in list().await {
+        if key_of(&id).await.is_none() {
+            continue;
+        }
+        let folder = session_folder(&id);
+        let used = read(&format!("{folder}/{USED}")).await;
+        let used = used.and_then(|bytes| std::str::from_utf8(&bytes).ok()?.parse().ok());
+        let bytes = cp_bytes(&folder).await.as_f64();
+        copies.push(KeptCopy {
+            // An id is the time when the session began.
+            used: used.or_else(|| id.parse().ok()).unwrap_or(u64::MAX),
+            bytes: bytes.unwrap_or_default() as u64,
+            in_use: bytes.is_none(),
+            id,
+        });
+    }
+    while let Some(i) = next_to_remove(&copies, most) {
+        if remove(&copies[i].id).await {
+            log::info!("store: the trim removed the copy {}", copies[i].id);
+            copies.remove(i);
+        } else {
+            copies[i].in_use = true;
+        }
+    }
+}
+
+/// Removes the copy `id`, unless it is in use: whether it is gone.
+async fn remove(id: &str) -> bool {
+    let Some(_alone) = WebLock::of(id, cp_at_once()).await else {
+        return false;
+    };
+    // An open can have started since the list.  Nothing else runs between
+    // this check and the start of the removal: `forget` waits only for a
+    // save, and `in_use` saw none.  A later open waits for the lock, and
+    // then finds no session.
+    !in_use(id) && forget(id).await
 }
 
 /// The turn to change the files of the stems of one copy.
@@ -63,6 +201,9 @@ pub async fn make(new: NewCopy) -> Result<String> {
     let (key, meta) = planned(&new).map_err(|e| anyhow!(e))?;
     let id = new_id().await;
     let base = session_folder(&id);
+    // The caller opens the session with no await after this call.
+    let _guard = OpenGuard::new(&id);
+    hold(&id).await;
     let made = async {
         write(&format!("{base}/{KEY}"), key.to_text().as_bytes()).await?;
         let columns = engine::overview::column_count(new.frames);
@@ -117,6 +258,7 @@ pub fn give(
     let held = SaveHeld::new(id);
     async move {
         let id = held.0.as_str();
+        hold(id).await;
         let _turn = Turn::of(id).await;
         let key = key_of(id)
             .await

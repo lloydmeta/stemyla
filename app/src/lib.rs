@@ -1537,11 +1537,14 @@ async fn restore_stored(
     memory_limit: usize,
 ) -> Option<anyhow::Result<(Opened, store_meta::Meta, Option<String>)>> {
     let guard = store::OpenGuard::new(id);
+    let copy = store::copies::key_of(id).await;
+    if copy.is_some() {
+        store::copies::hold(id).await;
+    }
     let stored = match store::open_stored(id).await? {
         Ok(stored) => stored,
         Err(e) => return Some(Err(e)),
     };
-    let copy = store::copies::key_of(id).await;
     if copy.is_some() {
         store::copies::used_now(id).await;
     }
@@ -6298,6 +6301,9 @@ impl StemApp {
             .filter(|job| job.stage != JobStage::Memory)
             .and_then(|job| job.session.clone());
         store::set_separating(session);
+        let separates = self.separating.as_ref();
+        store::copies::set_separates(separates.and_then(|job| job.session.clone()));
+        self.release_copies();
     }
 
     /// Whether the decode worker decodes the shown song's session now:
@@ -13087,3 +13093,7 @@ mod extension_tests;
 /// Browser tests of a copy whose stems arrive, with a fake extension.
 #[cfg(all(test, target_arch = "wasm32"))]
 mod copy_tests;
+
+/// Browser tests of the trim of the copies.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod trim_tests;
