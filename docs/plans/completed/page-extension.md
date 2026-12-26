@@ -171,10 +171,13 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: step 6.  The tests of `app/src/trim_tests.rs` first failed twice: with a trim that removed nothing, and with a trim that checked no key, no use and no lock.
 * [x] 2026-12-26: step 7.  Decision 0038 is `proposed`.  No step changed the text of a rule.  Step 1 changed what enforces MEM-1, and the list of tests of PROTO-1 grew.
 * [x] 2026-12-26: the whole `web-test`, and `e2e smoke`, `e2e decode` and `e2e save`, pass in Chrome on the M2 Pro after step 6.
-* [ ] The review rounds.
+* [x] 2026-12-27: the review rounds.  Their log is `docs/reviews/page-extension.md`.
   * [x] 2026-12-26: the fixes of round 1.  Each new test of a behaviour failed on an assert before its fix.
   * [x] 2026-12-27: the fixes of round 2.  Each new test of a behaviour failed on an assert before its fix.
   * [x] 2026-12-27: the fixes of round 3.  The new test of the rename failed on an assert before its fix.
+  * [x] 2026-12-27: the fix of round 4, one should-fix on VERIFY-1.  Three nits stay (4-2, 4-3, 4-4).
+  * [x] 2026-12-27: round 5, the last one, had no finding.
+* [x] 2026-12-27: the perf gate passed in Chrome on the M2 Pro, on the code of 62cfac8.  The lower quartile of a chunk was 3.43 s, as the baseline.
 
 ## Surprises and discoveries
 
@@ -214,4 +217,9 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 
 ## Outcomes and retrospective
 
-Not yet.
+* The extension point is in, with each method of "The interface".  The app of this repo starts with no extension.
+* Checks: `check --tier push` passed at 62cfac8.  `web-test` passed in Chrome, with 527 tests in `app`.
+* Not checked: Safari has not run the new browser tests, and the perf gate has not run in Safari.  The macOS job of the CI is the first run of these tests there.  No test uses two real tabs, a hidden tab or a reload of the page.  A Web Lock of the test stands in for the other tab.
+* The five review rounds found two blockers.  An encode was lost when it started before the worker listened.  The trim could remove a copy whose separation had just ended.
+* The lesson: the hard part of the trim was the list of the uses of a copy.  A full list of these uses before the first code of step 6 can save a round.
+* Open: decision 0038 is `proposed`.  TD-132 and TD-133 hold two older faults that the rounds found.

@@ -22,7 +22,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `working-with-agents.md`: for the person who directs the agent: recipes for common tasks, what a person must still do, and the tools.  Read it first when you start to work here.
 * `harness.md`: the parts of the agent harness (map, rules, checks, reviews), the failure each one addresses, and the baseline it is measured against, and the numbers of phases 2 and 3b.
 * `plans/PLANS.md`: how to write and keep an execution plan.  Plans in progress are in `plans/active/`, finished ones in `plans/completed/`.
-* `plans/active/page-extension.md`: an extension point of the app: a page of another crate adds its controls, encodes stems, and opens a song whose stems arrive one at a time.  Read it before work on `app::extension`.
+* `plans/completed/page-extension.md`: done on 2026-12-27: an extension point of the app.  A page of another crate adds its controls, encodes stems, and opens a song whose stems arrive one at a time.  Read it before work on `app::extension`.
 * `plans/active/harness-engineering.md`: the phased adoption of harness engineering in this repo.
 * `plans/completed/publish-guard-content.md`: done on 2026-12-24: a publish that pushes puts on the open `gh-pages` only builds of public commits, on top of the open `gh-pages`.
 * `plans/completed/fork-guards.md`: done on 2026-12-14: guards that keep a fork from publishing and let it skip the macOS job, true in the open repo.
