@@ -775,9 +775,18 @@ async fn saving<T>(id: &str, work: impl std::future::Future<Output = T>) -> T {
     work.await
 }
 
-/// Adds separated stems to session `id`.
-pub async fn save_stems(id: &str, rate: u32, stems: &[Stem]) -> Result<()> {
-    saving(id, save_stems_now(id, rate, stems)).await
+/// Adds separated stems to session `id`.  It holds the session as a save from
+/// this call on, before the future first runs.  So a copy is in use at the
+/// end of the frame that saves into it ([`copies::release_unused`]).
+pub fn save_stems(
+    id: &str,
+    rate: u32,
+    stems: &[Stem],
+) -> impl std::future::Future<Output = Result<()>> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    // A clone shares its samples (MEM-1).
+    let stems = Vec::from(stems);
+    async move { save_stems_now(&held.0, rate, &stems).await }
 }
 
 /// What [`keep_stored_stems`] did.
@@ -794,9 +803,15 @@ pub struct StoredStems {
 /// writes the new `stem` lines (D5 of M3).  `meta` names the new stems
 /// only if every file moved; else it names none.  So a restore never
 /// mixes two separations.  This holds also when the page stops part of
-/// the way.  If the first write of `meta` fails, nothing moves.
-pub async fn keep_stored_stems(id: &str, names: &[String]) -> StoredStems {
-    saving(id, keep_stored_now(id, names, None)).await
+/// the way.  If the first write of `meta` fails, nothing moves.  It holds
+/// the session from this call on, as [`save_stems`] does.
+pub fn keep_stored_stems(
+    id: &str,
+    names: &[String],
+) -> impl std::future::Future<Output = StoredStems> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    let names = Vec::from(names);
+    async move { keep_stored_now(&held.0, names, None).await }
 }
 
 /// The cut of the stems of a trimmed capture (M4 of listen-along): each
@@ -810,12 +825,12 @@ pub struct StemCut {
 }
 
 /// The reader of a growing song, for the move of its stems.
-pub struct PausedReader<'a> {
+pub struct PausedReader {
     /// The state of the reader: it pauses only for the moves, then takes
     /// the new path of each stem.  It keeps its path of each stored lane
     /// that is not a stem: the paths after those of the stems
     /// ([`crate::store_meta::growing_lane_paths`]).
-    pub growth: &'a crate::playback::Growth,
+    pub growth: std::rc::Rc<crate::playback::Growth>,
     /// The cut of the stems of a trimmed capture, or none.  The page writes
     /// the header of each moved stem for the frames of the kept song, in
     /// the same pause (M4 of listen-along).
@@ -825,12 +840,14 @@ pub struct PausedReader<'a> {
 /// [`keep_stored_stems`] of a growing song (M3 of listen-along): the
 /// reader of the song pauses only for the moves.  Then it reads each stem
 /// from its new path.
-pub async fn keep_stored_stems_paused(
+pub fn keep_stored_stems_paused(
     id: &str,
     names: &[String],
-    reader: PausedReader<'_>,
-) -> StoredStems {
-    saving(id, keep_stored_now(id, names, Some(reader))).await
+    reader: PausedReader,
+) -> impl std::future::Future<Output = StoredStems> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    let names = Vec::from(names);
+    async move { keep_stored_now(&held.0, names, Some(reader)).await }
 }
 
 /// Writes the header of the stem `rel` of the session folder `base` for
@@ -855,8 +872,8 @@ async fn cut_stem(base: &str, rel: &str, cut: StemCut) -> bool {
 
 async fn keep_stored_now(
     id: &str,
-    names: &[String],
-    growing: Option<PausedReader<'_>>,
+    names: Vec<String>,
+    growing: Option<PausedReader>,
 ) -> StoredStems {
     // Held from the first read of `meta` to its last write; the moves are
     // short.
@@ -891,7 +908,7 @@ async fn keep_stored_now(
     }
     let cut = growing.as_ref().and_then(|reader| reader.cut);
     let mut uncut = Vec::new();
-    for name in names {
+    for name in &names {
         let file = stem_file(name);
         let part = format!("{file}.part");
         if !move_file(&folder, &part, &file).await {
@@ -914,7 +931,7 @@ async fn keep_stored_now(
         // the path that the reader has.
         let others = growth.paths().into_iter().skip(stem_protocol::STEMS.len());
         growth.set_paths(crate::listen::kept_lane_paths(
-            names, &paths, part_path, others,
+            &names, &paths, part_path, others,
         ));
         growth.resume_reads();
     }
@@ -924,11 +941,6 @@ async fn keep_stored_now(
             uncut.join(", ")
         ))
     } else if unmoved.is_empty() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "MEM-1: the stem names, a few bytes"
-        )]
-        let names = names.to_vec();
         meta.stems = names;
         write_bytes(&base, "meta", meta.to_text().as_bytes()).await
     } else {
@@ -2532,6 +2544,13 @@ pub(crate) async fn test_settled(id: &str) {
     settled(id).await;
 }
 
+/// Holds the `meta` of session `id`, so that a save into it waits, for a
+/// test.
+#[cfg(test)]
+pub(crate) async fn test_hold_meta(id: &str) -> impl Drop + use<> {
+    lock_meta(id).await
+}
+
 /// Removes every stored session, for a test.  It panics when the clear
 /// fails, with the name of the error and the names that the root still
 /// holds.  So a test that leaves a read or a write at its clear fails
@@ -3158,7 +3177,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         // As the first sound of a capture gives the reader its paths.
         growth.set_paths(crate::listen::growing::capture_lane_paths(id));
         let reader = PausedReader {
-            growth: &growth,
+            growth: std::rc::Rc::clone(&growth),
             cut: None,
         };
         let stored = keep_stored_stems_paused(id, &names, reader).await;
@@ -3212,7 +3231,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         let guard = crate::writer::use_client(crate::writer::WriteClient::new(start));
         spy();
         let reader = PausedReader {
-            growth: &growth,
+            growth: std::rc::Rc::clone(&growth),
             cut: Some(StemCut { frames, len }),
         };
         let stored = keep_stored_stems_paused(id, &names, reader).await;

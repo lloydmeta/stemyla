@@ -3,7 +3,7 @@
 
 use super::copy_tests::{end, give, new_copy, opened, page, seen, wav};
 use super::extension_tests::{built, in_frame, names};
-use super::separation_tests::sleep;
+use super::separation_tests::{self, plant_parts, sleep, stem_lines};
 use super::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
@@ -62,6 +62,31 @@ async fn sessions() -> Vec<String> {
         .split(' ')
         .filter(|n| !n.is_empty() && *n != "current");
     ids.map(String::from).collect()
+}
+
+/// A separation of the session `session`, started on the shown song.
+fn job(app: &StemApp, session: Option<&str>, stage: JobStage) -> SeparationJob {
+    SeparationJob {
+        serial: app.song_serial,
+        session: session.map(String::from),
+        name: Some("lloyd".into()),
+        stage,
+        keeps_stems: session.is_some(),
+        lanes: 1,
+        capture_session: None,
+        behind: false,
+        graphs: None,
+    }
+}
+
+/// The stems "bass" and "drums" of `frames` frames, in memory.
+fn stems(frames: usize) -> Vec<Stem> {
+    let stem = |name: &str| Stem {
+        name: name.into(),
+        left: vec![0.25; frames].into(),
+        right: vec![0.25; frames].into(),
+    };
+    vec![stem("bass"), stem("drums")]
 }
 
 /// The copies used least recently go first, until the rest fit.  A copy
@@ -170,6 +195,28 @@ async fn the_trim_keeps_a_copy_with_separated_stems() {
     end(app).await;
     assert_eq!(first, ["1000", "3000"], "the next one goes in its place");
     assert_eq!(last, ["1000"]);
+}
+
+/// Another tab can end a separation of a copy after the list of the trim.  So
+/// the trim reads `meta` again at the removal, and the copy stays.
+#[wasm_bindgen_test]
+async fn the_trim_keeps_a_copy_whose_stems_come_after_its_list() {
+    store::test_wipe().await;
+    for id in ["1000", "2000"] {
+        plant(id, Some(id)).await;
+    }
+    let copies = store::copies::kept_copies().await;
+    let mut separated = Vec::from(META);
+    separated.extend(b"stem\tbass\n");
+    store::test_write("sessions/1000/meta", &separated)
+        .await
+        .expect("planted");
+    let listed = copies.len();
+    store::copies::remove_to_fit(copies, 0).await;
+    let left = sessions().await;
+    store::test_wipe().await;
+    assert_eq!(listed, 2, "the list has both");
+    assert_eq!(left, ["1000"], "the copy with new stems");
 }
 
 /// The shown song stays, with no stem here, and so does each copy that opens
@@ -281,17 +328,7 @@ async fn the_trim_keeps_a_copy_that_separates() {
     plant("1000", Some("1")).await;
     plant("2000", Some("1")).await;
     for stage in [JobStage::Memory, JobStage::Storage] {
-        app.separating = Some(SeparationJob {
-            serial: 1,
-            session: Some("1000".into()),
-            name: Some("lloyd".into()),
-            stage,
-            keeps_stems: true,
-            lanes: 1,
-            capture_session: None,
-            behind: false,
-            graphs: None,
-        });
+        app.separating = Some(job(&app, Some("1000"), stage));
         app.publish_separating();
         trim(&mut app, 0).await;
         assert_eq!(sessions().await, ["1000"], "{stage:?}");
@@ -302,6 +339,98 @@ async fn the_trim_keeps_a_copy_that_separates() {
     let left = sessions().await;
     end(app).await;
     assert_eq!(left, [""; 0], "after the separation");
+}
+
+/// A copy that does not show ends its separation on the path of `stage`, as
+/// `ended` says.  The page holds the lock of the copy at the end of that
+/// frame, and until `meta` has the `stem` lines.  Then it releases the lock.
+async fn the_lock_stays_until_the_stems_are_kept(
+    stage: JobStage,
+    ended: impl FnOnce(&mut StemApp),
+) {
+    store::test_wipe().await;
+    let mut app = page().await;
+    let id = opened(&mut app, &["drums"]).await;
+    seen(&mut app);
+    app.separating = Some(job(&app, Some(&id), stage));
+    app.close_song();
+    app.publish_separating();
+    plant_parts(&id, &["bass", "drums"]).await;
+    // The save waits for `meta`, so the test sees the time before the lines.
+    let meta = store::test_hold_meta(&id).await;
+    ended(&mut app);
+    app.publish_separating();
+    // The browser frees a lock some time after its release.
+    sleep(50).await;
+    let free = tt_free(&id).await.as_bool();
+    let before = stem_lines(&id).await;
+    drop(meta);
+    store::test_settled(&id).await;
+    let after = stem_lines(&id).await;
+    let mut released = false;
+    for _ in 0..250 {
+        app.publish_separating();
+        released = tt_free(&id).await.as_bool() == Some(true);
+        if released {
+            break;
+        }
+        sleep(20).await;
+    }
+    end(app).await;
+    assert_eq!(before, [""; 0], "the control: no `stem` line yet");
+    assert_eq!(free, Some(false), "{stage:?}: the lock during the save");
+    assert_eq!(after, ["bass", "drums"], "the save kept the stems");
+    assert!(released, "the lock after the save");
+}
+
+/// The storage path of [`the_lock_stays_until_the_stems_are_kept`].
+#[wasm_bindgen_test]
+async fn a_storage_separation_that_ends_holds_the_lock_until_its_stems_are_kept() {
+    the_lock_stays_until_the_stems_are_kept(JobStage::Storage, |app| {
+        let names = vec!["bass".into(), "drums".into()];
+        let ctx = egui::Context::default();
+        app.separation_stored(names, separation_tests::FRAMES, 1.0, &ctx);
+    })
+    .await;
+}
+
+/// The memory path of [`the_lock_stays_until_the_stems_are_kept`].
+#[wasm_bindgen_test]
+async fn a_memory_separation_that_ends_holds_the_lock_until_its_stems_are_kept() {
+    the_lock_stays_until_the_stems_are_kept(JobStage::Memory, |app| {
+        let job = app.separating.take().expect("a separation");
+        app.apply_separated(job, stems(1_000), 1.0);
+    })
+    .await;
+}
+
+/// The shown copy stays also when no lane of it plays from its files: after
+/// a separation whose stems browser storage could not take.
+#[wasm_bindgen_test]
+async fn the_trim_keeps_the_shown_copy_with_each_lane_in_memory() {
+    const FRAMES: usize = 200_000;
+    store::test_wipe().await;
+    let mut app = page().await;
+    let id = opened(&mut app, &["drums", "bass"]).await;
+    for k in [0, 1] {
+        assert_eq!(give(&mut app, &id, k, FRAMES).await, Ok(()));
+    }
+    seen(&mut app);
+    let job = job(&app, None, JobStage::Memory);
+    app.apply_separated(job, stems(FRAMES), 1.0);
+    let (shown, plays) = (seen(&mut app), store::protected(&id));
+    app.publish_separating();
+    trim(&mut app, 0).await;
+    let left = sessions().await;
+    app.close_song();
+    app.publish_separating();
+    trim(&mut app, 0).await;
+    let closed = sessions().await;
+    end(app).await;
+    assert!(shown.is_some(), "the copy shows");
+    assert!(!plays, "the control: no lane plays from the files");
+    assert_eq!(left, [id], "the shown copy");
+    assert_eq!(closed, [""; 0], "after the song closed");
 }
 
 /// A copy that another tab shows stays.  This page holds the same lock for

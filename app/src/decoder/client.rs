@@ -23,9 +23,9 @@ use crate::store::DecodeGuard;
 /// How a request ended.
 pub enum Ended {
     /// The worker's reply: `decoded`, `undecodable` or `decode-unstored`
-    /// for a `decode` or a `decode-stem`, `overviews-made`, `classic-made` or `decode-unstored`
-    /// for the others, with the request's guard, which the page holds
-    /// until the end of the move of its files.
+    /// for a `decode` or a `decode-stem`, `overviews-made`, `classic-made`
+    /// or `decode-unstored` for the others, with the request's guard, which
+    /// the page holds until the end of the move of its files.
     Reply(DecodeReply, DecodeGuard),
     /// The worker could not start, or stopped, or a reset ended it.
     Stopped(String),

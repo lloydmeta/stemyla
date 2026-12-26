@@ -348,8 +348,8 @@ async fn six_encodes_of_one_frame_give_six_files_with_no_later_frame() {
 }
 
 /// An encode holds the samples of its own lane only, so the other lanes of a
-/// song in memory go when another song opens (MEM-4).  Its WAV has the
-/// samples of the lane.
+/// song in memory go when another song opens (MEM-4).  It drops the samples
+/// of its lane too, once it has written them as a WAV.
 #[wasm_bindgen_test]
 async fn an_encode_holds_only_its_lane_after_another_song_opens() {
     let id = "extension-memory";
@@ -405,7 +405,8 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
     let want = engine::wav::encode_pcm16(left, right, 44_100);
     assert!(wav == Some(want), "the WAV of the lane");
     assert_eq!(during[0], (1, 1), "the lane that no encode reads is free");
-    assert!(during[1].0 > 1 && during[2].0 > 1, "{during:?}");
+    assert_eq!(during[1], (1, 1), "the lane whose WAV is written is free");
+    assert!(during[2].0 > 1, "the lane of the encode that waits");
     assert_eq!(after, [(1, 1); 3], "after the encodes");
     assert_eq!(runs, Ok("encodes/a.flac".into()));
     assert_eq!(waits, Ok("encodes/b.flac".into()));

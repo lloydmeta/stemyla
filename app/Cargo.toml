@@ -10,8 +10,8 @@ default = ["audio"]
 audio = ["engine/cpal"]
 # The browser tests' write worker: a page-side fake that writes with write
 # streams (M5.1 of `docs/plans/completed/gpu-speed.md`).  So the tests that
-# write files can watch these streams and refuse them.  `xtask web-test` turns it on for the
-# app's crate run; the shipped page never does.
+# write files can watch these streams and refuse them.  `xtask web-test` turns
+# it on for the app's crate run; the shipped page never does.
 fake-writer = []
 
 [dependencies]

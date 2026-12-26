@@ -21,7 +21,8 @@ struct LaneControls {
 
 impl StemApp {
     /// Makes the session of `new`, and opens it as the Storage menu opens a
-    /// song.  With an `Err`, no session stays.
+    /// song.  With an `Err`, no session stays.  A reset that keeps the songs
+    /// can keep the session too.
     pub(crate) fn open_copy(
         &mut self,
         new: NewCopy,
@@ -78,9 +79,11 @@ impl StemApp {
         }
     }
 
-    /// Lets another tab remove each copy that this page does not use.  The
-    /// song before a capture can show again, so a capture releases none.
+    /// Lets another tab remove each copy that this page does not use.  It
+    /// tells the store which session shows first.  The song before a capture
+    /// can show again, so a capture releases none.
     pub(crate) fn release_copies(&self) {
+        store::copies::set_shown(self.session.clone());
         if !self.listening() {
             store::copies::release_unused();
         }

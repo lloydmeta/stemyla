@@ -98,8 +98,8 @@ Rules:
 * `load` tells a reset of the mix from a change by the person.
 * A call takes what it needs from the app at once.  So one frame can call `encode` for each stem.
 * The encodes run one at a time, in the order of the calls.  An MP3 holds about 3.5 times its file in the memory of the worker (TD-59).
-* An encode that waits holds only its own lane.  So a song in memory frees its other lanes when another song opens (MEM-4).
-* `encode` replaces a file with the same name, and removes it on a failure.  Two tabs need names of their own.
+* An encode holds only its own lane, until the WAV of the lane is written.  So a song in memory frees its other lanes when another song opens (MEM-4).
+* `encode` replaces a file with the same name.  A failure of the stem worker removes the file.  An earlier failure leaves an older file with that name.  Two tabs need names of their own.
 * The work goes on from the messages of the workers and not from a frame.  A hidden tab draws no frame.
 * Each future ends.  Each but that of `trim_copies` gives `Err` when its work stops, such as at a stop of the worker or at a reset.
 * A reset is a delete of all data, or "Refresh app files and reload".
@@ -112,7 +112,7 @@ Rules:
 Each step is a commit, and each new test fails first.  The steps are not milestones, and one agent does them on one branch.  So the plan has no "How the work runs" and no "Decisions for the maintainer" (`docs/plans/PLANS.md`).
 
 1. The lint rule of MEM-1 on JS arrays takes each member with a dependency on `js-sys` that is not optional.  The list `MEM1_JS_CRATES` goes.  Acceptance: the test of the rule fails for a crate with `js-sys` and with no JS path in its `clippy.toml`.
-2. `xtask e2e` takes `--chrome-arg`, as `web-test` does.  A given `--disable-features` and that of the capture scenario become one switch with both names, since Chrome reads only one.  Acceptance: a native test of the arguments.
+2. `xtask e2e` takes `--chrome-arg`, as `web-test` does.  A given `--disable-features` and that of the capture scenario become one switch with both names, since Chrome reads only one.  So do a given `--enable-features` and that of `--swiftshader`.  Acceptance: a native test of the arguments.
 3. The extension point and what it reads: `ui`, `song`, `set_mix`, `kept` and `open_kept`.  Acceptance, with a fake extension:
    * Native tests hold the peaks, the mix, a later change of it and `set_mix`.
    * Browser tests hold the title, a later change of it, and `kept`, also before the list is read.  They hold `open_kept` too, with a session that is gone.
@@ -173,6 +173,7 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: the whole `web-test`, and `e2e smoke`, `e2e decode` and `e2e save`, pass in Chrome on the M2 Pro after step 6.
 * [ ] The review rounds.
   * [x] 2026-12-26: the fixes of round 1.  Each new test of a behaviour failed on an assert before its fix.
+  * [x] 2026-12-27: the fixes of round 2.  Each new test of a behaviour failed on an assert before its fix.
 
 ## Surprises and discoveries
 
@@ -200,7 +201,7 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: a stem is here when its session file has all the frames, and no file records it.  Reason: a part file moves onto its name when it is whole, so a second record could only differ.
 * 2026-12-26, agent: the last request of a copy makes the overview of each stem again, from the files.  Reason: one request gives them all with that of the mix, and a damaged overview from the start gets its repair.
 * 2026-12-26, agent: a copy whose mix file cannot be written, such as for a full disk, still plays each stem.  Each control is on, and the next open completes the session.  Reason: the stems are there.
-* 2026-12-26, agent: an `open_copy` that ends with `Err` removes its session, also when a newer open replaced it.  Reason: the caller has no id for it.
+* 2026-12-26, agent: an `open_copy` that ends with `Err` removes its session, also when a newer open replaced it.  Reason: the caller has no id for it.  The exception is a reset that keeps the songs: it can keep the session too.
 * 2026-12-26, agent: a `give_stem` of a stem that is here gives `Ok` and writes nothing.  It puts the stem into the shown song if that song still shows it as missing.  Reason: the extension reads `here`, and can only answer it with the stem.
 * 2026-12-26, agent: with no Web Locks, the trim removes nothing.  Reason: the page cannot see that another tab shows a copy, and a copy that stays costs only space.
 * 2026-12-26, agent: the lock follows each use of a copy by the page, not only the shown song.  Reason: a separation, an encode or a stem on its way can go on after another song opens.

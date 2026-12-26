@@ -8,10 +8,11 @@
 //! the calls.  It goes on from the ends of reads and writes and from the
 //! replies of the worker, never from a frame.  So a hidden tab encodes too.
 //!
-//! An order holds its lane and guards its session.  So the encode goes on
-//! when another song opens, and no removal takes the files that it reads.
-//! It holds no other lane of the song.  So for a song in memory, an order
-//! keeps the samples of one lane at most, until its encode ends (MEM-4).
+//! An order holds its lane until the WAV is written, and guards its session
+//! until the encode ends.  So the encode goes on when another song opens, and
+//! no removal takes the files that it reads.  It holds no other lane of the
+//! song.  So for a song in memory, an order keeps the samples of one lane at
+//! most, until its WAV is written (MEM-4).
 
 use crate::export::{ExportJob, Finish, StoredWav};
 use crate::extension::{Answer, LaneFormat, answer};
@@ -80,26 +81,37 @@ async fn run(queue: Rc<RefCell<Queue>>) {
     }
 }
 
-/// Encodes one lane: the path of its file.  A failed encode leaves no file.
+/// Encodes one lane: the path of its file.  A failure of the stem worker
+/// removes the file.  An earlier failure leaves an older file with that name.
 async fn encode(order: Order) -> Result<String, String> {
-    order.worker.check()?;
+    let Order {
+        source,
+        _guard,
+        format,
+        name,
+        worker,
+    } = order;
+    worker.check()?;
     store::make_folder(stem_protocol::ENCODES).await?;
     let wav = format!("{}.wav", store::new_save_path());
-    write_wav(&order.source, &wav).await?;
-    let out = format!("{}/{}", stem_protocol::ENCODES, order.name);
+    let (frames, rate) = (source.frames, source.rate);
+    write_wav(&source, &wav).await?;
+    // The worker reads the WAV, so the samples of the lane can go (MEM-4).
+    drop(source);
+    let out = format!("{}/{}", stem_protocol::ENCODES, name);
     let source = Encode::Stored {
         wav: wav.clone(),
-        frames: order.source.frames,
+        frames,
         out: out.clone(),
-        rate: order.source.rate,
+        rate,
     };
-    let name = Some(order.name);
-    let request = match order.format {
+    let name = Some(name);
+    let request = match format {
         LaneFormat::Flac => Request::Flac { name, source },
         LaneFormat::Aac => Request::Aac { name, source },
         LaneFormat::Mp3 { kbps } => Request::Mp3 { name, kbps, source },
     };
-    match order.worker.encode(&request, &out).await {
+    match worker.encode(&request, &out).await {
         Ok(()) => Ok(out),
         Err(why) => {
             // A worker that stopped removed neither of them.

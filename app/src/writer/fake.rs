@@ -1,15 +1,15 @@
 //! A page-side fake of the write worker, for the browser tests (M5.1 of
 //! `docs/plans/completed/gpu-speed.md`).  With it, the tests that write
-//! files can watch the write streams and refuse them.  It sends `write-ready`, takes each request through a
-//! structured clone with its transfers, as `postMessage` does, and serves
-//! it with write streams, as the page wrote before the write worker: a
+//! files can watch the write streams and refuse them.  It sends
+//! `write-ready`, takes each request through a structured clone with its
+//! transfers, as `postMessage` does, and serves it with write streams, as the page wrote before the write worker: a
 //! whole file with `st_write`, and the blocks of a file through one stream,
 //! which its block at 0 opens and its `write-end` closes (or aborts, for an
 //! abandoned write).  So each file leaves one swap file of its size in
 //! Safari (TD-103).  It replies as the worker does, with a block's array
-//! given back, and a size check at a `write-end`.  So the app's tests, their spies and their
-//! refusals of write streams keep their meaning.  It is compiled only with
-//! `cfg(test)` or the `fake-writer` feature.
+//! given back, and a size check at a `write-end`.  So the app's tests, their
+//! spies and their refusals of write streams keep their meaning.  It is
+//! compiled only with `cfg(test)` or the `fake-writer` feature.
 
 use js_sys::{Array, Object, Uint8Array};
 use stem_protocol::write::{Body, Outcome, WriteReply, WriteRequest};

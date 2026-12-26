@@ -62,6 +62,9 @@ thread_local! {
     static LOCKS: RefCell<HashMap<String, WebLock>> = RefCell::default();
     /// The session of the separation of any stage.
     static SEPARATES: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The session of the shown song, also with no lane that plays from its
+    /// files.
+    static SHOWN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// A Web Lock of this page, until it is dropped.
@@ -105,6 +108,11 @@ pub fn set_separates(id: Option<String>) {
     SEPARATES.with_borrow_mut(|s| *s = id);
 }
 
+/// Records the session of the shown song.
+pub fn set_shown(id: Option<String>) {
+    SHOWN.with_borrow_mut(|s| *s = id);
+}
+
 /// Whether this page uses session `id` now: it shows or opens it, encodes a
 /// lane of it, writes a file of it, decodes it or separates it.
 fn in_use(id: &str) -> bool {
@@ -113,6 +121,7 @@ fn in_use(id: &str) -> bool {
         || mix_in_use(id)
         || SAVING.with_borrow(|s| s.contains_key(id))
         || SEPARATES.with_borrow(|s| s.as_deref() == Some(id))
+        || SHOWN.with_borrow(|s| s.as_deref() == Some(id))
 }
 
 /// Removes copies, the least recently used first, until all the copies fit
@@ -125,6 +134,11 @@ pub async fn trim(most: u64) {
         log::warn!("store: this browser has no Web Locks, so each copy stays");
         return;
     }
+    remove_to_fit(kept_copies().await, most).await;
+}
+
+/// The copies in browser storage, for [`remove_to_fit`].
+pub async fn kept_copies() -> Vec<KeptCopy> {
     let mut copies = Vec::new();
     for (id, _) in list().await {
         if key_of(&id).await.is_none() {
@@ -142,6 +156,13 @@ pub async fn trim(most: u64) {
             id,
         });
     }
+    copies
+}
+
+/// Removes copies of `copies` until the rest fit in `most` bytes, as [`trim`]
+/// says.  It checks each copy again right before its removal, since the list
+/// can be old.
+pub async fn remove_to_fit(mut copies: Vec<KeptCopy>, most: u64) {
     while let Some(i) = next_to_remove(&copies, most) {
         if remove(&copies[i].id).await {
             log::info!("store: the trim removed the copy {}", copies[i].id);

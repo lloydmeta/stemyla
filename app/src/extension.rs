@@ -325,7 +325,7 @@ mod web {
         /// Gives the copy of session `id` the file of its stem `stem`, also
         /// when another song shows.  A stem that is here stays.  With an
         /// `Err`, the stem is still missing, and the caller can give it
-        /// again.
+        /// again.  After a reset that keeps the songs, the stem can be here.
         pub fn give_stem(
             &mut self,
             id: &str,
@@ -386,9 +386,10 @@ mod web {
         /// in the order of the calls, and need no frame.  `Err` during a
         /// reset.
         ///
-        /// The encode replaces a file with that name, and removes it on a
-        /// failure.  Two tabs share the folder, so each needs names of its
-        /// own.
+        /// The encode replaces a file with that name.  A failure of the stem
+        /// worker removes the file.  An earlier failure leaves an older file
+        /// with that name.  Two tabs share the folder, so each needs names of
+        /// its own.
         ///
         /// A decoded MP3 starts [`MP3_DELAY`] frames late, and holds each
         /// frame of the lane after that.

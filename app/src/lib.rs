@@ -3063,13 +3063,14 @@ impl StemApp {
                 .is_some_and(|(_, opening)| *opening == id);
             let show_kept = destination == StemsGo::Kept && !being_opened;
             let (name, count) = (job.name.clone(), stems.len());
-            let (to_save, pending) = (stems.clone(), self.pending.clone());
+            let pending = self.pending.clone();
+            // Before the end of this frame, so another tab removes no copy
+            // that this saves into.
+            let save = store::save_stems(&id, SEPARATION_RATE, &stems);
             // M5 of listen-along: the inbox makes the text, so a rename
             // while the stems are saved shows in it.
             wasm_bindgen_futures::spawn_local(async move {
-                let saved = store::save_stems(&id, SEPARATION_RATE, &to_save)
-                    .await
-                    .map_err(|e| format!("{e:#}"));
+                let saved = save.await.map_err(|e| format!("{e:#}"));
                 pending.borrow_mut().memory_saved.push(MemorySaved {
                     session: id,
                     name,
@@ -4212,7 +4213,7 @@ impl StemApp {
     /// Opens the session whose id `made` gives, as [`Self::open_from_storage`]
     /// says, and gives the id.  `id` is that of a kept song.  With none,
     /// `made` makes the session, and an open that ends with `Err` removes
-    /// it.
+    /// it.  A reset that keeps the songs can keep it too.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn open_session(
@@ -5290,17 +5291,21 @@ impl StemApp {
         let decoder = self.decoder.clone();
         // D10 of M6: the read protects the session until the stems show.
         let guard = read.then(|| store::OpenGuard::new(&id));
-        wasm_bindgen_futures::spawn_local(async move {
-            let stored = match &ending {
+        // Before the end of this frame, so another tab removes no copy that
+        // this saves into.
+        let keep: std::pin::Pin<Box<dyn std::future::Future<Output = store::StoredStems>>> =
+            match &ending {
                 Some(ending) => {
                     let reader = store::PausedReader {
-                        growth: &ending.core.growth,
+                        growth: std::rc::Rc::clone(&ending.core.growth),
                         cut,
                     };
-                    store::keep_stored_stems_paused(&id, &names, reader).await
+                    Box::pin(store::keep_stored_stems_paused(&id, &names, reader))
                 }
-                None => store::keep_stored_stems(&id, &names).await,
+                None => Box::pin(store::keep_stored_stems(&id, &names)),
             };
+        wasm_bindgen_futures::spawn_local(async move {
+            let stored = keep.await;
             let kept = stored.kept.is_ok();
             let not_kept = stored
                 .kept
