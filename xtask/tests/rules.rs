@@ -137,7 +137,13 @@ fn each_shipped_crate_lints_mem1_copies() {
         })
         .collect();
     let files = xtask::rules::rust_files(&root).expect("the Rust files can be read");
-    let problems = xtask::rules::mem1_lint_problems(&members, &configs, &files);
+    let js_members =
+        xtask::rules::js_sys_members(metadata()).expect("cargo metadata's JSON can be read");
+    assert!(
+        js_members.iter().any(|dir| dir == "app"),
+        "app takes js-sys: {js_members:?}"
+    );
+    let problems = xtask::rules::mem1_lint_problems(&members, &js_members, &configs, &files);
     let report: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(problems.is_empty(), "{}", report.join("\n"));
 }

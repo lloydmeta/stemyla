@@ -156,7 +156,8 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 ## Progress
 
 * [x] 2026-12-26: this plan.
-* [ ] Steps 1 to 7.
+* [x] 2026-12-26: step 1.  `a_crate_with_js_sys_and_no_js_path_is_a_problem` first failed with the old list: 0 problems, not 2.
+* [ ] Steps 2 to 7.
 * [ ] The review rounds.
 
 ## Surprises and discoveries

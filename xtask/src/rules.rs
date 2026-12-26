@@ -447,6 +447,8 @@ struct MetadataDependency {
     /// `None` only in the layer tests' fixtures.
     #[serde(default)]
     req: Option<String>,
+    #[serde(default)]
+    optional: bool,
 }
 
 #[derive(Deserialize)]
@@ -2599,9 +2601,33 @@ pub const MEM1_EXEMPT: [(&str, &str); 3] = [
     ("test-support", "it does not ship"),
 ];
 
-/// The members whose lint also fails a copy of a JS array (MEM-1, MEM-2):
-/// the crates of the page and the workers that read JS arrays.
-pub const MEM1_JS_CRATES: [&str; 5] = ["app", "worker", "decoder", "writer", "protocol"];
+/// The folders of the members whose lint also fails a copy of a JS array
+/// (MEM-1, MEM-2), from `cargo metadata`'s JSON: each member with a
+/// dependency on `js-sys`, of any kind and for any target, that is not
+/// optional.  An optional one, as `engine` has for `cpal`, does not count.
+pub fn js_sys_members(metadata: &str) -> Result<Vec<String>> {
+    let metadata: Metadata =
+        serde_json::from_str(metadata).context("reading cargo metadata's JSON")?;
+    Ok(metadata
+        .packages
+        .iter()
+        .filter(|package| metadata.workspace_members.contains(&package.id))
+        .filter(|package| {
+            package
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.name == "js-sys" && !dependency.optional)
+        })
+        .map(|package| {
+            let folder = folder_of(package);
+            normalised(
+                folder
+                    .strip_prefix(&metadata.workspace_root)
+                    .unwrap_or(folder),
+            )
+        })
+        .collect())
+}
 
 const MEM1_SLICE: &str = "path = \"slice::to_vec\"";
 const MEM1_JS: [&str; 2] = [
@@ -3017,13 +3043,15 @@ fn disallowed_methods(config: &str) -> String {
 /// MEM-1 and MEM-2: each member that ships has a `clippy.toml` that fails
 /// `slice::to_vec`, and a canary that proves the path (TD-26).  A canary
 /// proves a path with a `to_vec` under `#[expect(clippy::disallowed_methods)]`,
-/// which fails clippy if the path stops resolving.  Each crate of
-/// [`MEM1_JS_CRATES`] also fails the two JS-array copies, and its canary
-/// `mem1_lint_is_on_for_js_arrays` expects all three.  `configs` holds each
+/// which fails clippy if the path stops resolving.  Each member of
+/// `js_members` ([`js_sys_members`]) also fails the two JS-array copies,
+/// and its canary `mem1_lint_is_on_for_js_arrays` expects all three.
+/// `configs` holds each
 /// member's `clippy.toml` text, or `None`; `files` holds the Rust files
 /// with their text.
 pub fn mem1_lint_problems(
     members: &[String],
+    js_members: &[String],
     configs: &[(String, Option<String>)],
     files: &[(String, String)],
 ) -> Vec<Problem> {
@@ -3045,7 +3073,7 @@ pub fn mem1_lint_problems(
             .and_then(|(_, text)| text.as_deref())
             .unwrap_or_default();
         let config = disallowed_methods(config);
-        let js = MEM1_JS_CRATES.contains(&dir.as_str());
+        let js = js_members.contains(dir);
         let wanted: Vec<&str> = std::iter::once(MEM1_SLICE)
             .chain(MEM1_JS.into_iter().filter(|_| js))
             .collect();
@@ -3091,11 +3119,7 @@ pub fn mem1_lint_problems(
             ));
         }
     }
-    for name in MEM1_EXEMPT
-        .iter()
-        .map(|(exempt, _)| *exempt)
-        .chain(MEM1_JS_CRATES)
-    {
+    for (name, _) in MEM1_EXEMPT {
         if !members.iter().any(|dir| dir == name) {
             problems.push(mem1(
                 RULES_FILE,
@@ -8219,24 +8243,30 @@ mod mem1_tests {
     const CANARY: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn mem1_lint_is_on() {\n        #[expect(clippy::disallowed_methods, reason = \"MEM-1 canary\")]\n        let copy = [1.0_f32].to_vec();\n        assert_eq!(copy, [1.0]);\n    }\n}\n";
     const JS_CANARY: &str = "fn mem1_lint_is_on_for_js_arrays() {\n    #[expect(clippy::disallowed_methods, reason = \"c\")]\n    let a = [1.0_f32].to_vec();\n    #[expect(clippy::disallowed_methods, reason = \"c\")]\n    let b = js_sys::Uint8Array::from(&[2_u8][..]).to_vec();\n    #[expect(clippy::disallowed_methods, reason = \"c\")]\n    let c = js_sys::Float32Array::from(&[3.0_f32][..]).to_vec();\n}\n";
 
+    const JS_MEMBERS: [&str; 5] = ["app", "worker", "decoder", "writer", "protocol"];
+
+    fn js_members() -> Vec<String> {
+        JS_MEMBERS.map(str::to_string).into()
+    }
+
     /// A repo of the exempt crates, the JS crates and `engine`, each as it
     /// should be, with `change` applied to the files.
     fn problems(
         change: impl FnOnce(&mut Vec<(String, Option<String>)>, &mut Vec<(String, String)>),
     ) -> Vec<String> {
         let mut members: Vec<String> = MEM1_EXEMPT.iter().map(|(dir, _)| dir.to_string()).collect();
-        members.extend(MEM1_JS_CRATES.iter().map(|dir| dir.to_string()));
+        members.extend(js_members());
         members.push("engine".into());
         let mut configs: Vec<(String, Option<String>)> = Vec::new();
         let mut files: Vec<(String, String)> = Vec::new();
-        for dir in MEM1_JS_CRATES {
+        for dir in JS_MEMBERS {
             configs.push((dir.into(), Some(ALL.into())));
             files.push((format!("{dir}/tests/web.rs"), JS_CANARY.into()));
         }
         configs.push(("engine".into(), Some(SLICE.into())));
         files.push(("engine/src/song.rs".into(), CANARY.into()));
         change(&mut configs, &mut files);
-        mem1_lint_problems(&members, &configs, &files)
+        mem1_lint_problems(&members, &js_members(), &configs, &files)
             .into_iter()
             .map(|p| format!("{}: {}", p.file, p.message))
             .collect()
@@ -8622,17 +8652,64 @@ mod mem1_tests {
         }
     }
 
+    /// A new crate with `js-sys` needs the JS paths and no list names it.
+    /// An optional `js-sys`, and a crate outside the workspace, do not count.
+    #[test]
+    fn a_crate_with_js_sys_and_no_js_path_is_a_problem() {
+        let package = |name: &str, dependencies: &str| {
+            format!(
+                r#"{{"id": "{name} 0.1.0", "name": "{name}", "source": null, "manifest_path": "/r/web/{name}/Cargo.toml", "features": {{}}, "dependencies": [{dependencies}]}}"#
+            )
+        };
+        let js_sys = |optional: bool, target: &str| {
+            format!(
+                r#"{{"name": "js-sys", "source": "registry", "rename": null, "kind": null, "target": {target}, "optional": {optional}}}"#
+            )
+        };
+        let metadata = format!(
+            r#"{{"workspace_root": "/r", "resolve": null, "workspace_members": ["page 0.1.0", "sound 0.1.0", "plain 0.1.0"], "packages": [{}]}}"#,
+            [
+                package("page", &js_sys(false, r#""cfg(target_arch = \"wasm32\")""#)),
+                package("sound", &js_sys(true, "null")),
+                package("plain", ""),
+                package("outside", &js_sys(false, "null")),
+            ]
+            .join(",")
+        );
+        let js = js_sys_members(&metadata).unwrap();
+        let members: Vec<String> = MEM1_EXEMPT
+            .iter()
+            .map(|(dir, _)| dir.to_string())
+            .chain(["web/page", "web/sound", "web/plain"].map(str::to_string))
+            .collect();
+        let configs: Vec<(String, Option<String>)> = members
+            .iter()
+            .map(|dir| (dir.clone(), Some(SLICE.to_string())))
+            .collect();
+        let files: Vec<(String, String)> = members
+            .iter()
+            .map(|dir| (format!("{dir}/src/lib.rs"), format!("{CANARY}{JS_CANARY}")))
+            .collect();
+        let found: Vec<String> = mem1_lint_problems(&members, &js, &configs, &files)
+            .into_iter()
+            .map(|p| p.message)
+            .collect();
+        assert_eq!(found.len(), MEM1_JS.len(), "{found:#?}");
+        for (message, path) in found.iter().zip(MEM1_JS) {
+            assert!(
+                message.starts_with(&format!("MEM-1: web/page/clippy.toml lacks `{path}`")),
+                "{message}"
+            );
+        }
+    }
+
     #[test]
     fn a_name_that_is_not_a_member_is_a_problem() {
         let members: Vec<String> = ["engine".to_string()].into();
         let configs = [("engine".to_string(), Some(SLICE.to_string()))];
         let files = [("engine/src/song.rs".to_string(), CANARY.to_string())];
-        let found = mem1_lint_problems(&members, &configs, &files);
-        assert_eq!(
-            found.len(),
-            MEM1_EXEMPT.len() + MEM1_JS_CRATES.len(),
-            "{found:#?}"
-        );
+        let found = mem1_lint_problems(&members, &[], &configs, &files);
+        assert_eq!(found.len(), MEM1_EXEMPT.len(), "{found:#?}");
         assert!(
             found
                 .iter()
