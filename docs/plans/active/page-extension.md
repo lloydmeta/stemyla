@@ -164,7 +164,8 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: `the_real_stem_worker_encodes_a_lane` joins `Host::encode` with the stem worker of the built page.  With a page that asked for 192 kbit/s, it failed at the rate in the frame header.
 * [x] 2026-12-26: step 5.  The tests of `app/src/copy_tests.rs` first failed with an `open_copy` and a `give_stem` that did nothing.  The native tests of `app/src/copies.rs`, `decoder` and `protocol` first failed with stubs.
 * [x] 2026-12-26: step 6.  The tests of `app/src/trim_tests.rs` first failed twice: with a trim that removed nothing, and with a trim that checked no key, no use and no lock.
-* [ ] Step 7.
+* [x] 2026-12-26: step 7.  Decision 0038 is `proposed`.  No step changed an invariant: only the list of tests of PROTO-1 grew.
+* [x] 2026-12-26: the whole `web-test`, and `e2e smoke`, `e2e decode` and `e2e save`, pass in Chrome on the M2 Pro after step 6.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
