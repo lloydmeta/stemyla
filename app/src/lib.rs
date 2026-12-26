@@ -17,6 +17,8 @@ use std::sync::atomic::Ordering::Relaxed;
 pub mod aac_probe;
 pub mod assemble;
 pub mod decoder;
+#[cfg(target_arch = "wasm32")]
+mod encodes;
 pub mod export;
 pub mod extension;
 pub mod lane_store;
@@ -1878,6 +1880,9 @@ pub struct StemApp {
     /// menu does not offer AAC until then.
     #[cfg(target_arch = "wasm32")]
     aac_encoder: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    /// The encodes that the extension asked for.
+    #[cfg(target_arch = "wasm32")]
+    encodes: encodes::Encodes,
     /// What the page adds to the app: none for the page of this repo.
     extension: Option<Box<dyn extension::Extension>>,
 }
@@ -2646,6 +2651,8 @@ impl Default for StemApp {
             save_reports: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             aac_encoder: std::rc::Rc::default(),
+            #[cfg(target_arch = "wasm32")]
+            encodes: encodes::Encodes::default(),
             extension: None,
         }
     }
@@ -6890,12 +6897,14 @@ impl StemApp {
         let job =
             export::ExportJob::new(order.what.pcm(&reads), sink(wake)).stopping_at_a_failure();
         let job = Rc::new(std::cell::RefCell::new(job));
-        save_task::spawn(
-            Rc::downgrade(&job),
-            Rc::clone(&signal),
-            SAVE_BUDGET,
-            self.ctx.clone(),
-        );
+        save_task::spawn(Rc::downgrade(&job), Rc::clone(&signal), SAVE_BUDGET, {
+            let ctx = self.ctx.clone();
+            move || {
+                if let Some(ctx) = &ctx {
+                    ctx.request_repaint();
+                }
+            }
+        });
         Saving {
             job,
             order,

@@ -835,6 +835,7 @@ fn a_stored_reply_without_its_counts_is_refused() {
 fn an_mp3_request_keeps_its_name_and_rate() {
     let r = Request::Mp3 {
         name: Some("bass.mp3".into()),
+        kbps: 256,
         source: Encode::Arrays {
             left: samples(&[0.1]),
             right: samples(&[0.2]),
@@ -844,14 +845,43 @@ fn an_mp3_request_keeps_its_name_and_rate() {
     match request_trip(&r, &Settings::default()).request {
         Request::Mp3 {
             name,
+            kbps,
             source: Encode::Arrays { left, rate, .. },
         } => {
             assert_eq!(name.as_deref(), Some("bass.mp3"));
+            assert_eq!(kbps, 256);
             assert_eq!(rate, Some(48_000));
             assert_eq!(left.to_vec(), [0.1]);
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// An `mp3` request names its bitrate: a whole number that an MP3 can have.
+#[wasm_bindgen_test]
+fn an_mp3_request_without_a_usable_bitrate_is_refused() {
+    let request = |kbps: &str| {
+        let json = format!(
+            r#"{{"type": "mp3", "wav": "saves/1-1.wav", "frames": 4, "out": "encodes/1.mp3", "rate": 44100{kbps}}}"#
+        );
+        ToWorker::from_js(&js_sys::JSON::parse(&json).expect("json"))
+            .map(|w| w.request.kind())
+            .map_err(|e| (e.kind, e.text))
+    };
+    let refused = (
+        "mp3".to_string(),
+        "kbps must be a whole number from 1 to 320".to_string(),
+    );
+    for kbps in ["", "0", "-1", "1.5", "321", r#""192""#, "null"] {
+        let field = if kbps.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "kbps": {kbps}"#)
+        };
+        assert_eq!(request(&field), Err(refused.clone()), "kbps {kbps}");
+    }
+    assert_eq!(request(r#", "kbps": 1"#), Ok("mp3"));
+    assert_eq!(request(r#", "kbps": 320"#), Ok("mp3"));
 }
 
 /// The kinds whose reply carries a `Blob`, and whose requests and replies
@@ -882,7 +912,7 @@ fn blob_reply(kind: &str, name: &str, file: Encoded) -> Reply {
 /// The name and source of an encode request.
 fn encode_request(r: Request) -> Option<(Option<String>, Encode)> {
     match r {
-        Request::Mp3 { name, source }
+        Request::Mp3 { name, source, .. }
         | Request::Flac { name, source }
         | Request::Alac { name, source }
         | Request::Aac { name, source } => Some((name, source)),
@@ -1000,6 +1030,7 @@ fn a_stored_encode_names_its_files_and_transfers_nothing() {
             "mp3",
             Request::Mp3 {
                 name: Some("lloyd - mix.mp3".into()),
+                kbps: 192,
                 source: stored_encode(),
             },
         ),
@@ -1081,7 +1112,7 @@ fn an_encode_must_name_one_source_with_whole_frames_and_an_output() {
         }
         // Nit 3-9 of review round 3 of M8: 1 Hz is the least rate.
         let least = from_json(
-            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 1}"#
+            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 1, "kbps": 192}"#
                 .replace("KIND", kind),
         );
         assert!(
@@ -1092,7 +1123,7 @@ fn an_encode_must_name_one_source_with_whole_frames_and_an_output() {
             "{kind}: 1 Hz decodes as 1"
         );
         let most = from_json(
-            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 4294967295}"#
+            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 4294967295, "kbps": 192}"#
                 .replace("KIND", kind),
         );
         assert!(

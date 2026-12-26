@@ -56,6 +56,10 @@
 //!   worker.  [`download_file`] offers a file, and
 //!   removes it after [`OFFERED_MS`].  [`clean_saves`] removes old ones at
 //!   the page's start.
+//! * `encodes/<name>`: a lane that an extension of the page encoded
+//!   (`crate::encodes`).  The page makes the folder at the first such
+//!   encode, and the stem worker writes the file.  The extension names the
+//!   file and removes it.
 //!
 //! The song-sized files (the files as dropped, a tab capture, the mix, the
 //! stems of the memory path and the save files) go through the write worker
@@ -169,6 +173,11 @@ export async function st_exists(path) {
   try { await dir(path, false); return true; }
   catch (e) { return e.name !== "NotFoundError"; }
 }
+// Makes the folder `path`: "" when it is there, else the error's name.
+export async function st_make_dir(path) {
+  try { await dir(path, true); return ""; }
+  catch (e) { return (e && e.name) || "Error"; }
+}
 export async function st_list(path) {
   try {
     const out = [];
@@ -253,6 +262,8 @@ extern "C" {
     /// `to`; whether it moved.
     async fn st_move(path: &str, from: &str, to: &str) -> JsValue;
     async fn st_usage() -> JsValue;
+    /// "" when the folder is there, else the error's name.
+    async fn st_make_dir(path: &str) -> JsValue;
     async fn st_list(path: &str) -> JsValue;
     /// Whether the folder `path` exists (true also when the browser cannot
     /// tell).
@@ -2085,7 +2096,7 @@ pub fn download_blob(name: &str, blob: &web_sys::Blob) {
 }
 
 /// The folder of the save files, at the root (D1 and D7 of M8).
-pub const SAVES: &str = "saves";
+pub const SAVES: &str = stem_protocol::SAVES;
 /// How long an offered save file stays, in ms.  A download reads the file
 /// after the click, and the page cannot know when it ends (D7 of M8).
 pub const OFFERED_MS: u32 = 10 * 60 * 1000;
@@ -2110,6 +2121,25 @@ pub fn new_save_path() -> String {
     let n = SAVES_MADE.get() + 1;
     SAVES_MADE.set(n);
     format!("{SAVES}/{}-{n}", st_page_ms() as u64)
+}
+
+/// Makes the folder `path` at the root, which the stem worker writes into.
+/// A reset waits for it, and refuses a later one.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn make_folder(path: &str) -> Result<(), String> {
+    if CLOSED.get() {
+        return Err(RESETTING.into());
+    }
+    WRITES.set(WRITES.get() + 1);
+    let error = st_make_dir(path).await.as_string();
+    WRITES.set(WRITES.get() - 1);
+    match error.as_deref() {
+        Some("") => Ok(()),
+        error => Err(format!(
+            "browser storage could not make {path} ({})",
+            error.unwrap_or("Error")
+        )),
+    }
 }
 
 /// A save file that the write worker writes, block by block: its path,

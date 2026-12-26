@@ -20,7 +20,7 @@ use roformer::{BandGroup, band_groups};
 use roformer_gpu::net::normalise_bands;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
-use stem_protocol::{Encode, Encoded};
+use stem_protocol::{Encode, Encoded, MP3_DELAY};
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -1038,6 +1038,7 @@ async fn errors_name_the_request_they_answer() {
             ("left", samples.clone().into()),
             ("right", samples.into()),
             ("rate", rate.into()),
+            ("kbps", 192.into()),
         ]))
         .await;
     }
@@ -1060,6 +1061,9 @@ async fn errors_name_the_request_they_answer() {
     );
 }
 
+/// The MP3 of a save.
+const MP3_192: Codec = Codec::Mp3 { kbps: 192 };
+
 const TONE_RATE: u32 = 44_100;
 /// 30 s at 44.1 kHz.
 const TONE_FRAMES: usize = 30 * TONE_RATE as usize;
@@ -1081,13 +1085,15 @@ fn tone(hz: f32, frames: usize) -> Float32Array {
 }
 
 /// The MP3 of `left` and `right` encoded in one push, as `mp3` did before
-/// it read the channels in blocks.  It stops at the shorter channel.
+/// it read the channels in blocks.  It stops at the shorter channel, and
+/// the silence of [`MP3_DELAY`] frames follows.
 fn encoded_in_one_push(left: &Float32Array, right: &Float32Array) -> Vec<u8> {
     let mut pcm = Vec::new();
     for (a, b) in left.to_vec().iter().zip(&right.to_vec()) {
         pcm.push(*a);
         pcm.push(*b);
     }
+    pcm.resize(pcm.len() + 2 * MP3_DELAY, 0.0);
     let mut enc = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig {
         bitrate_kbps: 192,
         vbr_quality: None,
@@ -1108,7 +1114,7 @@ async fn an_mp3_is_encoded_in_blocks() {
     let before = LIVE.with(Cell::get);
     PEAK.with(|peak| peak.set(before));
     encode(
-        Codec::Mp3,
+        MP3_192,
         Some("tone.mp3".into()),
         arrays(&left, &right, Some(TONE_RATE)),
     )
@@ -1139,7 +1145,7 @@ async fn an_mp3_of_unequal_channels_stops_at_the_shorter() {
     for (left_frames, right_frames) in [(long, short), (short, long)] {
         let (left, right) = (tone(220.0, left_frames), tone(330.0, right_frames));
         encode(
-            Codec::Mp3,
+            MP3_192,
             Some("tone.mp3".into()),
             arrays(&left, &right, Some(TONE_RATE)),
         )
@@ -1156,6 +1162,136 @@ async fn an_mp3_of_unequal_channels_stops_at_the_shorter() {
     assert_eq!(sent("mp3").len(), 2, "one mp3 reply for each encode");
 }
 
+/// `frames` of noise below about 5 kHz, which sounds until its last frame.
+fn noise(frames: usize, mut seed: u32) -> Float32Array {
+    let mut white = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+    };
+    let mut last = [0.0f32; 8];
+    let samples: Vec<f32> = (0..frames)
+        .map(|i| {
+            last[i % 8] = white();
+            last.iter().sum::<f32>() / 4.0
+        })
+        .collect();
+    Float32Array::from(samples.as_slice())
+}
+
+/// How alike `a` and `b` are: 1 for the same wave.
+fn likeness(a: &[f32], b: &[f32]) -> f32 {
+    let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f32>();
+    dot(a, b) / (dot(a, a) * dot(b, b)).sqrt().max(1e-9)
+}
+
+/// A decoded MP3 starts [`MP3_DELAY`] frames late, and then holds each
+/// frame of its source, also the last ones of a wave that sounds until its
+/// end.  One length is a whole number of MP3 frames.
+#[wasm_bindgen_test]
+async fn a_decoded_mp3_holds_each_frame_of_its_source_after_the_delay() {
+    for kbps in [192, 256] {
+        for frames in [40 * 1152, 40 * 1152 + 333, 41 * 1152 - 1] {
+            fresh().await;
+            let (left, right) = (noise(frames, 1), noise(frames, 2));
+            encode(
+                Codec::Mp3 { kbps },
+                None,
+                arrays(&left, &right, Some(44_100)),
+            )
+            .await
+            .expect("encoded");
+            let Encoded::Bytes(bytes) = last_file("mp3") else {
+                panic!("the bytes of an MP3");
+            };
+            let (_, channels, _) = decode_as("mp3", bytes.to_vec());
+            let got = channels[0].len();
+            assert!(
+                (MP3_DELAY + frames..=frames + 2 * 1152).contains(&got),
+                "{kbps} kbit/s, {frames} frames: the decode has {got}"
+            );
+            for (source, channel) in [&left, &right].iter().zip(&channels) {
+                let source = source.to_vec();
+                let decoded = &channel[MP3_DELAY..MP3_DELAY + frames];
+                for (at, (want, have)) in source
+                    .rchunks(500)
+                    .zip(decoded.rchunks(500))
+                    .enumerate()
+                    .filter(|(_, (want, _))| want.len() == 500)
+                {
+                    let like = likeness(want, have);
+                    assert!(
+                        like > 0.95,
+                        "{kbps} kbit/s, {frames} frames: part {at} from the end: {like}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The bitrate of each frame of the MPEG-1 Layer III file `mp3` at 44.1
+/// kHz, in kbit/s, from its header.
+fn mp3_bitrates(mp3: &[u8]) -> Vec<u32> {
+    const KBPS: [u32; 16] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+    ];
+    let mut rates = Vec::new();
+    let mut at = 0;
+    while at + 4 <= mp3.len() {
+        assert_eq!(
+            (mp3[at], mp3[at + 1] & 0xfe),
+            (0xff, 0xfa),
+            "a header at {at}"
+        );
+        let kbps = KBPS[usize::from(mp3[at + 2] >> 4)];
+        rates.push(kbps);
+        at += (144_000 * kbps / 44_100) as usize + usize::from(mp3[at + 2] >> 1 & 1);
+    }
+    rates
+}
+
+/// A page's extension encodes a lane into `encodes/`: a FLAC, and an MP3 at
+/// the bitrate that the request names.  The Save menu asks for 192 kbit/s.
+#[wasm_bindgen_test]
+async fn a_stored_encode_writes_into_encodes_at_its_bitrate() {
+    let frames = 30_000;
+    let (wav, _, _) = save_wav(frames);
+    for (kind, kbps, out) in [
+        ("flac", None, "encodes/bass.flac"),
+        ("mp3", Some(256), "encodes/bass.mp3"),
+        ("mp3", Some(192), SAVE_MP3),
+    ] {
+        fresh().await;
+        plant_at(SAVE_WAV, &wav).await;
+        plant_at("encodes/lloyd.txt", b"lloyd").await;
+        let mut fields = vec![
+            ("type", kind.into()),
+            ("wav", SAVE_WAV.into()),
+            ("frames", frames.into()),
+            ("rate", 44_100.into()),
+            ("out", out.into()),
+        ];
+        if let Some(kbps) = kbps {
+            fields.push(("kbps", kbps.into()));
+        }
+        handle(message(&fields)).await;
+        assert_eq!(sent("error").len(), 0, "{out}: no error");
+        assert!(
+            matches!(last_file(kind), Encoded::Stored { path } if path == out),
+            "{out}: the reply names the file"
+        );
+        let file = read_at(out).await.expect("the file");
+        assert_eq!(read_at(SAVE_WAV).await, None, "{out}: no WAV stays");
+        if let Some(kbps) = kbps {
+            let rates = mp3_bitrates(&file);
+            assert!(rates.len() > 26, "{} frames", rates.len());
+            assert!(rates.iter().all(|&r| r == kbps as u32), "{kbps}: {rates:?}");
+        } else {
+            assert_eq!(decode_flac(file).1[0].len(), frames);
+        }
+    }
+}
+
 /// The bytes of the FLAC that the last `flac` reply carries.
 async fn flac_reply() -> Vec<u8> {
     let reply = sent("flac").pop().expect("a flac reply");
@@ -1170,6 +1306,11 @@ async fn flac_reply() -> Vec<u8> {
 /// A FLAC decoded by Symphonia: its rate, its channels, and whether its
 /// MD5 matches the audio.
 fn decode_flac(bytes: Vec<u8>) -> (u32, Vec<Vec<f32>>, Option<bool>) {
+    decode_as("flac", bytes)
+}
+
+/// [`decode_flac`] of a file with the extension `extension`.
+fn decode_as(extension: &str, bytes: Vec<u8>) -> (u32, Vec<Vec<f32>>, Option<bool>) {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::{FormatOptions, TrackType};
@@ -1179,12 +1320,12 @@ fn decode_flac(bytes: Vec<u8>) -> (u32, Vec<Vec<f32>>, Option<bool>) {
     let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(
-            Hint::new().with_extension("flac"),
+            Hint::new().with_extension(extension),
             mss,
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .expect("a FLAC that Symphonia reads");
+        .expect("a file that Symphonia reads");
     let track = format.default_track(TrackType::Audio).expect("a track");
     let params = track
         .codec_params
@@ -1586,7 +1727,7 @@ const SAVE_M4A: &str = "saves/1792640000000-1.m4a";
 /// The output of a stored encode of `codec`, as the page names it.
 fn save_out(codec: Codec) -> &'static str {
     match codec {
-        Codec::Mp3 => SAVE_MP3,
+        Codec::Mp3 { .. } => SAVE_MP3,
         Codec::Flac => SAVE_FLAC,
         Codec::Alac | Codec::Aac => SAVE_M4A,
     }
@@ -1698,7 +1839,7 @@ async fn a_stored_mp3_is_the_mp3_of_its_16_bit_samples() {
     fresh().await;
     let (wav, left, right) = save_wav(TONE_FRAMES);
     plant_at(SAVE_WAV, &wav).await;
-    encode_stored(Codec::Mp3, SAVE_WAV, TONE_FRAMES, SAVE_MP3)
+    encode_stored(MP3_192, SAVE_WAV, TONE_FRAMES, SAVE_MP3)
         .await
         .expect("no error reply");
     assert!(
@@ -1712,7 +1853,7 @@ async fn a_stored_mp3_is_the_mp3_of_its_16_bit_samples() {
         "the worker removed the WAV"
     );
     assert!(
-        stored == arrays_file(Codec::Mp3, &left, &right).await,
+        stored == arrays_file(MP3_192, &left, &right).await,
         "the stored MP3 is the arrays MP3 of the same 16-bit samples"
     );
 }
@@ -1804,7 +1945,7 @@ async fn stored_encodes_write_whole_arrays_as_they_read() {
     let (wav, _, _) = save_wav(TONE_FRAMES);
     plant_at(SAVE_WAV, &wav).await;
     start_order_spy();
-    let encoded = encode_stored(Codec::Mp3, SAVE_WAV, TONE_FRAMES, SAVE_MP3).await;
+    let encoded = encode_stored(MP3_192, SAVE_WAV, TONE_FRAMES, SAVE_MP3).await;
     let record = stop_order_spy();
     encoded.expect("no error reply");
     assert!(matches!(last_file("mp3"), Encoded::Stored { .. }));
@@ -2191,18 +2332,20 @@ async fn the_end_of_an_alac_holds_only_its_head() {
 /// plus 1 MiB.
 #[wasm_bindgen_test]
 async fn a_stored_mp3_holds_at_most_four_times_its_file() {
-    let (held, size) = stored_peak(Codec::Mp3, 60).await;
-    web_sys::console::log_1(
-        &format!(
-            "a stored MP3 of 60 s: {size} bytes of MP3, a peak of {held} bytes ({:.2} times the MP3)",
-            held as f64 / size as f64
-        )
-        .into(),
-    );
-    assert!(
-        held < 4 * size + (1 << 20),
-        "MEM-1: a stored MP3 of 60 s ({size} bytes) held {held} bytes at its peak"
-    );
+    for kbps in [192, 256] {
+        let (held, size) = stored_peak(Codec::Mp3 { kbps }, 60).await;
+        web_sys::console::log_1(
+            &format!(
+                "a stored MP3 of 60 s at {kbps} kbit/s: {size} bytes of MP3, a peak of {held} bytes ({:.2} times the MP3)",
+                held as f64 / size as f64
+            )
+            .into(),
+        );
+        assert!(
+            held < 4 * size + (1 << 20),
+            "MEM-1: a stored MP3 of 60 s at {kbps} kbit/s ({size} bytes) held {held} bytes at its peak"
+        );
+    }
 }
 
 /// D4 of M8: a stored encode that fails replies `failed` with its output
@@ -2211,7 +2354,7 @@ async fn a_stored_mp3_holds_at_most_four_times_its_file() {
 #[wasm_bindgen_test]
 async fn a_failed_stored_encode_says_why_and_leaves_no_file() {
     let frames = 3 * FLAC_BLOCK + 7;
-    for codec in [Codec::Flac, Codec::Alac, Codec::Mp3] {
+    for codec in [Codec::Flac, Codec::Alac, MP3_192] {
         let (kind, out) = (codec.kind(), save_out(codec));
         for case in [
             "wrong size",
@@ -2331,8 +2474,10 @@ async fn a_stored_encode_outside_saves_or_malformed_is_refused() {
         }
         message(&fields)
     };
-    let outside =
-        |field: &str, path: &str| format!("{field} must be a file in saves/, not {path:?}");
+    let outside = |field: &str, path: &str| {
+        let or_encodes = if field == "out" { " or encodes/" } else { "" };
+        format!("{field} must be a file in saves/{or_encodes}, not {path:?}")
+    };
     for (wav_path, out, why) in [
         (session_wav, Some(SAVE_FLAC), outside("wav", session_wav)),
         (
@@ -2346,6 +2491,17 @@ async fn a_stored_encode_outside_saves_or_malformed_is_refused() {
             outside("out", "saves/../bass.flac"),
         ),
         (SAVE_WAV, Some("saves/"), outside("out", "saves/")),
+        (SAVE_WAV, Some("encodes/"), outside("out", "encodes/")),
+        (
+            SAVE_WAV,
+            Some("encodes/../bass.flac"),
+            outside("out", "encodes/../bass.flac"),
+        ),
+        (
+            "encodes/1.wav",
+            Some(SAVE_FLAC),
+            outside("wav", "encodes/1.wav"),
+        ),
         (
             "saves/sub/1.wav",
             Some(SAVE_FLAC),

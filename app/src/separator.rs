@@ -32,7 +32,7 @@
 //! makes the reader of a growing song log each lane of each block that it
 //! fills, with the SHA-256 of its bytes, for `e2e capture-play`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
@@ -44,6 +44,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::assemble::Assembly;
+use crate::extension::{Answer, answer};
 use crate::listen::StemPreview;
 use crate::listen::growing::JobSink;
 
@@ -145,8 +146,91 @@ impl Event {
     }
 }
 
+/// What the page needs to encode a stored WAV outside a frame: the worker,
+/// and the encode that waits for its reply ([`crate::encodes`]).
+pub(crate) struct Encoder {
+    worker: Worker,
+    /// The worker ended.
+    stopped: Cell<bool>,
+    waiting: RefCell<Option<Waiting>>,
+}
+
+/// An encode that the worker has not answered.
+struct Waiting {
+    /// The kind of its request, for an `error`, which names no file.
+    kind: &'static str,
+    out: String,
+    given: Answer<()>,
+}
+
+impl Encoder {
+    /// `Err` once the worker ended.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.stopped.get() {
+            Err("The encoding worker is not running.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Posts `request`, a stored encode into `out`, and waits for its end.
+    /// One encode waits at a time.
+    pub(crate) async fn encode(&self, request: &Request, out: &str) -> Result<(), String> {
+        self.check()?;
+        let (given, ended) = answer();
+        *self.waiting.borrow_mut() = Some(Waiting {
+            kind: request.kind(),
+            out: out.into(),
+            given,
+        });
+        if !post(&self.worker, request, &Settings::default()) {
+            self.waiting.take();
+        }
+        ended.await
+    }
+
+    /// Ends the encode that waits, if `reply` answers it.  True when the
+    /// reply is for that encode only.
+    fn take_reply(&self, reply: &Reply) -> bool {
+        let (path, result) = match reply {
+            Reply::Mp3 { file, .. }
+            | Reply::Flac { file, .. }
+            | Reply::Alac { file, .. }
+            | Reply::Aac { file, .. } => match file {
+                Encoded::Stored { path } => (Some(path), Ok(())),
+                Encoded::Failed { path, text, .. } => (Some(path), Err(text.clone())),
+                _ => return false,
+            },
+            Reply::Error { text, .. } => (None, Err(text.clone())),
+            _ => return false,
+        };
+        let waiting = self
+            .waiting
+            .borrow_mut()
+            .take_if(|waiting| match (path, reply) {
+                (Some(path), _) => *path == waiting.out,
+                (None, Reply::Error { of, .. }) => of == waiting.kind,
+                _ => false,
+            });
+        match waiting {
+            Some(waiting) => {
+                waiting.given.give(result);
+                path.is_some()
+            }
+            None => false,
+        }
+    }
+
+    /// The worker ended: the encode that waits ends with `Err`.
+    fn stop(&self) {
+        self.stopped.set(true);
+        self.waiting.take();
+    }
+}
+
 pub struct Separator {
     worker: Worker,
+    encoder: Rc<Encoder>,
     events: Rc<RefCell<VecDeque<Event>>>,
     _onmessage: Closure<dyn FnMut(MessageEvent)>,
     _onerror: Closure<dyn FnMut(web_sys::Event)>,
@@ -379,6 +463,11 @@ impl Separator {
         opts.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(WORKER_URL, &opts).map_err(|e| format!("{e:?}"))?;
         let events: Rc<RefCell<VecDeque<Event>>> = Default::default();
+        let encoder = Rc::new(Encoder {
+            worker: worker.clone(),
+            stopped: Cell::new(false),
+            waiting: RefCell::default(),
+        });
         let settings = url_settings();
         let assembly: Rc<RefCell<Assembly>> = Default::default();
         let separations: Rc<RefCell<VecDeque<Posted>>> = Default::default();
@@ -389,6 +478,7 @@ impl Separator {
             settings.clone(),
             ctx.clone(),
         );
+        let encodes = Rc::clone(&encoder);
         let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
             let reply = match Reply::from_js(&e.data()) {
                 Ok(reply) => reply,
@@ -411,6 +501,10 @@ impl Separator {
                     return;
                 }
             };
+            // At once, not in a frame: a hidden tab encodes too.
+            if encodes.take_reply(&reply) {
+                return;
+            }
             let event = match reply {
                 Reply::Alive => {
                     // The worker only listens once its wasm has started.
@@ -588,8 +682,10 @@ impl Separator {
             assembly.clone(),
             separations.clone(),
         );
+        let encodes = Rc::clone(&encoder);
         let onerror = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             dead.terminate();
+            encodes.stop();
             asm.borrow_mut().clear();
             for growing in posted.borrow().iter().filter_map(Posted::growing) {
                 growing.fail();
@@ -606,6 +702,7 @@ impl Separator {
         worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
         Ok(Self {
             worker,
+            encoder,
             events,
             _onmessage: onmessage,
             _onerror: onerror,
@@ -625,6 +722,11 @@ impl Separator {
             download: None,
             captures: 0,
         })
+    }
+
+    /// What an encode outside a frame needs of the worker.
+    pub(crate) fn encoder(&self) -> Rc<Encoder> {
+        Rc::clone(&self.encoder)
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -668,6 +770,7 @@ impl Separator {
     /// deleted.
     pub fn stop(&mut self) {
         self.worker.terminate();
+        self.encoder.stop();
         self.assembly.borrow_mut().clear();
         self.separations.borrow_mut().clear();
         self.running = false;
@@ -685,12 +788,14 @@ impl Separator {
         }
     }
 
-    /// Asks the worker to encode a stem or a mix as MP3; the file comes
-    /// back as [`Event::Mp3`].  Arrays are transferred (MEM-2); a stored
-    /// WAV crosses as its path.
+    /// Asks the worker to encode a stem or a mix as an MP3 at
+    /// [`crate::export::MP3_KBPS`]; the file comes back as
+    /// [`Event::Mp3`].  Arrays are transferred (MEM-2); a stored WAV crosses
+    /// as its path.
     pub fn encode_mp3(&self, name: &str, source: Encode) {
         let request = Request::Mp3 {
             name: Some(name.into()),
+            kbps: crate::export::MP3_KBPS,
             source,
         };
         post(&self.worker, &request, &Settings::default());
@@ -1111,6 +1216,7 @@ export function spy_on_post(worker) {
         match request {
             Request::Mp3 {
                 name,
+                kbps,
                 source:
                     Encode::Arrays {
                         left: l,
@@ -1118,6 +1224,7 @@ export function spy_on_post(worker) {
                         rate,
                     },
             } => {
+                assert_eq!(kbps, 192);
                 assert_eq!(name.as_deref(), Some("lloyd - mix without vocals.mp3"));
                 assert_eq!(rate, Some(44_100));
                 assert_sent_as_they_are(&transfer, (&left, &right), (&l, &r));

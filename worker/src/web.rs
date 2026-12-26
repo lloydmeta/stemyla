@@ -587,7 +587,7 @@ async fn serve(request: Request, s: &Settings) -> Result<(), String> {
         }
         Request::Selftest { base } => selftest(base, s).await,
         Request::Bench => bench(s).await,
-        Request::Mp3 { name, source } => encode(Codec::Mp3, name, source).await,
+        Request::Mp3 { name, kbps, source } => encode(Codec::Mp3 { kbps }, name, source).await,
         Request::Flac { name, source } => encode(Codec::Flac, name, source).await,
         Request::Alac { name, source } => encode(Codec::Alac, name, source).await,
         Request::Aac { name, source } => encode(Codec::Aac, name, source).await,

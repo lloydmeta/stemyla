@@ -18,8 +18,9 @@
 //! fails.  A failed stored
 //! encode also removes its output, and replies with the reason
 //! ([`Encoded::Failed`]), not with `error`.  So the page knows which save
-//! failed.  A malformed request, or a file outside `saves/`, gives `error`,
-//! and the worker removes nothing.
+//! failed.  A malformed request gives `error`, and the worker removes
+//! nothing.  So does a WAV outside `saves/`, or an output outside `saves/`
+//! and `encodes/`, the folder of the encodes of an extension of the page.
 //!
 //! A FLAC encode first reserves the length of its stream header with zeros,
 //! since the frame count is not known yet.  It then puts each frame as it
@@ -55,7 +56,7 @@ use flacenc::error::Verify;
 use flacenc::source::{Context, Fill, FrameBuf};
 use js_sys::{Float32Array, Uint8Array};
 use m4a::{AlacEncoder, FRAMES_PER_PACKET, Layout, MAX_PACKET_BYTES, Order, SampleEntry};
-use stem_protocol::{Encode, Encoded, Reply};
+use stem_protocol::{ENCODES, Encode, Encoded, MP3_DELAY, Reply, SAVES};
 use wasm_bindgen::prelude::*;
 use web_sys::Blob;
 
@@ -134,13 +135,14 @@ pub(super) const FLAC_BLOCK: usize = 4096;
 const WAV_HEADER_BYTES: usize = 44;
 /// Bytes of one frame of a 16-bit stereo WAV.
 const WAV_FRAME_BYTES: usize = 4;
-/// The folder of the save files, at the root of the private file system.
-const SAVES: &str = "saves/";
 
 /// The four encoders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Codec {
-    Mp3,
+    Mp3 {
+        /// The bitrate, in kbit/s.
+        kbps: u32,
+    },
     Flac,
     /// Apple Lossless (ALAC) in an M4A.
     Alac,
@@ -151,7 +153,7 @@ pub(super) enum Codec {
 impl Codec {
     pub(super) fn kind(self) -> &'static str {
         match self {
-            Codec::Mp3 => stem_protocol::kind::MP3,
+            Codec::Mp3 { .. } => stem_protocol::kind::MP3,
             Codec::Flac => stem_protocol::kind::FLAC,
             Codec::Alac => stem_protocol::kind::ALAC,
             Codec::Aac => stem_protocol::kind::AAC,
@@ -161,7 +163,7 @@ impl Codec {
     /// The extension of the file, for the default name of a reply.
     pub(super) fn extension(self) -> &'static str {
         match self {
-            Codec::Mp3 => "mp3",
+            Codec::Mp3 { .. } => "mp3",
             Codec::Flac => "flac",
             Codec::Alac => "m4a",
             Codec::Aac => "m4a",
@@ -170,7 +172,7 @@ impl Codec {
 
     fn reply(self, name: String, file: Encoded) -> Reply {
         match self {
-            Codec::Mp3 => Reply::Mp3 { name, file },
+            Codec::Mp3 { .. } => Reply::Mp3 { name, file },
             Codec::Flac => Reply::Flac { name, file },
             Codec::Alac => Reply::Alac { name, file },
             Codec::Aac => Reply::Aac { name, file },
@@ -453,8 +455,8 @@ pub(super) async fn encode(
             let rate = rate.unwrap_or(44_100);
             let input = Input::Arrays([left, right]);
             let (file, size) = match codec {
-                Codec::Mp3 => {
-                    let bytes = mp3_bytes(&input, rate)?;
+                Codec::Mp3 { kbps } => {
+                    let bytes = mp3_bytes(&input, rate, kbps)?;
                     let size = bytes.length() as f64;
                     (Encoded::Bytes(bytes), size)
                 }
@@ -483,10 +485,13 @@ pub(super) async fn encode(
             out,
             rate,
         } => {
-            for (field, path) in [("wav", &wav), ("out", &out)] {
-                if !is_save_path(path) {
-                    return Err(format!("{field} must be a file in {SAVES}, not {path:?}"));
-                }
+            if !is_file_in(SAVES, &wav) {
+                return Err(format!("wav must be a file in {SAVES}/, not {wav:?}"));
+            }
+            if !is_file_in(SAVES, &out) && !is_file_in(ENCODES, &out) {
+                return Err(format!(
+                    "out must be a file in {SAVES}/ or {ENCODES}/, not {out:?}"
+                ));
             }
             if wav == out {
                 return Err("wav and out must be two files".into());
@@ -513,11 +518,12 @@ pub(super) async fn encode(
     Ok(())
 }
 
-/// Whether `path` names a file in the `saves` folder, so that a page bug
-/// cannot remove a session file.
-fn is_save_path(path: &str) -> bool {
-    path.strip_prefix(SAVES)
-        .is_some_and(|name| !name.is_empty() && !name.contains('/') && name != "." && name != "..")
+/// Whether `path` names a file in the root's folder `folder`, so that a
+/// page bug cannot remove or replace a session file.
+fn is_file_in(folder: &str, path: &str) -> bool {
+    path.strip_prefix(folder)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(stem_protocol::is_file_name)
 }
 
 /// Encodes the WAV file at `wav` into the file at `out`: the bytes written.
@@ -539,7 +545,7 @@ async fn stored(
         }
     };
     let written: Result<(), Failure> = match codec {
-        Codec::Mp3 => mp3_into(&input, rate, &mut file)
+        Codec::Mp3 { kbps } => mp3_into(&input, rate, kbps, &mut file)
             .await
             .map_err(Failure::from),
         Codec::Flac | Codec::Alac | Codec::Aac => {
@@ -552,7 +558,7 @@ async fn stored(
                     .await
                     .map_err(Failure::from),
                 Codec::Aac => aac_into(&input, rate, &mut sink).await,
-                Codec::Mp3 => unreachable!("an MP3 writes to its file"),
+                Codec::Mp3 { .. } => unreachable!("an MP3 writes to its file"),
             };
             let EncodeOut::File(back) = sink else {
                 unreachable!("a file stays a file")
@@ -575,12 +581,13 @@ async fn stored(
 }
 
 /// The MP3 encoder after it has taken every block of `input` and
-/// finished.  An encoder at 192 kbps.
+/// finished.  Silence of [`MP3_DELAY`] frames follows the audio: a decoded
+/// MP3 starts that late, and without the silence it loses the last frames.
 #[cfg_attr(mutants, mutants::skip)]
-fn mp3_encoder(input: &Input, rate: u32) -> Result<rusty_mp3::Mp3Encoder, String> {
+fn mp3_encoder(input: &Input, rate: u32, kbps: u32) -> Result<rusty_mp3::Mp3Encoder, String> {
     let frames = input.frames();
     let mut enc = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig {
-        bitrate_kbps: 192,
+        bitrate_kbps: kbps,
         vbr_quality: None,
     });
     let (mut l, mut r) = (vec![0.0; MP3_BLOCK], vec![0.0; MP3_BLOCK]);
@@ -602,14 +609,18 @@ fn mp3_encoder(input: &Input, rate: u32) -> Result<rusty_mp3::Mp3Encoder, String
             break;
         }
     }
+    pcm.clear();
+    pcm.resize(2 * MP3_DELAY, 0.0);
+    enc.push_pcm_f32(&pcm, 2, rate)
+        .map_err(|e| format!("MP3 encoder: {e:?}"))?;
     enc.finish();
     Ok(enc)
 }
 
 /// The MP3 of `input`, for the reply of the memory path.
 #[cfg_attr(mutants, mutants::skip)]
-fn mp3_bytes(input: &Input, rate: u32) -> Result<Uint8Array, String> {
-    let mut enc = mp3_encoder(input, rate)?;
+fn mp3_bytes(input: &Input, rate: u32, kbps: u32) -> Result<Uint8Array, String> {
+    let mut enc = mp3_encoder(input, rate, kbps)?;
     let mut out = Vec::new();
     while let Ok(packet) = enc.next_packet() {
         out.extend_from_slice(&packet);
@@ -620,8 +631,8 @@ fn mp3_bytes(input: &Input, rate: u32) -> Result<Uint8Array, String> {
 /// Writes the MP3 of `input` to `file`, one packet at a time, with no
 /// copy of the file of its own.
 #[cfg_attr(mutants, mutants::skip)]
-async fn mp3_into(input: &Input, rate: u32, file: &mut OutFile) -> Result<(), String> {
-    let mut enc = mp3_encoder(input, rate)?;
+async fn mp3_into(input: &Input, rate: u32, kbps: u32, file: &mut OutFile) -> Result<(), String> {
+    let mut enc = mp3_encoder(input, rate, kbps)?;
     while let Ok(packet) = enc.next_packet() {
         file.append(&packet).await?;
     }

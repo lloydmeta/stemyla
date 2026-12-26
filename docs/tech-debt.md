@@ -832,7 +832,7 @@ Since C of `plans/completed/stream-from-storage-catchup.md` (decision 0020), eve
 
 * Fix: a read-ahead buffer that holds fewer lanes than the song shows, or a mix of the sources into fewer lanes, removes the D2 trigger.  A decode on the page from the file in blocks, as the decode worker does, removes the whole read.
 
-### TD-59: an MP3 save holds about 3.5 times its file in the stem worker
+### TD-59: an MP3 encode holds about 3.5 times its file in the stem worker
 
 This entry concerns MEM-1 and MEM-4.  It is a known breach of MEM-1: the stem worker holds a buffer that grows with the song.
 
@@ -842,6 +842,7 @@ The measures:
 
 * On 2026-10-28 in Chrome, `a_stored_mp3_holds_at_most_four_times_its_file` measured a 60 s MP3 of 1,438,548 bytes, about 1.44 MB a minute at 192 kbps.  Its peak was 5,096,709 bytes, 3.54 times the MP3.
 * On 2026-10-29, `e2e save` measured the growth of the stem worker's WebAssembly memory during an encode.  It was 5.1 MB for an MP3 of 1 minute (1,438,548 bytes, 3.55 times).  It was 46.9 MB for an MP3 of 10 minutes (14,379,220 bytes, 3.26 times).
+* On 2026-12-26 in Chrome, the same test measured a 60 s MP3 at 256 kbps, which an extension of the page can ask for.  It has 1,919,665 bytes, and its peak was 6,465,541 bytes, 3.37 times the MP3.
 * So a 30-minute MP3 save holds about 43 MB of MP3.  At the 10-minute factor, it takes about 141 MB of the stem worker's WebAssembly memory at its peak.  That memory never shrinks.
 
 A FLAC or WAV save holds no file.  M10 of `plans/completed/stream-from-storage.md` counts this memory in its budget.

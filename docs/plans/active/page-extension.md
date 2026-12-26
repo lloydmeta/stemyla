@@ -159,12 +159,14 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * [x] 2026-12-26: step 1.  `a_crate_with_js_sys_and_no_js_path_is_a_problem` first failed with the old list: 0 problems, not 2.
 * [x] 2026-12-26: step 2.  `a_chrome_arg_reaches_chrome_with_one_disable_features` first failed with two `--disable-features` switches.
 * [x] 2026-12-26: step 3.  The tests of `app/tests/extension.rs` and `app/src/extension_tests.rs` first failed with a host that saw nothing.
-* [ ] Steps 4 to 7.
+* [x] 2026-12-26: step 4.  Each new test first failed, with an `encode` that refused all calls, and with a worker and a protocol of before.  In Chrome, an MP3 of 60 s at 256 kbit/s held 3.37 times its size (TD-59).
+* [ ] Steps 5 to 7.
 * [ ] The review rounds.
 
 ## Surprises and discoveries
 
 * 2026-12-26: an MP3 of `rusty_mp3` 1.0.0, decoded by `engine`, starts 1,057 frames (24 ms at 44.1 kHz) late, and loses up to 1,057 frames at its end.  A noise that sounds until its last frame showed it, at 44.1 and 48 kHz and at 192 and 256 kbit/s.  With 1,057 frames of silence after the last sample, no length lost a frame.  The file grew by one MP3 frame at most.
+* 2026-12-26: no script of `xtask e2e` writes an `mp3` message by hand, so step 4 changes none.
 
 ## Decision log
 
@@ -177,6 +179,9 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * 2026-12-26, agent: each future of `Host` has `+ use<>` in its type.  Reason: in edition 2024, the type without it keeps the borrow of the call.  Then one frame cannot call `encode` for each stem.
 * 2026-12-26, agent: `open_kept` also refuses while another stored song opens, and gives `Err` when a newer open replaces it.  Reason: the Storage menu opens one song at a time, and the song of an older open does not show.
 * 2026-12-26, agent: `StemApp::with_extension` gives the extension to the app.  Reason: a native test has no `start_web_with`.
+* 2026-12-26, agent: `stem-protocol` has `MP3_DELAY`, the folder names and the test of a file name.  Reason: it is the one crate that the page and the worker share (LAYER-1).
+* 2026-12-26, agent: the message `mp3` with no `kbps`, or with one that is not a whole number from 1 to 320, is refused.  Reason: a default would hide a page and a worker that differ.  `encode` refuses the same numbers first.
+* 2026-12-26, agent: the page keeps an encode that ends in `encodes/` until the extension removes it.  A reload leaves the file.  Reason: the page cannot know when the extension has read it.
 
 ## Outcomes and retrospective
 

@@ -13,7 +13,7 @@
 //! with a [`Stop`] that wakes the task when the page drops the save.  So a
 //! dropped save drops its job at once (D3 of M8 removes its file), and the
 //! task ends at its next slice.  When the job is done, the task calls
-//! `ended` (a repaint), and again at each signal until the page drops the
+//! `ended` (a repaint for the Save menu), and again at each signal until the page drops the
 //! save: the UI frame runs the end stage, whose writes signal too.
 
 use crate::export::{ExportJob, Sink};
@@ -181,7 +181,6 @@ pub use web::{page_now, spawn};
 mod web {
     use super::{Signal, drive};
     use crate::export::{ExportJob, Sink};
-    use eframe::egui;
     use std::cell::RefCell;
     use std::rc::{Rc, Weak};
     use wasm_bindgen::prelude::*;
@@ -211,14 +210,14 @@ export function st_now() { return performance.now(); }
     }
 
     /// Starts the task loop of a save's `job` ([`drive`]), with slices of
-    /// `budget`, a macrotask between slices, and a repaint of `ctx` at the
-    /// job's end.
+    /// `budget`, a macrotask between slices, and a call of `ended` at the
+    /// job's end and at each signal after it.
     #[cfg_attr(mutants, mutants::skip)]
     pub fn spawn<S: Sink + 'static>(
         job: Weak<RefCell<ExportJob<S>>>,
         signal: Rc<Signal>,
         budget: super::Budget,
-        ctx: Option<egui::Context>,
+        ended: impl Fn() + 'static,
     ) {
         wasm_bindgen_futures::spawn_local(drive(
             job,
@@ -229,11 +228,7 @@ export function st_now() { return performance.now(); }
                 // A macrotask's promise does not fail.
                 let _ = wasm_bindgen_futures::JsFuture::from(st_yield()).await;
             },
-            move || {
-                if let Some(ctx) = &ctx {
-                    ctx.request_repaint();
-                }
-            },
+            ended,
         ));
     }
 }

@@ -9,6 +9,9 @@ use eframe::egui;
 #[cfg(target_arch = "wasm32")]
 pub use web::*;
 
+/// The frames that a decoded MP3 of the app starts late.
+pub use stem_protocol::MP3_DELAY;
+
 /// What a page adds to the app.
 pub trait Extension {
     /// The app calls it one time in each frame, in the top bar.
@@ -157,6 +160,8 @@ impl Host<'_> {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::*;
+    use crate::encodes::Order;
+    use crate::{MixRecipe, SaveSource};
     use std::cell::RefCell;
     use std::future::Future;
     use std::rc::Rc;
@@ -164,6 +169,18 @@ mod web {
 
     /// Why a call refuses while a reset runs.
     const DELETING: &str = "The page deletes its data now.";
+
+    /// The format of an encoded lane.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum LaneFormat {
+        /// 16 bits.
+        Flac,
+        /// AAC-LC at 256 kbit/s, in an M4A.
+        Aac,
+        Mp3 {
+            kbps: u32,
+        },
+    }
 
     /// Gives one result to the future that [`answer`] made with it.  A drop
     /// with no result gives `Err`, so each future ends.
@@ -268,6 +285,73 @@ mod web {
                 None => Ok(app.open_from_storage(id.into())),
             };
             async move { opened?.await }
+        }
+
+        /// Whether this browser encodes AAC.  `None` until the page knows.
+        pub fn encodes_aac(&self) -> Option<bool> {
+            self.app.aac_encoder.get()
+        }
+
+        /// Encodes the lane at `lane` of [`SongView::lanes`] into the file
+        /// `encodes/<name>` of browser storage, and gives that path.  The
+        /// caller removes the file.  The call takes the lane, so the encode
+        /// goes on when another song opens.  The encodes run one at a time,
+        /// in the order of the calls, and need no frame.
+        ///
+        /// A decoded MP3 starts [`MP3_DELAY`] frames late, and holds each
+        /// frame of the lane after that.
+        pub fn encode(
+            &mut self,
+            lane: usize,
+            format: LaneFormat,
+            name: &str,
+        ) -> impl Future<Output = Result<String, String>> + 'static + use<> {
+            let ordered = self
+                .order(lane, format, name)
+                .map(|order| self.app.encodes.push(order));
+            async move { ordered?.await }
+        }
+
+        /// The order of [`Self::encode`], or why there is none.
+        fn order(&self, lane: usize, format: LaneFormat, name: &str) -> Result<Order, String> {
+            let app = &*self.app;
+            if crate::resetting(&app.decoder) {
+                return Err(DELETING.into());
+            }
+            if !stem_protocol::is_file_name(name) {
+                return Err(format!("{name:?} is not a file name"));
+            }
+            if let LaneFormat::Mp3 { kbps } = format
+                && !(1..=stem_protocol::MP3_MOST_KBPS).contains(&kbps)
+            {
+                return Err(format!("an MP3 has no bitrate of {kbps} kbit/s"));
+            }
+            let (Some(song), Some(params)) = (&app.song, &app.params) else {
+                return Err("No song shows now.".into());
+            };
+            if app.growing_now() {
+                return Err("The song is not complete.".into());
+            }
+            let stem = app.lanes.iter().filter_map(|lane| lane.stem).nth(lane);
+            let Some(stem) = stem else {
+                return Err(format!("the song has no lane {lane}"));
+            };
+            let Some(worker) = &app.separator else {
+                return Err("The encoding worker is not running.".into());
+            };
+            Ok(Order {
+                source: SaveSource {
+                    audio: song.audio(),
+                    frames: song.frames,
+                    rate: song.sample_rate,
+                    stem: Some(stem),
+                    recipe: MixRecipe::as_heard(params),
+                },
+                _guard: app.shown_session().map(crate::store::OpenGuard::new),
+                format,
+                name: name.into(),
+                worker: worker.encoder(),
+            })
         }
     }
 }
