@@ -1088,6 +1088,9 @@ pub enum Grows {
     Capture,
     /// The song of a file, while its separation runs.
     File,
+    /// A copy with a stem that did not arrive.  Its files do not grow: a
+    /// stem comes whole.
+    Arriving,
 }
 
 impl Grows {
@@ -1098,6 +1101,7 @@ impl Grows {
             Grows::No => "",
             Grows::Capture => LISTENING_HOVER,
             Grows::File => SEPARATING_HOVER,
+            Grows::Arriving => ARRIVING_HOVER,
         }
     }
 }
@@ -1141,6 +1145,9 @@ pub const LISTENING_HOVER: &str = "Wait for the end of listening.";
 /// The hover text of a control that the song of a file turns off while its
 /// separation runs.
 pub const SEPARATING_HOVER: &str = "Wait for the end of the separation.";
+/// The hover text of a control that a song turns off while a stem of it is
+/// missing.
+pub const ARRIVING_HOVER: &str = "Wait for each stem of the song.";
 
 /// The sessions that the Storage menu lists: all but the one that a
 /// capture writes now.
@@ -1482,7 +1489,7 @@ pub fn lane_span(original: bool, live: u64, edge: u64) -> LaneSpan {
 /// draws as the lane of a kept song.
 pub fn growing_lane_span(song: Grows, name: &str, end: u64, edge: u64) -> Option<LaneSpan> {
     match song {
-        Grows::No => None,
+        Grows::No | Grows::Arriving => None,
         Grows::Capture => Some(lane_span(name == "original", end, edge)),
         Grows::File => stem_index(name).map(|_| lane_span(false, end, edge)),
     }
@@ -3319,6 +3326,18 @@ mod tests {
         assert_eq!(Grows::Capture.off_hover(), LISTENING_HOVER);
         assert_eq!(Grows::File.off_hover(), SEPARATING_HOVER);
         assert_eq!(SEPARATING_HOVER, "Wait for the end of the separation.");
+    }
+
+    /// A song with a missing stem keeps the opens, and turns off each
+    /// control that reads each lane.  Its lanes draw as those of a kept song.
+    #[test]
+    fn a_song_with_a_missing_stem_turns_off_each_reader_of_its_lanes() {
+        assert_eq!(allowed(Grows::Arriving), allowed(Grows::File));
+        assert_eq!(
+            Grows::Arriving.off_hover(),
+            "Wait for each stem of the song."
+        );
+        assert_eq!(growing_lane_span(Grows::Arriving, "bass", 10, 5), None);
     }
 
     #[test]

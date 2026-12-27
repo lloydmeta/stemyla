@@ -62,11 +62,15 @@
 //!   an AAC-LC M4A at 256 kbit/s, with the browser's `AudioEncoder`
 //!   ([`AAC_ENCODER`]).  The buffers are transferred (the memory path of a
 //!   save).  The worker takes 44,100 Hz with no `rate`.
+//! * Each `mp3` request also has `kbps`, the bitrate of the file in
+//!   kbit/s: a whole number from 1 to [`MP3_MOST_KBPS`].  The decoded file
+//!   starts [`MP3_DELAY`] frames late, and holds each frame of the audio.
 //! * `{type: "mp3", "flac", "alac" or "aac", name, wav, frames, out, rate}`:
 //!   encode the 16-bit stereo WAV file at `wav`, of `frames` frames, into
 //!   the file at `out` ([`Encode::Stored`], the storage path of a save).
-//!   Both paths are from the root of the private file system, in its
-//!   `saves` folder.
+//!   Both paths are from the root of the private file system.  `wav` is in
+//!   its folder [`SAVES`], and `out` is in [`SAVES`] or [`ENCODES`].  The
+//!   page makes the folder of `out`.
 //!   No samples cross.  The worker removes the WAV file at the end, also
 //!   when the encode fails.  A request with both arrays and `wav`, or
 //!   neither, with `out` or `frames` but no `wav`, with no `out` or no
@@ -74,8 +78,9 @@
 //!   `usize::MAX`, is refused.  A request of either form with a `rate` that
 //!   is not a whole number from 1 to `u32::MAX` is refused.  The worker
 //!   also refuses a `wav` or `out`
-//!   outside `saves/`, and a `wav` equal to `out`.  Each refusal gives
-//!   `error`, and the worker removes nothing.
+//!   outside those folders, and a `wav` equal to `out`.  Each refusal gives
+//!   `error` with the `out` of the request, if it has one, and the worker
+//!   removes nothing.
 //!
 //! Replies ([`Reply`], worker to page):
 //! * `{type: "alive"}` once the worker listens.
@@ -122,8 +127,10 @@
 //!   mix (missing, of the wrong size, or not readable).  The worker
 //!   stopped the separation and removed its partial stem files.  It ends
 //!   the request, as `done` and `error` do.
-//! * `{type: "done", secs}`, or `{type: "error", of, text}` where `of` is
-//!   the request's type; a separation stops with an error as soon as
+//! * `{type: "done", secs}`, or `{type: "error", of, text, path?}` where
+//!   `of` is the request's type.  `path` is the `out` of a stored encode
+//!   that the worker refused, so the page knows which encode it was.  No
+//!   other `error` has it.  A separation stops with an error as soon as
 //!   WebGPU reports one (an invalid kernel would otherwise produce silent
 //!   garbage).
 //! * `{type: "status", text}`, `{type: "log", text}`,
@@ -230,6 +237,7 @@ mod field {
     pub const BASE: &str = "base";
     pub const NAME: &str = "name";
     pub const RATE: &str = "rate";
+    pub const KBPS: &str = "kbps";
     pub const OK: &str = "ok";
     pub const LOADED: &str = "loaded";
     pub const STORED: &str = "stored";
@@ -447,6 +455,26 @@ pub fn capture_path(session: &str) -> String {
     format!("{session}/{CAPTURE_FILE}")
 }
 
+/// The folder of the save files, at the root of the private file system.
+pub const SAVES: &str = "saves";
+
+/// The folder of the files that an extension of the page encodes, at the
+/// root of the private file system.
+pub const ENCODES: &str = "encodes";
+
+/// Whether `name` names a file in a folder, and no other place.
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/') && name != "." && name != ".."
+}
+
+/// The frames of silence at the start of a decoded MP3 of the app: the
+/// delay of its encoder and of a decoder.  The worker encodes as many
+/// frames of silence after the audio, so a decode loses no frame of it.
+pub const MP3_DELAY: usize = 1_057;
+
+/// The highest bitrate of an MP3, in kbit/s.
+pub const MP3_MOST_KBPS: u32 = 320;
+
 /// The file name of the stem `name` in a session's `stems` folder: the
 /// name with letters, digits, spaces and dashes only, then `.wav`.  The
 /// page and the worker both use it, so they agree on the files.
@@ -567,6 +595,8 @@ pub enum Request {
     Bench,
     Mp3 {
         name: Option<String>,
+        /// The bitrate of the file, in kbit/s.
+        kbps: u32,
         source: Encode,
     },
     Flac {
@@ -595,6 +625,12 @@ pub struct ToWorker {
 pub struct Malformed {
     pub kind: String,
     pub text: String,
+}
+
+/// The `out` of a request, also of one that cannot be read: the file that
+/// its refusal names.
+pub fn out_of(msg: &JsValue) -> Option<String> {
+    string(msg, field::OUT)
 }
 
 /// The `type` of a message, or `""`.
@@ -669,10 +705,13 @@ impl Request {
                     set(&o, field::BASE, b.as_str());
                 }
             }
-            Self::Mp3 { name, source }
+            Self::Mp3 { name, source, .. }
             | Self::Flac { name, source }
             | Self::Alac { name, source }
             | Self::Aac { name, source } => {
+                if let Self::Mp3 { kbps, .. } = self {
+                    set(&o, field::KBPS, *kbps);
+                }
                 if let Some(n) = name {
                     set(&o, field::NAME, n.as_str());
                 }
@@ -742,6 +781,7 @@ impl ToWorker {
             kind::MP3 => Request::Mp3 {
                 name: string(msg, field::NAME),
                 source: encode_source(msg).map_err(bad)?,
+                kbps: mp3_kbps(msg).map_err(bad)?,
             },
             kind::FLAC => Request::Flac {
                 name: string(msg, field::NAME),
@@ -855,10 +895,12 @@ pub enum Reply {
     Done {
         secs: f64,
     },
-    /// The request of type `of` failed.
+    /// The request of type `of` failed.  `path` is the `out` of a stored
+    /// encode that the worker refused.  The worker removed nothing.
     Error {
         of: String,
         text: String,
+        path: Option<String>,
     },
     Status(String),
     Log(String),
@@ -971,9 +1013,12 @@ impl Reply {
             }
             Self::Unstored { text } => set(&o, field::TEXT, text.as_str()),
             Self::Done { secs } => set(&o, field::SECS, *secs),
-            Self::Error { of, text } => {
+            Self::Error { of, text, path } => {
                 set(&o, field::OF, of.as_str());
                 set(&o, field::TEXT, text.as_str());
+                if let Some(path) = path {
+                    set(&o, field::PATH, path.as_str());
+                }
             }
             Self::Status(text) | Self::Log(text) | Self::Bench(text) => {
                 set(&o, field::TEXT, text.as_str())
@@ -1092,6 +1137,7 @@ impl Reply {
             kind::ERROR => Self::Error {
                 of: string(msg, field::OF).unwrap_or_default(),
                 text: text(),
+                path: string(msg, field::PATH),
             },
             kind::STATUS => Self::Status(text()),
             kind::LOG => Self::Log(text()),
@@ -1350,6 +1396,15 @@ fn whole_rate(msg: &JsValue) -> Result<u32, String> {
         })
 }
 
+/// The `kbps` of an `mp3` request: a whole number from 1 to
+/// [`MP3_MOST_KBPS`].
+fn mp3_kbps(msg: &JsValue) -> Result<u32, String> {
+    number(msg, field::KBPS)
+        .filter(|k| *k >= 1.0 && k.fract() == 0.0 && *k <= f64::from(MP3_MOST_KBPS))
+        .map(|k| k as u32)
+        .ok_or_else(|| format!("kbps must be a whole number from 1 to {MP3_MOST_KBPS}"))
+}
+
 /// The file of an `mp3`, `flac`, `alac` or `aac` reply: a stored file if
 /// it has `path`, else the bytes of an MP3, or the `Blob` of a FLAC or an M4A.
 fn encoded(msg: &JsValue, kind: &str) -> Result<Encoded, &'static str> {
@@ -1442,6 +1497,7 @@ mod tests {
             Reply::Error {
                 of: kind::SEPARATE.into(),
                 text: text(),
+                path: None,
             },
             Reply::Status(text()),
             Reply::Log(text()),
@@ -1502,6 +1558,7 @@ mod tests {
             Request::Bench,
             Request::Mp3 {
                 name: name(),
+                kbps: 192,
                 source: stored(),
             },
             Request::Flac {
@@ -1557,6 +1614,20 @@ mod tests {
         assert_eq!(stem_file("lead-vocals"), "lead-vocals.wav");
         assert_eq!(stem_file("a/b:c.d"), "a_b_c_d.wav");
         assert_eq!(stem_file("../acme"), "___acme.wav");
+    }
+
+    #[test]
+    fn a_file_name_names_a_file_in_its_folder() {
+        for (name, is_one) in [
+            ("", false),
+            ("a", true),
+            ("a/b", false),
+            (".", false),
+            ("..", false),
+            ("..a", true),
+        ] {
+            assert_eq!(is_file_name(name), is_one, "{name:?}");
+        }
     }
 
     #[test]

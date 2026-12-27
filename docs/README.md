@@ -22,6 +22,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `working-with-agents.md`: for the person who directs the agent: recipes for common tasks, what a person must still do, and the tools.  Read it first when you start to work here.
 * `harness.md`: the parts of the agent harness (map, rules, checks, reviews), the failure each one addresses, and the baseline it is measured against, and the numbers of phases 2 and 3b.
 * `plans/PLANS.md`: how to write and keep an execution plan.  Plans in progress are in `plans/active/`, finished ones in `plans/completed/`.
+* `plans/completed/page-extension.md`: done on 2026-12-27: an extension point of the app.  A page of another crate adds its controls, encodes stems, and opens a song whose stems arrive one at a time.  Read it before work on `app::extension`.
 * `plans/active/harness-engineering.md`: the phased adoption of harness engineering in this repo.
 * `plans/completed/publish-guard-content.md`: done on 2026-12-24: a publish that pushes puts on the open `gh-pages` only builds of public commits, on top of the open `gh-pages`.
 * `plans/completed/fork-guards.md`: done on 2026-12-14: guards that keep a fork from publishing and let it skip the macOS job, true in the open repo.
@@ -129,6 +130,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `decisions/0035-a-capture-is-kept-as-a-song.md`: a tab capture of "Listen…" is kept as a song in browser storage, with a rights notice in the source dialog (accepted).
 * `decisions/0036-engine-takes-stem-protocol.md`: `engine` takes `stem-protocol` for the peak columns, so the page and the stem worker make them with one code (accepted).
 * `decisions/0037-preload-only-the-apps-module.md`: the page preloads only `app.js` and `app_bg.wasm`, since Trunk preloads the snippets of a shared folder in the order that the builds end (accepted).
+* `decisions/0038-an-extension-point-for-another-page.md`: a page of another crate extends the app through one trait and a `Host`, and a song whose stems arrive later is a session with a key file (accepted).
 * `reviews/`: the log of the review rounds of each PR branch, one file for each branch, which step 11 of the `review-rounds` skill writes.  Read it to see what a review found and what it cost.  Beside the branch logs, `reviews/replay.md` records harness phase 3's replay of six old review rounds (M5), with its ground truth.
 
 ## References

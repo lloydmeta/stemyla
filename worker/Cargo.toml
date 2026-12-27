@@ -36,10 +36,10 @@ web-sys = { version = "0.3.107", features = ["Blob", "BlobPropertyBag", "Dedicat
 wasm-bindgen-test = "0.3.80"
 # Fails a GPU skip when the build has STEMYLA_REQUIRE=gpu (VERIFY-1).
 test-support = { path = "../test-support" }
-# Decodes the worker's FLAC and M4A in its tests, so a second
-# implementation checks the output of flacenc, of `m4a` and of the
+# Decodes the worker's FLAC, MP3 and M4A in its tests, so a second
+# implementation checks the output of flacenc, of `rusty_mp3`, of `m4a` and of the
 # browser's AAC encoder.
-symphonia = { version = "0.6.1", default-features = false, features = ["flac", "isomp4", "alac", "aac"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "isomp4", "alac", "aac", "mp3"] }
 
 [lints]
 workspace = true

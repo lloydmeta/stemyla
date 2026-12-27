@@ -6,10 +6,10 @@
 //! `decode-unstored` (D6, D9).  It makes its working set ([`Buffers`])
 //! once, when it starts (D12).
 //!
-//! It takes the requests `decode`, `overviews` and `classic`
-//! (`stem_protocol::decode::WorkerRequest`).  It reads each source, a
-//! kept `mix.f32` and each lane file with `getFile` and `FileReaderSync`,
-//! so a running separation's reads see no lock (D7).  It
+//! It takes the requests `decode`, `decode-stem`, `overviews` and
+//! `classic` (`stem_protocol::decode::WorkerRequest`).  It reads each
+//! source, a kept `mix.f32` and each lane file with `getFile` and
+//! `FileReaderSync`, so a running separation's reads see no lock (D7).  It
 //! writes each part file through one `FileSystemSyncAccessHandle`, each
 //! write a new whole `Uint8Array` (MEM-5), and closes each handle before
 //! it replies.  The JS objects stay in tables on the JS side; Rust holds
@@ -225,6 +225,12 @@ async fn handle(msg: &JsValue) -> DecodeReply {
                 session: req.session.clone(),
             };
             pass::run(&mut opfs, req, &mut bufs).await
+        }
+        WorkerRequest::Stem(req) => {
+            let mut opfs = Opfs {
+                session: req.session.clone(),
+            };
+            pass::stem(&mut opfs, req, &mut bufs).await
         }
         WorkerRequest::Overviews(req) => {
             let mut opfs = Opfs {

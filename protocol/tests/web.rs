@@ -11,7 +11,7 @@
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
 use stem_protocol::decode::{
     ClassicRequest, DecodeReply, DecodeRequest, LaneEncoding, LaneRef, OverviewLane,
-    OverviewsRequest, Source, WorkerRequest,
+    OverviewsRequest, Source, StemRequest, WorkerRequest,
 };
 use stem_protocol::write::{Body, Outcome, WriteReply, WriteRequest};
 use stem_protocol::{
@@ -835,6 +835,7 @@ fn a_stored_reply_without_its_counts_is_refused() {
 fn an_mp3_request_keeps_its_name_and_rate() {
     let r = Request::Mp3 {
         name: Some("bass.mp3".into()),
+        kbps: 256,
         source: Encode::Arrays {
             left: samples(&[0.1]),
             right: samples(&[0.2]),
@@ -844,14 +845,43 @@ fn an_mp3_request_keeps_its_name_and_rate() {
     match request_trip(&r, &Settings::default()).request {
         Request::Mp3 {
             name,
+            kbps,
             source: Encode::Arrays { left, rate, .. },
         } => {
             assert_eq!(name.as_deref(), Some("bass.mp3"));
+            assert_eq!(kbps, 256);
             assert_eq!(rate, Some(48_000));
             assert_eq!(left.to_vec(), [0.1]);
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// An `mp3` request names its bitrate: a whole number that an MP3 can have.
+#[wasm_bindgen_test]
+fn an_mp3_request_without_a_usable_bitrate_is_refused() {
+    let request = |kbps: &str| {
+        let json = format!(
+            r#"{{"type": "mp3", "wav": "saves/1-1.wav", "frames": 4, "out": "encodes/1.mp3", "rate": 44100{kbps}}}"#
+        );
+        ToWorker::from_js(&js_sys::JSON::parse(&json).expect("json"))
+            .map(|w| w.request.kind())
+            .map_err(|e| (e.kind, e.text))
+    };
+    let refused = (
+        "mp3".to_string(),
+        "kbps must be a whole number from 1 to 320".to_string(),
+    );
+    for kbps in ["", "0", "-1", "1.5", "321", r#""192""#, "null"] {
+        let field = if kbps.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "kbps": {kbps}"#)
+        };
+        assert_eq!(request(&field), Err(refused.clone()), "kbps {kbps}");
+    }
+    assert_eq!(request(r#", "kbps": 1"#), Ok("mp3"));
+    assert_eq!(request(r#", "kbps": 320"#), Ok("mp3"));
 }
 
 /// The kinds whose reply carries a `Blob`, and whose requests and replies
@@ -882,7 +912,7 @@ fn blob_reply(kind: &str, name: &str, file: Encoded) -> Reply {
 /// The name and source of an encode request.
 fn encode_request(r: Request) -> Option<(Option<String>, Encode)> {
     match r {
-        Request::Mp3 { name, source }
+        Request::Mp3 { name, source, .. }
         | Request::Flac { name, source }
         | Request::Alac { name, source }
         | Request::Aac { name, source } => Some((name, source)),
@@ -1000,6 +1030,7 @@ fn a_stored_encode_names_its_files_and_transfers_nothing() {
             "mp3",
             Request::Mp3 {
                 name: Some("lloyd - mix.mp3".into()),
+                kbps: 192,
                 source: stored_encode(),
             },
         ),
@@ -1081,7 +1112,7 @@ fn an_encode_must_name_one_source_with_whole_frames_and_an_output() {
         }
         // Nit 3-9 of review round 3 of M8: 1 Hz is the least rate.
         let least = from_json(
-            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 1}"#
+            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 1, "kbps": 192}"#
                 .replace("KIND", kind),
         );
         assert!(
@@ -1092,7 +1123,7 @@ fn an_encode_must_name_one_source_with_whole_frames_and_an_output() {
             "{kind}: 1 Hz decodes as 1"
         );
         let most = from_json(
-            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 4294967295}"#
+            &r#"{"type": "KIND", "wav": "saves/1-1.wav", "frames": 4, "out": "saves/1-1.flac", "rate": 4294967295, "kbps": 192}"#
                 .replace("KIND", kind),
         );
         assert!(
@@ -1273,14 +1304,18 @@ fn replies_arrive_intact() {
             other => panic!("{other:?}"),
         }
     }
-    match reply_trip(&Reply::Error {
-        of: "separate".into(),
-        text: "GPU lost".into(),
-    }) {
-        Reply::Error { of, text } => {
-            assert_eq!((of.as_str(), text.as_str()), ("separate", "GPU lost"))
+    for (kind, out) in [("separate", None), ("flac", Some("encodes/bass.flac"))] {
+        match reply_trip(&Reply::Error {
+            of: kind.into(),
+            text: "GPU lost".into(),
+            path: out.map(String::from),
+        }) {
+            Reply::Error { of, text, path } => {
+                assert_eq!((of.as_str(), text.as_str()), (kind, "GPU lost"));
+                assert_eq!(path.as_deref(), out, "{kind}");
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
     for (r, want) in [
         (Reply::Status("s".into()), "status"),
@@ -1818,6 +1853,13 @@ fn worker_requests() -> Vec<WorkerRequest> {
     };
     vec![
         WorkerRequest::Decode(decode_request()),
+        WorkerRequest::Stem(StemRequest {
+            session: "sessions/1792640000000".into(),
+            file: "src/3.flac".into(),
+            ext: "flac".into(),
+            frames: 132_300,
+            out: "decoded/3.f32.decode.part".into(),
+        }),
         WorkerRequest::Overviews(overviews.clone()),
         WorkerRequest::Overviews(OverviewsRequest {
             mix: None,
@@ -1872,6 +1914,34 @@ fn refused_worker_request(text: &str, kind: &str, field: &str) {
             assert!(why.contains(field), "{text}: {why}");
         }
         Ok(r) => panic!("{text} was read as {r:?}"),
+    }
+}
+
+#[wasm_bindgen_test]
+fn a_decode_stem_request_with_a_missing_or_wrong_field_is_refused() {
+    let fields = [
+        ("session", r#""sessions/1""#),
+        ("file", r#""src/0.flac""#),
+        ("ext", r#""flac""#),
+        ("frames", "10"),
+        ("out", r#""decoded/0.f32.decode.part""#),
+    ];
+    let text = |of: &dyn Fn(usize) -> Option<String>| {
+        let mut parts = vec![r#""type": "decode-stem""#.to_string()];
+        parts.extend((0..fields.len()).filter_map(of));
+        format!("{{{}}}", parts.join(", "))
+    };
+    let whole = |i: usize| Some(format!(r#""{}": {}"#, fields[i].0, fields[i].1));
+    let read = WorkerRequest::from_js(&from_json(&text(&whole)));
+    assert!(read.is_ok(), "{read:?}");
+    for (k, (name, _)) in fields.iter().enumerate() {
+        let missing = text(&|i| (i != k).then(|| whole(i)).flatten());
+        refused_worker_request(&missing, "decode-stem", name);
+        let wrong = text(&|i| match i == k {
+            true => Some(format!(r#""{name}": -1"#)),
+            false => whole(i),
+        });
+        refused_worker_request(&wrong, "decode-stem", name);
     }
 }
 

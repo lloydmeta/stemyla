@@ -32,18 +32,19 @@
 //! makes the reader of a growing song log each lane of each block that it
 //! fills, with the SHA-256 of its bytes, for `e2e capture-play`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use eframe::egui;
 use stem_protocol::{
-    Encode, Encoded, Mix, ModelSource, Reply, Request, SegmentStem, Settings, kind,
+    Encode, Encoded, Malformed, Mix, ModelSource, Reply, Request, SegmentStem, Settings, kind,
 };
 use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::assemble::Assembly;
+use crate::extension::{Answer, answer};
 use crate::listen::StemPreview;
 use crate::listen::growing::JobSink;
 
@@ -145,8 +146,132 @@ impl Event {
     }
 }
 
+/// What the page needs to encode.  It has the worker, and the encodes that
+/// the worker does not hear yet.  It also has the encode of an extension that
+/// waits for its reply ([`crate::encodes`]).
+pub(crate) struct Encoder {
+    worker: Worker,
+    /// The worker said `alive`: it hears what the page posts.
+    alive: Cell<bool>,
+    /// The worker ended.
+    stopped: Cell<bool>,
+    /// The encodes of the Save menu and of an extension, with their transfer
+    /// lists, until the worker says `alive`.
+    held: RefCell<Vec<(js_sys::Object, js_sys::Array)>>,
+    waiting: RefCell<Option<Waiting>>,
+}
+
+/// An encode of an extension that the worker has not answered.
+struct Waiting {
+    /// The type of its request, and of its reply.
+    kind: &'static str,
+    out: String,
+    /// The request, as posted.
+    message: js_sys::Object,
+    given: Answer<()>,
+}
+
+impl Encoder {
+    /// `Err` once the worker ended.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.stopped.get() {
+            Err("The encoding worker is not running.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Posts `request`, a stored encode into `out`, once the worker is
+    /// alive, and waits for its end.  One encode waits at a time.
+    pub(crate) async fn encode(&self, request: &Request, out: &str) -> Result<(), String> {
+        self.check()?;
+        let (given, ended) = answer();
+        let (message, transfer) = request.to_js(&Settings::default());
+        *self.waiting.borrow_mut() = Some(Waiting {
+            kind: request.kind(),
+            out: out.into(),
+            message: message.clone(),
+            given,
+        });
+        self.post(message, transfer);
+        ended.await
+    }
+
+    /// The worker listens now: the encodes that it did not hear go out, in
+    /// the order of the calls.
+    fn set_alive(&self) {
+        self.alive.set(true);
+        for (message, transfer) in self.held.take() {
+            self.post(message, transfer);
+        }
+    }
+
+    /// Posts the encode `message`, once the worker is alive.  One of an
+    /// extension that cannot be sent ends with `Err`.
+    fn post(&self, message: js_sys::Object, transfer: js_sys::Array) {
+        if self.stopped.get() {
+            return;
+        }
+        if !self.alive.get() {
+            self.held.borrow_mut().push((message, transfer));
+            return;
+        }
+        let sent = self.worker.post_message_with_transfer(&message, &transfer);
+        if sent.is_err() {
+            let mut waiting = self.waiting.borrow_mut();
+            waiting.take_if(|waiting| js_sys::Object::is(&waiting.message, &message));
+        }
+    }
+
+    /// Ends the encode that waits, if a reply of its type could not be
+    /// read: no other reply comes for it.
+    fn take_unreadable(&self, bad: &Malformed) {
+        let mut waiting = self.waiting.borrow_mut();
+        if let Some(waiting) = waiting.take_if(|waiting| waiting.kind == bad.kind) {
+            waiting.given.give(Err(bad.text.clone()));
+        }
+    }
+
+    /// Ends the encode that waits, if `reply` names its file: whether it
+    /// does.  An `error` with no file is for another request, such as a save
+    /// of the memory path.
+    fn take_reply(&self, reply: &Reply) -> bool {
+        let (path, result) = match reply {
+            Reply::Mp3 { file, .. }
+            | Reply::Flac { file, .. }
+            | Reply::Alac { file, .. }
+            | Reply::Aac { file, .. } => match file {
+                Encoded::Stored { path } => (path, Ok(())),
+                Encoded::Failed { path, text, .. } => (path, Err(text.clone())),
+                _ => return false,
+            },
+            Reply::Error {
+                text,
+                path: Some(path),
+                ..
+            } => (path, Err(text.clone())),
+            _ => return false,
+        };
+        let mut waiting = self.waiting.borrow_mut();
+        let Some(waiting) = waiting.take_if(|waiting| waiting.out == *path) else {
+            return false;
+        };
+        waiting.given.give(result);
+        true
+    }
+
+    /// The worker ended: the encode that waits ends with `Err`, and the
+    /// encodes that the worker did not hear are dropped.
+    fn stop(&self) {
+        self.stopped.set(true);
+        self.held.take();
+        self.waiting.take();
+    }
+}
+
 pub struct Separator {
     worker: Worker,
+    encoder: Rc<Encoder>,
     events: Rc<RefCell<VecDeque<Event>>>,
     _onmessage: Closure<dyn FnMut(MessageEvent)>,
     _onerror: Closure<dyn FnMut(web_sys::Event)>,
@@ -177,6 +302,13 @@ pub struct Separator {
     /// The number of the last capture that [`Separator::separate_capture`]
     /// posted.
     captures: u32,
+}
+
+impl Drop for Separator {
+    /// No reply comes any more, so the encode that waits ends.
+    fn drop(&mut self) {
+        self.encoder.stop();
+    }
 }
 
 /// Whether the page's query has the key `name`.
@@ -370,6 +502,11 @@ fn place_stems(
 
 impl Separator {
     pub fn new(ctx: egui::Context) -> Result<Self, String> {
+        Self::at(WORKER_URL, ctx)
+    }
+
+    /// [`Self::new`] with the worker script at `url`.
+    pub(crate) fn at(url: &str, ctx: egui::Context) -> Result<Self, String> {
         // Ask the browser not to evict the cached model under storage
         // pressure (granted or refused silently, by its own heuristics).
         if let Some(w) = web_sys::window() {
@@ -377,8 +514,15 @@ impl Separator {
         }
         let opts = WorkerOptions::new();
         opts.set_type(WorkerType::Module);
-        let worker = Worker::new_with_options(WORKER_URL, &opts).map_err(|e| format!("{e:?}"))?;
+        let worker = Worker::new_with_options(url, &opts).map_err(|e| format!("{e:?}"))?;
         let events: Rc<RefCell<VecDeque<Event>>> = Default::default();
+        let encoder = Rc::new(Encoder {
+            worker: worker.clone(),
+            alive: Cell::new(false),
+            stopped: Cell::new(false),
+            held: RefCell::default(),
+            waiting: RefCell::default(),
+        });
         let settings = url_settings();
         let assembly: Rc<RefCell<Assembly>> = Default::default();
         let separations: Rc<RefCell<VecDeque<Posted>>> = Default::default();
@@ -389,6 +533,7 @@ impl Separator {
             settings.clone(),
             ctx.clone(),
         );
+        let encodes = Rc::clone(&encoder);
         let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
             let reply = match Reply::from_js(&e.data()) {
                 Ok(reply) => reply,
@@ -408,13 +553,19 @@ impl Separator {
                 }
                 Err(bad) => {
                     log::warn!("separator: {}", bad.text);
+                    encodes.take_unreadable(&bad);
                     return;
                 }
             };
+            // At once, not in a frame: a hidden tab encodes too.
+            if encodes.take_reply(&reply) {
+                return;
+            }
             let event = match reply {
                 Reply::Alive => {
                     // The worker only listens once its wasm has started.
                     post(&w, &Request::Init, &init_settings);
+                    encodes.set_alive();
                     None
                 }
                 Reply::Model {
@@ -536,10 +687,10 @@ impl Separator {
                 }
                 // An error of a request other than `separate` leaves a
                 // running separation be.
-                Reply::Error { of, text } if of != kind::SEPARATE => {
+                Reply::Error { of, text, .. } if of != kind::SEPARATE => {
                     Some(Event::Error { of, text })
                 }
-                Reply::Error { of, text } => {
+                Reply::Error { of, text, .. } => {
                     let ended = posted.borrow_mut().pop_front();
                     if let Some(growing) = ended.as_ref().and_then(Posted::growing) {
                         growing.fail();
@@ -588,8 +739,10 @@ impl Separator {
             assembly.clone(),
             separations.clone(),
         );
+        let encodes = Rc::clone(&encoder);
         let onerror = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             dead.terminate();
+            encodes.stop();
             asm.borrow_mut().clear();
             for growing in posted.borrow().iter().filter_map(Posted::growing) {
                 growing.fail();
@@ -606,6 +759,7 @@ impl Separator {
         worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
         Ok(Self {
             worker,
+            encoder,
             events,
             _onmessage: onmessage,
             _onerror: onerror,
@@ -625,6 +779,11 @@ impl Separator {
             download: None,
             captures: 0,
         })
+    }
+
+    /// What an encode outside a frame needs of the worker.
+    pub(crate) fn encoder(&self) -> Rc<Encoder> {
+        Rc::clone(&self.encoder)
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -668,6 +827,7 @@ impl Separator {
     /// deleted.
     pub fn stop(&mut self) {
         self.worker.terminate();
+        self.encoder.stop();
         self.assembly.borrow_mut().clear();
         self.separations.borrow_mut().clear();
         self.running = false;
@@ -685,15 +845,24 @@ impl Separator {
         }
     }
 
-    /// Asks the worker to encode a stem or a mix as MP3; the file comes
-    /// back as [`Event::Mp3`].  Arrays are transferred (MEM-2); a stored
-    /// WAV crosses as its path.
+    /// Posts `request`, an encode of the Save menu, once the worker is
+    /// alive.
+    fn post_encode(&self, request: &Request) {
+        let (message, transfer) = request.to_js(&Settings::default());
+        self.encoder.post(message, transfer);
+    }
+
+    /// Asks the worker to encode a stem or a mix as an MP3 at
+    /// [`crate::export::MP3_KBPS`]; the file comes back as
+    /// [`Event::Mp3`].  Arrays are transferred (MEM-2); a stored WAV crosses
+    /// as its path.
     pub fn encode_mp3(&self, name: &str, source: Encode) {
         let request = Request::Mp3 {
             name: Some(name.into()),
+            kbps: crate::export::MP3_KBPS,
             source,
         };
-        post(&self.worker, &request, &Settings::default());
+        self.post_encode(&request);
     }
 
     /// Asks the worker to encode a stem or a mix as a 16-bit FLAC; the file
@@ -704,7 +873,7 @@ impl Separator {
             name: Some(name.into()),
             source,
         };
-        post(&self.worker, &request, &Settings::default());
+        self.post_encode(&request);
     }
 
     /// Asks the worker to encode a stem or a mix as a 16-bit ALAC M4A; the
@@ -715,7 +884,7 @@ impl Separator {
             name: Some(name.into()),
             source,
         };
-        post(&self.worker, &request, &Settings::default());
+        self.post_encode(&request);
     }
 
     /// Asks the worker to encode a stem or a mix as an AAC-LC M4A, with the
@@ -726,7 +895,7 @@ impl Separator {
             name: Some(name.into()),
             source,
         };
-        post(&self.worker, &request, &Settings::default());
+        self.post_encode(&request);
     }
 
     /// Asks the worker to delete the model from browser storage and drop it.
@@ -988,6 +1157,15 @@ export function spy_on_post(worker) {
         fn spy_on_post(worker: &Worker) -> js_sys::Array;
     }
 
+    /// The posts of `sep` from now on, once its worker said `alive`.
+    fn alive_with_spy(sep: &Separator) -> js_sys::Array {
+        let posts = spy_on_post(&sep.worker);
+        deliver(&sep.worker, &Reply::Alive.to_js().0);
+        // The `init` that the page posts then.
+        posts.set_length(0);
+        posts
+    }
+
     /// Posts one encode request through `encode`, and returns the request
     /// and its transfer list.
     fn posted_encode(
@@ -995,7 +1173,7 @@ export function spy_on_post(worker) {
         encode: impl FnOnce(&Separator, Encode),
     ) -> (Request, js_sys::Array, Float32Array, Float32Array) {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
-        let posts = spy_on_post(&sep.worker);
+        let posts = alive_with_spy(&sep);
         let left = Float32Array::from(&[0.25f32, -0.5][..]);
         let right = Float32Array::from(&[0.125f32, 0.75][..]);
         encode(
@@ -1111,6 +1289,7 @@ export function spy_on_post(worker) {
         match request {
             Request::Mp3 {
                 name,
+                kbps,
                 source:
                     Encode::Arrays {
                         left: l,
@@ -1118,6 +1297,7 @@ export function spy_on_post(worker) {
                         rate,
                     },
             } => {
+                assert_eq!(kbps, 192);
                 assert_eq!(name.as_deref(), Some("lloyd - mix without vocals.mp3"));
                 assert_eq!(rate, Some(44_100));
                 assert_sent_as_they_are(&transfer, (&left, &right), (&l, &r));
@@ -1130,7 +1310,7 @@ export function spy_on_post(worker) {
     #[wasm_bindgen_test]
     fn a_stored_encode_asks_the_worker_with_paths_only() {
         let mut sep = Separator::new(egui::Context::default()).expect("a worker");
-        let posts = spy_on_post(&sep.worker);
+        let posts = alive_with_spy(&sep);
         let source = Encode::Stored {
             wav: "saves/1-1.wav".into(),
             frames: 44_100,
@@ -2211,6 +2391,7 @@ export function spy_on_post(worker) {
                 let (reply, _) = Reply::Error {
                     of: kind::SEPARATE.into(),
                     text: "the GPU is lost".into(),
+                    path: None,
                 }
                 .to_js();
                 deliver(&sep.worker, &reply);
@@ -2576,5 +2757,174 @@ export function spy_on_post(worker) {
             "MEM-1: the page made a new file from the M4A that the worker sent.  \
              Fix: keep the Blob in Event::Aac."
         );
+    }
+
+    /// How an encode ended, once it did.
+    type End = Rc<RefCell<Option<Result<(), String>>>>;
+
+    /// Starts a stored FLAC encode as the extension does.
+    fn start_encode(sep: &Separator) -> End {
+        let encoder = sep.encoder();
+        let end = End::default();
+        let ended = Rc::clone(&end);
+        wasm_bindgen_futures::spawn_local(async move {
+            let out = "encodes/acme.flac";
+            let source = Encode::Stored {
+                wav: "saves/1-1.wav".into(),
+                frames: 8,
+                out: out.into(),
+                rate: 44_100,
+            };
+            let request = Request::Flac { name: None, source };
+            let result = encoder.encode(&request, out).await;
+            *ended.borrow_mut() = Some(result);
+        });
+        end
+    }
+
+    /// The kinds of the requests in `posts`.
+    fn kinds(posts: &js_sys::Array) -> Vec<&'static str> {
+        let requests = posted(posts);
+        requests.iter().map(|(request, _)| request.kind()).collect()
+    }
+
+    /// A page posts to its worker before the worker listens.  So an encode
+    /// waits for `alive`, and goes out one time after it.
+    #[wasm_bindgen_test]
+    async fn an_encode_before_alive_goes_out_after_it() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        sep.worker.set_onerror(None);
+        let posts = spy_on_post(&sep.worker);
+        let end = start_encode(&sep);
+        crate::separation_tests::sleep(20).await;
+        let before = kinds(&posts);
+        deliver(&sep.worker, &Reply::Alive.to_js().0);
+        let after = kinds(&posts);
+        let file = Encoded::Stored {
+            path: "encodes/acme.flac".into(),
+        };
+        let name = "acme.flac".into();
+        deliver(&sep.worker, &Reply::Flac { name, file }.to_js().0);
+        crate::separation_tests::sleep(20).await;
+        let end = end.take();
+        let second = start_encode(&sep);
+        crate::separation_tests::sleep(20).await;
+        let later = kinds(&posts);
+        sep.stop();
+        crate::separation_tests::sleep(20).await;
+        assert_eq!(before, [""; 0], "no post before alive");
+        assert_eq!(after, ["init", "flac"], "one post after alive");
+        assert_eq!(end, Some(Ok(())));
+        assert_eq!(later, ["init", "flac", "flac"], "at once when alive");
+        assert!(matches!(second.take(), Some(Err(_))));
+    }
+
+    /// The encodes of the Save menu wait for `alive` too.  They go out after
+    /// it in the order of the calls, together with that of the extension.
+    #[wasm_bindgen_test]
+    async fn the_encodes_of_the_save_menu_before_alive_go_out_after_it_in_order() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        sep.worker.set_onerror(None);
+        let posts = spy_on_post(&sep.worker);
+        let source = || Encode::Arrays {
+            left: Float32Array::from(&[0.25f32][..]),
+            right: Float32Array::from(&[0.5f32][..]),
+            rate: Some(44_100),
+        };
+        sep.encode_mp3("lloyd.mp3", source());
+        sep.encode_alac("lloyd.m4a", source());
+        let _end = start_encode(&sep);
+        crate::separation_tests::sleep(20).await;
+        sep.encode_aac("lloyd.m4a", source());
+        sep.encode_flac("lloyd.flac", source());
+        let before = kinds(&posts);
+        deliver(&sep.worker, &Reply::Alive.to_js().0);
+        let after = kinds(&posts);
+        sep.encode_mp3("lloyd.mp3", source());
+        let later = kinds(&posts).split_off(after.len());
+        sep.stop();
+        assert_eq!(before, [""; 0], "no post before alive");
+        assert_eq!(after, ["init", "mp3", "alac", "flac", "aac", "flac"]);
+        assert_eq!(later, ["mp3"], "at once when alive");
+    }
+
+    /// A stop drops the encodes of the Save menu that wait for `alive`.
+    #[wasm_bindgen_test]
+    fn a_stop_drops_the_encodes_that_wait_for_alive() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        let posts = spy_on_post(&sep.worker);
+        let source = || Encode::Stored {
+            wav: "saves/1-1.wav".into(),
+            frames: 8,
+            out: "saves/1-1.flac".into(),
+            rate: 44_100,
+        };
+        sep.encode_flac("lloyd.flac", source());
+        let held = sep.encoder.held.borrow().len();
+        sep.stop();
+        assert_eq!(held, 1, "the control: the encode waits");
+        assert!(sep.encoder.held.borrow().is_empty(), "dropped at the stop");
+        sep.encode_flac("lloyd.flac", source());
+        deliver(&sep.worker, &Reply::Alive.to_js().0);
+        let kinds = kinds(&posts);
+        assert!(!kinds.contains(&"flac"), "{kinds:?}");
+    }
+
+    /// A worker that ends before `alive` ends the encode that waits for it.
+    #[wasm_bindgen_test]
+    async fn a_worker_that_ends_before_alive_ends_the_encode() {
+        type Ends = (&'static str, fn(Separator));
+        let ends: [Ends; 3] = [
+            ("stop", |mut sep| sep.stop()),
+            ("onerror", |sep| {
+                let event = web_sys::Event::new("error").expect("an event");
+                let _ = sep.onerror_for_test().call1(&JsValue::NULL, &event);
+            }),
+            ("drop", drop),
+        ];
+        for (case, stop) in ends {
+            let sep = Separator::new(egui::Context::default()).expect("a worker");
+            sep.worker.set_onerror(None);
+            let posts = spy_on_post(&sep.worker);
+            let end = start_encode(&sep);
+            crate::separation_tests::sleep(20).await;
+            let waits = end.borrow().is_none();
+            stop(sep);
+            crate::separation_tests::sleep(20).await;
+            assert!(waits, "{case}: the control");
+            assert_eq!(
+                end.take(),
+                Some(Err("The work stopped.".into())),
+                "{case}: the end"
+            );
+            assert_eq!(kinds(&posts), [""; 0], "{case}: no post");
+        }
+    }
+
+    /// PROTO-1: a reply to the encode that cannot be read ends it, since no
+    /// other reply comes.  One of another kind is for the Save menu.
+    #[wasm_bindgen_test]
+    async fn a_reply_that_cannot_be_read_ends_the_encode() {
+        let mut sep = Separator::new(egui::Context::default()).expect("a worker");
+        sep.worker.set_onerror(None);
+        let _posts = spy_on_post(&sep.worker);
+        deliver(&sep.worker, &Reply::Alive.to_js().0);
+        let end = start_encode(&sep);
+        crate::separation_tests::sleep(20).await;
+        let bad = |kind: &str| {
+            let message = Object::new();
+            Reflect::set(&message, &"type".into(), &kind.into()).expect("set");
+            assert!(Reply::from_js(&message).is_err(), "{kind}: the control");
+            deliver(&sep.worker, &message);
+        };
+        bad(kind::MP3);
+        crate::separation_tests::sleep(20).await;
+        let other = end.borrow().clone();
+        bad(kind::FLAC);
+        crate::separation_tests::sleep(20).await;
+        let end = end.take();
+        sep.stop();
+        assert_eq!(other, None, "a bad reply for the Save menu");
+        assert!(matches!(end, Some(Err(_))), "the encode ended: {end:?}");
     }
 }

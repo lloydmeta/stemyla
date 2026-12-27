@@ -94,7 +94,7 @@ fn separating_app() -> (StemApp, Rc<StemGrowth>) {
         core: Rc::clone(&core),
         status: "The stems grow".into(),
     };
-    app.load_song_with(shown, Some(growing));
+    app.load_song_with(shown, Some(growing), |_, _| {});
     app.growing = Some(LiveSong::File {
         core: Rc::clone(&core),
         before: Rc::new(source),
@@ -909,7 +909,7 @@ fn original_samples(app: &StemApp) -> Option<(engine::Samples, engine::Samples)>
     let lane = song.lanes.iter().find(|lane| lane.name == "original")?;
     match &lane.audio {
         crate::lanes::LaneAudio::Memory { left, right } => Some((left.clone(), right.clone())),
-        crate::lanes::LaneAudio::Stored { .. } => None,
+        _ => None,
     }
 }
 
@@ -1322,6 +1322,7 @@ async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
                 let (reply, _) = Reply::Error {
                     of: stem_protocol::kind::SEPARATE.into(),
                     text: "the GPU is lost".into(),
+                    path: None,
                 }
                 .to_js();
                 sep::deliver(
@@ -1571,7 +1572,7 @@ async fn a_restore_drops_the_mix_of_the_live_song() {
             crate::lanes::LaneAudio::Memory { left, right } => [left, right]
                 .iter()
                 .any(|side| side.shares(&mix.0) || side.shares(&mix.1)),
-            crate::lanes::LaneAudio::Stored { .. } => false,
+            _ => false,
         })
         .collect();
     let stage = app.separating.as_ref().map(|job| job.stage);

@@ -1920,7 +1920,7 @@ async fn a_late_drop_does_not_show_over_a_newer_song() {
             app.open_files(chosen, &ctx);
         }
         let late = fake.request(1).await;
-        app.open_from_storage(stored_id.clone());
+        drop(app.open_from_storage(stored_id.clone()));
         apply_the_open(&mut app).await;
         let shown_first = app.session.clone();
         decode_ends(&fake, 1).await;
@@ -2117,7 +2117,7 @@ async fn a_stale_restore_on_the_page_does_not_make_its_session_current() {
         ..StemApp::default()
     };
     app.decoder = decoder::DecodeClient::new("./no-such-decode-worker.js");
-    app.open_from_storage(incomplete.clone());
+    drop(app.open_from_storage(incomplete.clone()));
     app.load_demo();
     apply_the_open(&mut app).await;
     let shown = app.session.clone();

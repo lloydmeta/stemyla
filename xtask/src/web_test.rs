@@ -10,6 +10,9 @@
 //! whose test binary has no wasm test, unless a filter is given.  With a
 //! filter, it fails when no crate run ran a test.
 //!
+//! Some tests of `app` start the workers of the built page (`app/dist`), which
+//! the test runner serves.  They fail when the page is not built.
+//!
 //! A wasm test reads the `STEMYLA_REQUIRE` of its build, and each crate
 //! run builds with the environment of `web-test`.  So
 //! `STEMYLA_REQUIRE=gpu cargo run -p xtask -- web-test` fails a GPU test
@@ -99,7 +102,8 @@ pub const HANG_EXIT_CODE: i32 = 75;
 
 /// One run per crate, with its targets: `--test web` names targets only
 /// `app` has.  The app's run turns on `fake-writer`, the page-side fake
-/// of the write worker, since the test runner serves no worker build.
+/// of the write worker, so the tests that write files can watch the write
+/// streams and refuse them.
 const CRATE_RUNS: [(&str, &[&str]); 6] = [
     (
         "app",
@@ -728,8 +732,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     }
 
     /// The app's tests write through the page-side fake of the write
-    /// worker, since the test runner serves no worker build (M5.1): its
-    /// crate run turns on `fake-writer`, and no other crate run names it.
+    /// worker (M5.1), so they can watch the write streams and refuse them.
+    /// Its crate run turns on `fake-writer`, and no other crate run names it.
     /// The shipped page never turns it on: not Trunk's link, and not the
     /// app's default features, also through another feature.
     #[test]

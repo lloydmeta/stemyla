@@ -64,6 +64,9 @@ pub enum LaneAudio {
         overview: Rc<Overview>,
         store: Rc<dyn LaneStore>,
     },
+    /// The lane of a stem of a copy that did not arrive: it draws its
+    /// overview, and plays silence.
+    Arriving(Rc<Overview>),
 }
 
 impl LaneAudio {
@@ -79,14 +82,14 @@ impl LaneAudio {
     pub fn samples(&self) -> Option<(&Samples, &Samples)> {
         match self {
             LaneAudio::Memory { left, right } => Some((left, right)),
-            LaneAudio::Stored { .. } => None,
+            LaneAudio::Stored { .. } | LaneAudio::Arriving(_) => None,
         }
     }
 
     /// The lane file that the lane plays from, if it has one.
     pub fn file(&self) -> Option<&LaneFile> {
         match self {
-            LaneAudio::Memory { .. } => None,
+            LaneAudio::Memory { .. } | LaneAudio::Arriving(_) => None,
             LaneAudio::Stored { file, .. } => Some(file),
         }
     }
@@ -96,7 +99,7 @@ impl LaneAudio {
     /// plan).  It shares the samples or the file (MEM-1).
     pub fn read_through(&self, store: &Rc<dyn LaneStore>) -> Self {
         match self {
-            LaneAudio::Memory { .. } => self.clone(),
+            LaneAudio::Memory { .. } | LaneAudio::Arriving(_) => self.clone(),
             LaneAudio::Stored { file, overview, .. } => LaneAudio::Stored {
                 file: file.clone(),
                 overview: Rc::clone(overview),
@@ -200,7 +203,7 @@ impl Shown {
     pub fn store(&self) -> Option<Rc<dyn LaneStore>> {
         self.lanes.iter().find_map(|lane| match &lane.audio {
             LaneAudio::Stored { store, .. } => Some(Rc::clone(store)),
-            LaneAudio::Memory { .. } => None,
+            LaneAudio::Memory { .. } | LaneAudio::Arriving(_) => None,
         })
     }
 
@@ -239,10 +242,22 @@ impl Shown {
         self.lanes.iter().map(|l| l.audio.file().cloned()).collect()
     }
 
-    /// Whether a lane plays from a session file, so the session is
-    /// protected while the song is shown (D1 of the M7 plan).
+    /// Whether a lane plays from a session file, or its file is still to
+    /// arrive, so the session is protected while the song is shown (D1 of
+    /// the M7 plan).
     pub fn has_stored_lane(&self) -> bool {
-        self.lanes.iter().any(|l| l.audio.file().is_some())
+        self.arriving() || self.lanes.iter().any(|l| l.audio.file().is_some())
+    }
+
+    /// Whether a stem did not arrive.
+    pub fn arriving(&self) -> bool {
+        self.lanes_here() < self.lanes.len()
+    }
+
+    /// The number of lanes whose audio is here.
+    pub fn lanes_here(&self) -> usize {
+        let here = |l: &&ShownLane| !matches!(l.audio, LaneAudio::Arriving(_));
+        self.lanes.iter().filter(here).count()
     }
 
     /// The song as an `engine::Song` whose stems share the lanes' samples
@@ -299,6 +314,7 @@ impl LaneReads {
             .into_iter()
             .map(|lane| match lane {
                 LaneAudio::Memory { left, right } => Part::Memory(left, right),
+                LaneAudio::Arriving(_) => Part::Memory(Samples::default(), Samples::default()),
                 LaneAudio::Stored {
                     file, store: from, ..
                 } => {
@@ -660,6 +676,26 @@ pub(crate) mod tests {
         assert_eq!(shown.stem_index("drums"), Some(1));
         assert_eq!(shown.stem_index("lloyd"), None);
         assert_eq!(shown.duration_s(), 1_000.0 / 48_000.0);
+    }
+
+    /// A song in memory needs no session.  One with a stem that is still to
+    /// arrive, or with a stored lane, does.
+    #[test]
+    fn a_song_needs_its_session_for_a_stored_lane_and_for_a_missing_stem() {
+        let memory = Shown::in_memory(Song::clone(&song(10)));
+        let with = |audio: LaneAudio| {
+            let mut shown = memory.clone();
+            shown.lanes[1].audio = audio;
+            shown
+        };
+        let arriving = with(LaneAudio::Arriving(Rc::new(Overview {
+            columns: Vec::new(),
+            scale: 1.0,
+        })));
+        let stored = with(stored_f32(&MemoryStore::new(), "a.f32", &[0.5], &[0.5]));
+        assert!(!memory.has_stored_lane());
+        assert!(arriving.has_stored_lane());
+        assert!(stored.has_stored_lane());
     }
 
     /// An f32 lane file of the two sides, as the decode worker writes one.

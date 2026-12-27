@@ -188,7 +188,8 @@
 //! Options: `--browser safari|chrome`, `--dist DIR` (default `app/dist`),
 //! `--out DIR` (logs and screenshots; default `target/e2e/<scenario>`),
 //! `--headed` (Chrome with a window), `--swiftshader` (Chrome's software
-//! WebGPU, for machines without a GPU), `--query Q` (page URL query for
+//! WebGPU, for machines without a GPU), `--chrome-arg ARG` (one more
+//! argument for Chrome; give it once for each argument), `--query Q` (page URL query for
 //! the GPU scenarios), `--weights FILE`, `--selftest-dir DIR`,
 //! `--reference DIR`, `--download`, `--flac`, `--hashes H1,...,H6` (the
 //! six SHA-256s of `stored-stems`, in the worker's stem order), `--runs N`,
@@ -412,6 +413,8 @@ pub struct Opts {
     pub out: PathBuf,
     pub headed: bool,
     pub swiftshader: bool,
+    /// More arguments for Chrome, one for each `--chrome-arg`.
+    pub chrome_args: Vec<String>,
     pub query: Option<String>,
     pub weights: Option<PathBuf>,
     pub selftest_dir: PathBuf,
@@ -488,6 +491,7 @@ impl Opts {
             dist: root.join("app/dist"),
             headed: false,
             swiftshader: false,
+            chrome_args: Vec::new(),
             query: None,
             weights: None,
             selftest_dir: root.join("third_party/roformer/selftest"),
@@ -549,6 +553,7 @@ impl Opts {
                 "--out" => o.out = value()?.into(),
                 "--headed" => o.headed = true,
                 "--swiftshader" => o.swiftshader = true,
+                "--chrome-arg" => o.chrome_args.push(value()?),
                 "--query" => o.query = Some(value()?),
                 "--weights" => o.weights = Some(value()?.into()),
                 "--selftest-dir" => o.selftest_dir = value()?.into(),
@@ -590,6 +595,9 @@ impl Opts {
         o.limit_secs = scenario_limit_secs(&o.scenario, o.swiftshader)
             .with_context(|| format!("unknown scenario {}", o.scenario))?;
         touch::needs_chrome(&o.scenario, o.browser)?;
+        if o.browser != Browser::Chrome && !o.chrome_args.is_empty() {
+            bail!("--chrome-arg needs --browser chrome");
+        }
         Ok(o)
     }
 
@@ -677,6 +685,48 @@ fn start_server(dist: &Path, mut mounts: serve::Mounts, inject: &[&str]) -> Resu
     Ok(base)
 }
 
+/// Chrome's arguments for a session: those of the scenario, those of the
+/// options, then each `--chrome-arg`.
+fn session_args(o: &Opts, scenario: &[&str], phone: bool) -> Vec<String> {
+    let mut args: Vec<String> = scenario.iter().map(|s| s.to_string()).collect();
+    if o.swiftshader {
+        args.extend(SWIFTSHADER.iter().map(|s| s.to_string()));
+    }
+    if !o.headed {
+        args.push("--headless=new".into());
+    }
+    // Without a usable GPU (CI), Chrome refuses WebGL, which the app
+    // draws with, unless it may fall back to SwiftShader.
+    args.push("--enable-unsafe-swiftshader".into());
+    // A phone's viewport comes from Chrome's emulation, not the window.
+    if !phone {
+        args.push(format!("--window-size={},{}", VIEWPORT.0, VIEWPORT.1));
+    }
+    args.extend(o.chrome_args.iter().cloned());
+    one_switch_of_features(args)
+}
+
+/// `args` with one `--enable-features` and one `--disable-features`, each
+/// with the names of all of its kind, at the place of the first.  Chrome
+/// reads only the last switch of each kind.
+fn one_switch_of_features(args: Vec<String>) -> Vec<String> {
+    ["--enable-features=", "--disable-features="]
+        .into_iter()
+        .fold(args, |args, switch| {
+            let names: Vec<&str> = args
+                .iter()
+                .filter_map(|arg| arg.strip_prefix(switch))
+                .collect();
+            let mut one = Some(format!("{switch}{}", names.join(",")));
+            args.iter()
+                .filter_map(|arg| match arg.starts_with(switch) {
+                    true => one.take(),
+                    false => Some(arg.clone()),
+                })
+                .collect()
+        })
+}
+
 /// One browser on one page, with the page's console as it arrives.
 /// Its log is written to `<out>/<scenario>.log` when it is dropped, so a
 /// scenario that stops early still leaves one.  A drop also ends the
@@ -720,20 +770,7 @@ impl Page {
         path: &str,
         phone: Option<crate::webdriver::Phone>,
     ) -> Result<Self> {
-        let mut args: Vec<String> = chrome_args.iter().map(|s| s.to_string()).collect();
-        if o.swiftshader {
-            args.extend(SWIFTSHADER.iter().map(|s| s.to_string()));
-        }
-        if !o.headed {
-            args.push("--headless=new".into());
-        }
-        // Without a usable GPU (CI), Chrome refuses WebGL, which the app
-        // draws with, unless it may fall back to SwiftShader.
-        args.push("--enable-unsafe-swiftshader".into());
-        // A phone's viewport comes from Chrome's emulation, not the window.
-        if phone.is_none() {
-            args.push(format!("--window-size={},{}", VIEWPORT.0, VIEWPORT.1));
-        }
+        let args = session_args(o, chrome_args, phone.is_some());
         let deadline = o.deadline(Instant::now())?;
         let (driver, session) = start_session(o.browser, &args, phone)?;
         let tries = match phone {
@@ -4710,6 +4747,73 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// `--chrome-arg` goes to Chrome after the arguments of the scenario.
+    /// Chrome reads only one `--disable-features`, so a given one and that
+    /// of the capture scenarios become one switch.
+    #[test]
+    fn a_chrome_arg_reaches_chrome_with_one_disable_features() {
+        let o = Opts::parse(&args(
+            "capture --browser chrome --chrome-arg --disable-features=A,B --chrome-arg --mute-audio",
+        ))
+        .unwrap();
+        let fake = capture::fake_device_args(Path::new("/x/mix.wav"));
+        let scenario: Vec<&str> = fake.iter().map(String::as_str).collect();
+        assert_eq!(
+            session_args(&o, &scenario, false),
+            [
+                "--autoplay-policy=no-user-gesture-required",
+                "--use-fake-device-for-media-stream",
+                "--use-fake-ui-for-media-stream",
+                "--disable-features=AudioServiceOutOfProcess,A,B",
+                "--use-file-for-fake-audio-capture=/x/mix.wav",
+                "--headless=new",
+                "--enable-unsafe-swiftshader",
+                "--window-size=1100,700",
+                "--mute-audio",
+            ]
+        );
+        assert_eq!(
+            session_args(&o, &[], true),
+            [
+                "--headless=new",
+                "--enable-unsafe-swiftshader",
+                "--disable-features=A,B",
+                "--mute-audio",
+            ]
+        );
+        let none = Opts::parse(&args("smoke --browser chrome --headed")).unwrap();
+        assert_eq!(
+            session_args(&none, &[], true),
+            ["--enable-unsafe-swiftshader"]
+        );
+    }
+
+    /// Chrome reads only one `--enable-features` too, so a given one and
+    /// that of `--swiftshader` become one switch.
+    #[test]
+    fn a_chrome_arg_reaches_chrome_with_one_enable_features() {
+        let o = Opts::parse(&args(
+            "smoke --browser chrome --swiftshader --headed --chrome-arg --enable-features=A,B --chrome-arg --disable-features=C",
+        ))
+        .unwrap();
+        let mut want = SWIFTSHADER.map(str::to_string);
+        want[1] = "--enable-features=Vulkan,A,B".into();
+        let rest = ["--enable-unsafe-swiftshader", "--disable-features=C"].map(str::to_string);
+        assert_eq!(session_args(&o, &[], true), [&want[..], &rest[..]].concat());
+    }
+
+    #[test]
+    fn a_chrome_arg_needs_chrome() {
+        let error = Opts::parse(&args("smoke --browser safari --chrome-arg --mute-audio"))
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("--chrome-arg needs --browser chrome")
+        );
+        assert!(Opts::parse(&args("smoke --chrome-arg")).is_err());
     }
 
     /// `e2e touch` refuses Safari as it parses its options, before the

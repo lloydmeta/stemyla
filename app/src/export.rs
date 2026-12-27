@@ -432,6 +432,9 @@ pub fn time_left(ms: f64) -> impl FnMut() -> bool {
     }
 }
 
+/// The bitrate of an MP3 of the Save menu, in kbit/s.
+pub const MP3_KBPS: u32 = 192;
+
 /// A file format that a stem or a mix saves as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Format {
@@ -466,7 +469,7 @@ impl Format {
         }
     }
 
-    /// The item of the Save menu.
+    /// The item of the Save menu.  An MP3 has [`MP3_KBPS`].
     pub fn label(self) -> &'static str {
         match self {
             Format::Wav => "WAV (16-bit, lossless)",
@@ -1791,6 +1794,12 @@ mod web_tests {
             "{} names {kbps} kbps",
             Format::Aac.label()
         );
+    }
+
+    /// The label of the MP3 item names the bitrate that the save asks for.
+    #[wasm_bindgen_test]
+    fn the_mp3_label_names_the_bitrate_of_the_save() {
+        assert_eq!(Format::Mp3.label(), format!("MP3 ({MP3_KBPS} kbps)"));
     }
 
     #[wasm_bindgen_test]

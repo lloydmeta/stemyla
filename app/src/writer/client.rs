@@ -12,9 +12,9 @@
 //!
 //! The port is the write worker in the shipped page.  Under test
 //! (`cfg(test)`, or the `fake-writer` feature that `xtask web-test` turns
-//! on), it is a page-side fake (`super::fake`), since the test runner
-//! serves no worker build.  A port is any object with `postMessage` and
-//! `onmessage`.
+//! on), it is a page-side fake (`super::fake`), so the tests that write
+//! files can watch its write streams and refuse them.  A port is any object
+//! with `postMessage` and `onmessage`.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

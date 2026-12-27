@@ -56,6 +56,10 @@
 //!   worker.  [`download_file`] offers a file, and
 //!   removes it after [`OFFERED_MS`].  [`clean_saves`] removes old ones at
 //!   the page's start.
+//! * `encodes/<name>`: a lane that an extension of the page encoded
+//!   (`crate::encodes`).  The page makes the folder at the first such
+//!   encode, and the stem worker writes the file.  The extension names the
+//!   file and removes it.
 //!
 //! The song-sized files (the files as dropped, a tab capture, the mix, the
 //! stems of the memory path and the save files) go through the write worker
@@ -100,9 +104,12 @@ use engine::{Samples, Song, Stem};
 use js_sys::{Array, Uint8Array};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
 use stem_protocol::stem_file;
 use stem_protocol::write::{Body, Outcome, WriteRequest};
 use wasm_bindgen::prelude::*;
+
+pub mod copies;
 
 #[wasm_bindgen(inline_js = r#"
 async function dir(path, create, from) {
@@ -168,6 +175,11 @@ export async function st_move(path, from, to) {
 export async function st_exists(path) {
   try { await dir(path, false); return true; }
   catch (e) { return e.name !== "NotFoundError"; }
+}
+// Makes the folder `path`: "" when it is there, else the error's name.
+export async function st_make_dir(path) {
+  try { await dir(path, true); return ""; }
+  catch (e) { return (e && e.name) || "Error"; }
 }
 export async function st_list(path) {
   try {
@@ -253,6 +265,8 @@ extern "C" {
     /// `to`; whether it moved.
     async fn st_move(path: &str, from: &str, to: &str) -> JsValue;
     async fn st_usage() -> JsValue;
+    /// "" when the folder is there, else the error's name.
+    async fn st_make_dir(path: &str) -> JsValue;
     async fn st_list(path: &str) -> JsValue;
     /// Whether the folder `path` exists (true also when the browser cannot
     /// tell).
@@ -761,9 +775,18 @@ async fn saving<T>(id: &str, work: impl std::future::Future<Output = T>) -> T {
     work.await
 }
 
-/// Adds separated stems to session `id`.
-pub async fn save_stems(id: &str, rate: u32, stems: &[Stem]) -> Result<()> {
-    saving(id, save_stems_now(id, rate, stems)).await
+/// Adds separated stems to session `id`.  It holds the session as a save from
+/// this call on, before the future first runs.  So a copy is in use at the
+/// end of the frame that saves into it ([`copies::release_unused`]).
+pub fn save_stems(
+    id: &str,
+    rate: u32,
+    stems: &[Stem],
+) -> impl std::future::Future<Output = Result<()>> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    // A clone shares its samples (MEM-1).
+    let stems = Vec::from(stems);
+    async move { save_stems_now(&held.0, rate, &stems).await }
 }
 
 /// What [`keep_stored_stems`] did.
@@ -780,9 +803,15 @@ pub struct StoredStems {
 /// writes the new `stem` lines (D5 of M3).  `meta` names the new stems
 /// only if every file moved; else it names none.  So a restore never
 /// mixes two separations.  This holds also when the page stops part of
-/// the way.  If the first write of `meta` fails, nothing moves.
-pub async fn keep_stored_stems(id: &str, names: &[String]) -> StoredStems {
-    saving(id, keep_stored_now(id, names, None)).await
+/// the way.  If the first write of `meta` fails, nothing moves.  It holds
+/// the session from this call on, as [`save_stems`] does.
+pub fn keep_stored_stems(
+    id: &str,
+    names: &[String],
+) -> impl std::future::Future<Output = StoredStems> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    let names = Vec::from(names);
+    async move { keep_stored_now(&held.0, names, None).await }
 }
 
 /// The cut of the stems of a trimmed capture (M4 of listen-along): each
@@ -796,12 +825,12 @@ pub struct StemCut {
 }
 
 /// The reader of a growing song, for the move of its stems.
-pub struct PausedReader<'a> {
+pub struct PausedReader {
     /// The state of the reader: it pauses only for the moves, then takes
     /// the new path of each stem.  It keeps its path of each stored lane
     /// that is not a stem: the paths after those of the stems
     /// ([`crate::store_meta::growing_lane_paths`]).
-    pub growth: &'a crate::playback::Growth,
+    pub growth: std::rc::Rc<crate::playback::Growth>,
     /// The cut of the stems of a trimmed capture, or none.  The page writes
     /// the header of each moved stem for the frames of the kept song, in
     /// the same pause (M4 of listen-along).
@@ -811,12 +840,14 @@ pub struct PausedReader<'a> {
 /// [`keep_stored_stems`] of a growing song (M3 of listen-along): the
 /// reader of the song pauses only for the moves.  Then it reads each stem
 /// from its new path.
-pub async fn keep_stored_stems_paused(
+pub fn keep_stored_stems_paused(
     id: &str,
     names: &[String],
-    reader: PausedReader<'_>,
-) -> StoredStems {
-    saving(id, keep_stored_now(id, names, Some(reader))).await
+    reader: PausedReader,
+) -> impl std::future::Future<Output = StoredStems> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    let names = Vec::from(names);
+    async move { keep_stored_now(&held.0, names, Some(reader)).await }
 }
 
 /// Writes the header of the stem `rel` of the session folder `base` for
@@ -841,8 +872,8 @@ async fn cut_stem(base: &str, rel: &str, cut: StemCut) -> bool {
 
 async fn keep_stored_now(
     id: &str,
-    names: &[String],
-    growing: Option<PausedReader<'_>>,
+    names: Vec<String>,
+    growing: Option<PausedReader>,
 ) -> StoredStems {
     // Held from the first read of `meta` to its last write; the moves are
     // short.
@@ -877,7 +908,7 @@ async fn keep_stored_now(
     }
     let cut = growing.as_ref().and_then(|reader| reader.cut);
     let mut uncut = Vec::new();
-    for name in names {
+    for name in &names {
         let file = stem_file(name);
         let part = format!("{file}.part");
         if !move_file(&folder, &part, &file).await {
@@ -900,7 +931,7 @@ async fn keep_stored_now(
         // the path that the reader has.
         let others = growth.paths().into_iter().skip(stem_protocol::STEMS.len());
         growth.set_paths(crate::listen::kept_lane_paths(
-            names, &paths, part_path, others,
+            &names, &paths, part_path, others,
         ));
         growth.resume_reads();
     }
@@ -910,11 +941,6 @@ async fn keep_stored_now(
             uncut.join(", ")
         ))
     } else if unmoved.is_empty() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "MEM-1: the stem names, a few bytes"
-        )]
-        let names = names.to_vec();
         meta.stems = names;
         write_bytes(&base, "meta", meta.to_text().as_bytes()).await
     } else {
@@ -1687,17 +1713,26 @@ pub async fn clear_decoded(id: &str) -> Result<()> {
 /// Writes `name` into the `name` line of the `meta` of session `id` (M5 of
 /// `plans/completed/listen-along.md`).  Each other line stays, also the
 /// `file` line, since the lanes take their names from it.  It holds the
-/// session as a save, so [`forget`] waits for it.  It never makes a
+/// session as a save from this call on, so [`forget`] waits for it.  It
+/// holds the lock of a copy too ([`copies::hold`]).  It never makes a
 /// forgotten session again.  The caller gives a name of
 /// [`crate::store_meta::new_name`].
-pub async fn rename(id: &str, name: &str) -> Result<()> {
-    saving(id, async {
+pub fn rename(
+    id: &str,
+    name: &str,
+) -> impl std::future::Future<Output = Result<()>> + 'static + use<> {
+    let held = SaveHeld::new(id);
+    let name = name.to_string();
+    async move {
+        let id = held.0.as_str();
+        if copies::key_of(id).await.is_some() {
+            copies::hold(id).await;
+        }
         let _meta = lock_meta(id).await;
         let mut meta = meta_now(id).await?;
-        meta.name = name.to_string();
+        meta.name = name;
         write_bytes(&session_folder(id), "meta", meta.to_text().as_bytes()).await
-    })
-    .await
+    }
 }
 
 /// Whether a mix write ([`write_mix`]) into session `id` runs now.
@@ -1958,6 +1993,11 @@ pub enum StoredSong {
 /// it has no `meta`.  It waits for the saves into the session first.
 pub async fn open_stored(id: &str) -> Option<Result<StoredSong>> {
     settled(id).await;
+    stored_now(id).await
+}
+
+/// [`open_stored`], with no wait for the saves into the session.
+async fn stored_now(id: &str) -> Option<Result<StoredSong>> {
     let base = session_folder(id);
     let meta = Meta::parse(&String::from_utf8_lossy(
         &read(&format!("{base}/meta")).await?,
@@ -2085,7 +2125,7 @@ pub fn download_blob(name: &str, blob: &web_sys::Blob) {
 }
 
 /// The folder of the save files, at the root (D1 and D7 of M8).
-pub const SAVES: &str = "saves";
+pub const SAVES: &str = stem_protocol::SAVES;
 /// How long an offered save file stays, in ms.  A download reads the file
 /// after the click, and the page cannot know when it ends (D7 of M8).
 pub const OFFERED_MS: u32 = 10 * 60 * 1000;
@@ -2110,6 +2150,25 @@ pub fn new_save_path() -> String {
     let n = SAVES_MADE.get() + 1;
     SAVES_MADE.set(n);
     format!("{SAVES}/{}-{n}", st_page_ms() as u64)
+}
+
+/// Makes the folder `path` at the root, which the stem worker writes into.
+/// A reset waits for it, and refuses a later one.
+#[cfg_attr(mutants, mutants::skip)]
+pub async fn make_folder(path: &str) -> Result<(), String> {
+    if CLOSED.get() {
+        return Err(RESETTING.into());
+    }
+    WRITES.set(WRITES.get() + 1);
+    let error = st_make_dir(path).await.as_string();
+    WRITES.set(WRITES.get() - 1);
+    match error.as_deref() {
+        Some("") => Ok(()),
+        error => Err(format!(
+            "browser storage could not make {path} ({})",
+            error.unwrap_or("Error")
+        )),
+    }
 }
 
 /// A save file that the write worker writes, block by block: its path,
@@ -2492,6 +2551,13 @@ pub(crate) async fn test_move(folder: &str, from: &str, to: &str) -> bool {
 #[cfg(test)]
 pub(crate) async fn test_settled(id: &str) {
     settled(id).await;
+}
+
+/// Holds the `meta` of session `id`, so that a save into it waits, for a
+/// test.
+#[cfg(test)]
+pub(crate) async fn test_hold_meta(id: &str) -> impl Drop + use<> {
+    lock_meta(id).await
 }
 
 /// Removes every stored session, for a test.  It panics when the clear
@@ -3120,7 +3186,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         // As the first sound of a capture gives the reader its paths.
         growth.set_paths(crate::listen::growing::capture_lane_paths(id));
         let reader = PausedReader {
-            growth: &growth,
+            growth: std::rc::Rc::clone(&growth),
             cut: None,
         };
         let stored = keep_stored_stems_paused(id, &names, reader).await;
@@ -3174,7 +3240,7 @@ export function thaw_now() { Date.now = real_now; real_now = null; }
         let guard = crate::writer::use_client(crate::writer::WriteClient::new(start));
         spy();
         let reader = PausedReader {
-            growth: &growth,
+            growth: std::rc::Rc::clone(&growth),
             cut: Some(StemCut { frames, len }),
         };
         let stored = keep_stored_stems_paused(id, &names, reader).await;

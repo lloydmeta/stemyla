@@ -73,7 +73,7 @@ fn stem_wave(frames: usize, k: usize) -> Vec<f32> {
 /// stems are loud, so the mix clips.  First it ends what an earlier test
 /// left: a capture, whose writes `store::close` waits for, and a refusal
 /// of a write stream that no write used (CI run 47654817583).
-async fn stored_song(id: &str, frames: usize, stems: usize) -> (lanes::Shown, Vec<u8>) {
+pub(crate) async fn stored_song(id: &str, frames: usize, stems: usize) -> (lanes::Shown, Vec<u8>) {
     crate::listen::web::tests::end_leftovers().await;
     store::tests::end_refusal();
     let folder = format!("sessions/{id}");
@@ -467,20 +467,20 @@ export function sv_error_event() { return new Event("error"); }
 "#)]
 extern "C" {
     fn sv_spy_posts(worker: &web_sys::Worker) -> js_sys::Array;
-    fn sv_deliver(worker: &web_sys::Worker, data: &JsValue);
+    pub(crate) fn sv_deliver(worker: &web_sys::Worker, data: &JsValue);
     fn sv_error_event() -> web_sys::Event;
 }
 
 /// A worker that the test drives: what the page posts to it, and its
 /// `onerror` handler, which stops it.
-struct FakeWorker {
+pub(crate) struct FakeWorker {
     posts: js_sys::Array,
-    stop: js_sys::Function,
+    pub stop: js_sys::Function,
 }
 
 /// A page with no audio device that shows `shown` as session `id`, named
 /// "lloyd", with a fake worker or none.
-fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Option<FakeWorker>) {
+pub(crate) fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Option<FakeWorker>) {
     let mut app = StemApp {
         want_device: false,
         ..StemApp::default()
@@ -495,6 +495,9 @@ fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Option<FakeWor
         let stop = sep.worker().onerror().expect("an error handler");
         sep.worker().set_onerror(None);
         let posts = sv_spy_posts(sep.worker());
+        sv_deliver(sep.worker(), &stem_protocol::Reply::Alive.to_js().0);
+        // The `init` that the page posts then.
+        posts.set_length(0);
         app.separator = Some(sep);
         FakeWorker { posts, stop }
     });
@@ -538,7 +541,7 @@ async fn bytes_of(blob: &web_sys::Blob) -> Vec<u8> {
 
 /// Each request that the page posted to `worker` since the last call, with
 /// its transfer list, as the worker reads it.
-fn requests(worker: &FakeWorker) -> Vec<(stem_protocol::Request, js_sys::Array)> {
+pub(crate) fn requests(worker: &FakeWorker) -> Vec<(stem_protocol::Request, js_sys::Array)> {
     let out = worker
         .posts
         .iter()
@@ -1427,6 +1430,7 @@ async fn an_m4a_encode_error_names_m4a_encoding() {
         stem_protocol::Reply::Error {
             of: stem_protocol::kind::ALAC.into(),
             text: "ALAC encoder: the stem has no samples".into(),
+            path: None,
         },
     );
     let status = app.status.clone();
@@ -1483,7 +1487,7 @@ async fn a_memory_save_posts_the_arrays_of_its_format() {
             stem_protocol::Request::Flac { name, source }
             | stem_protocol::Request::Alac { name, source }
             | stem_protocol::Request::Aac { name, source }
-            | stem_protocol::Request::Mp3 { name, source } => match source {
+            | stem_protocol::Request::Mp3 { name, source, .. } => match source {
                 stem_protocol::Encode::Arrays { left, right, .. } => {
                     (name.clone(), left.clone(), right.clone())
                 }
@@ -1520,6 +1524,7 @@ async fn an_aac_encode_error_names_aac_encoding() {
         stem_protocol::Reply::Error {
             of: stem_protocol::kind::AAC.into(),
             text: "AAC encoder: this browser has no AAC encoder".into(),
+            path: None,
         },
     );
     let status = app.status.clone();
@@ -1545,7 +1550,7 @@ async fn posted_save(
             stem_protocol::Request::Flac { name, source }
             | stem_protocol::Request::Alac { name, source }
             | stem_protocol::Request::Aac { name, source }
-            | stem_protocol::Request::Mp3 { name, source },
+            | stem_protocol::Request::Mp3 { name, source, .. },
             _,
         )) => match source {
             stem_protocol::Encode::Stored { out, .. } => (out, name.expect("a name")),
