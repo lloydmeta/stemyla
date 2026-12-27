@@ -971,7 +971,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     }
 
     /// Findings 1-5 of review round 1 and 3-10 of review round 3 of M3 of
-    /// `gpu-speed`.  Asserts that CI has 2 retry steps, and that each:
+    /// `gpu-speed`.  Asserts that CI has 3 retry steps, and that each:
     /// * runs `xtask -- web-test`;
     /// * retries on [`HANG_EXIT_CODE`] only;
     /// * has `warning_on_retry: true`;
@@ -982,7 +982,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     #[test]
     fn ci_runs_web_test_again_only_after_the_hang() {
         let steps = retry_steps(include_str!("../../.github/workflows/ci.yml"));
-        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert_eq!(steps.len(), 3, "{steps:?}");
         let code = format!("retry_on_exit_code: {HANG_EXIT_CODE}");
         for lines in steps {
             assert!(
