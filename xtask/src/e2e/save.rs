@@ -2625,7 +2625,8 @@ mod tests {
     /// other than `e2e save` and the retry steps, by job key.  Each time
     /// is more than the longest measured run of those steps.  In
     /// `browser-tests`, they took 10.5, 15.3 and 19.7 minutes (runs
-    /// 42777211457, 40894815433 and 42952206488).  In `macos`, they took
+    /// 42777211457, 40894815433 and 42952206488).  These times include
+    /// `web-test`, which is a retry step now, so 20 has room.  In `macos`, they took
     /// 24.9 minutes in run 43108510738 (2026-11-11, with no cache).  That
     /// is the longest of the macOS jobs from 2026-11-11 to 2026-11-12.  25
     /// is 24.9 rounded up.  The 4 spare minutes of the job limit cover the
@@ -2761,7 +2762,7 @@ mod tests {
     /// Review round 2 of M2 (2-5): each save step may take its whole
     /// limit, so the job limit must hold all of them.  Asserts:
     /// * the jobs with save steps are `browser-tests` and `macos`;
-    /// * `macos` has 2 retry steps, and `browser-tests` none;
+    /// * `browser-tests` has 1 retry step, and `macos` has 2;
     /// * the limit of each job holds its save steps, its retry steps and
     ///   its other steps.
     #[test]
@@ -2770,7 +2771,7 @@ mod tests {
         let keys: Vec<&str> = jobs.iter().map(|job| job.key.as_str()).collect();
         assert_eq!(keys, ["browser-tests", "macos"]);
         let retries: Vec<usize> = jobs.iter().map(|job| job.retries.len()).collect();
-        assert_eq!(retries, [0, 2]);
+        assert_eq!(retries, [1, 2]);
         for job in &jobs {
             assert_eq!(job_limit_problem(job), None);
         }
