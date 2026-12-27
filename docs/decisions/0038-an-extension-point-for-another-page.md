@@ -1,6 +1,6 @@
 # 0038: a page of another crate extends the app through a host
 
-Status: proposed (2026-12-26, by an agent)
+Status: accepted (2026-12-27, by the maintainer)
 
 ## Context
 

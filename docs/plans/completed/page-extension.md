@@ -222,4 +222,4 @@ Each step is a commit, and a revert undoes it.  A song that a person keeps today
 * Not checked: Safari has not run the new browser tests, and the perf gate has not run in Safari.  The macOS job of the CI is the first run of these tests there.  No test uses two real tabs, a hidden tab or a reload of the page.  A Web Lock of the test stands in for the other tab.
 * The five review rounds found two blockers.  An encode was lost when it started before the worker listened.  The trim could remove a copy whose separation had just ended.
 * The lesson: the hard part of the trim was the list of the uses of a copy.  A full list of these uses before the first code of step 6 can save a round.
-* Open: decision 0038 is `proposed`.  TD-132 and TD-133 hold two older faults that the rounds found.
+* The maintainer accepted decision 0038 on 2026-12-27.  Open: TD-132 and TD-133 hold two older faults that the rounds found.
