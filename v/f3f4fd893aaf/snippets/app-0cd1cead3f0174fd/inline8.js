@@ -63,6 +63,11 @@ export async function st_exists(path) {
   try { await dir(path, false); return true; }
   catch (e) { return e.name !== "NotFoundError"; }
 }
+// Makes the folder `path`: "" when it is there, else the error's name.
+export async function st_make_dir(path) {
+  try { await dir(path, true); return ""; }
+  catch (e) { return (e && e.name) || "Error"; }
+}
 export async function st_list(path) {
   try {
     const out = [];
