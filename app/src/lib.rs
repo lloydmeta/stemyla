@@ -2384,6 +2384,18 @@ pub fn refused_text(refusal: &PageRefusal, reason: &str, storage_helps: bool) ->
     )
 }
 
+/// The status text of a stored song that the page shows again after a load.
+/// The stems that still arrive are not in this browser.
+#[cfg(any(target_arch = "wasm32", test))]
+fn restored_text(name: &str, separated: bool, arriving: bool) -> String {
+    let what = match (arriving, separated) {
+        (true, _) => "",
+        (false, true) => " and its separated stems from this browser",
+        (false, false) => " from this browser",
+    };
+    format!("Restored \"{name}\"{what}.")
+}
+
 /// The status line of a failed open: the text of a refusal as it is
 /// ([`Refused`]), else `prefix` and the error.
 pub fn open_error_text(prefix: &str, error: &anyhow::Error) -> String {
@@ -2786,13 +2798,11 @@ impl StemApp {
                     let mut inbox = pending.borrow_mut();
                     match r {
                         Ok((opened, meta, note)) => {
-                            let what = if meta.stems.is_empty() {
-                                ""
-                            } else {
-                                " and its separated stems"
-                            };
-                            let text =
-                                format!("Restored \"{}\"{what} from this browser.", meta.name);
+                            let text = restored_text(
+                                &meta.name,
+                                !meta.stems.is_empty(),
+                                opened.song.arriving(),
+                            );
                             log::info!("{text}");
                             let text = match note {
                                 Some(note) => format!("{text}  It was {note}."),
@@ -4253,7 +4263,13 @@ impl StemApp {
                 match r {
                     None => inbox.put_song(token, Err(anyhow::anyhow!(GONE))),
                     Some(Ok((opened, meta, note))) => {
-                        let text = format!("Opened \"{}\" from this browser.", meta.name);
+                        // The stems that did not arrive are not in this browser.
+                        let from = if opened.song.arriving() {
+                            ""
+                        } else {
+                            " from this browser"
+                        };
+                        let text = format!("Opened \"{}\"{from}.", meta.name);
                         let text = match note {
                             Some(note) => format!("{text}  It was {note}."),
                             None => text,
@@ -8049,6 +8065,18 @@ fn start(extension: Option<Box<dyn extension::Extension>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restored_song_is_from_this_browser_only_with_each_stem_here() {
+        let text = |separated, arriving| restored_text("lloyd", separated, arriving);
+        assert_eq!(text(false, false), "Restored \"lloyd\" from this browser.");
+        assert_eq!(
+            text(true, false),
+            "Restored \"lloyd\" and its separated stems from this browser."
+        );
+        assert_eq!(text(true, true), "Restored \"lloyd\".");
+        assert_eq!(text(false, true), "Restored \"lloyd\".");
+    }
 
     /// A touch's start and end keep their default, so iOS Safari sends its
     /// click (TD-125).  Keys, the wheel and each move keep eframe's
