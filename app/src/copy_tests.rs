@@ -385,6 +385,24 @@ async fn a_reload_shows_the_missing_stems_of_a_copy() {
     assert_eq!(later, [true, true, true, false, true, false]);
 }
 
+/// The status line says that a song came from this browser only if each of
+/// its stems is here.
+#[wasm_bindgen_test]
+async fn the_status_of_an_open_tells_if_each_stem_is_here() {
+    let mut app = page().await;
+    let id = opened(&mut app, &["drums"]).await;
+    here(&mut app);
+    let arriving = app.status.clone();
+    let given = give(&mut app, &id, 0, FRAMES).await;
+    let again = in_frame(&mut app, move |host| host.open_kept(&id)).await;
+    here(&mut app);
+    let whole = app.status.clone();
+    end(app).await;
+    assert_eq!((given, again), (Ok(()), Ok(())));
+    assert_eq!(arriving, "Opened \"lloyd\".");
+    assert_eq!(whole, "Opened \"lloyd\" from this browser.");
+}
+
 /// A copy of one stem is complete after it: the stem is the mix file.
 #[wasm_bindgen_test]
 async fn a_copy_of_one_stem_is_complete_after_it() {

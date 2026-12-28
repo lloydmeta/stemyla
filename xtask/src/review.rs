@@ -1034,6 +1034,8 @@ pub struct RunEnd {
     pub killed: bool,
     /// cargo-mutants is not installed, so nothing ran.
     pub missing: bool,
+    /// The test programs that went over [`MOST_MEMORY_KIB`], and got SIGKILL.
+    pub too_big: usize,
 }
 
 /// The results in `mutants.out`.
@@ -1100,10 +1102,17 @@ pub fn classify(end: RunEnd, counts: Option<Counts>) -> Line {
             ),
         }
     };
+    let too_big = (end.too_big > 0).then(|| {
+        format!(
+            "test programs stopped above 4 GiB of memory: {}",
+            end.too_big
+        )
+    });
+    let reasons: Vec<String> = reason.into_iter().chain(too_big).collect();
     Line {
         class,
         counts: counted,
-        reason,
+        reason: (!reasons.is_empty()).then(|| reasons.join("; ")),
         known: 0,
     }
 }
@@ -1939,12 +1948,79 @@ pub fn config_path(toplevel: &Path, dir: &Path, arg: Option<&str>) -> PathBuf {
 /// Runs `command` until it ends, or until `limit`; then sends SIGTERM,
 /// and SIGKILL if it has not ended after [`KILL_AFTER`].
 fn run_with_limit(command: Command, limit: Duration) -> RunEnd {
-    run_with_limit_and_grace(command, limit, KILL_AFTER)
+    run_with_limits(command, limit, KILL_AFTER, MOST_MEMORY_KIB)
+}
+
+/// The most resident memory of one test program of cargo-mutants, in KiB:
+/// 4 GiB.  A
+/// mutant can make a loop endless.  A loop that allocates then fills the
+/// memory long before the timeout of the mutant, and the machine stops.
+const MOST_MEMORY_KIB: u64 = 4 * 1024 * 1024;
+
+/// A part of the path of each build folder of cargo-mutants.
+const BUILD_FOLDER: &str = "/cargo-mutants-";
+
+/// The programs in a build folder of cargo-mutants that `parent` or a
+/// program of its own started, and that use more than `most` KiB.  `ps` is
+/// the output of `ps -A -o pid=,ppid=,rss=,args=`.
+///
+/// It has no mutants, since a wrong answer stops the programs of the person.
+#[cfg_attr(mutants, mutants::skip)]
+fn too_big(ps: &str, parent: u32, most: u64) -> Vec<u32> {
+    let programs: Vec<(u32, u32, u64, &str)> = ps
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((
+                words.next()?.parse().ok()?,
+                words.next()?.parse().ok()?,
+                words.next()?.parse().ok()?,
+                words.next()?,
+            ))
+        })
+        .collect();
+    let mut own = vec![parent];
+    let mut next = 0;
+    while let Some(&of) = own.get(next) {
+        let children = programs.iter().filter(|(_, ppid, ..)| *ppid == of);
+        let new: Vec<u32> = children
+            .map(|(pid, ..)| *pid)
+            .filter(|pid| !own.contains(pid))
+            .collect();
+        own.extend(new);
+        next += 1;
+    }
+    programs
+        .iter()
+        .filter(|(pid, _, kib, path)| {
+            own.contains(pid) && path.contains(BUILD_FOLDER) && *kib > most
+        })
+        .map(|(pid, ..)| *pid)
+        .collect()
+}
+
+/// Sends SIGKILL to each program of [`too_big`], and counts them.  With no
+/// `ps`, it stops none.
+#[cfg_attr(mutants, mutants::skip)]
+fn stop_too_big(parent: u32, most: u64) -> usize {
+    let Ok(out) = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,rss=,args="])
+        .output()
+    else {
+        return 0;
+    };
+    let pids = too_big(&String::from_utf8_lossy(&out.stdout), parent, most);
+    for pid in &pids {
+        signal(*pid, "-KILL");
+    }
+    pids.len()
 }
 
 const KILL_AFTER: Duration = Duration::from_secs(60);
 
-fn run_with_limit_and_grace(mut command: Command, limit: Duration, grace: Duration) -> RunEnd {
+/// [`run_with_limit`] with its other limits: `grace` after SIGTERM, and the
+/// `most` KiB of one test program.
+fn run_with_limits(mut command: Command, limit: Duration, grace: Duration, most: u64) -> RunEnd {
     let Ok(mut child) = command.spawn() else {
         return RunEnd {
             missing: true,
@@ -1953,11 +2029,14 @@ fn run_with_limit_and_grace(mut command: Command, limit: Duration, grace: Durati
     };
     let poll = Duration::from_secs(1);
     let begun = Instant::now();
+    let mut too_big = 0;
     loop {
+        too_big += stop_too_big(child.id(), most);
         match child.try_wait() {
             Ok(Some(status)) => {
                 return RunEnd {
                     code: status.code(),
+                    too_big,
                     ..RunEnd::default()
                 };
             }
@@ -1970,11 +2049,13 @@ fn run_with_limit_and_grace(mut command: Command, limit: Duration, grace: Durati
     signal(child.id(), "-TERM");
     let stopped = Instant::now();
     loop {
+        too_big += stop_too_big(child.id(), most);
         match child.try_wait() {
             Ok(Some(status)) => {
                 return RunEnd {
                     code: status.code(),
                     own_stop: true,
+                    too_big,
                     ..RunEnd::default()
                 };
             }
@@ -1988,6 +2069,7 @@ fn run_with_limit_and_grace(mut command: Command, limit: Duration, grace: Durati
         own_stop: true,
         killed: true,
         missing: false,
+        too_big,
     }
 }
 
@@ -4247,6 +4329,7 @@ mod tests {
                 own_stop: true,
                 killed: false,
                 missing: false,
+                too_big: 0,
             }
         );
     }
@@ -4262,8 +4345,12 @@ mod tests {
         ]);
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let end =
-                run_with_limit_and_grace(command, Duration::from_secs(1), Duration::from_secs(2));
+            let end = run_with_limits(
+                command,
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                MOST_MEMORY_KIB,
+            );
             let _ = send.send(end);
         });
         let end = receive
@@ -4276,7 +4363,87 @@ mod tests {
                 own_stop: true,
                 killed: true,
                 missing: false,
+                too_big: 0,
             }
+        );
+    }
+
+    #[test]
+    fn only_a_test_program_of_the_run_over_the_memory_limit_is_too_big() {
+        let folder = "/private/var/T/cargo-mutants-stemyla-a1.tmp/target/mutants/deps";
+        let ps = [
+            "  10     1 9000000 cargo mutants --in-diff".to_string(),
+            format!("  12    11 4194305 {folder}/open-1f --test-threads 4"),
+            "  11    10 9000000 /usr/local/bin/cargo test".to_string(),
+            format!("  13    11 4194304 {folder}/open-1f"),
+            format!("  14    11 9000000 /usr/bin/rustc --out-dir {folder}"),
+            format!("  15     1 9000000 {folder}/of-another-run"),
+            "  16    11".to_string(),
+            format!("1601    10 5000000 {folder}/menu-2e"),
+        ]
+        .join("\n");
+        assert_eq!(too_big(&ps, 10, MOST_MEMORY_KIB), [12, 1601]);
+    }
+
+    /// A run of `script` with the most memory 0.  `$PROGRAM` is a sleep in a
+    /// build folder, so the run stops it.
+    fn run_with_no_memory(name: &str, script: &str, limit: u64) -> RunEnd {
+        let scratch = Scratch::new(name);
+        let folder = scratch.join("cargo-mutants-acme");
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join("sleep");
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", script]).env("PROGRAM", program);
+        let grace = Duration::from_secs(15);
+        run_with_limits(command, Duration::from_secs(limit), grace, 0)
+    }
+
+    #[test]
+    fn a_run_stops_a_test_program_over_the_memory_limit() {
+        let end = run_with_no_memory("too-big", "\"$PROGRAM\" 10; exit 2", 20);
+        assert_eq!(
+            end,
+            RunEnd {
+                too_big: 1,
+                ..ended(2)
+            }
+        );
+    }
+
+    #[test]
+    fn a_run_past_its_time_still_stops_a_test_program_over_the_memory_limit() {
+        let script = "trap \"\" TERM; sleep 3; \"$PROGRAM\" 10; exit 2";
+        let end = run_with_no_memory("too-big-late", script, 1);
+        assert_eq!(
+            end,
+            RunEnd {
+                own_stop: true,
+                too_big: 1,
+                ..ended(2)
+            }
+        );
+    }
+
+    #[test]
+    fn the_line_tells_each_kill_for_memory() {
+        let end = RunEnd {
+            too_big: 2,
+            ..ended(3)
+        };
+        assert_eq!(
+            classify(end, some_counts()).reason.as_deref(),
+            Some("timeouts have no result; test programs stopped above 4 GiB of memory: 2")
+        );
+        let full = RunEnd {
+            too_big: 1,
+            ..ended(0)
+        };
+        let line = classify(full, some_counts());
+        assert_eq!(line.class, Class::Full);
+        assert_eq!(
+            line.reason.as_deref(),
+            Some("test programs stopped above 4 GiB of memory: 1")
         );
     }
 

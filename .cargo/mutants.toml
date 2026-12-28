@@ -62,3 +62,7 @@ exclude_globs = [
 # `setup::run` in xtask/src/setup.rs has the attribute too.  It only gives
 # the real probe and install to `run_with`, which the tests call with
 # fakes.  A test of `run` could install a tool, so no test may call it.
+#
+# `too_big` and `stop_too_big` in xtask/src/review.rs have the attribute
+# too.  They choose and stop programs by their memory.  A mutant of them
+# could stop each program of the person.
