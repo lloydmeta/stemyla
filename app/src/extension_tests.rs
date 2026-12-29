@@ -2,11 +2,12 @@
 //! the title, the songs in browser storage, `open_kept` and `encode`, with a
 //! fake extension and a fake stem worker.  The native tests are in `app/tests/extension.rs`.
 
-use super::save_tests::{self, FakeWorker, requests, stored_song, sv_deliver};
+use super::save_tests::{self, FakeWorker, requests, stored_song, sv_deliver, sv_silent_script};
 use super::separation_tests::{app_with_a_stored_song, finish, sleep};
 use super::*;
 use extension::{Extension, Host, LaneFormat, MP3_DELAY};
 use std::cell::RefCell;
+use std::future::Future;
 use std::rc::Rc;
 use wasm_bindgen_test::*;
 
@@ -203,10 +204,17 @@ const FRAMES: usize = 50_000;
 /// A page with a stored song of three stems, a fake stem worker, and no
 /// `encodes` folder.
 async fn encode_page(id: &str) -> (StemApp, FakeWorker) {
+    encode_page_of(id, 1, "./no-such-stem-worker.js").await
+}
+
+/// [`encode_page`] with `most` encodes at once, and the script of the second
+/// encode worker at `url`.
+async fn encode_page_of(id: &str, most: usize, url: &str) -> (StemApp, FakeWorker) {
     let (song, _) = stored_song(id, FRAMES, 3).await;
     store::test_remove("encodes").await;
     store::test_remove(store::SAVES).await;
     let (app, worker) = save_tests::page(id, song, true);
+    app.encodes.set_for_test(most, url);
     (app, worker.expect("a worker"))
 }
 
@@ -218,7 +226,7 @@ type Asked = (&'static str, Option<u32>, String, String);
 async fn asked(worker: &FakeWorker) -> Option<Asked> {
     for _ in 0..500 {
         let mut posted = requests(worker);
-        assert!(posted.len() < 2, "one encode runs at a time");
+        assert!(posted.len() < 2, "a worker has one encode at a time");
         if let Some((request, _)) = posted.pop() {
             let kind = request.kind();
             let (kbps, source) = match request {
@@ -246,6 +254,12 @@ async fn asked(worker: &FakeWorker) -> Option<Asked> {
 
 /// Delivers the end of the encode `asked` from the worker, with no frame.
 fn answer_it(app: &StemApp, asked: &Asked, failed: Option<&str>) {
+    let sep = app.separator.as_ref().expect("a separator");
+    answer_from(sep.worker(), asked, failed);
+}
+
+/// [`answer_it`] from `worker`.
+fn answer_from(worker: &web_sys::Worker, asked: &Asked, failed: Option<&str>) {
     let (kind, _, _, out) = asked;
     let (name, path) = (out.clone(), out.clone());
     let file = match failed {
@@ -261,8 +275,169 @@ fn answer_it(app: &StemApp, asked: &Asked, failed: Option<&str>) {
         "flac" => stem_protocol::Reply::Flac { name, file },
         _ => stem_protocol::Reply::Aac { name, file },
     };
-    let sep = app.separator.as_ref().expect("a separator");
-    sv_deliver(sep.worker(), &reply.to_js().0);
+    sv_deliver(worker, &reply.to_js().0);
+}
+
+/// The first three lanes as FLAC, asked in one frame: `a`, `b` and `c`.
+fn three_flacs(app: &mut StemApp) -> Vec<impl Future<Output = Result<String, String>> + use<>> {
+    in_frame(app, |host| {
+        ["a.flac", "b.flac", "c.flac"]
+            .into_iter()
+            .enumerate()
+            .map(|(lane, name)| host.encode(lane, LaneFormat::Flac, name))
+            .collect()
+    })
+}
+
+/// How a call ended, once it did.
+type End = Rc<RefCell<Option<Result<String, String>>>>;
+
+/// Polls `call` in a task of its own.
+fn watch(call: impl Future<Output = Result<String, String>> + 'static) -> End {
+    let end = End::default();
+    let ended = Rc::clone(&end);
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = call.await;
+        *ended.borrow_mut() = Some(result);
+    });
+    end
+}
+
+/// The end of a call, or `None` after 10 s.
+async fn ended(end: &End) -> Option<Result<String, String>> {
+    for _ in 0..500 {
+        if end.borrow().is_some() {
+            break;
+        }
+        sleep(20).await;
+    }
+    end.borrow().clone()
+}
+
+/// Two encodes run at once, the second one in a worker that gets no `init`.
+/// Each call gets its own answer, in the order of the ends.  A failure stops
+/// no other encode, and neither does a call that is dropped.  The second
+/// worker ends after the last encode.
+#[wasm_bindgen_test]
+async fn two_encodes_run_at_once_and_each_call_gets_its_own_answer() {
+    let id = "extension-two";
+    let (mut app, stem) = encode_page_of(id, 2, &sv_silent_script()).await;
+    let mut calls = three_flacs(&mut app);
+    drop(in_frame(&mut app, |host| {
+        host.encode(0, LaneFormat::Flac, "d.flac")
+    }));
+    // The shown song guards its files too, so another one opens.
+    app.load_demo();
+    let c = watch(calls.remove(2));
+    let b = watch(calls.remove(1));
+    let a = watch(calls.remove(0));
+    let second = app.encodes.helper_for_test().expect("a second worker");
+    let helper = FakeWorker::of(&second);
+    let one = asked(&stem).await.expect("the first encode");
+    sleep(100).await;
+    let before = (requests(&stem).len(), requests(&helper).len());
+    sv_deliver(&second, &stem_protocol::Reply::Alive.to_js().0);
+    let two = asked(&helper).await.expect("the second encode");
+    answer_from(&second, &two, None);
+    let b = ended(&b).await;
+    let a_runs = a.borrow().is_none();
+    let three = asked(&helper).await.expect("the third encode");
+    answer_from(&second, &three, Some("no space"));
+    let c = ended(&c).await;
+    let dropped = asked(&helper)
+        .await
+        .expect("the encode of the dropped call");
+    let stays = app.encodes.helper_for_test().is_some();
+    answer_from(&second, &dropped, None);
+    answer_it(&app, &one, None);
+    let a = ended(&a).await;
+    sleep(20).await;
+    let gone = app.encodes.helper_for_test().is_none();
+    let guarded = store::protected(id);
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    store::test_remove(store::SAVES).await;
+    assert_eq!(before, (0, 0), "no more before the second worker listens");
+    assert_eq!(
+        [&one, &two, &three, &dropped].map(|asked| asked.3.as_str()),
+        ["a", "b", "c", "d"].map(|name| format!("encodes/{name}.flac"))
+    );
+    assert!(a_runs, "the second encode ended first");
+    assert_eq!(a, Some(Ok("encodes/a.flac".into())));
+    assert_eq!(b, Some(Ok("encodes/b.flac".into())));
+    assert_eq!(c, Some(Err("no space".into())));
+    assert!(stays, "the second worker stays while an encode runs");
+    assert!(gone, "the second worker ends after the last encode");
+    assert!(!guarded, "the encodes release the song");
+}
+
+/// A second worker that does not start ends no encode: all run in the stem
+/// worker, one at a time.  One that stops ends only the encode that it runs.
+#[wasm_bindgen_test]
+async fn a_second_worker_that_ends_blocks_no_encode() {
+    for listens in [false, true] {
+        let id = "extension-two-ends";
+        let (mut app, stem) = encode_page_of(id, 2, &sv_silent_script()).await;
+        let ends: Vec<End> = three_flacs(&mut app).into_iter().map(watch).collect();
+        let second = app.encodes.helper_for_test().expect("a second worker");
+        let helper = FakeWorker::of(&second);
+        if listens {
+            sv_deliver(&second, &stem_protocol::Reply::Alive.to_js().0);
+            assert!(asked(&helper).await.is_some(), "the second encode");
+        }
+        let event = web_sys::Event::new("error").expect("an event");
+        helper
+            .stop
+            .call1(&wasm_bindgen::JsValue::NULL, &event)
+            .expect("stopped");
+        let in_stem = if listens { 2 } else { 3 };
+        for _ in 0..in_stem {
+            let asked = asked(&stem).await.expect("a request");
+            answer_it(&app, &asked, None);
+        }
+        let mut got = Vec::new();
+        for end in &ends {
+            got.push(ended(end).await);
+        }
+        finish(app, id).await;
+        store::test_remove("encodes").await;
+        store::test_remove(store::SAVES).await;
+        let ok = |name: &str| Some(Ok(format!("encodes/{name}.flac")));
+        let b = if listens {
+            Some(Err("The work stopped.".into()))
+        } else {
+            ok("b")
+        };
+        assert_eq!(got, [ok("a"), b, ok("c")], "listens: {listens}");
+    }
+}
+
+/// A delete of all data ends the encode of the second worker too.
+#[wasm_bindgen_test]
+async fn a_delete_of_all_data_ends_the_second_encode() {
+    let id = "extension-two-deleted";
+    let (mut app, stem) = encode_page_of(id, 2, &sv_silent_script()).await;
+    let ends: Vec<End> = three_flacs(&mut app).into_iter().map(watch).collect();
+    let second = app.encodes.helper_for_test().expect("a second worker");
+    let helper = FakeWorker::of(&second);
+    sv_deliver(&second, &stem_protocol::Reply::Alive.to_js().0);
+    let both = (asked(&stem).await, asked(&helper).await);
+    app.prepare_reset();
+    store::close().await;
+    let mut got = Vec::new();
+    for end in &ends {
+        got.push(ended(end).await);
+    }
+    let gone = app.encodes.helper_for_test().is_none();
+    store::test_reopen();
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    store::test_remove(store::SAVES).await;
+    assert!(both.0.is_some() && both.1.is_some(), "two run");
+    for end in got {
+        assert!(matches!(end, Some(Err(_))), "{end:?}");
+    }
+    assert!(gone, "no second worker");
 }
 
 /// The files in the folder `path`.  `None` with no folder.
@@ -379,6 +554,7 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
     });
     let (mut app, worker) = save_tests::page(id, song, true);
     let worker = worker.expect("a worker");
+    app.encodes.set_for_test(2, &sv_silent_script());
     // The first one runs, and the second one waits.
     let (runs, waits) = in_frame(&mut app, |host| {
         (
@@ -387,6 +563,7 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
         )
     });
     let one = asked(&worker).await.expect("a request");
+    let second = app.encodes.helper_for_test().is_some();
     app.load_demo();
     let during = handles();
     let wav = store::test_read(&one.2).await;
@@ -403,6 +580,7 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
     store::test_remove("encodes").await;
     let (left, right) = &held[1];
     let want = engine::wav::encode_pcm16(left, right, 44_100);
+    assert!(!second, "samples in memory: one encode at a time");
     assert!(wav == Some(want), "the WAV of the lane");
     assert_eq!(during[0], (1, 1), "the lane that no encode reads is free");
     assert_eq!(during[1], (1, 1), "the lane whose WAV is written is free");
@@ -428,7 +606,8 @@ pub(crate) async fn built(file: &str) -> String {
 }
 
 /// The stem worker of the built page encodes a lane as FLAC and as an MP3 at
-/// 256 kbit/s for `encode`.  The files hold the lane.
+/// 256 kbit/s for `encode`, with two encodes at once.  The files hold the
+/// lane.
 #[wasm_bindgen_test]
 async fn the_real_stem_worker_encodes_a_lane() {
     let id = "extension-real-worker";
@@ -438,12 +617,14 @@ async fn the_real_stem_worker_encodes_a_lane() {
     let url = built("stem-worker_loader.js").await;
     let separator = separator::Separator::at(&url, egui::Context::default());
     app.separator = Some(separator.expect("a worker"));
+    app.encodes.set_for_test(2, &url);
     let (flac, mp3) = in_frame(&mut app, |host| {
         (
             host.encode(1, LaneFormat::Flac, "drums.flac"),
             host.encode(1, LaneFormat::Mp3 { kbps: 256 }, "drums.mp3"),
         )
     });
+    let second = app.encodes.helper_for_test().is_some();
     let (flac, mp3) = (flac.await, mp3.await);
     let lane = store::test_read(&format!("sessions/{id}/stems/drums.wav")).await;
     let mut files = Vec::new();
@@ -453,6 +634,7 @@ async fn the_real_stem_worker_encodes_a_lane() {
     let left = (names("encodes").await, names(store::SAVES).await);
     finish(app, id).await;
     store::test_remove("encodes").await;
+    assert!(second, "a second worker starts");
     assert_eq!(flac, Ok("encodes/drums.flac".into()));
     assert_eq!(mp3, Ok("encodes/drums.mp3".into()));
     assert_eq!(left.0.as_deref(), Some("drums.flac drums.mp3"));

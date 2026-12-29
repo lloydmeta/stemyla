@@ -463,11 +463,16 @@ export function sv_spy_posts(worker) {
 export function sv_deliver(worker, data) {
   worker.dispatchEvent(new MessageEvent("message", { data }));
 }
+export function sv_silent_script() {
+  return URL.createObjectURL(new Blob([""], { type: "text/javascript" }));
+}
 export function sv_error_event() { return new Event("error"); }
 "#)]
 extern "C" {
     fn sv_spy_posts(worker: &web_sys::Worker) -> js_sys::Array;
     pub(crate) fn sv_deliver(worker: &web_sys::Worker, data: &JsValue);
+    /// The URL of a worker script that starts and does nothing.
+    pub(crate) fn sv_silent_script() -> String;
     fn sv_error_event() -> web_sys::Event;
 }
 
@@ -476,6 +481,17 @@ extern "C" {
 pub(crate) struct FakeWorker {
     posts: js_sys::Array,
     pub stop: js_sys::Function,
+}
+
+impl FakeWorker {
+    /// Keeps what the page posts to `worker` from now on, and takes its
+    /// `onerror` handler: the script of `worker` can fail with no effect.
+    pub(crate) fn of(worker: &web_sys::Worker) -> Self {
+        let stop = worker.onerror().expect("an error handler");
+        worker.set_onerror(None);
+        let posts = sv_spy_posts(worker);
+        Self { posts, stop }
+    }
 }
 
 /// A page with no audio device that shows `shown` as session `id`, named
@@ -492,14 +508,12 @@ pub(crate) fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Opt
     let fake = worker.then(|| {
         let sep = separator::Separator::new(egui::Context::default()).expect("a worker");
         // The test page has no worker script, so its error would stop it.
-        let stop = sep.worker().onerror().expect("an error handler");
-        sep.worker().set_onerror(None);
-        let posts = sv_spy_posts(sep.worker());
+        let fake = FakeWorker::of(sep.worker());
         sv_deliver(sep.worker(), &stem_protocol::Reply::Alive.to_js().0);
         // The `init` that the page posts then.
-        posts.set_length(0);
+        fake.posts.set_length(0);
         app.separator = Some(sep);
-        FakeWorker { posts, stop }
+        fake
     });
     (app, fake)
 }

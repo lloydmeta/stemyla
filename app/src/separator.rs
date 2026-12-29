@@ -50,7 +50,7 @@ use crate::listen::growing::JobSink;
 
 /// Written by Trunk's loader shim (`data-loader-shim`, file hashing off).
 /// The worker runs the network with the WGSL kernels of `roformer-gpu`.
-const WORKER_URL: &str = crate::reset::WORKER_LOADER;
+pub(crate) const WORKER_URL: &str = crate::reset::WORKER_LOADER;
 
 pub enum Event {
     ModelLoading,
@@ -172,6 +172,21 @@ struct Waiting {
 }
 
 impl Encoder {
+    fn new(worker: &Worker) -> Self {
+        Self {
+            worker: worker.clone(),
+            alive: Cell::new(false),
+            stopped: Cell::new(false),
+            held: RefCell::default(),
+            waiting: RefCell::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worker(&self) -> &Worker {
+        &self.worker
+    }
+
     /// `Err` once the worker ended.
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.stopped.get() {
@@ -182,7 +197,8 @@ impl Encoder {
     }
 
     /// Posts `request`, a stored encode into `out`, once the worker is
-    /// alive, and waits for its end.  One encode waits at a time.
+    /// alive, and waits for its end.  Each worker has one such encode at a
+    /// time.
     pub(crate) async fn encode(&self, request: &Request, out: &str) -> Result<(), String> {
         self.check()?;
         let (given, ended) = answer();
@@ -267,6 +283,81 @@ impl Encoder {
         self.held.take();
         self.waiting.take();
     }
+}
+
+/// A second stem worker, which only encodes for an extension
+/// ([`crate::encodes`]).  It gets no `init`, so it loads no model and opens
+/// no GPU.  A drop ends it, and the encode that it runs.
+pub(crate) struct EncodeWorker {
+    encoder: Rc<Encoder>,
+    _onmessage: Closure<dyn FnMut(MessageEvent)>,
+    _onerror: Closure<dyn FnMut(web_sys::Event)>,
+}
+
+impl EncodeWorker {
+    /// Starts the worker script at `url`.  `listens` runs once it takes
+    /// encodes, and `ended` once it takes none any more.  Neither may drop
+    /// the `EncodeWorker`: they run inside its handlers.
+    pub(crate) fn start(
+        url: &str,
+        listens: impl Fn() + 'static,
+        ended: impl Fn() + 'static,
+    ) -> Result<Self, String> {
+        let worker = module_worker(url)?;
+        let encoder = Rc::new(Encoder::new(&worker));
+        let encodes = Rc::clone(&encoder);
+        let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
+            match Reply::from_js(&e.data()) {
+                Ok(Reply::Alive) => {
+                    encodes.set_alive();
+                    listens();
+                }
+                Ok(Reply::Log(text)) => log::info!("encoder: {text}"),
+                Ok(reply) => {
+                    encodes.take_reply(&reply);
+                }
+                Err(bad) => {
+                    log::warn!("encoder: {}", bad.text);
+                    encodes.take_unreadable(&bad);
+                }
+            }
+        });
+        worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+        let encodes = Rc::clone(&encoder);
+        let onerror = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            log::warn!("encoder: the second worker ended");
+            encodes.worker.terminate();
+            encodes.stop();
+            ended();
+        });
+        worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+        Ok(Self {
+            encoder,
+            _onmessage: onmessage,
+            _onerror: onerror,
+        })
+    }
+
+    pub(crate) fn encoder(&self) -> Rc<Encoder> {
+        Rc::clone(&self.encoder)
+    }
+}
+
+impl Drop for EncodeWorker {
+    fn drop(&mut self) {
+        let worker = &self.encoder.worker;
+        worker.set_onmessage(None);
+        worker.set_onerror(None);
+        worker.terminate();
+        self.encoder.stop();
+    }
+}
+
+/// Starts the worker script at `url`, an ES module.
+fn module_worker(url: &str) -> Result<Worker, String> {
+    let opts = WorkerOptions::new();
+    opts.set_type(WorkerType::Module);
+    Worker::new_with_options(url, &opts).map_err(|e| format!("{e:?}"))
 }
 
 pub struct Separator {
@@ -512,17 +603,9 @@ impl Separator {
         if let Some(w) = web_sys::window() {
             let _ = w.navigator().storage().persist();
         }
-        let opts = WorkerOptions::new();
-        opts.set_type(WorkerType::Module);
-        let worker = Worker::new_with_options(url, &opts).map_err(|e| format!("{e:?}"))?;
+        let worker = module_worker(url)?;
         let events: Rc<RefCell<VecDeque<Event>>> = Default::default();
-        let encoder = Rc::new(Encoder {
-            worker: worker.clone(),
-            alive: Cell::new(false),
-            stopped: Cell::new(false),
-            held: RefCell::default(),
-            waiting: RefCell::default(),
-        });
+        let encoder = Rc::new(Encoder::new(&worker));
         let settings = url_settings();
         let assembly: Rc<RefCell<Assembly>> = Default::default();
         let separations: Rc<RefCell<VecDeque<Posted>>> = Default::default();

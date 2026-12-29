@@ -21,6 +21,8 @@ pub mod assemble;
 #[cfg(any(target_arch = "wasm32", test))]
 mod copies;
 pub mod decoder;
+#[cfg(any(target_arch = "wasm32", test))]
+mod encode_turns;
 #[cfg(target_arch = "wasm32")]
 mod encodes;
 pub mod export;
@@ -6360,14 +6362,15 @@ impl StemApp {
         self.stop_workers();
     }
 
-    /// Ends both workers before a reset (D9): first the decode worker, which
+    /// Ends the workers before a reset (D9): first the decode worker, which
     /// drops the guard of each decode, so `store::close` never waits for a
-    /// decode, then the separation worker.
+    /// decode, then the separation worker and the second encode worker.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn stop_workers(&mut self) {
         self.decoder.stop();
         self.stop_separation();
+        self.encodes.stop_helper();
     }
 
     /// Stops playback and the worker, then runs the reset; the page reloads

@@ -382,9 +382,13 @@ mod web {
         /// Encodes the lane at `lane` of [`SongView::lanes`] into the file
         /// `encodes/<name>` of browser storage, and gives that path.  The
         /// caller removes the file.  The call takes the lane, so the encode
-        /// goes on when another song opens.  The encodes run one at a time,
-        /// in the order of the calls, and need no frame.  `Err` during a
-        /// reset.
+        /// goes on when another song opens.  The encodes need no frame.
+        /// `Err` during a reset.
+        ///
+        /// The encodes start in the order of the calls.  Two run at once
+        /// where the main pointer is fine, else one, so a later call can end
+        /// first.  A lane whose samples are in memory runs alone.  Two
+        /// encodes with one name never run at once.
         ///
         /// The encode replaces a file with that name.  A failure of the stem
         /// worker removes the file.  An earlier failure leaves an older file
