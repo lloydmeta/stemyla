@@ -387,8 +387,8 @@ mod web {
         ///
         /// The encodes start in the order of the calls.  Two run at once
         /// where the main pointer is fine, else one, so a later call can end
-        /// first.  A lane whose samples are in memory runs alone.  Two
-        /// encodes with one name never run at once.
+        /// first.  A lane whose samples are in memory runs alone, and so
+        /// does an MP3.  Two encodes with one name never run at once.
         ///
         /// The encode replaces a file with that name.  A failure of the stem
         /// worker removes the file.  An earlier failure leaves an older file

@@ -412,6 +412,33 @@ async fn a_second_worker_that_ends_blocks_no_encode() {
     }
 }
 
+/// An MP3 runs alone: two of them would hold twice the memory (TD-59).
+#[wasm_bindgen_test]
+async fn an_mp3_runs_alone() {
+    let id = "extension-mp3-alone";
+    let mp3 = LaneFormat::Mp3 { kbps: 256 };
+    for formats in [[mp3, mp3], [mp3, LaneFormat::Flac], [LaneFormat::Flac, mp3]] {
+        let (mut app, stem) = encode_page_of(id, 2, &sv_silent_script()).await;
+        let (one, two) = in_frame(&mut app, move |host| {
+            (
+                host.encode(0, formats[0], "a.lane"),
+                host.encode(1, formats[1], "b.lane"),
+            )
+        });
+        let second = app.encodes.helper_for_test().is_some();
+        for _ in 0..2 {
+            let asked = asked(&stem).await.expect("a request");
+            answer_it(&app, &asked, None);
+        }
+        let ends = (one.await, two.await);
+        finish(app, id).await;
+        store::test_remove("encodes").await;
+        store::test_remove(store::SAVES).await;
+        assert!(!second, "{formats:?}: no second worker");
+        assert!(ends.0.is_ok() && ends.1.is_ok(), "{ends:?}");
+    }
+}
+
 /// A delete of all data ends the encode of the second worker too.
 #[wasm_bindgen_test]
 async fn a_delete_of_all_data_ends_the_second_encode() {
@@ -618,14 +645,15 @@ async fn the_real_stem_worker_encodes_a_lane() {
     let separator = separator::Separator::at(&url, egui::Context::default());
     app.separator = Some(separator.expect("a worker"));
     app.encodes.set_for_test(2, &url);
-    let (flac, mp3) = in_frame(&mut app, |host| {
+    let (bass, flac, mp3) = in_frame(&mut app, |host| {
         (
+            host.encode(0, LaneFormat::Flac, "bass.flac"),
             host.encode(1, LaneFormat::Flac, "drums.flac"),
             host.encode(1, LaneFormat::Mp3 { kbps: 256 }, "drums.mp3"),
         )
     });
     let second = app.encodes.helper_for_test().is_some();
-    let (flac, mp3) = (flac.await, mp3.await);
+    let (bass, flac, mp3) = (bass.await, flac.await, mp3.await);
     let lane = store::test_read(&format!("sessions/{id}/stems/drums.wav")).await;
     let mut files = Vec::new();
     for path in ["encodes/drums.flac", "encodes/drums.mp3"] {
@@ -635,9 +663,10 @@ async fn the_real_stem_worker_encodes_a_lane() {
     finish(app, id).await;
     store::test_remove("encodes").await;
     assert!(second, "a second worker starts");
+    assert_eq!(bass, Ok("encodes/bass.flac".into()));
     assert_eq!(flac, Ok("encodes/drums.flac".into()));
     assert_eq!(mp3, Ok("encodes/drums.mp3".into()));
-    assert_eq!(left.0.as_deref(), Some("drums.flac drums.mp3"));
+    assert_eq!(left.0.as_deref(), Some("bass.flac drums.flac drums.mp3"));
     assert_eq!(left.1.unwrap_or_default(), "", "no WAV stays");
     let decoded = |file: Option<Vec<u8>>, ext: &str| {
         engine::decode::decode_bytes(file.expect("a file"), Some(ext)).expect("decoded")

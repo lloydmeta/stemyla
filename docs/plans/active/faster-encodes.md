@@ -131,7 +131,8 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 * [ ] M2: the choice, in the app.
   * [x] 2026-12-30: reads of 8 FLAC frames, and two encodes at once.  Their native and browser tests failed first on an assert, and pass.
   * [ ] The plain `fma`: a diff is ready, and waits for the maintainer.
-  * [ ] The full browser tests, the table of M2, the Safari run, tier `push` and the review rounds.
+  * [x] 2026-12-30: `web-test`, `e2e save` and `e2e flac` pass in Chrome.  The tables of Chrome and Safari are below.
+  * [ ] Tier `push` and the review rounds, once the maintainer has answered on the plain `fma`.
 
 ## Surprises and discoveries
 
@@ -159,6 +160,25 @@ The measurements of M1, on 2026-12-30, on the M2 Pro in Chrome 159.  The stems a
 * A batch of 8 frames as floats in WebAssembly memory broke the limit of the memory tests: 558 KB and 770 KB, where 529 KB is the limit.  So the bytes of a batch stay in a JS array, and WebAssembly memory gets one frame at a time.  The peak is then the same as with reads of one frame: 287,333 bytes from storage, and 499,126 bytes from arrays.
 * Two calls with one name replaced each other in turn before.  At once, both would open one file, and the second open fails.  So the queue never runs two encodes into one file at once.
 
+The branch against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stems of 22 minutes, in one session for each browser.  "With `fma`" is the branch with the plain `fma`, in a scratch worktree.
+
+| Case | `main` | Branch | With `fma` |
+| - | - | - | - |
+| FLAC, Chrome 159 | 158.6 s, 159.6 s | 81.2 s, 78.8 s | 25.4 s, 25.4 s |
+| FLAC while a song plays, Chrome 159 | not run again | 79.9 s | 26.3 s |
+| FLAC, Safari | 243.6 s, 266.0 s | 90.4 s, 90.4 s | 38.4 s, 41.7 s |
+| FLAC while a song plays, Safari | not run | 108.5 s | 56.8 s |
+| AAC, Chrome 159 | 50.6 s | 27.7 s | not run |
+| MP3, two at once, Chrome 159 | 100.0 s | 52.8 s | not run |
+
+* With no plain `fma`, the branch is at 50.3 % of `main` in Chrome, so it misses the limit of 50 % by a little.  With it, the time is 16 %.  In Safari, the figures are 35 % and 16 %.
+* The branch without the plain `fma` gives the same files as `main`, by their hashes, for FLAC, AAC and MP3 in Chrome, and for FLAC in Safari.  With it, two of the six FLACs differ in their bytes, and the total size is the same to 0.01 MB.
+* Each worker holds at most 1.97 MB of WebAssembly memory in a FLAC encode, as on `main`.  Browser storage peaks 182 MB higher.  The page holds 45 MB in place of 41 MB in Chrome, and 47 MB in place of 43 MB in Safari.
+* While a song plays, there were 0 underruns and 0 missed frames in each browser.
+* Two MP3s at once broke the memory limit: the second worker grew to 136 MB, as the first one does on `main` (TD-59).
+* Safari's `storage.estimate()` rises by about 114 GB in one run of six FLACs, also on `main`.  The disk does not fill, so it is a figure of Safari only.
+* In Safari, the reads of one frame take 95 s of the 244 s on `main`, so the larger reads gain more there.
+
 ## Decision log
 
 * 2026-12-29, agent: normal mode, not orchestrated.  The plan has 2 milestones and one decision point.
@@ -173,6 +193,8 @@ The measurements of M1, on 2026-12-30, on the M2 Pro in Chrome 159.  The stems a
 * 2026-12-30, agent: the first encode stays in the stem worker, as before.  The second one has a stem worker with no `init`.  It starts only when a second encode waits, and an encode goes to it only once it listens.  If it does not start, the stem worker does all of them.
 * 2026-12-30, agent: the second worker ends after the last encode.  Reason: its memory is free again, about 2.5 MB of WebAssembly memory and its script.  It stays while any encode runs, so a caller that asks for the next encode at each end does not start it again.
 * 2026-12-30, agent: a separation and the Save menu change nothing.  A separation goes on in the stem worker beside the first encode, as before.  A save of the Save menu always goes to the stem worker, beside the encode there.  So three encodes can run at most, on a desktop.
+
+* 2026-12-30, agent: an MP3 runs alone.  Reason: two at once hold 134 MB more than `main`, and the limit is 100 MB.  So the time of an MP3 stays as on `main`.
 
 ## Outcomes and retrospective
 

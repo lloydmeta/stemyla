@@ -71,8 +71,8 @@ impl<T> Default for Turns<T> {
 
 impl<T> Turns<T> {
     /// Adds `order`, which writes the file `name`, after the ones that wait.
-    /// `alone`: no other encode runs beside it, as for a lane whose samples
-    /// are in memory (MEM-4).
+    /// `alone`: no other encode runs beside it, as for an encode that holds
+    /// much memory (MEM-4).
     pub fn push(&mut self, order: T, name: &str, alone: bool) {
         self.waiting.push_back(Waits {
             order,

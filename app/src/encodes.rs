@@ -19,6 +19,8 @@
 //! no removal takes the files that it reads.  It holds no other lane of the
 //! song.  So for a song in memory, an order keeps the samples of one lane at
 //! most, until its WAV is written (MEM-4).  Such an order runs alone.
+//! So does an MP3, since its encoder holds about 3.5 times the file in
+//! WebAssembly memory (TD-59).
 
 use crate::encode_turns::{Place, Turns, most_at_once};
 use crate::export::{ExportJob, Finish, StoredWav};
@@ -89,7 +91,8 @@ impl Encodes {
     ) -> impl Future<Output = Result<String, String>> + 'static + use<> {
         let (given, result) = answer();
         let in_memory = |audio: &LaneAudio| audio.samples().is_some();
-        let alone = order.source.audio.iter().any(in_memory);
+        let alone = order.source.audio.iter().any(in_memory)
+            || matches!(order.format, LaneFormat::Mp3 { .. });
         let name = order.name.clone();
         let mut queue = self.0.borrow_mut();
         queue.turns.push((order, given), &name, alone);
