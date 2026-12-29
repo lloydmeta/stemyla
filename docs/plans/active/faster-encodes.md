@@ -120,12 +120,30 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 
 ## Progress
 
-* [ ] M1: measure, then choose.
+* [x] 2026-12-30: M1, measured.  The maintainer has not chosen yet.
 * [ ] M2: the choice, in the app.
 
 ## Surprises and discoveries
 
-None yet.
+The measurements of M1, on 2026-12-30, on the M2 Pro in Chrome 159.  The stems are of two real songs, repeated to 22 minutes (304.6 MB of FLAC in total).  "Time" is of six FLAC stems.
+
+| Case | Time | Browser storage, peak | WebAssembly memory of each worker | Tab, median RSS |
+| - | - | - | - | - |
+| `main` | 160.3 s, 158.9 s | 2,671 MB | 1.97 MB | 737 MB |
+| A plain `fma`, and reads of 8 FLAC frames | 42.5 s, 42.6 s | 2,671 MB | 2.49 MB | 737 MB |
+| The same, two at once | 28.4 s, 24.7 s | 2,853 MB | 2.49 MB | 743 to 816 MB |
+| The same, three at once | 22.7 s | 3,060 MB | 2.49 MB | 804 MB |
+
+* Browser storage holds the planted song too, 1,630 MB.  The page's WebAssembly memory is 41, 45 and 49 MB with one, two and three at once.  The peak RSS has much noise from garbage collection: 746 to 1,004 MB.
+* The split of `main`: the encoder takes 127.4 s, the reads 18.3 s, the MD5 with the conversion 6.8 s, the WAV writes 3.8 s, the frame writer 1.7 s, and the output writes 1.4 s.  These are 99 % of the total.  So the next WAV during an encode gains almost nothing, and that case was not built.
+* The cause is the software `fma`.  With a product and a sum in its place, the encoder alone is 3.6 times faster in Node.  A plain `fma` function in the stem worker and a changed `flacenc` give the same speed (6.63 s and 6.66 s for six stems of 6 minutes).
+* No release of `flacenc` avoids it: 0.5.1 is the newest, and its `main` branch has the same loop.  No compiler flag of stable Rust avoids it.
+* `simd128` with stock `flacenc` gains 7 %.  With the plain `fma`, it brings 42.5 s to 34.4 s, and two at once to 20.2 s.  Trunk's `wasm-opt` accepts the module.  `wasm-opt` 3 in place of `z` gains nothing.
+* LPC order 8 and 6 make the files 2.1 % and 4.7 % larger, for 1.18 and 1.43 times the speed.  No fixed predictors: 1.2 % larger, 1.09 times.  All three are out.
+* Reads of 1, 4, 8 and 16 FLAC frames take 4.8 s, 1.4 s, 0.8 s and 0.6 s for six stems of 6 minutes.  With 16, the worker's memory grows by 1 MiB, the limit.
+* AAC and MP3, six stems of 6 minutes: 12.9 s and 27.0 s with one at once, also with the plain `fma`.  Two at once take 7.3 s and 14.1 s, and three take 5.9 s and 10.1 s.
+* While a stored song played, there were no underruns in 163 s on `main`, and in 44.1 s, 25.5 s and 20.4 s with one, two and three at once.  The longest slice was 1.4 ms.
+* The faster FLACs of six stems of 6 minutes, two at once, decode bit for bit to their WAVs with the decoder of macOS.  The total size is the same to 0.01 MB.
 
 ## Decision log
 
