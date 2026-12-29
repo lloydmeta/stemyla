@@ -56,12 +56,15 @@ The song has six stems of real music that the app separated, repeated to 22 minu
    * a scratch copy of `flacenc` with a product and a sum in place of `mul_add`, to know what that is worth.
 3. The queue, from the simplest change up:
    * the page writes the next WAV while the worker encodes the last one, with no more workers;
-   * two and three workers, only if the parts before do not give a factor of 2.
-4. For each case: the time of six stems, the CPU use, the size of the files, the size of the module, and the WebAssembly memory of each worker.  An AAC and an MP3 encode run once on the base and once on the choice.
+   * two encodes at once, then three, each in its own worker, on top of the best single encode.  The maintainer asked for this measurement in any case (2026-12-30).
+4. For two and three encodes at once, also the memory of the tab, the peak of browser storage, and the underruns while a stored song plays.  Each encode holds its own WAV (233 MB for 22 minutes) beside its output.
+5. For each case: the time of six stems, the CPU use, the size of the files, the size of the module, and the WebAssembly memory of each worker.  An AAC and an MP3 encode run once on the base and once on the choice.
 
 Method: Chrome 159 on the M2 Pro, with no other heavy work.  The base and the head alternate (base, head, head, base), and each figure is a median with its spread.  A gain counts only when it is more than the spread.  An encoder-only module in Node, which has V8 too, sorts the cases of the encoder first.  Chrome confirms the chosen ones.
 
-The rule of the choice: take the simplest set that gives at least a factor of 2.  A change of build settings is simpler than a change of a loop, which is simpler than a change of the queue.  More workers come last.  Leave out a change that gives less than 5 %.
+The rule of the choice: take the simplest set that gives at least a factor of 2.  A change of build settings is simpler than a change of a loop, which is simpler than a change of the queue.  More workers come last, but their figures are in the report in any case.  Leave out a change that gives less than 5 %.
+
+The report of M1 gives the choice as a table, with one row for each of these: the single encode made faster, two encodes at once, and three at once.  Each row has the figures of steps 4 and 5.  The count stays one on a phone (MEM-4), and one with no browser storage.
 
 The risks that the choice must answer:
 
@@ -94,6 +97,16 @@ Acceptance, on the M2 Pro in Chrome, each against `main` in the same session:
 
 Each FLAC decodes to the same samples as its WAV, bit for bit.
 
+### What a caller of `Host::encode` can show
+
+An extension can show "stem N of 6" with the present API, also when encodes run at once and end out of order:
+
+* Each call has its own future, which ends when its own file is complete or has failed.  The end needs no frame.  The caller asks for its own repaint.
+* So a caller knows which encodes ended, and how many.  N is the count of the ended ones plus one, at most 6.
+* A caller cannot tell an encode that waits from one that runs.  A count of the ended ones does not need that, so this plan adds no API.
+* If a caller must show each running stem later, the smallest addition is one method, `Host::encodes_running() -> usize`.  It needs the count only, since the orders start in the order of the calls.
+* The doc comment of `Host::encode` says that the encodes run one at a time.  M2 corrects it if the count changes, and says that the ends can come in any order.
+
 ## Validation and acceptance
 
 * `cargo run -p xtask -- check --tier push`.  With a new build setting, `STEMYLA_PERF_WEIGHTS` must name the model, so that the perf gate runs.
@@ -118,8 +131,9 @@ None yet.
 
 * 2026-12-29, agent: normal mode, not orchestrated.  The plan has 2 milestones and one decision point.
 * 2026-12-29, agent: the measurement code stays out of the repo.  Reason: a new `e2e` scenario for one comparison is more machinery than the question needs.
-
 * 2026-12-29, agent: a plan review found the `mul_add` loop, a biased song, and gaps in the memory and playback limits.  The code confirmed them, and the plan has them now.
+* 2026-12-30, maintainer: measure several encodes at once in any case, not only below a factor of 2.
+* 2026-12-30, agent: no new API for progress.  Reason: a count of the ended encodes gives "stem N of 6".
 
 ## Outcomes and retrospective
 
