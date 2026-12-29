@@ -13,7 +13,7 @@
 )]
 
 use super::*;
-use encode::{EncodeOut, FLAC_BLOCK, MP3_BLOCK, OutFile, alac_end};
+use encode::{EncodeOut, FLAC_BATCH, FLAC_BLOCK, MP3_BLOCK, OutFile, alac_end};
 use js_sys::{Object, Reflect};
 use m4a::FRAMES_PER_PACKET;
 use roformer::{BandGroup, band_groups};
@@ -1909,14 +1909,15 @@ async fn a_stored_alac_is_the_alac_of_its_16_bit_samples() {
 }
 
 /// MEM-5 and the order of D4 of M8: every write of a stored encode is a
-/// whole array, and each read of the WAV is one block.  A FLAC writes each
-/// frame before it reads the next block, so it keeps no parts, and its
-/// stream header has the same length at the start and at the end.  An
-/// ALAC does the same with its packets and its head.
+/// whole array, and each read of the WAV is one block.  A FLAC reads a batch
+/// of frames, and writes each one before it reads the next batch.  So it
+/// keeps no parts, and its stream header has the same length at the start and at the
+/// end.  An ALAC does the same with one packet and its head.
 #[wasm_bindgen_test]
 async fn stored_encodes_write_whole_arrays_as_they_read() {
     fresh().await;
-    let frames = 3 * FLAC_BLOCK + 7;
+    let batch = FLAC_BATCH * FLAC_BLOCK;
+    let frames = 2 * batch + FLAC_BLOCK + 7;
     let (wav, _, _) = save_wav(frames);
     plant_at(SAVE_WAV, &wav).await;
     start_order_spy();
@@ -1926,24 +1927,25 @@ async fn stored_encodes_write_whole_arrays_as_they_read() {
     assert!(matches!(last_file("flac"), Encoded::Stored { .. }));
     let steps: Vec<&str> = record.split(' ').collect();
     assert!(!record.contains("view"), "MEM-5: {record}");
-    let block = format!("r{}", 4 * FLAC_BLOCK);
+    let whole = format!("r{}", 4 * batch);
+    let rest = format!("r{}", 4 * (FLAC_BLOCK + 7));
     let reads: Vec<&str> = steps
         .iter()
         .copied()
         .filter(|s| s.starts_with('r'))
         .collect();
-    assert_eq!(reads, [block.as_str(), &block, &block, "r28"], "{record}");
-    // The header at 0, then a read and its frame's write for each block,
-    // then the header at 0 again.
-    assert_eq!(steps.len(), 2 + 2 * reads.len(), "{record}");
+    assert_eq!(reads, [whole.as_str(), &whole, &rest], "{record}");
+    // The header at 0, then each read and the writes of its frames, then the
+    // header at 0 again.
+    let kinds: String = steps.iter().map(|s| &s[..1]).collect();
+    let batch_steps = format!("r{}", "w".repeat(FLAC_BATCH));
+    assert_eq!(
+        kinds,
+        format!("w{batch_steps}{batch_steps}rwww"),
+        "{record}"
+    );
     assert_eq!(steps[0], "w42@0", "{record}");
     assert_eq!(steps[steps.len() - 1], "w42@0", "{record}");
-    for pair in steps[1..steps.len() - 1].chunks(2) {
-        assert!(
-            pair[0].starts_with('r') && pair[1].starts_with('w'),
-            "each read is followed by its frame's write: {record}"
-        );
-    }
 
     fresh().await;
     let (wav, _, _) = save_wav(TONE_FRAMES);
@@ -2176,7 +2178,7 @@ async fn a_stored_flac_keeps_the_worker_memory_flat() {
     assert!(
         sixty <= ten + 64 * 1024,
         "MEM-1: a stored FLAC of 60 s held {sixty} bytes at its peak, and of 10 s {ten}.  \
-         Fix: read the WAV one block at a time, and write each frame at once."
+         Fix: read the WAV one batch at a time, and write each frame at once."
     );
     let (thirty, _) = stored_peak(Codec::Flac, 30).await;
     let one_channel = 4 * TONE_FRAMES;

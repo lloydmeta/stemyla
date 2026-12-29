@@ -112,6 +112,13 @@ An extension can show "stem N of 6" with the present API, also when encodes run 
 * `cargo run -p xtask -- check --tier push`.  With a new build setting, `STEMYLA_PERF_WEIGHTS` must name the model, so that the perf gate runs.
 * `cargo run -p xtask -- web-test` and `cargo run -p xtask -- e2e save`, in Chrome.  In Safari too, if the screen is unlocked.
 * The table of M2, from one session.
+* A run in Safari before the review rounds end, with the screen unlocked.  It takes the base and the head, two times each, with six FLAC stems of 22 minutes.
+  * Time: at most 50 % of the base.
+  * Memory: the WebAssembly memory of each worker, from the `memory: encode` lines, and the footprint of the page's process.  The limits are those of the table.
+  * Playback: 0 underruns while the stored song plays during the six encodes.
+  * The log shows two encodes at once: Safari says that the main pointer is fine.
+  * The six files decode to their WAVs, bit for bit.
+* A separation gives the same stems as on `main`: `e2e weights` compares the hashes of the six stems, on the M2 Pro.
 * Review rounds until the stop rule of decision 0024 holds.
 
 ## Idempotence and recovery
@@ -122,6 +129,9 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 
 * [x] 2026-12-30: M1, measured.  The maintainer has not chosen yet.
 * [ ] M2: the choice, in the app.
+  * [x] 2026-12-30: reads of 8 FLAC frames, and two encodes at once.  Their native and browser tests failed first on an assert, and pass.
+  * [ ] The plain `fma`: a diff is ready, and waits for the maintainer.
+  * [ ] The full browser tests, the table of M2, the Safari run, tier `push` and the review rounds.
 
 ## Surprises and discoveries
 
@@ -145,6 +155,10 @@ The measurements of M1, on 2026-12-30, on the M2 Pro in Chrome 159.  The stems a
 * While a stored song played, there were no underruns in 163 s on `main`, and in 44.1 s, 25.5 s and 20.4 s with one, two and three at once.  The longest slice was 1.4 ms.
 * The faster FLACs of six stems of 6 minutes, two at once, decode bit for bit to their WAVs with the decoder of macOS.  The total size is the same to 0.01 MB.
 
+* The names in the stem worker's module, read on 2026-12-30 in a `web-release` build: only `flacenc` calls `fma` (its LPC step) and `fmaf` (`encode_frame_impl`).  So no part of a separation, of MP3, of AAC or of ALAC calls either.  With and without the plain `fma`, the app and the two other workers are the same files, byte for byte.
+* A batch of 8 frames as floats in WebAssembly memory broke the limit of the memory tests: 558 KB and 770 KB, where 529 KB is the limit.  So the bytes of a batch stay in a JS array, and WebAssembly memory gets one frame at a time.  The peak is then the same as with reads of one frame: 287,333 bytes from storage, and 499,126 bytes from arrays.
+* Two calls with one name replaced each other in turn before.  At once, both would open one file, and the second open fails.  So the queue never runs two encodes into one file at once.
+
 ## Decision log
 
 * 2026-12-29, agent: normal mode, not orchestrated.  The plan has 2 milestones and one decision point.
@@ -152,6 +166,13 @@ The measurements of M1, on 2026-12-30, on the M2 Pro in Chrome 159.  The stems a
 * 2026-12-29, agent: a plan review found the `mul_add` loop, a biased song, and gaps in the memory and playback limits.  The code confirmed them, and the plan has them now.
 * 2026-12-30, maintainer: measure several encodes at once in any case, not only below a factor of 2.
 * 2026-12-30, agent: no new API for progress.  Reason: a count of the ended encodes gives "stem N of 6".
+
+* 2026-12-30, orchestrator: go for reads of 8 FLAC frames and for two encodes at once.  Three at once, `simd128` and the encoder settings are out.
+* 2026-12-30, orchestrator: one encode at once with a coarse main pointer, in a browser that cannot tell, and with samples in memory.
+* 2026-12-30, agent: each FLAC frame keeps its own write.  Reason: all the writes of six stems take 1.4 s, below the 5 % of the rule.
+* 2026-12-30, agent: the first encode stays in the stem worker, as before.  The second one has a stem worker with no `init`.  It starts only when a second encode waits, and an encode goes to it only once it listens.  If it does not start, the stem worker does all of them.
+* 2026-12-30, agent: the second worker ends after the last encode.  Reason: its memory is free again, about 2.5 MB of WebAssembly memory and its script.  It stays while any encode runs, so a caller that asks for the next encode at each end does not start it again.
+* 2026-12-30, agent: a separation and the Save menu change nothing.  A separation goes on in the stem worker beside the first encode, as before.  A save of the Save menu always goes to the stem worker, beside the encode there.  So three encodes can run at most, on a desktop.
 
 ## Outcomes and retrospective
 

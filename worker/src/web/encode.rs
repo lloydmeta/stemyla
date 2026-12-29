@@ -23,9 +23,8 @@
 //! extension of the page.
 //!
 //! A FLAC encode first reserves the length of its stream header with zeros,
-//! since the frame count is not known yet.  It then puts each frame as it
-//! is encoded, then the final header in place of the reserve.  It holds no
-//! list of encoded parts.
+//! since the frame count is not known yet.  It then puts each frame as it is
+//! encoded, then the final header in place of the reserve.  It holds no list of encoded parts.
 //!
 //! An ALAC encode writes an M4A with its head first (fast start): `ftyp`,
 //! `moov` and the `mdat` header.  The `m4a` crate gives the length of the
@@ -126,10 +125,14 @@ extern "C" {
 /// frames, 72 KB for each channel of floats.
 pub(super) const MP3_BLOCK: usize = 1152 * 16;
 
-/// Frames of each channel in one FLAC frame, and that a FLAC encode reads
-/// at a time.  RFC 9639's streamable subset allows 4,608 at 48 kHz or
-/// less, so every player reads the file.
+/// Frames of each channel in one FLAC frame.  RFC 9639's streamable subset
+/// allows 4,608 at 48 kHz or less, so every player reads the file.
 pub(super) const FLAC_BLOCK: usize = 4096;
+
+/// FLAC frames that an encode reads at a time.  Each read has a fixed cost,
+/// and reads of one frame took about a tenth of an encode.  The bytes of a
+/// read stay outside WebAssembly memory, which gets one frame at a time.
+pub(super) const FLAC_BATCH: usize = 8;
 
 /// Bytes of the header of a 16-bit stereo WAV that the page writes.
 const WAV_HEADER_BYTES: usize = 44;
@@ -227,12 +230,20 @@ impl Input {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), String> {
-        let n = left.len();
+        self.part(at, left.len())?.copy_to(0, left, right);
+        Ok(())
+    }
+
+    /// The `n` frames from `at`, held outside WebAssembly memory.
+    #[cfg_attr(mutants, mutants::skip)]
+    fn part(&self, at: usize, n: usize) -> Result<Part, String> {
         match self {
             Self::Arrays([l, r]) => {
                 let (start, end) = (at as u32, (at + n) as u32);
-                l.subarray(start, end).copy_to(left);
-                r.subarray(start, end).copy_to(right);
+                Ok(Part::Arrays([
+                    l.subarray(start, end),
+                    r.subarray(start, end),
+                ]))
             }
             Self::Wav { file, .. } => {
                 let byte =
@@ -247,11 +258,37 @@ impl Input {
                         WAV_FRAME_BYTES * n
                     ));
                 }
+                Ok(Part::Pcm(bytes))
+            }
+        }
+    }
+}
+
+/// Frames of an [`Input`], in JS arrays.
+enum Part {
+    Arrays([Float32Array; 2]),
+    /// The bytes of 16-bit stereo frames.
+    Pcm(Uint8Array),
+}
+
+impl Part {
+    /// Copies the frames from `at` of the part into `left` and `right`, which
+    /// have the same length.
+    #[cfg_attr(mutants, mutants::skip)]
+    fn copy_to(&self, at: usize, left: &mut [f32], right: &mut [f32]) {
+        let end = at + left.len();
+        match self {
+            Self::Arrays([l, r]) => {
+                l.subarray(at as u32, end as u32).copy_to(left);
+                r.subarray(at as u32, end as u32).copy_to(right);
+            }
+            Self::Pcm(bytes) => {
+                let byte = |frame: usize| (WAV_FRAME_BYTES * frame) as u32;
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "MEM-1: one block of the WAV file, not the song"
                 )]
-                let bytes = bytes.to_vec();
+                let bytes = bytes.subarray(byte(at), byte(end)).to_vec();
                 let sample = |k: usize| f32::from(i16::from_le_bytes([bytes[k], bytes[k + 1]]));
                 for (f, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
                     *l = sample(WAV_FRAME_BYTES * f) / 32768.0;
@@ -259,7 +296,6 @@ impl Input {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -656,9 +692,9 @@ async fn flac_blob(input: &Input, rate: u32) -> Result<Blob, String> {
 
 /// Encodes `input` as a 16-bit FLAC into `out`: a reserve of the stream
 /// header's length, each frame as soon as it is encoded, then the final
-/// stream header in place of the reserve.  It reads one FLAC frame of
-/// `input` at a time, so WebAssembly memory never holds the samples or the
-/// file (MEM-1, MEM-4).
+/// stream header in place of the reserve.  It reads [`FLAC_BATCH`] frames at
+/// a time, and WebAssembly memory holds one of them.  So it never holds the
+/// samples or the file (MEM-1, MEM-4).
 #[cfg_attr(mutants, mutants::skip)]
 async fn flac_into(input: &Input, rate: u32, out: &mut EncodeOut) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Debug| format!("FLAC encoder: {e:?}");
@@ -680,25 +716,32 @@ async fn flac_into(input: &Input, rate: u32, out: &mut EncodeOut) -> Result<(), 
     out.reserve(header_bytes).await?;
     let mut block = FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| fail(&e))?;
     let mut md5 = Context::new(16, 2);
+    let batch = FLAC_BATCH * FLAC_BLOCK;
     let (mut l, mut r) = (vec![0.0; FLAC_BLOCK], vec![0.0; FLAC_BLOCK]);
     let mut interleaved = Vec::with_capacity(2 * FLAC_BLOCK);
-    for (number, at) in (0..frames).step_by(FLAC_BLOCK).enumerate() {
-        let n = FLAC_BLOCK.min(frames - at);
-        input.read(at, &mut l[..n], &mut r[..n])?;
-        interleaved.clear();
-        for (a, b) in l[..n].iter().zip(&r[..n]) {
-            interleaved.push(pcm16(*a));
-            interleaved.push(pcm16(*b));
+    let mut number = 0;
+    for start in (0..frames).step_by(batch) {
+        let held = batch.min(frames - start);
+        let part = input.part(start, held)?;
+        for at in (0..held).step_by(FLAC_BLOCK) {
+            let n = FLAC_BLOCK.min(held - at);
+            part.copy_to(at, &mut l[..n], &mut r[..n]);
+            interleaved.clear();
+            for (a, b) in l[..n].iter().zip(&r[..n]) {
+                interleaved.push(pcm16(*a));
+                interleaved.push(pcm16(*b));
+            }
+            (&mut block, &mut md5)
+                .fill_interleaved(&interleaved)
+                .map_err(|e| fail(&e))?;
+            let frame = flacenc::encode_fixed_size_frame(&config, &block, number, &info)
+                .map_err(|e| fail(&e))?;
+            number += 1;
+            info.update_frame_info(&frame);
+            sink.clear();
+            frame.write(&mut sink).map_err(|e| fail(&e))?;
+            out.put(sink.as_slice()).await?;
         }
-        (&mut block, &mut md5)
-            .fill_interleaved(&interleaved)
-            .map_err(|e| fail(&e))?;
-        let frame = flacenc::encode_fixed_size_frame(&config, &block, number, &info)
-            .map_err(|e| fail(&e))?;
-        info.update_frame_info(&frame);
-        sink.clear();
-        frame.write(&mut sink).map_err(|e| fail(&e))?;
-        out.put(sink.as_slice()).await?;
     }
     info.set_md5_digest(&md5.md5_digest());
     // flacenc gives a short last block as the minimum, which RFC 9639 (8.2)
