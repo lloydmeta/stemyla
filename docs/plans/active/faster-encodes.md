@@ -1,0 +1,126 @@
+# Faster encodes of stems
+
+Make the encodes of an extension of the page (`app::extension::Host::encode`) faster, and the saves of the Save menu with them.  Branch: `faster-encodes`, one PR.
+
+## Purpose
+
+An extension of the page that encodes all six stems of a long song waits for minutes.  One measurement gave about 275 s for six FLAC stems of a 22-minute song, on an M2 Pro in Chrome 159.  That is about 46 s for each stem, or 29 times real time, with about 16 % of the CPU in use.  After this work, the same six encodes take at most half of that time, with the same samples.  One encode takes at most 1 MiB more memory than now, also on a phone.
+
+## Context and orientation
+
+The steps of one encode today:
+
+1. `app/src/encodes.rs` holds a queue.  One task (`run`) takes one order at a time.
+2. `write_wav` writes the lane as a 16-bit WAV to `saves/`, on the page's main thread.  It works in slices of 4 ms to 16 ms (`app/src/save_task.rs`), and the write worker writes the file.
+3. The page sends `Encode::Stored` to the one stem worker, and waits for its reply.  The worker does nothing for the encodes during step 2, and the page prepares nothing during step 4.
+4. `flac_into` in `worker/src/web/encode.rs` reads 4096 frames (16 KB) with `FileReaderSync`, encodes one FLAC frame, and awaits its write.  For 22 minutes, that is about 14,200 reads and as many writes.
+
+Facts of the build, read on 2026-12-29:
+
+* The wasm32 target of the pinned Rust does not turn on `simd128` (`rustc --print cfg`), and no file of the repo does.
+* The profile `web-release` keeps `opt-level` 3.  Then `app/index.html` runs `wasm-opt` with `z`, which optimises for size, on each of the four modules.
+* `flacenc` 0.5.1 has its own SIMD only on nightly Rust.  On stable, parts of it use arrays in the shape of SIMD lanes, which LLVM can turn into `simd128` code.
+* The autocorrelation of the LPC step has no such arrays (`weighted_auto_correlation_nosimd`).  Its inner loop calls `mul_add` for each sample and each lag.  wasm32 has no instruction for it, so each call is probably a call of a software `fma`.  `simd128` does not change that.
+* That gives about 180,000 calls for each FLAC frame (4096 samples, 11 lags at most, 4 channel forms), or 2.6 billion for each stem of 22 minutes.  So it is the first suspect.  An arm64 CPU has the instruction, so a native profile does not show the cost.
+* `flac_into` uses the default configuration of `flacenc`: LPC order 10 and the fixed predictors.  It always encodes the left, right, mid and side forms.  The stereo settings filter only the last choice, so they save no time.
+
+The stem files of a session are 16-bit WAVs too (decision 0016).  So step 2 copies data that browser storage often holds already.  The worker takes a WAV only from `saves/`, and removes it at the end.  A read of the stem file itself would change what a message may ask, so it needs the maintainer's choice.
+
+## Decisions for the maintainer
+
+None is open before M1.  M1 brings one of these only if the numbers support it:
+
+* A new or changed dependency, such as another FLAC encoder, or `flacenc` with a product and a sum in place of `mul_add`.
+* A change of the wire format or of its meaning, such as an encode straight from the stem file.
+* A loss of old browsers.  A module with `simd128` does not start in a browser without it, such as Safari before 16.4 ([WebKit](https://webkit.org/blog/13966/webkit-features-in-safari-16-4/)).  A flag in Cargo's config reaches the app and its three workers.  M1 finds out if the flag can stay on the stem worker, and if Trunk's `wasm-opt` accepts the module.
+
+## Plan of work
+
+### M1: measure, then choose
+
+The measurement code is not committed.  It is a patch in a detached worktree in a scratch folder, `<scratch>`, with its own `target/`.
+
+The song has six stems of real music that the app separated, repeated to 22 minutes.  They are planted as a session of 16-bit WAV files, and stay out of the repo (ASSET-1).  The `synth` demo song does not fit: it has five stems, one with no side channel, and digital silence, which the encoder skips.  A song of 3 minutes checks that the time grows with the length.
+
+1. The split.
+   * A `performance.now()` around each part adds up the time of the reads, the conversion with the MD5, the encoder, the frame writer and the output writes.  The run logs the cost of the clock and its smallest step.
+   * A run with no inner clocks shows that the clocks do not change the total.
+   * A CPU profile in Chrome, of a build that keeps the function names, splits the encoder.  A run with `use_lpc` off checks the cost of the LPC step.
+   * The page logs the time of `write_wav` and its longest slice.
+2. The single encode.  Each change alone against the base, then the best ones together:
+   * `wasm-opt` with `3` in place of `z`, for the stem worker;
+   * `simd128`;
+   * reads and writes of 4 and 16 FLAC frames.  Each write stays a whole array (MEM-5);
+   * a read of the WAV through a sync access handle, in place of `FileReaderSync`;
+   * `flacenc`: LPC order 8 and 6, and no fixed predictors;
+   * a scratch copy of `flacenc` with a product and a sum in place of `mul_add`, to know what that is worth.
+3. The queue, from the simplest change up:
+   * the page writes the next WAV while the worker encodes the last one, with no more workers;
+   * two and three workers, only if the parts before do not give a factor of 2.
+4. For each case: the time of six stems, the CPU use, the size of the files, the size of the module, and the WebAssembly memory of each worker.  An AAC and an MP3 encode run once on the base and once on the choice.
+
+Method: Chrome 159 on the M2 Pro, with no other heavy work.  The base and the head alternate (base, head, head, base), and each figure is a median with its spread.  A gain counts only when it is more than the spread.  An encoder-only module in Node, which has V8 too, sorts the cases of the encoder first.  Chrome confirms the chosen ones.
+
+The rule of the choice: take the simplest set that gives at least a factor of 2.  A change of build settings is simpler than a change of a loop, which is simpler than a change of the queue.  More workers come last.  Leave out a change that gives less than 5 %.
+
+The risks that the choice must answer:
+
+* The next WAV with no more workers: a song in memory then keeps the samples of a lane while another one encodes (MEM-4).  The rule there stays one order at a time, so it needs no phone detection.
+* More workers: `Encoder` keeps one waiting encode, so a second one replaces it.  The page answers `alive` with `Init`, which loads a stored model and opens the GPU, so an encode worker must not get it.  The page has no phone detection.  All WAVs go through one write worker, which the saves use too.
+* A build setting: it changes the CPU part of a separation too, so the perf gate must run.
+
+Acceptance: the tables are in "Surprises and discoveries", and the choice is in the Decision log.  The parts of the split add up to at least 90 % of the time of an encode.
+
+### M2: the choice, in the app
+
+Implement the choice, each part as its own commit, with a test that fails first on an assert.  Which tests apply depends on the choice:
+
+* A build setting: a check over the built module, such as "the stem worker's module has a SIMD instruction".
+* A batch of reads or writes: the present tests of whole arrays and of flat memory, with the new sizes.
+* The queue: tests with a fake worker.  They show the most encodes at once, an answer for each call, and that a failed or dropped encode does not stop another one.  They also show one order at a time for a song with samples in memory.  With more workers, they show one encode at a time on a phone.
+
+Acceptance, on the M2 Pro in Chrome, each against `main` in the same session:
+
+| Figure | Limit |
+| - | - |
+| Time of six FLAC stems of 22 minutes | at most 50 % of `main` |
+| Time of an MP3 and of an AAC encode | at most 105 % of `main` |
+| Size of the FLAC files, in total | at most 101 % of `main` |
+| Growth of WebAssembly memory in one FLAC encode of 22 minutes | at most 1 MiB more than of 1 minute, and at most 1 MiB more than on `main` |
+| Memory with more than one encode, on a desktop | at most 100 MB more than `main`, for all workers |
+| Encodes at once on a phone, or with samples in memory | 1 |
+| Longest slice of the page's task | at most 35 ms (the present bound of `e2e save`) |
+| Underruns while a stored song plays during the six encodes | 0 |
+
+Each FLAC decodes to the same samples as its WAV, bit for bit.
+
+## Validation and acceptance
+
+* `cargo run -p xtask -- check --tier push`.  With a new build setting, `STEMYLA_PERF_WEIGHTS` must name the model, so that the perf gate runs.
+* `cargo run -p xtask -- web-test` and `cargo run -p xtask -- e2e save`, in Chrome.  In Safari too, if the screen is unlocked.
+* The table of M2, from one session.
+* Review rounds until the stop rule of decision 0024 holds.
+
+## Idempotence and recovery
+
+Each step can run again.  Each part of the choice is its own commit, so `git revert` removes one part.  To remove the measurement, run `git worktree remove` on the worktree in `<scratch>`.
+
+## Progress
+
+* [ ] M1: measure, then choose.
+* [ ] M2: the choice, in the app.
+
+## Surprises and discoveries
+
+None yet.
+
+## Decision log
+
+* 2026-12-29, agent: normal mode, not orchestrated.  The plan has 2 milestones and one decision point.
+* 2026-12-29, agent: the measurement code stays out of the repo.  Reason: a new `e2e` scenario for one comparison is more machinery than the question needs.
+
+* 2026-12-29, agent: a plan review found the `mul_add` loop, a biased song, and gaps in the memory and playback limits.  The code confirmed them, and the plan has them now.
+
+## Outcomes and retrospective
+
+To be filled in at the end.
