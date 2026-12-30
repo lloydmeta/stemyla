@@ -12,9 +12,6 @@ export async function cache_file(name) {
   try { return await (await root.getFileHandle(name)).getFile(); }
   catch (e) { if (e.name === "NotFoundError") return null; throw e; }
 }
-export function blob_range(blob, start, end) {
-  return new Uint8Array(new FileReaderSync().readAsArrayBuffer(blob.slice(start, end)));
-}
 let queue_tail = Promise.resolve();
 export function queue_turn() {
   let release;

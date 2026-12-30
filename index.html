@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <!-- Trunk sets href to the public URL (a build's own folder when published), so relative URLs such as the worker's resolve there. -->
-  <base href="/stemyla/v/a050708ad264/" />
+  <base href="/stemyla/v/e96416864462/" />
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- Search and share tags.  `xtask brand` draws the icons and og.png into assets/.  `xtask publish` puts og.png at the site's root.  The test `the_head_tags_agree` keeps each repeated value equal. -->
   <title>Stemyla: split any song into stems in your browser</title>
@@ -30,9 +30,9 @@
   
   
 <script type="module">
-import init, * as bindings from '/stemyla/v/a050708ad264/app.js';
+import init, * as bindings from '/stemyla/v/e96416864462/app.js';
 
-const wasm = await init({ module_or_path: '/stemyla/v/a050708ad264/app_bg.wasm' });
+const wasm = await init({ module_or_path: '/stemyla/v/e96416864462/app_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -46,6 +46,8 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
   <!-- Decode worker: decodes a stored song in blocks into browser storage (decoder/, decision 0019). -->
   
   <!-- Write worker: writes the page's song-sized files through sync access handles (writer/, TD-103). -->
+  
+  <!-- Encode worker: encodes a stem or a mix for a save, with an `fma` of its own (encoder/, decision 0039). -->
   
   <!-- Safari puts Web Audio in the "ambient" audio session by default, which
        Silent Mode on an iPhone mutes.  "playback" plays through it, as media
@@ -89,7 +91,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
     html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1b1b; }
     canvas { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   </style>
-<link rel="modulepreload" href="/stemyla/v/a050708ad264/app.js" crossorigin="anonymous"><link rel="preload" href="/stemyla/v/a050708ad264/app_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="/stemyla/v/e96416864462/app.js" crossorigin="anonymous"><link rel="preload" href="/stemyla/v/e96416864462/app_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="stem_explorer"></canvas>
 </body>
