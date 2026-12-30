@@ -205,6 +205,7 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
   * [x] 2026-12-30: a plan review with one blocker, nine should-fix and four nits.  The plan has the fixes.
   * [x] 2026-12-30: steps 1 to 3.  Each new test fails when the code that it covers is broken.
   * [x] 2026-12-30: step 4, the measurements.
+  * [x] 2026-12-30: review round 1.  One blocker: `web-test` left out the browser tests of the encode messages.  Fixed in `3d90eba`.
   * [ ] The checks on the final code, and the review rounds.
 
 ## Surprises and discoveries
@@ -263,6 +264,7 @@ M3 against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stems of 22 
 | MP3 after a separation, Chrome 159 | 90.7 s | 90.6 s |
 | FLAC, Safari 27.3.1 | 242.3 s, 262.5 s | 41.2 s, 47.8 s |
 | FLAC while a song plays, Safari 27.3.1 | 322.7 s | 48.2 s |
+| AAC, Safari 27.3.1 | 112.5 s, 114.2 s | 100.6 s, 100.6 s |
 
 * The player had no underrun and no missed frame in the four cases with playback.
 
@@ -282,6 +284,9 @@ M3 against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stems of 22 
 
 * With no network, in Chrome: a separation of 6 minutes, then the server stops, then six stems as FLAC, as MP3, as AAC and as FLAC again.  All 24 encodes ended well.  The second worker cannot start then, so one encode runs at once.  Six FLAC stems took 5.2 s, and 10.0 s on `main`.  After the MP3s the old worker stays, since the new one cannot start.
 * After a reload that shows a kept song, an encode of an extension with no network fails, on `main` too.  It writes a WAV first, and the write worker starts only at the first write.
+* After the fixes of review round 1, the Chrome runs gave the same: 25.5 s for FLAC, 26.2 s for FLAC while a song plays, and 27.7 s for AAC.  The FLACs and the AACs have the same bytes as before the fixes.  The 24 encodes with no network ended well again.  After an MP3, the next encode started in a new worker with 1.2 MB.
+* In Safari 27.3.1 too, the 24 encodes with no network ended well: FLAC, MP3, AAC and FLAC of six stems of 6 minutes, after a separation.
+* `web-test` in Chrome ran 773 tests before the fixes of review round 1, and 787 after them.  The 14 more are the 13 of `protocol/tests/encode.rs` and one new test.
 * A test found no gap when the page swapped the workers after an MP3 before the new one listened.  The test now has a save in that time, and fails then.
 
 ## Decision log
