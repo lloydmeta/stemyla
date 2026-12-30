@@ -197,16 +197,20 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 ## Progress
 
 * [x] 2026-12-30: M1, measured.
-* [ ] M2: the choice, in the app.
+* [x] 2026-12-30: M2, the choice, in the app.
   * [x] 2026-12-30: reads of 8 FLAC frames, and two encodes at once.  Their native and browser tests failed first on an assert, and pass.
   * [x] 2026-12-30: the plain `fma` as a diff on the stem worker, with a check of the built module.  M3 puts it in the encode worker.
   * [x] 2026-12-30: `web-test`, `e2e save` and `e2e flac` pass in Chrome.  The tables of Chrome and Safari are below.
-* [ ] M3: a worker crate of its own for the encodes.
+* [x] 2026-12-30: M3, a worker crate of its own for the encodes.
   * [x] 2026-12-30: a plan review with one blocker, nine should-fix and four nits.  The plan has the fixes.
   * [x] 2026-12-30: steps 1 to 3.  Each new test fails when the code that it covers is broken.
   * [x] 2026-12-30: step 4, the measurements.
   * [x] 2026-12-30: review round 1.  One blocker: `web-test` left out the browser tests of the encode messages.  Fixed in `3d90eba`.
-  * [ ] The checks on the final code, and the review rounds.
+  * [x] 2026-12-30: review round 2.  Three should-fix: a missing test and two wrong doc texts.  Fixed in `43958e7`.
+  * [x] 2026-12-30: review round 3.  Two should-fix, in docs.  Fixed in `e8eab9f`.
+  * [x] 2026-12-30: review round 4.  One should-fix: a rule was wrong about the missing fields of an encode message.  Fixed in `983d0e3`.
+  * [x] 2026-12-30: review round 5, the last one.  One should-fix that is on `main` too, with no effect on later work, and three nits.  They are reported, not fixed (`docs/reviews/faster-encodes.md`).
+  * [x] 2026-12-30: the checks on the final code (`983d0e3`).  Tier `push` passes.  `web-test` passes in Chrome and in Safari, 787 tests each.  Its log does not say which tests skipped.  `e2e save`, `flac`, `weights` and `memory-budget` pass in Chrome.  The 48 hashes of the stems are those of `main`.  The tab total is 761 MB of 943 MB.
 
 ## Surprises and discoveries
 
@@ -313,4 +317,11 @@ M3 against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stems of 22 
 
 ## Outcomes and retrospective
 
-To be filled in at the end.
+The aim is met.  Six FLAC stems of a 22-minute song take 25 s in place of 159 s in Chrome, and 41 to 48 s in place of 242 to 262 s in Safari.
+
+* AAC gains 45 % in Chrome, but only about 11 % in Safari.  The cause in Safari is not known.
+* An MP3 takes as long as before.  After a separation, it holds 85 MB more in the workers than on `main` (TD-59).  This was measured on a Mac, not on a phone.
+* No run was on a phone.
+* The cause was one software function, `fma`, and not the reads or the lack of SIMD.  The first measurement, with a split of the time, showed that.
+* A move of code to a new crate also moves its tests.  The runner did not know the new test file, so 13 tests ran nowhere until review round 1.  A test now fails in that case.
+* What stays open: the write worker loads at its first write (TD-134).

@@ -877,7 +877,7 @@ The measures:
 
 A FLAC or WAV save holds no file.  M10 of `plans/completed/stream-from-storage.md` counts this memory in its budget.
 
-This memory also costs time.  An MP3 encode of an extension of the page runs alone, where two FLAC or AAC encodes run at once.  On 2026-12-30 in Chrome, six MP3s of 22 minutes at 256 kbps took 100.0 s one at a time, and 52.8 s two at once.  Two at once held 134 MB more, over the limit of 100 MB of `plans/active/faster-encodes.md`.  With a fix of this entry, two can run at once.
+This memory also costs time.  An MP3 encode of an extension of the page runs alone, where two FLAC or AAC encodes run at once.  On 2026-12-30 in Chrome, six MP3s of 22 minutes at 256 kbps took 100.0 s one at a time, and 52.8 s two at once.  Two at once held 134 MB more, over the limit of 100 MB of `plans/completed/faster-encodes.md`.  With a fix of this entry, two can run at once.
 
 * Fix: a switch for the bit reservoir in `rusty_mp3`, upstream, or another MP3 encoder that gives each frame as it encodes it.  A rate of 320 kbps turns the reservoir off, but it changes the files, which is the maintainer's choice.  Until then, `a_stored_mp3_holds_at_most_four_times_its_file` keeps the peak under 4 times the MP3 plus 1 MiB.
 

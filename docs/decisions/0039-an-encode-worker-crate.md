@@ -2,7 +2,7 @@
 
 Status: accepted (2026-12-30, by the maintainer)
 
-The maintainer chose the plain `fma`, and then the crate for it, on 2026-12-30 (`plans/active/faster-encodes.md`, "Decision log").
+The maintainer chose the plain `fma`, and then the crate for it, on 2026-12-30 (`plans/completed/faster-encodes.md`, "Decision log").
 
 ## Context
 
