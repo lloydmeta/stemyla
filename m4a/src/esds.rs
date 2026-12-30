@@ -159,7 +159,7 @@ const GA_TYPES: [u32; 12] = [1, 2, 3, 4, 6, 7, 17, 19, 20, 21, 22, 23];
 ///
 /// This is a second reader beside `engine::aac_config`, which is
 /// `pub(crate)`.  `engine` takes `m4a` only as a dev-dependency, so
-/// `stem-worker` cannot use the reader of `engine` (LAYER-1).
+/// `encode-worker` cannot use the reader of `engine` (LAYER-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AacConfig {
     /// The object type that the config gives first: 2 is AAC-LC, and 5

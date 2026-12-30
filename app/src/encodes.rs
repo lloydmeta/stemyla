@@ -15,11 +15,13 @@
 //! hidden tab encodes too.  An encode can run beside a separation.
 //!
 //! The first worker starts when a song shows ([`Encodes::prepare`]).  So its
-//! script is in memory before the first save, which then works with no
-//! network too.  The worker stays, but an MP3 leaves its memory in it (TD-59).
+//! script is in memory before the first save, which needs no network for it.
+//! The write worker is another matter: it loads at the first write (TD-134).
+//! The encode worker stays, but an MP3 leaves its memory in it (TD-59).
 //! So after an MP3, a new worker takes its place, once nothing encodes or
-//! waits.  The old one ends when the new one listens, never before.  A worker
-//! that ended by itself has no successor until the next encode.
+//! waits.  The old one ends when the new one listens, never before.  If the
+//! new one does not start, the page tries again after the next encode.  A
+//! worker that ended by itself has no successor until the next encode.
 //!
 //! An order holds its lane until the WAV is written, and guards its session
 //! until the encode ends.  So the encode goes on when another song opens, and
@@ -309,7 +311,7 @@ fn replace_first(q: &mut Queue, queue: &Rc<RefCell<Queue>>) {
     }
     if let Some(next) = q.next.take_if(|next| next.encoder().is_alive()) {
         q.first = Some(next);
-    } else if q.next.is_none() && first.take_had_mp3() {
+    } else if q.next.is_none() && first.take_wants_new() {
         match start_worker(q, queue) {
             Ok(next) => q.next = Some(next),
             Err(why) => log::warn!("encoder: no new worker after an MP3: {why}"),

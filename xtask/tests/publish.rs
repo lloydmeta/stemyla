@@ -870,15 +870,19 @@ fn checks_the_build() {
         "the write worker's loader is needed: {missing:?}"
     );
     std::fs::write(build.join("write-worker_loader.js"), "x").unwrap();
-    std::fs::remove_file(build.join("encode-worker_bg.wasm")).unwrap();
-    let missing = check_build(&build, &url).err().map(|e| e.to_string());
-    assert!(
-        missing
-            .as_deref()
-            .is_some_and(|e| e.contains("encode-worker_bg.wasm")),
-        "the encode worker's module is needed: {missing:?}"
-    );
-    std::fs::write(build.join("encode-worker_bg.wasm"), "x").unwrap();
+    for f in [
+        "encode-worker.js",
+        "encode-worker_bg.wasm",
+        "encode-worker_loader.js",
+    ] {
+        std::fs::remove_file(build.join(f)).unwrap();
+        let missing = check_build(&build, &url).err().map(|e| e.to_string());
+        assert!(
+            missing.as_deref().is_some_and(|e| e.contains(f)),
+            "{f} is needed: {missing:?}"
+        );
+        std::fs::write(build.join(f), "x").unwrap();
+    }
     for f in brand::FILES {
         std::fs::remove_file(build.join(f)).unwrap();
         let missing = check_build(&build, &url).err().map(|e| e.to_string());

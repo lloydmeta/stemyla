@@ -428,19 +428,25 @@ fn a_hand_written_request_is_read() {
 
 #[wasm_bindgen_test]
 fn the_other_replies_arrive_intact() {
-    for path in [None, Some("encodes/bass.flac")] {
+    for (name, path) in [
+        (None, None),
+        (Some("bass"), None),
+        (Some("bass"), Some("encodes/bass.flac")),
+    ] {
         match reply_trip(&EncodeReply::Error {
             of: "flac".into(),
             text: "refused".into(),
+            name: name.map(String::from),
             path: path.map(String::from),
         }) {
             EncodeReply::Error {
                 of,
                 text,
+                name: got_name,
                 path: got,
             } => {
                 assert_eq!((of.as_str(), text.as_str()), ("flac", "refused"));
-                assert_eq!(got.as_deref(), path);
+                assert_eq!((got_name.as_deref(), got.as_deref()), (name, path));
             }
             other => panic!("{other:?}"),
         }

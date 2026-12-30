@@ -25,4 +25,5 @@ Option b): `encode-worker`, in `encoder/`, with all four encoders.  The plain `f
 
 * `f64::mul_add` rounds twice in the encode worker, also in each crate that it uses.  Today only `flacenc` calls it.
 * The bytes of a FLAC can differ from before, and each FLAC stays lossless.
+* An MP3 after a separation no longer uses the memory of the stem worker again, so the two add up (TD-59).  For MP3s of 22 minutes, the workers held 221 MB in place of 136 MB on 2026-12-30, until the MP3s ended.  After them, a new encode worker holds 1.2 MB, where the 136 MB stayed before.
 * `only_the_built_encode_worker_has_the_fast_fma` reads the built modules.  It fails when the encode worker does not export the function, or when the stem worker does.

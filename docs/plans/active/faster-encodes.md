@@ -32,8 +32,9 @@ None is open before M1.  M1 brings one of these only if the numbers support it:
 
 * A new or changed dependency, such as another FLAC encoder, or `flacenc` with a product and a sum in place of `mul_add`.
 * A change of the wire format or of its meaning, such as an encode straight from the stem file.
-* 2026-12-30: the maintainer chose the plain `fma`, and then a worker crate of its own for the encodes (M3).
 * A loss of old browsers.  A module with `simd128` does not start in a browser without it, such as Safari before 16.4 ([WebKit](https://webkit.org/blog/13966/webkit-features-in-safari-16-4/)).  A flag in Cargo's config reaches the app and its three workers.  M1 finds out if the flag can stay on the stem worker, and if Trunk's `wasm-opt` accepts the module.
+
+On 2026-12-30, the maintainer chose the plain `fma`, and then a worker crate of its own for the encodes (M3).
 
 ## Plan of work
 
@@ -195,7 +196,7 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 
 ## Progress
 
-* [x] 2026-12-30: M1, measured.  The maintainer has not chosen yet.
+* [x] 2026-12-30: M1, measured.
 * [ ] M2: the choice, in the app.
   * [x] 2026-12-30: reads of 8 FLAC frames, and two encodes at once.  Their native and browser tests failed first on an assert, and pass.
   * [x] 2026-12-30: the plain `fma` as a diff on the stem worker, with a check of the built module.  M3 puts it in the encode worker.

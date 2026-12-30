@@ -75,6 +75,9 @@ pub(crate) struct Encoder {
     stopped: Cell<bool>,
     /// An MP3 went to the worker, which keeps the memory of it (TD-59).
     had_mp3: Cell<bool>,
+    /// An encode went to the worker after or with an MP3, and no new worker
+    /// started since then.
+    wants_new: Cell<bool>,
     /// The encodes with their transfer lists, until the worker is alive.
     held: RefCell<Vec<(js_sys::Object, js_sys::Array)>>,
     /// The encode of an extension.  Each worker has one at a time.
@@ -120,9 +123,11 @@ impl Encoder {
         !self.saves.borrow().is_empty()
     }
 
-    /// Whether an MP3 went to the worker since the last call.
-    pub(crate) fn take_had_mp3(&self) -> bool {
-        self.had_mp3.take()
+    /// Whether a new worker is due since the last call: the worker had an
+    /// MP3, and an encode went to it.  So a new worker that does not start
+    /// gives no loop of starts.  The page tries again after the next encode.
+    pub(crate) fn take_wants_new(&self) -> bool {
+        self.wants_new.take()
     }
 
     /// Posts `request`, a stored encode into `out`, once the worker is
@@ -160,6 +165,7 @@ impl Encoder {
         if matches!(request, EncodeRequest::Mp3 { .. }) {
             self.had_mp3.set(true);
         }
+        self.wants_new.set(self.had_mp3.get());
         let (message, transfer) = request.to_js();
         if !self.alive.get() {
             self.held.borrow_mut().push((message, transfer));
@@ -188,11 +194,20 @@ impl Encoder {
             EncodeReply::Alive => self.set_alive(),
             // At once: a hidden tab runs no egui frame.
             EncodeReply::Log(text) => log::info!("encoder: {text}"),
-            EncodeReply::Error { of, text, path } => {
+            EncodeReply::Error {
+                of,
+                text,
+                name,
+                path,
+            } => {
                 if self.end_waiting(path.as_deref(), || Err(text.clone())) {
                     return;
                 }
-                let save = self.take_save(|save| save.kind == of && save.out == path);
+                // Two saves with no file can encode at once, and the later one
+                // can fail first.  So the name counts too.
+                let named = |save: &Save| name.as_ref().is_none_or(|name| save.name == *name);
+                let save =
+                    self.take_save(|save| save.kind == of && save.out == path && named(save));
                 self.events.push(SaveEvent::Refused {
                     kind: of,
                     text,
@@ -294,6 +309,7 @@ impl EncodeWorker {
             alive: Cell::new(false),
             stopped: Cell::new(false),
             had_mp3: Cell::new(false),
+            wants_new: Cell::new(false),
             held: RefCell::default(),
             waiting: RefCell::default(),
             saves: RefCell::default(),
@@ -505,6 +521,46 @@ mod tests {
         assert_eq!(transfer.length(), 2, "MEM-2: both channels are transferred");
         assert!(Object::is(&transfer.get(0), &left.buffer()));
         assert!(Object::is(&transfer.get(1), &right.buffer()));
+    }
+
+    /// The worker runs two AAC encodes of arrays at once, and the later one
+    /// can fail first.  Its refusal takes its own save, not the oldest one.
+    #[wasm_bindgen_test]
+    fn a_refusal_takes_the_save_that_it_names() {
+        let (worker, events, _) = worker();
+        give(&worker, &EncodeReply::Alive);
+        for name in ["bass", "drums"] {
+            let request = EncodeRequest::Aac {
+                name: Some(name.into()),
+                source: arrays(),
+            };
+            worker.encoder().save(&request, save(name, &request));
+        }
+        give(
+            &worker,
+            &EncodeReply::Error {
+                of: "aac".into(),
+                text: "no encoder".into(),
+                name: Some("drums".into()),
+                path: None,
+            },
+        );
+        let refused = events.take().into_iter().map(|event| match event {
+            SaveEvent::Refused { save, .. } => save.map(|save| save.name),
+            _ => panic!("no refusal"),
+        });
+        let refused: Vec<_> = refused.collect();
+        let bytes = js_sys::Array::of1(&Uint8Array::from(&b"ftyp"[..]));
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&bytes).expect("a blob");
+        give(
+            &worker,
+            &EncodeReply::Aac {
+                name: "bass".into(),
+                file: Encoded::Blob(blob),
+            },
+        );
+        assert_eq!(refused, [Some("drums".to_string())]);
+        assert!(!worker.encoder().has_saves(), "no save stays");
     }
 
     /// D5 of M8: a stored encode names its files and transfers nothing.

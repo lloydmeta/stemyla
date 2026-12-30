@@ -477,7 +477,8 @@ impl From<String> for Failure {
 
 /// Encodes one stem or mix (`{type: "mp3"}`, `{type: "flac"}`,
 /// `{type: "alac"}` or `{type: "aac"}`) and replies with its file.  An error is a malformed
-/// request, or a failed encode on the memory path, for an `error` reply.
+/// request, or a failed encode on the memory path, for an
+/// `encode-error` reply.
 #[cfg_attr(mutants, mutants::skip)]
 pub(super) async fn encode(
     codec: Codec,

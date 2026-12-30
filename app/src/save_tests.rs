@@ -1259,9 +1259,12 @@ async fn a_new_worker_takes_the_place_of_one_that_encoded_an_mp3() {
     sv_sleep(20).await;
     let after_it_failed = (is_old(&app), next(&app).is_none());
 
-    save_mp3(&mut app, &worker).await;
+    // The next save tries again, also when it is no MP3.
+    let (flac, name) = posted_flac(&mut app, &worker).await;
+    let file = Encoded::Stored { path: flac };
+    reply(&mut app, EncodeReply::Flac { name, file });
     sv_sleep(20).await;
-    let new = next(&app).expect("a new worker");
+    let new = next(&app).expect("a new worker after the next save");
     FakeWorker::of(&new);
     let (flac, name) = posted_flac(&mut app, &worker).await;
     let file = Encoded::Stored { path: flac };
@@ -1699,6 +1702,7 @@ async fn an_m4a_encode_error_names_m4a_encoding() {
         EncodeReply::Error {
             of: stem_protocol::encode::kind::ALAC.into(),
             text: "ALAC encoder: the stem has no samples".into(),
+            name: None,
             path: None,
         },
     );
@@ -1790,6 +1794,7 @@ async fn an_aac_encode_error_names_aac_encoding() {
         EncodeReply::Error {
             of: stem_protocol::encode::kind::AAC.into(),
             text: "AAC encoder: this browser has no AAC encoder".into(),
+            name: None,
             path: None,
         },
     );

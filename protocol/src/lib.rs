@@ -2,8 +2,9 @@
 //! for both sides.  On the wire each is a plain JS object whose `type`
 //! names it; the e2e scenarios in `xtask/src/e2e.rs` also post requests by
 //! hand, so the format stays as it is.  The messages between the page and
-//! its decode worker are in [`decode`], and those between the page and its
-//! write worker in [`write`].  [`peaks`] has the peak columns of a lane,
+//! its decode worker are in [`decode`], those between the page and its
+//! write worker in [`write`], and those between the page and its encode
+//! worker in [`encode`].  [`peaks`] has the peak columns of a lane,
 //! which the stem worker and the page make with one code.  [`pcm16`] and
 //! `browser` have the other small code that the workers share.
 //!
@@ -1072,6 +1073,14 @@ fn stereo(msg: &JsValue) -> Result<(Float32Array, Float32Array), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rounded to the nearest, and clipped at each end of the 16 bits.
+    #[test]
+    fn pcm16_rounds_and_clips() {
+        let samples = [0.0, 0.5, -0.5, 0.6 / 32768.0, 1.0, -1.0, 1.5, -1.5];
+        let want = [0, 16384, -16384, 1, 32767, -32768, 32767, -32768];
+        assert_eq!(samples.map(pcm16), want);
+    }
 
     /// Each reply's `type`.
     #[test]

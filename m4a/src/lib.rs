@@ -7,7 +7,7 @@
 //! fields.
 //!
 //! This crate makes bytes only.  It does no input or output.  The caller
-//! writes the bytes, as `stem-worker` does for FLAC.
+//! writes the bytes, as `encode-worker` does for FLAC.
 //!
 //! The crate is Apache-2.0 only, because its ALAC encoder is a port of
 //! Apple's ALAC reference (decision 0029).

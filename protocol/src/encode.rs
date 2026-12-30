@@ -38,9 +38,10 @@
 //! Replies ([`EncodeReply`], worker to page):
 //! * `{type: "encode-alive"}` once the worker listens.
 //! * `{type: "encode-log", text}`: a line for the console of the page.
-//! * `{type: "encode-error", of, text, path?}`: the request of type `of`
-//!   failed.  `path` is the `out` of a stored encode that the worker
-//!   refused, so the page knows which encode it was.
+//! * `{type: "encode-error", of, text, name?, path?}`: the request of type
+//!   `of` failed.  `name` is the name of the request, and `path` is the
+//!   `out` of a stored encode that the worker refused.  So the page knows
+//!   which encode it was.
 //! * `{type: "mp3", name, bytes}` (buffer transferred).
 //! * `{type: "flac", "alac" or "aac", name, file: Blob}`: a `Blob` crosses
 //!   as a reference, so the file is not copied.
@@ -211,11 +212,13 @@ pub enum EncodeRequest {
 pub enum EncodeReply {
     Alive,
     Log(String),
-    /// The request of type `of` failed.  `path` is the `out` of a stored
-    /// encode that the worker refused.  The worker removed nothing.
+    /// The request of type `of` failed.  `name` is its name, and `path` is
+    /// the `out` of a stored encode that the worker refused.  The worker
+    /// removed nothing.
     Error {
         of: String,
         text: String,
+        name: Option<String>,
         path: Option<String>,
     },
     Mp3 {
@@ -240,6 +243,12 @@ pub enum EncodeReply {
 /// its refusal names.
 pub fn out_of(msg: &JsValue) -> Option<String> {
     string(msg, field::OUT)
+}
+
+/// The `name` of a request, also of one that cannot be read.  A refusal has
+/// it, since the encodes on the memory path have no `out`.
+pub fn name_of(msg: &JsValue) -> Option<String> {
+    string(msg, field::NAME)
 }
 
 impl EncodeRequest {
@@ -341,9 +350,17 @@ impl EncodeReply {
         match self {
             Self::Alive => {}
             Self::Log(text) => set(&o, field::TEXT, text.as_str()),
-            Self::Error { of, text, path } => {
+            Self::Error {
+                of,
+                text,
+                name,
+                path,
+            } => {
                 set(&o, field::OF, of.as_str());
                 set(&o, field::TEXT, text.as_str());
+                if let Some(name) = name {
+                    set(&o, field::NAME, name.as_str());
+                }
                 if let Some(path) = path {
                     set(&o, field::PATH, path.as_str());
                 }
@@ -388,6 +405,7 @@ impl EncodeReply {
             kind::ERROR => Self::Error {
                 of: string(msg, field::OF).unwrap_or_default(),
                 text: text(),
+                name: string(msg, field::NAME),
                 path: string(msg, field::PATH),
             },
             kind::MP3 => Self::Mp3 {
@@ -554,6 +572,7 @@ mod tests {
             EncodeReply::Error {
                 of: kind::FLAC.into(),
                 text: text(),
+                name: None,
                 path: None,
             },
         ]

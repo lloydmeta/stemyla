@@ -861,6 +861,7 @@ struct EncodeFailure {
 /// The label of an encode of the request `kind` on the status line, as in
 /// "AAC encoding failed: ...".
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 fn encoding_label(kind: &str) -> &'static str {
     match kind {
         stem_protocol::encode::kind::MP3 => "MP3 encoding",
@@ -6351,7 +6352,7 @@ impl StemApp {
     }
 
     /// All of a reset before `reset::run`: the dialog shows its progress,
-    /// playback stops, and both workers end, so `store::close` waits for no
+    /// playback stops, and the workers end, so `store::close` waits for no
     /// decode (D9).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]

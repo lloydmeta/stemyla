@@ -124,7 +124,7 @@ const CRATE_RUNS: [(&str, &[&str]); 7] = [
     ("decode-worker", &["--lib"]),
     ("write-worker", &["--lib"]),
     ("encode-worker", &["--lib"]),
-    ("stem-protocol", &["--test", "web"]),
+    ("stem-protocol", &["--test", "web", "--test", "encode"]),
     ("engine", &["--lib"]),
 ];
 
@@ -731,6 +731,58 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             env_of(&cmd, "SAFARIDRIVER").as_deref(),
             Some("/usr/bin/safaridriver")
         );
+    }
+
+    /// VERIFY-1: a crate or a test file that no crate run names has browser
+    /// tests that run nowhere, and nothing else fails.
+    #[test]
+    fn each_file_with_a_browser_test_is_in_a_crate_run() {
+        let attribute = "#[wasm_bindgen_test]";
+        let root = crate::workspace_root();
+        let mut found = 0;
+        let mut not_run = Vec::new();
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let folder = entry.unwrap().path();
+            let Ok(manifest) = std::fs::read_to_string(folder.join("Cargo.toml")) else {
+                continue;
+            };
+            let Some(package) = manifest.lines().find_map(|l| l.strip_prefix("name = ")) else {
+                continue;
+            };
+            let package = package.trim_matches('"');
+            // A native tool, which names the attribute in its own texts.
+            if package == "xtask" {
+                continue;
+            }
+            let run = CRATE_RUNS.iter().find(|(name, _)| *name == package);
+            let targets = run.map_or(&[][..], |(_, targets)| *targets);
+            let mut folders = vec![folder.join("src"), folder.join("tests")];
+            while let Some(next) = folders.pop() {
+                for file in std::fs::read_dir(&next).into_iter().flatten() {
+                    let file = file.unwrap().path();
+                    if file.is_dir() {
+                        folders.push(file);
+                        continue;
+                    }
+                    let is_rust = file.extension().is_some_and(|e| e == "rs");
+                    if !is_rust || !std::fs::read_to_string(&file).unwrap().contains(attribute) {
+                        continue;
+                    }
+                    found += 1;
+                    let runs = if file.starts_with(folder.join("src")) {
+                        targets.contains(&"--lib")
+                    } else {
+                        let target = file.file_stem().unwrap().to_str().unwrap();
+                        targets.windows(2).any(|w| w == ["--test", target])
+                    };
+                    if !runs {
+                        not_run.push(file.strip_prefix(&root).unwrap().to_path_buf());
+                    }
+                }
+            }
+        }
+        assert!(found > 30, "the search finds the files: {found}");
+        assert!(not_run.is_empty(), "no crate run has these: {not_run:?}");
     }
 
     /// The app's tests write through the page-side fake of the write

@@ -2,7 +2,7 @@
 //! at once, so two can run at the same time.  The page decides how many it
 //! posts.
 
-use stem_protocol::encode::{EncodeReply, EncodeRequest, out_of};
+use stem_protocol::encode::{EncodeReply, EncodeRequest, name_of, out_of};
 use stem_protocol::kind_of;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -50,7 +50,7 @@ pub fn start() {
 /// Answers one message of the page: with the reply of the encode, or with
 /// `encode-error`.
 async fn handle(msg: JsValue) {
-    let (kind, out) = (kind_of(&msg), out_of(&msg));
+    let (kind, name, out) = (kind_of(&msg), name_of(&msg), out_of(&msg));
     let request = EncodeRequest::from_js(&msg);
     // The request holds what it needs of the message.
     drop(msg);
@@ -67,6 +67,7 @@ async fn handle(msg: JsValue) {
         send(EncodeReply::Error {
             of: kind,
             text,
+            name,
             path: out,
         });
     }

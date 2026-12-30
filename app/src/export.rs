@@ -492,6 +492,7 @@ pub fn offered(aac: bool) -> impl Iterator<Item = Format> {
 /// The request that encodes `source` as `format` for a save named `name`: an
 /// MP3 at [`MP3_KBPS`].  `None` for a WAV, which the page makes itself.
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 pub fn encode_request(
     name: &str,
     format: Format,

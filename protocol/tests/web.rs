@@ -1574,6 +1574,7 @@ fn a_message_for_one_worker_is_not_read_as_one_for_the_other() {
         EncodeReply::Error {
             of: "flac".into(),
             text: "t".into(),
+            name: None,
             path: None,
         },
         EncodeReply::Flac {

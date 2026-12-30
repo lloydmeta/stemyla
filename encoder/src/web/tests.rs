@@ -1787,12 +1787,18 @@ async fn the_refusal_of_a_malformed_encode_names_its_output() {
     ] {
         fresh().await;
         // With no `rate` and no `frames`.
-        let mut fields = vec![("type", "flac".into()), ("wav", SAVE_WAV.into())];
+        let mut fields = vec![
+            ("type", "flac".into()),
+            ("name", "bass".into()),
+            ("wav", SAVE_WAV.into()),
+        ];
         fields.extend(out.map(|out| ("out", out)));
         handle(message(&fields)).await;
         let errors = sent("encode-error");
         assert_eq!(errors.len(), 1, "{want:?}");
         assert_eq!(field(&errors[0], "path").as_string().as_deref(), want);
+        let name = field(&errors[0], "name").as_string();
+        assert_eq!(name.as_deref(), Some("bass"), "and its name");
     }
 }
 

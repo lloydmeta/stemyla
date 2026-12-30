@@ -839,6 +839,7 @@ fn refuse(app: &StemApp, path: Option<String>) {
     let error = EncodeReply::Error {
         of: "flac".into(),
         text: "a bad request".into(),
+        name: None,
         path,
     };
     sv_deliver(&first_worker(app), &error.to_js().0);
