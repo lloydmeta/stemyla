@@ -181,6 +181,8 @@ impl Encoder {
         self.alive.set(true);
         for (message, transfer) in self.held.take() {
             let sent = self.worker.post_message_with_transfer(&message, &transfer);
+            // Such a request holds only texts, numbers and new arrays, which
+            // a post always takes.  So no encode waits for ever here.
             if let Err(e) = sent {
                 log::error!("encoder: an encode could not be sent: {e:?}");
             }

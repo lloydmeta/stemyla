@@ -112,7 +112,7 @@ What moves, with its tests:
 * `Encoder` and `EncodeWorker` go from `app/src/separator.rs` to `app/src/encode_worker.rs`.
 * The stem worker keeps none of it, so its `fma` is Rust's own.
 
-What the workers share goes to a new module of `stem-protocol`, `browser`: `js_text`, `blob_range`, the open of a file by its path, `wasm_bytes` and `pcm16`.  `stem-protocol` is the one crate that LAYER-1 lets the two sides share, and no code is in two workers.  The copies of `js_text` in `decoder/` and `app/` go too.
+What the workers share goes to a new module of `stem-protocol`, `browser`: `js_text`, `blob_range`, the open of a file by its path and `wasm_bytes`.  `pcm16` goes to the root of the crate, so it has a native test.  `stem-protocol` is the one crate that LAYER-1 lets the two sides share, and no code is in two workers.  The copies of `js_text` in `decoder/` and `app/` go too.
 
 Layers (LAYER-1): `encode-worker` is a shell on the page side.  It depends on `m4a` and `stem-protocol`.  `stem-worker` drops `m4a`.
 

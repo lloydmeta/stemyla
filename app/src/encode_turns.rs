@@ -86,7 +86,7 @@ impl<T> Turns<T> {
     /// later one replaces the file of the earlier one.
     pub fn start(&mut self, most: usize) -> Option<(Place, T)> {
         let next = self.waiting.front()?;
-        let beside_helper = |name: &String| !next.alone && *name != next.name;
+        let beside_helper = |name: &String| most > 1 && !next.alone && *name != next.name;
         let place = if self.first.is_none() && self.in_helper.as_ref().is_none_or(beside_helper) {
             Place::First
         } else if self.may_share(most) && self.helper == Helper::Listens && self.in_helper.is_none()
@@ -177,6 +177,20 @@ mod tests {
     fn two_encodes_run_at_once_only_with_a_fine_pointer() {
         let most = [Some(true), Some(false), None].map(most_at_once);
         assert_eq!(most, [2, 1, 1]);
+    }
+
+    /// The main pointer can change while an encode runs in the helper.
+    #[test]
+    fn no_encode_starts_beside_the_helper_once_one_runs_at_a_time() {
+        let mut turns = turns(3);
+        turns.start(2);
+        turns.wants_helper(2);
+        turns.helper_listens();
+        assert_eq!(turns.start(2), Some((Helper, 1)));
+        turns.ended(First);
+        assert_eq!(turns.start(1), None, "the helper encodes");
+        turns.ended(Helper);
+        assert_eq!(turns.start(1), Some((First, 2)));
     }
 
     #[test]

@@ -1233,7 +1233,8 @@ async fn save_mp3(app: &mut StemApp, worker: &FakeWorker) {
 
 /// An MP3 leaves its memory in its worker (TD-59), so a new worker takes the
 /// place of it.  The old one stays until the new one listens and no save
-/// waits.  It stays for good if the new one does not start.
+/// waits.  If the new one does not start, the page tries again after the next
+/// save.  A worker that had no MP3 stays.
 #[wasm_bindgen_test]
 async fn a_new_worker_takes_the_place_of_one_that_encoded_an_mp3() {
     let id = "encode-after-mp3";
@@ -1245,6 +1246,11 @@ async fn a_new_worker_takes_the_place_of_one_that_encoded_an_mp3() {
     let old = first_worker(&app);
     let next = |app: &StemApp| app.encodes.workers_for_test()[1].clone();
     let is_old = |app: &StemApp| js_sys::Object::is(&first_worker(app), &old);
+    let (flac, name) = posted_flac(&mut app, &worker).await;
+    let file = Encoded::Stored { path: flac };
+    reply(&mut app, EncodeReply::Flac { name, file });
+    sv_sleep(20).await;
+    let after_a_flac = (is_old(&app), next(&app).is_none());
     let (flac, name) = posted_flac(&mut app, &worker).await;
     save_mp3(&mut app, &worker).await;
     sv_sleep(20).await;
@@ -1286,6 +1292,7 @@ async fn a_new_worker_takes_the_place_of_one_that_encoded_an_mp3() {
     app.load_demo();
     store::test_remove(store::SAVES).await;
     store::test_remove(&format!("sessions/{id}")).await;
+    assert_eq!(after_a_flac, (true, true), "a worker with no MP3 stays");
     assert!(while_it_encodes, "no new worker while a save waits");
     assert!(before_it_listens, "the old one stays until then");
     assert_eq!(after_it_failed, (true, true), "the old one stays");
