@@ -430,8 +430,8 @@ impl EncodeReply {
 }
 
 /// The source of an `mp3`, `flac`, `alac` or `aac` request: a stored WAV
-/// if it has `wav`, else the two arrays.  A missing field is refused, not read as a
-/// default (TD-16).
+/// if it has `wav`, else the two arrays.  A missing field is refused, not read
+/// as a default (TD-16).  Only the `rate` of two arrays can be missing.
 fn encode_source(msg: &JsValue) -> Result<Encode, String> {
     let has = |k| !get(msg, k).is_undefined();
     if !has(field::WAV) {
