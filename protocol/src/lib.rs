@@ -4,7 +4,8 @@
 //! hand, so the format stays as it is.  The messages between the page and
 //! its decode worker are in [`decode`], and those between the page and its
 //! write worker in [`write`].  [`peaks`] has the peak columns of a lane,
-//! which the stem worker and the page make with one code.
+//! which the stem worker and the page make with one code.  [`pcm16`] and
+//! `browser` have the other small code that the workers share.
 //!
 //! Requests ([`Request`], page to worker), each with the page's
 //! [`Settings`]:
@@ -152,6 +153,8 @@ use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::Blob;
 
+#[cfg(target_arch = "wasm32")]
+pub mod browser;
 pub mod decode;
 pub mod peaks;
 pub mod write;
@@ -453,6 +456,12 @@ pub const CAPTURE_HEAD_BYTES: usize = 44;
 /// `"sessions/<id>"`.
 pub fn capture_path(session: &str) -> String {
     format!("{session}/{CAPTURE_FILE}")
+}
+
+/// A sample as 16 bits, rounded and clipped at full scale, as
+/// `engine::wav::encode_pcm16` does.
+pub fn pcm16(x: f32) -> i32 {
+    (x * 32768.0).round().clamp(-32768.0, 32767.0) as i32
 }
 
 /// The folder of the save files, at the root of the private file system.

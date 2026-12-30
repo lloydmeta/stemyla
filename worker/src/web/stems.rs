@@ -24,7 +24,8 @@ use roformer::demix::Segment;
 use stem_protocol::{PEAK_COLUMN_FRAMES, PeakColumns};
 use wasm_bindgen::prelude::*;
 
-use super::{js_text, pcm16};
+use stem_protocol::browser::js_text;
+use stem_protocol::pcm16;
 
 #[wasm_bindgen(inline_js = r#"
 async function session_folder(path) {

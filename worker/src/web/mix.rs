@@ -21,26 +21,8 @@
 //! page gives the known frames (M2 of `plans/completed/listen-along.md`).
 
 use roformer::demix::{MixSource, Stereo};
-use wasm_bindgen::prelude::*;
+use stem_protocol::browser::{blob_range, file_at, js_text};
 use web_sys::Blob;
-
-use super::{blob_range, js_text};
-
-#[wasm_bindgen(inline_js = r#"
-export async function mix_file(path) {
-  const parts = path.split("/").filter((s) => s);
-  const name = parts.pop();
-  let d = await navigator.storage.getDirectory();
-  for (const p of parts) d = await d.getDirectoryHandle(p);
-  return await (await d.getFileHandle(name)).getFile();
-}
-"#)]
-extern "C" {
-    /// The file at `path` from the root of the private file system, as a
-    /// `File` of its state on disk now.
-    #[wasm_bindgen(catch)]
-    pub(super) async fn mix_file(path: &str) -> Result<Blob, JsValue>;
-}
 
 /// Bytes in one frame of the mix file: two 32-bit floats.
 const FRAME_BYTES: usize = 8;
@@ -68,7 +50,7 @@ impl StoredMix {
     /// Opens the mix file at `path`, and checks that it holds `frames`
     /// frames.  The error is a text for `unstored`.
     pub(super) async fn open(path: &str, frames: usize) -> Result<Self, String> {
-        let file = mix_file(path)
+        let file = file_at(path)
             .await
             .map_err(|e| format!("the mix file could not be opened: {}", js_text(&e)))?;
         // In f64: 8 x frames of a long song does not fit a wasm32 usize.
@@ -90,7 +72,7 @@ impl StoredMix {
     /// Whether the file on disk is still the one opened: the same size and
     /// `lastModified`.  The error is a text for `unstored`.
     pub(super) async fn unchanged(&self) -> Result<(), String> {
-        let now = mix_file(&self.path)
+        let now = file_at(&self.path)
             .await
             .map_err(|e| format!("the mix file could not be opened again: {}", js_text(&e)))?;
         let (before, after) = (self.opened, stamp(&now));
@@ -195,7 +177,7 @@ impl CaptureMix {
 
 impl Growing for CaptureMix {
     async fn reopen(&mut self) -> Result<(), String> {
-        let file = mix_file(&self.path)
+        let file = file_at(&self.path)
             .await
             .map_err(|e| format!("the capture file could not be opened: {}", js_text(&e)))?;
         self.file = Some(file);

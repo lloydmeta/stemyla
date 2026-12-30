@@ -13,6 +13,7 @@ use roformer_gpu::net::{Job, Net, Step};
 use roformer_gpu::{
     Gpu, STEPS_IN_FLIGHT, Signal, StepClock, Steps, WeightFormat, Window, step_check,
 };
+use stem_protocol::browser::{blob_range, js_text, wasm_bytes};
 use stem_protocol::{
     self as protocol, Mix, ModelSource, Peaks, Reply, Request, SegmentStem, Settings, ToWorker,
     kind,
@@ -56,9 +57,6 @@ export async function cache_file(name) {
   const root = await navigator.storage.getDirectory();
   try { return await (await root.getFileHandle(name)).getFile(); }
   catch (e) { if (e.name === "NotFoundError") return null; throw e; }
-}
-export function blob_range(blob, start, end) {
-  return new Uint8Array(new FileReaderSync().readAsArrayBuffer(blob.slice(start, end)));
 }
 let queue_tail = Promise.resolve();
 export function queue_turn() {
@@ -234,10 +232,6 @@ extern "C" {
     /// or null if there is no such file.
     #[wasm_bindgen(catch)]
     async fn cache_file(name: &str) -> Result<JsValue, JsValue>;
-    /// Bytes `start..end` of a `Blob`, read synchronously (workers only),
-    /// so a tensor can be read while the model is built.
-    #[wasm_bindgen(catch)]
-    fn blob_range(blob: &Blob, start: f64, end: f64) -> Result<Uint8Array, JsValue>;
     /// Resolves, in the order asked, with a function that ends this turn.
     async fn queue_turn() -> JsValue;
     /// Resolves with a function that releases the lock, once no other tab
@@ -349,14 +343,6 @@ async fn post_model(ok: bool, text: &str) {
 
 fn log(text: &str) {
     send(Reply::Log(text.into()));
-}
-
-/// A thrown JS value as text: "NotReadableError: ..." for an exception.
-fn js_text(e: &JsValue) -> String {
-    match e.dyn_ref::<js_sys::Error>() {
-        Some(err) => format!("{}: {}", err.name(), err.message()),
-        None => e.as_string().unwrap_or_else(|| format!("{e:?}")),
-    }
 }
 
 pub fn start() {
@@ -1189,14 +1175,6 @@ impl Pace {
         }
         self.drain(gpu, job).await
     }
-}
-
-/// Bytes of this worker's WebAssembly memory, which only ever grows.
-fn wasm_bytes() -> f64 {
-    let mem: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
-    mem.buffer()
-        .unchecked_into::<js_sys::ArrayBuffer>()
-        .byte_length() as f64
 }
 
 /// Megabytes of this worker's WebAssembly memory.
@@ -2178,12 +2156,6 @@ async fn verified_download(expected: Option<&str>) -> Result<ModelFile, String> 
         ));
     }
     Ok(ModelFile::Bytes(bytes))
-}
-
-/// A sample as 16 bits, rounded and clipped at full scale, as
-/// `engine::wav::encode_pcm16` does.
-fn pcm16(x: f32) -> i32 {
-    (x * 32768.0).round().clamp(-32768.0, 32767.0) as i32
 }
 
 const KERNEL_CHOICE: &str = "matmul_kernels";

@@ -21,6 +21,7 @@ use engine::decode::MediaSource;
 use js_sys::Uint8Array;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use stem_protocol::browser::{js_text, wasm_bytes};
 use stem_protocol::decode::{DecodeReply, WorkerRequest};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -126,22 +127,9 @@ thread_local! {
     static BUFFERS: RefCell<Option<Buffers>> = const { RefCell::new(None) };
 }
 
-/// The text of a JS error: its name and message, such as
-/// "NotFoundError: ...".
-fn js_text(e: &JsValue) -> String {
-    match e.dyn_ref::<js_sys::Error>() {
-        Some(err) => format!("{}: {}", err.name(), err.message()),
-        None => e.as_string().unwrap_or_else(|| format!("{e:?}")),
-    }
-}
-
 /// Megabytes of this worker's WebAssembly memory, which only ever grows.
 fn wasm_mb() -> f64 {
-    let mem: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
-    mem.buffer()
-        .unchecked_into::<js_sys::ArrayBuffer>()
-        .byte_length() as f64
-        / 1e6
+    wasm_bytes() / 1e6
 }
 
 fn send(reply: DecodeReply) {

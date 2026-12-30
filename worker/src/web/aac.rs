@@ -36,7 +36,7 @@ use stem_protocol::AAC_ENCODER;
 use wasm_bindgen::prelude::*;
 
 use super::encode::{EncodeOut, Failure, Input};
-use super::js_text;
+use stem_protocol::browser::js_text;
 
 #[wasm_bindgen(inline_js = r#"
 // Whether this browser has an AAC encoder for `config`.

@@ -55,13 +55,14 @@ use flacenc::error::Verify;
 use flacenc::source::{Context, Fill, FrameBuf};
 use js_sys::{Float32Array, Uint8Array};
 use m4a::{AlacEncoder, FRAMES_PER_PACKET, Layout, MAX_PACKET_BYTES, Order, SampleEntry};
+use stem_protocol::browser::{blob_range, file_at, js_text, wasm_bytes};
+use stem_protocol::pcm16;
 use stem_protocol::{ENCODES, Encode, Encoded, MP3_DELAY, Reply, SAVES};
 use wasm_bindgen::prelude::*;
 use web_sys::Blob;
 
 use super::aac::aac_into;
-use super::mix::mix_file;
-use super::{blob_range, js_text, log, pcm16, send};
+use super::{log, send};
 
 #[wasm_bindgen(inline_js = r#"
 async function folder_and_name(path) {
@@ -199,7 +200,7 @@ impl Input {
     /// frames.
     #[cfg_attr(mutants, mutants::skip)]
     async fn wav(path: &str, frames: usize) -> Result<Self, String> {
-        let file = mix_file(path)
+        let file = file_at(path)
             .await
             .map_err(|e| format!("the WAV file could not be opened: {}", js_text(&e)))?;
         // In f64: the bytes of a long song do not fit a wasm32 usize.
@@ -876,11 +877,6 @@ async fn alac_packets(
         packet.clear();
     }
     Ok((sizes, encoder.cookie()))
-}
-
-/// Bytes of this worker's WebAssembly memory, which only ever grows.
-fn wasm_bytes() -> f64 {
-    super::wasm_bytes()
 }
 
 /// Logs `memory: encode <codec> <what>: wasm <before> to <after> bytes,

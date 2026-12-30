@@ -20,6 +20,7 @@ use roformer::{BandGroup, band_groups};
 use roformer_gpu::net::normalise_bands;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
+use stem_protocol::pcm16;
 use stem_protocol::{Encode, Encoded, MP3_DELAY};
 use wasm_bindgen_test::*;
 

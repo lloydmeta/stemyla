@@ -22,6 +22,7 @@ use crate::store::{self, CaptureError, CaptureFile};
 use js_sys::{Float32Array, Uint8Array};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use stem_protocol::browser::js_text;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
@@ -293,13 +294,6 @@ pub async fn pick_tab() -> Result<(JsValue, Checked), String> {
         lc_stop_video(&stream);
     }
     Ok((stream, checked))
-}
-
-/// The text of a JS error.
-pub(crate) fn js_text(e: &JsValue) -> String {
-    e.dyn_ref::<js_sys::Error>()
-        .map(|e| format!("{}: {}", e.name(), e.message()))
-        .unwrap_or_else(|| format!("{e:?}"))
 }
 
 /// The settings of a capture.  Not `Clone`: its [`Feed`] cancels the
