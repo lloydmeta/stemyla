@@ -141,7 +141,7 @@ What happens when a worker does not start, or ends by itself:
 
 A cancel does not change: no user can cancel an encode, and the drop of a future does not stop it.
 
-An encode can run beside a separation, as today, also on a phone.  The memory of the two together grows by the module, and by what an encode could use again in the stem worker after a separation.  The stem worker holds 87 MB then.  So a long MP3 after a separation can hold up to about 57 MB more than now, for the time of the encode.  Step 5 measures it.
+An encode can run beside a separation, as today, also on a phone.  The memory of the two together grows by the module, and by what an encode could use again in the stem worker after a separation.  The stem worker holds 87 MB then.  So a long MP3 after a separation can hold up to about as much more than now, for the time of the encode.  Step 4 measures it.
 
 Lists that get the crate: the workspace, `app/index.html`, `app/Trunk.toml`, `app/src/reset.rs`, `xtask` (`check` with its strict paths, `publish`, `review` with its routes, `rules`, `web_test`, and the pages of `e2e` that post an encode), `.cargo/mutants.toml`, `encoder/clippy.toml` with its canary, the CI clippy line, `THIRD-PARTY.md`, `docs/ARCHITECTURE.md`, `docs/invariants.md`, `docs/README.md`, `docs/references/browser-quirks.md` and `docs/tech-debt.md`.  `CLAUDE.md` and `.claude/rules/` get it as a diff that the orchestrator applies.
 
@@ -203,7 +203,7 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 * [ ] M3: a worker crate of its own for the encodes.
   * [x] 2026-12-30: a plan review with one blocker, nine should-fix and four nits.  The plan has the fixes.
   * [x] 2026-12-30: steps 1 to 3.  Each new test fails when the code that it covers is broken.
-  * [ ] Step 4, the measurements.
+  * [x] 2026-12-30: step 4, the measurements.
   * [ ] The checks on the final code, and the review rounds.
 
 ## Surprises and discoveries
@@ -250,6 +250,38 @@ The branch against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stem
 * Two MP3s at once broke the memory limit: the second worker grew to 136 MB, as the first one does on `main` (TD-59).
 * Safari's `storage.estimate()` rises by about 114 GB in one run of six FLACs, also on `main`.  The disk does not fill, so it is a figure of Safari only.
 * In Safari, the reads of one frame take 95 s of the 244 s on `main`, so the larger reads gain more there.
+
+M3 against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stems of 22 minutes.
+
+| Case | `main` | Encode worker |
+| - | - | - |
+| FLAC, Chrome 159 | 158.7 s, 159.2 s | 25.2 s, 25.2 s |
+| FLAC while a song plays, Chrome 159 | 163.5 s | 26.0 s |
+| AAC, Chrome 159 | 50.5 s | 27.8 s |
+| MP3, one at once, Chrome 159 | 100.0 s | 100.1 s |
+| MP3 after a separation, Chrome 159 | 90.7 s | 90.6 s |
+| FLAC, Safari 27.3.1 | 242.3 s, 262.5 s | 41.2 s, 47.8 s |
+| FLAC while a song plays, Safari 27.3.1 | 322.7 s | 48.2 s |
+
+* The player had no underrun and no missed frame in the four cases with playback.
+
+* The first encode worker holds 1.2 MB of WebAssembly memory with no encode, and at most 1.97 MB in a FLAC encode.
+* An MP3 takes 136 MB in its worker, as on `main`.  After a separation, the stem worker holds 85 MB beside it, which `main` used again.  So the workers hold 221 MB in place of 136 MB, 85 MB more, until the MP3s end.  After them, a new encode worker holds 1.2 MB.  On `main`, the 136 MB stay until the page closes.
+* The counted memory of the tab is the page (37 MB), the decode worker (6 MB), the model on the GPU (350 MB) and the workers above.  It is about 614 MB during the MP3s, and 529 MB on `main`.  The separation before them is the peak in both, about 760 MB.  An MP3 beside a separation is about 900 MB by the same sums, not measured.  All are far below the 2 GB of MEM-4.  The peak RSS of the tab was 1,334 MB, and 1,229 MB on `main`.
+* The size of the modules, plain and with gzip:
+
+| Module | `main` | Encode worker |
+| - | - | - |
+| `app` | 6,755,960 (2,832,373) | 6,795,606 (2,858,065) |
+| `stem-worker` | 1,435,057 (517,130) | 1,017,467 (378,922) |
+| `encode-worker` | none | 509,376 (172,901) |
+| `decode-worker` | 1,387,682 (526,999) | 1,387,801 (526,969) |
+| `write-worker` | 72,215 (31,520) | 72,241 (31,527) |
+| All | 9,650,914 (3,908,022) | 9,782,491 (3,968,384) |
+
+* With no network, in Chrome: a separation of 6 minutes, then the server stops, then six stems as FLAC, as MP3, as AAC and as FLAC again.  All 24 encodes ended well.  The second worker cannot start then, so one encode runs at once.  Six FLAC stems took 5.2 s, and 10.0 s on `main`.  After the MP3s the old worker stays, since the new one cannot start.
+* After a reload that shows a kept song, an encode of an extension with no network fails, on `main` too.  It writes a WAV first, and the write worker starts only at the first write.
+* A test found no gap when the page swapped the workers after an MP3 before the new one listened.  The test now has a save in that time, and fails then.
 
 ## Decision log
 
