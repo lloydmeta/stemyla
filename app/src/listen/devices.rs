@@ -10,6 +10,7 @@
 //! suppression, and two channels.
 
 use super::{Device, INPUT_KEY, OUTPUT_KEY, Platform};
+use stem_protocol::browser::js_text;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
@@ -144,7 +145,7 @@ pub struct Devices {
 /// refuses ([`super::input_error_text`]).
 pub async fn list() -> Result<Devices, String> {
     let all = ld_list().await.map_err(|e| {
-        let text = super::web::js_text(&e);
+        let text = js_text(&e);
         log::warn!("listen: the device list failed: {text}");
         super::input_error_text(&text)
     })?;
@@ -171,7 +172,7 @@ pub async fn list() -> Result<Devices, String> {
 /// fails ([`super::input_error_text`]).
 pub async fn open(id: &str) -> Result<JsValue, String> {
     ld_open(id).await.map_err(|e| {
-        let text = super::web::js_text(&e);
+        let text = js_text(&e);
         log::warn!("listen: the input {id} did not open: {text}");
         super::input_error_text(&text)
     })
@@ -215,7 +216,7 @@ pub async fn sink_set(promise: js_sys::Promise) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|e| {
-            let text = super::web::js_text(&e);
+            let text = js_text(&e);
             log::warn!("listen: the output of the stems was not set: {text}");
             text
         })

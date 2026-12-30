@@ -49,6 +49,7 @@ cargo run -p xtask --release -- serve app/dist --port 8080     # http://localhos
 | `worker/` | the Web Worker that runs separations |
 | `decoder/` | the Web Worker that decodes a song into browser storage |
 | `writer/` | the Web Worker that writes song-sized files into browser storage |
+| `encoder/` | the Web Worker that encodes the saves |
 | `roformer-gpu/` | the network on WebGPU: WGSL kernels and their driver |
 | `roformer/` | STFT, chunking, weights, and the CPU reference network |
 | `engine/` | decoding, playback, time-stretch, classic drum separation |

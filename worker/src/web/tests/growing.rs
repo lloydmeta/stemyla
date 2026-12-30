@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::web::capture::CAPTURE_TRIES;
-use crate::web::mix::mix_file;
 use std::collections::BTreeMap;
+use stem_protocol::browser::file_at;
 
 #[wasm_bindgen(inline_js = r#"
 // The second worker.  For each block, it writes `block_bytes` after the
@@ -153,7 +153,7 @@ async fn measure(path: &str, hold: bool) -> Measure {
                 break None;
             }
             tries += 1;
-            let file = match mix_file(path).await {
+            let file = match file_at(path).await {
                 Ok(file) => file,
                 Err(e) => {
                     *m.file_failures.entry(error_name(&e)).or_default() += 1;

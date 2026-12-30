@@ -1,13 +1,16 @@
 //! Browser tests of the extension point (`cargo run -p xtask -- web-test`):
 //! the title, the songs in browser storage, `open_kept` and `encode`, with a
-//! fake extension and a fake stem worker.  The native tests are in `app/tests/extension.rs`.
+//! fake extension and a fake encode worker.  The native tests are in `app/tests/extension.rs`.
 
-use super::save_tests::{self, FakeWorker, requests, stored_song, sv_deliver};
+use super::save_tests::{self, FakeWorker, first_worker, requests, stored_song, sv_deliver};
 use super::separation_tests::{app_with_a_stored_song, finish, sleep};
 use super::*;
+use encode_worker::SaveEvent;
 use extension::{Extension, Host, LaneFormat, MP3_DELAY};
 use std::cell::RefCell;
+use std::future::Future;
 use std::rc::Rc;
+use stem_protocol::encode::{Encode, EncodeReply, EncodeRequest, Encoded};
 use wasm_bindgen_test::*;
 
 /// An extension that calls `work` in one frame and keeps what it gives.
@@ -200,14 +203,26 @@ async fn an_open_that_a_newer_one_replaced_gives_an_error() {
 
 const FRAMES: usize = 50_000;
 
-/// A page with a stored song of three stems, a fake stem worker, and no
+/// A page with a stored song of three stems, a fake encode worker, and no
 /// `encodes` folder.
 async fn encode_page(id: &str) -> (StemApp, FakeWorker) {
+    encode_page_of(id, 1).await
+}
+
+/// [`encode_page`] with `most` encodes at once.
+async fn encode_page_of(id: &str, most: usize) -> (StemApp, FakeWorker) {
     let (song, _) = stored_song(id, FRAMES, 3).await;
     store::test_remove("encodes").await;
     store::test_remove(store::SAVES).await;
     let (app, worker) = save_tests::page(id, song, true);
+    app.encodes.set_most_for_test(most);
     (app, worker.expect("a worker"))
+}
+
+/// The worker of the second encode at once, while it is there.
+fn helper_of(app: &StemApp) -> Option<web_sys::Worker> {
+    let [_, _, helper] = app.encodes.workers_for_test();
+    helper
 }
 
 /// What a request to encode names: its kind, its bitrate, its WAV and its
@@ -218,16 +233,16 @@ type Asked = (&'static str, Option<u32>, String, String);
 async fn asked(worker: &FakeWorker) -> Option<Asked> {
     for _ in 0..500 {
         let mut posted = requests(worker);
-        assert!(posted.len() < 2, "one encode runs at a time");
+        assert!(posted.len() < 2, "a worker has one encode at a time");
         if let Some((request, _)) = posted.pop() {
             let kind = request.kind();
             let (kbps, source) = match request {
-                stem_protocol::Request::Mp3 { kbps, source, .. } => (Some(kbps), source),
-                stem_protocol::Request::Flac { source, .. }
-                | stem_protocol::Request::Aac { source, .. } => (None, source),
-                other => panic!("{other:?}"),
+                EncodeRequest::Mp3 { kbps, source, .. } => (Some(kbps), source),
+                EncodeRequest::Flac { source, .. }
+                | EncodeRequest::Alac { source, .. }
+                | EncodeRequest::Aac { source, .. } => (None, source),
             };
-            let stem_protocol::Encode::Stored {
+            let Encode::Stored {
                 wav,
                 frames,
                 out,
@@ -246,23 +261,216 @@ async fn asked(worker: &FakeWorker) -> Option<Asked> {
 
 /// Delivers the end of the encode `asked` from the worker, with no frame.
 fn answer_it(app: &StemApp, asked: &Asked, failed: Option<&str>) {
+    answer_from(&first_worker(app), asked, failed);
+}
+
+/// [`answer_it`] from `worker`.
+fn answer_from(worker: &web_sys::Worker, asked: &Asked, failed: Option<&str>) {
     let (kind, _, _, out) = asked;
     let (name, path) = (out.clone(), out.clone());
     let file = match failed {
-        None => stem_protocol::Encoded::Stored { path },
-        Some(text) => stem_protocol::Encoded::Failed {
+        None => Encoded::Stored { path },
+        Some(text) => Encoded::Failed {
             path,
             text: text.into(),
             in_encoder: false,
         },
     };
     let reply = match *kind {
-        "mp3" => stem_protocol::Reply::Mp3 { name, file },
-        "flac" => stem_protocol::Reply::Flac { name, file },
-        _ => stem_protocol::Reply::Aac { name, file },
+        "mp3" => EncodeReply::Mp3 { name, file },
+        "flac" => EncodeReply::Flac { name, file },
+        _ => EncodeReply::Aac { name, file },
     };
-    let sep = app.separator.as_ref().expect("a separator");
-    sv_deliver(sep.worker(), &reply.to_js().0);
+    sv_deliver(worker, &reply.to_js().0);
+}
+
+/// The first three lanes as FLAC, asked in one frame: `a`, `b` and `c`.
+fn three_flacs(app: &mut StemApp) -> Vec<impl Future<Output = Result<String, String>> + use<>> {
+    in_frame(app, |host| {
+        ["a.flac", "b.flac", "c.flac"]
+            .into_iter()
+            .enumerate()
+            .map(|(lane, name)| host.encode(lane, LaneFormat::Flac, name))
+            .collect()
+    })
+}
+
+/// How a call ended, once it did.
+type End = Rc<RefCell<Option<Result<String, String>>>>;
+
+/// Polls `call` in a task of its own.
+fn watch(call: impl Future<Output = Result<String, String>> + 'static) -> End {
+    let end = End::default();
+    let ended = Rc::clone(&end);
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = call.await;
+        *ended.borrow_mut() = Some(result);
+    });
+    end
+}
+
+/// The end of a call, or `None` after 10 s.
+async fn ended(end: &End) -> Option<Result<String, String>> {
+    for _ in 0..500 {
+        if end.borrow().is_some() {
+            break;
+        }
+        sleep(20).await;
+    }
+    end.borrow().clone()
+}
+
+/// Two encodes run at once, the second one in a second worker.
+/// Each call gets its own answer, in the order of the ends.  A failure stops
+/// no other encode, and neither does a call that is dropped.  The second
+/// worker ends after the last encode.
+#[wasm_bindgen_test]
+async fn two_encodes_run_at_once_and_each_call_gets_its_own_answer() {
+    let id = "extension-two";
+    let (mut app, stem) = encode_page_of(id, 2).await;
+    let mut calls = three_flacs(&mut app);
+    drop(in_frame(&mut app, |host| {
+        host.encode(0, LaneFormat::Flac, "d.flac")
+    }));
+    // The shown song guards its files too, so another one opens.
+    app.load_demo();
+    let c = watch(calls.remove(2));
+    let b = watch(calls.remove(1));
+    let a = watch(calls.remove(0));
+    let second = helper_of(&app).expect("a second worker");
+    let helper = FakeWorker::of(&second);
+    let one = asked(&stem).await.expect("the first encode");
+    sleep(100).await;
+    let before = (requests(&stem).len(), requests(&helper).len());
+    sv_deliver(&second, &EncodeReply::Alive.to_js().0);
+    let two = asked(&helper).await.expect("the second encode");
+    answer_from(&second, &two, None);
+    let b = ended(&b).await;
+    let a_runs = a.borrow().is_none();
+    let three = asked(&helper).await.expect("the third encode");
+    answer_from(&second, &three, Some("no space"));
+    let c = ended(&c).await;
+    let dropped = asked(&helper)
+        .await
+        .expect("the encode of the dropped call");
+    let stays = helper_of(&app).is_some();
+    answer_from(&second, &dropped, None);
+    answer_it(&app, &one, None);
+    let a = ended(&a).await;
+    sleep(20).await;
+    let gone = helper_of(&app).is_none();
+    let guarded = store::protected(id);
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    store::test_remove(store::SAVES).await;
+    assert_eq!(before, (0, 0), "no more before the second worker listens");
+    assert_eq!(
+        [&one, &two, &three, &dropped].map(|asked| asked.3.as_str()),
+        ["a", "b", "c", "d"].map(|name| format!("encodes/{name}.flac"))
+    );
+    assert!(a_runs, "the second encode ended first");
+    assert_eq!(a, Some(Ok("encodes/a.flac".into())));
+    assert_eq!(b, Some(Ok("encodes/b.flac".into())));
+    assert_eq!(c, Some(Err("no space".into())));
+    assert!(stays, "the second worker stays while an encode runs");
+    assert!(gone, "the second worker ends after the last encode");
+    assert!(!guarded, "the encodes release the song");
+}
+
+/// A second worker that does not start ends no encode: all run in the first
+/// worker, one at a time.  One that stops ends only the encode that it runs.
+#[wasm_bindgen_test]
+async fn a_second_worker_that_ends_blocks_no_encode() {
+    for listens in [false, true] {
+        let id = "extension-two-ends";
+        let (mut app, stem) = encode_page_of(id, 2).await;
+        let ends: Vec<End> = three_flacs(&mut app).into_iter().map(watch).collect();
+        let second = helper_of(&app).expect("a second worker");
+        let helper = FakeWorker::of(&second);
+        if listens {
+            sv_deliver(&second, &EncodeReply::Alive.to_js().0);
+            assert!(asked(&helper).await.is_some(), "the second encode");
+        }
+        let event = web_sys::Event::new("error").expect("an event");
+        helper
+            .stop
+            .call1(&wasm_bindgen::JsValue::NULL, &event)
+            .expect("stopped");
+        let in_stem = if listens { 2 } else { 3 };
+        for _ in 0..in_stem {
+            let asked = asked(&stem).await.expect("a request");
+            answer_it(&app, &asked, None);
+        }
+        let mut got = Vec::new();
+        for end in &ends {
+            got.push(ended(end).await);
+        }
+        finish(app, id).await;
+        store::test_remove("encodes").await;
+        store::test_remove(store::SAVES).await;
+        let ok = |name: &str| Some(Ok(format!("encodes/{name}.flac")));
+        let b = if listens {
+            Some(Err("The work stopped.".into()))
+        } else {
+            ok("b")
+        };
+        assert_eq!(got, [ok("a"), b, ok("c")], "listens: {listens}");
+    }
+}
+
+/// An MP3 runs alone: two of them would hold twice the memory (TD-59).
+#[wasm_bindgen_test]
+async fn an_mp3_runs_alone() {
+    let id = "extension-mp3-alone";
+    let mp3 = LaneFormat::Mp3 { kbps: 256 };
+    for formats in [[mp3, mp3], [mp3, LaneFormat::Flac], [LaneFormat::Flac, mp3]] {
+        let (mut app, stem) = encode_page_of(id, 2).await;
+        let (one, two) = in_frame(&mut app, move |host| {
+            (
+                host.encode(0, formats[0], "a.lane"),
+                host.encode(1, formats[1], "b.lane"),
+            )
+        });
+        let second = helper_of(&app).is_some();
+        for _ in 0..2 {
+            let asked = asked(&stem).await.expect("a request");
+            answer_it(&app, &asked, None);
+        }
+        let ends = (one.await, two.await);
+        finish(app, id).await;
+        store::test_remove("encodes").await;
+        store::test_remove(store::SAVES).await;
+        assert!(!second, "{formats:?}: no second worker");
+        assert!(ends.0.is_ok() && ends.1.is_ok(), "{ends:?}");
+    }
+}
+
+/// A delete of all data ends the encode of the second worker too.
+#[wasm_bindgen_test]
+async fn a_delete_of_all_data_ends_the_second_encode() {
+    let id = "extension-two-deleted";
+    let (mut app, stem) = encode_page_of(id, 2).await;
+    let ends: Vec<End> = three_flacs(&mut app).into_iter().map(watch).collect();
+    let second = helper_of(&app).expect("a second worker");
+    let helper = FakeWorker::of(&second);
+    sv_deliver(&second, &EncodeReply::Alive.to_js().0);
+    let both = (asked(&stem).await, asked(&helper).await);
+    app.prepare_reset();
+    store::close().await;
+    let mut got = Vec::new();
+    for end in &ends {
+        got.push(ended(end).await);
+    }
+    let gone = helper_of(&app).is_none();
+    store::test_reopen();
+    finish(app, id).await;
+    store::test_remove("encodes").await;
+    store::test_remove(store::SAVES).await;
+    assert!(both.0.is_some() && both.1.is_some(), "two run");
+    for end in got {
+        assert!(matches!(end, Some(Err(_))), "{end:?}");
+    }
+    assert!(gone, "no second worker");
 }
 
 /// The files in the folder `path`.  `None` with no folder.
@@ -319,7 +527,7 @@ async fn six_encodes_of_one_frame_give_six_files_with_no_later_frame() {
     let files = names("encodes").await;
     let saves = names(store::SAVES).await;
     let still_guarded = store::protected(id);
-    let events = app.separator.as_mut().map(|s| s.take_events().len());
+    let events = app.encodes.take_events().len();
     finish(app, id).await;
     store::test_remove("encodes").await;
     let path = |i: usize| format!("encodes/{i}.lane");
@@ -344,7 +552,7 @@ async fn six_encodes_of_one_frame_give_six_files_with_no_later_frame() {
     assert_eq!(saves.unwrap_or_default(), "", "no WAV stays");
     assert!(guarded, "the encodes keep the files of the song");
     assert!(!still_guarded, "the last encode releases them");
-    assert_eq!(events, Some(0), "the Save menu sees no reply of them");
+    assert_eq!(events, 0, "the Save menu sees no reply of them");
 }
 
 /// An encode holds the samples of its own lane only, so the other lanes of a
@@ -379,6 +587,7 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
     });
     let (mut app, worker) = save_tests::page(id, song, true);
     let worker = worker.expect("a worker");
+    app.encodes.set_most_for_test(2);
     // The first one runs, and the second one waits.
     let (runs, waits) = in_frame(&mut app, |host| {
         (
@@ -387,6 +596,7 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
         )
     });
     let one = asked(&worker).await.expect("a request");
+    let second = helper_of(&app).is_some();
     app.load_demo();
     let during = handles();
     let wav = store::test_read(&one.2).await;
@@ -403,6 +613,7 @@ async fn an_encode_holds_only_its_lane_after_another_song_opens() {
     store::test_remove("encodes").await;
     let (left, right) = &held[1];
     let want = engine::wav::encode_pcm16(left, right, 44_100);
+    assert!(!second, "samples in memory: one encode at a time");
     assert!(wav == Some(want), "the WAV of the lane");
     assert_eq!(during[0], (1, 1), "the lane that no encode reads is free");
     assert_eq!(during[1], (1, 1), "the lane whose WAV is written is free");
@@ -427,24 +638,54 @@ pub(crate) async fn built(file: &str) -> String {
     url
 }
 
-/// The stem worker of the built page encodes a lane as FLAC and as an MP3 at
-/// 256 kbit/s for `encode`.  The files hold the lane.
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export async function et_exports(url) {
+  const module = await WebAssembly.compile(await (await fetch(url)).arrayBuffer());
+  return WebAssembly.Module.exports(module).map((e) => e.name).join(" ");
+}
+"#)]
+extern "C" {
+    /// The names that the module at `url` exports.
+    async fn et_exports(url: &str) -> wasm_bindgen::JsValue;
+}
+
+/// The encode worker that ships has its own `fma` (`encoder/src/web/encode.rs`),
+/// and exports it.  With the slow one of the compiler's library, there is no
+/// such export, and a FLAC encode takes about three times as long.  The
+/// module of the separation keeps the exact one (decision 0039).
 #[wasm_bindgen_test]
-async fn the_real_stem_worker_encodes_a_lane() {
+async fn only_the_built_encode_worker_has_the_fast_fma() {
+    let mut has = Vec::new();
+    for module in ["encode-worker_bg.wasm", "stem-worker_bg.wasm"] {
+        let names = et_exports(&built(module).await).await;
+        let names = names.as_string().expect("the names");
+        assert!(names.contains("memory"), "{module}: {names}");
+        has.push(names.split(' ').any(|name| name == "fma"));
+    }
+    assert_eq!(has, [true, false], "the encode worker, the stem worker");
+}
+
+/// The encode worker of the built page encodes a lane as FLAC and as an MP3 at
+/// 256 kbit/s for `encode`, with two encodes at once.  The files hold the
+/// lane.
+#[wasm_bindgen_test]
+async fn the_real_encode_worker_encodes_a_lane() {
     let id = "extension-real-worker";
     let (song, _) = stored_song(id, FRAMES, 3).await;
     store::test_remove("encodes").await;
     let (mut app, _) = save_tests::page(id, song, false);
-    let url = built("stem-worker_loader.js").await;
-    let separator = separator::Separator::at(&url, egui::Context::default());
-    app.separator = Some(separator.expect("a worker"));
-    let (flac, mp3) = in_frame(&mut app, |host| {
+    let url = built("encode-worker_loader.js").await;
+    app.encodes.set_url_for_test(&url);
+    app.encodes.set_most_for_test(2);
+    let (bass, flac, mp3) = in_frame(&mut app, |host| {
         (
+            host.encode(0, LaneFormat::Flac, "bass.flac"),
             host.encode(1, LaneFormat::Flac, "drums.flac"),
             host.encode(1, LaneFormat::Mp3 { kbps: 256 }, "drums.mp3"),
         )
     });
-    let (flac, mp3) = (flac.await, mp3.await);
+    let second = helper_of(&app).is_some();
+    let (bass, flac, mp3) = (bass.await, flac.await, mp3.await);
     let lane = store::test_read(&format!("sessions/{id}/stems/drums.wav")).await;
     let mut files = Vec::new();
     for path in ["encodes/drums.flac", "encodes/drums.mp3"] {
@@ -453,9 +694,11 @@ async fn the_real_stem_worker_encodes_a_lane() {
     let left = (names("encodes").await, names(store::SAVES).await);
     finish(app, id).await;
     store::test_remove("encodes").await;
+    assert!(second, "a second worker starts");
+    assert_eq!(bass, Ok("encodes/bass.flac".into()));
     assert_eq!(flac, Ok("encodes/drums.flac".into()));
     assert_eq!(mp3, Ok("encodes/drums.mp3".into()));
-    assert_eq!(left.0.as_deref(), Some("drums.flac drums.mp3"));
+    assert_eq!(left.0.as_deref(), Some("bass.flac drums.flac drums.mp3"));
     assert_eq!(left.1.unwrap_or_default(), "", "no WAV stays");
     let decoded = |file: Option<Vec<u8>>, ext: &str| {
         engine::decode::decode_bytes(file.expect("a file"), Some(ext)).expect("decoded")
@@ -487,7 +730,7 @@ async fn the_real_stem_worker_encodes_a_lane() {
 }
 
 /// A name, a lane or a bitrate that cannot be gives `Err`.  So does a page
-/// with no song or no worker.  None of them makes a folder or a request.
+/// with no song.  None of them makes a folder or a request.
 #[wasm_bindgen_test]
 async fn an_encode_that_cannot_be_is_refused() {
     let id = "extension-refused";
@@ -508,10 +751,6 @@ async fn an_encode_that_cannot_be_is_refused() {
         })
     };
     wrong.push((encode(&mut app, 3).await, "the song has no lane 3".into()));
-    let separator = app.separator.take();
-    let no_worker = "The encoding worker is not running.";
-    wrong.push((encode(&mut app, 0).await, no_worker.into()));
-    app.separator = separator;
     app.song = None;
     wrong.push((encode(&mut app, 0).await, "No song shows now.".into()));
     let posted = requests(&worker).len();
@@ -597,29 +836,26 @@ async fn an_error_of_another_save_ends_no_encode_of_the_extension() {
 
 /// Delivers the refusal of a FLAC encode into `path` from the worker.
 fn refuse(app: &StemApp, path: Option<String>) {
-    let error = stem_protocol::Reply::Error {
+    let error = EncodeReply::Error {
         of: "flac".into(),
         text: "a bad request".into(),
+        name: None,
         path,
     };
-    let sep = app.separator.as_ref().expect("a separator");
-    sv_deliver(sep.worker(), &error.to_js().0);
+    sv_deliver(&first_worker(app), &error.to_js().0);
 }
 
-/// The errors that the page took from the worker since the last call.
+/// The refusals that the Save menu got since the last call.
 fn errors(app: &mut StemApp) -> usize {
-    let sep = app.separator.as_mut().expect("a separator");
-    let error = |event: &separator::Event| matches!(event, separator::Event::Error { .. });
-    sep.take_events()
-        .iter()
-        .filter(|event| error(event))
-        .count()
+    let refused = |event: &SaveEvent| matches!(event, SaveEvent::Refused { .. });
+    let events = app.encodes.take_events();
+    events.iter().filter(|event| refused(event)).count()
 }
 
-/// A worker that stops ends the encode that it runs and the ones that wait,
-/// with no frame.
+/// A worker that stops ends the encode that it runs.  The ones that wait run
+/// in a new worker, with no frame.
 #[wasm_bindgen_test]
-async fn a_worker_that_stops_ends_each_encode() {
+async fn a_worker_that_stops_ends_only_the_encode_that_it_runs() {
     let id = "extension-stopped";
     let (mut app, worker) = encode_page(id).await;
     let (runs, waits) = in_frame(&mut app, |host| {
@@ -628,22 +864,91 @@ async fn a_worker_that_stops_ends_each_encode() {
             host.encode(1, LaneFormat::Flac, "b.flac"),
         )
     });
+    let (runs, waits) = (watch(runs), watch(waits));
     let posted = asked(&worker).await;
+    let old = first_worker(&app);
     let event = web_sys::Event::new("error").expect("an event");
     worker
         .stop
         .call1(&wasm_bindgen::JsValue::NULL, &event)
         .expect("stopped");
-    let (runs, waits) = (runs.await, waits.await);
-    let later = in_frame(&mut app, |host| host.encode(0, LaneFormat::Flac, "c.flac")).await;
+    let runs = ended(&runs).await;
+    for _ in 0..500 {
+        if !js_sys::Object::is(&first_worker(&app), &old) {
+            break;
+        }
+        sleep(20).await;
+    }
+    let new = first_worker(&app);
+    let next = FakeWorker::of(&new);
+    sv_deliver(&new, &EncodeReply::Alive.to_js().0);
+    let two = asked(&next).await.expect("the encode that waits");
+    answer_it(&app, &two, None);
+    let waits = ended(&waits).await;
+    store::test_remove(&two.2).await;
     let left = (names("encodes").await, names(store::SAVES).await);
     finish(app, id).await;
+    store::test_remove("encodes").await;
     assert!(posted.is_some(), "the worker had the first one");
-    assert_eq!(runs, Err("The work stopped.".into()));
-    let stopped = Err("The encoding worker is not running.".to_string());
-    assert_eq!(waits, stopped);
-    assert_eq!(later, stopped);
+    assert_eq!(runs, Some(Err("The work stopped.".into())));
+    assert_eq!(waits, Some(Ok("encodes/b.flac".into())));
     assert_eq!(left, (Some(String::new()), Some(String::new())), "no file");
+}
+
+/// A worker whose script does not load gives each encode its own error.
+#[wasm_bindgen_test]
+async fn a_worker_that_does_not_start_ends_each_encode() {
+    let id = "extension-no-script";
+    let (song, _) = stored_song(id, FRAMES, 3).await;
+    store::test_remove("encodes").await;
+    store::test_remove(store::SAVES).await;
+    for most in [1, 2] {
+        let (mut app, _) = save_tests::page(id, song.clone(), false);
+        app.encodes.set_url_for_test("./no-such-encode-worker.js");
+        app.encodes.set_most_for_test(most);
+        let ends: Vec<End> = three_flacs(&mut app).into_iter().map(watch).collect();
+        let mut got = Vec::new();
+        for end in &ends {
+            got.push(ended(end).await);
+        }
+        let left = (names("encodes").await, names(store::SAVES).await);
+        app.load_demo();
+        for end in got {
+            assert!(matches!(end, Some(Err(_))), "{most} at once: {end:?}");
+        }
+        assert_eq!(left, (Some(String::new()), Some(String::new())), "no file");
+    }
+    store::test_remove(&format!("sessions/{id}")).await;
+    store::test_remove("encodes").await;
+}
+
+/// A reset with one encode that runs and two that wait starts no worker.
+#[wasm_bindgen_test]
+async fn a_reset_starts_no_encode_worker() {
+    let id = "extension-reset";
+    for most in [1, 2] {
+        let (mut app, worker) = encode_page_of(id, most).await;
+        let ends: Vec<End> = three_flacs(&mut app).into_iter().map(watch).collect();
+        assert!(asked(&worker).await.is_some(), "a request");
+        app.prepare_reset();
+        store::close().await;
+        let mut got = Vec::new();
+        for end in &ends {
+            got.push(ended(end).await);
+        }
+        app.poll_encodes(&egui::Context::default());
+        sleep(50).await;
+        let workers = app.encodes.workers_for_test();
+        let can = app.encodes.can_encode();
+        store::test_reopen();
+        finish(app, id).await;
+        store::test_remove("encodes").await;
+        for end in got {
+            assert!(matches!(end, Some(Err(_))), "{end:?}");
+        }
+        assert!(workers.iter().all(Option::is_none), "{most}: no worker");
+        assert!(!can, "the Save menu encodes no more");
+    }
 }
 
 /// A delete of all data ends each encode: the one that writes its WAV, or

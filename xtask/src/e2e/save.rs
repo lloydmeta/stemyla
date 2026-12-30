@@ -2124,7 +2124,7 @@ mod tests {
 
     #[test]
     fn an_encode_line_gives_the_growth_and_the_file() {
-        let line = "[12.0s] console.info: [INFO stemyla] separator: memory: encode mp3 saves/1792640000000-3.mp3: wasm 1179648 to 6291456 bytes, file 1438548 bytes";
+        let line = "[12.0s] console.info: [INFO stemyla] encoder: memory: encode mp3 saves/1792640000000-3.mp3: wasm 1179648 to 6291456 bytes, file 1438548 bytes";
         assert_eq!(encode_line(line), Some((5_111_808.0, 1_438_548.0)));
         assert_eq!(encode_line("memory: worker wasm 57 MB"), None);
     }

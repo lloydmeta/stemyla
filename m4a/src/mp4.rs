@@ -2,7 +2,7 @@
 //!
 //! The caller writes `head_len` zeros, then each packet, then the final
 //! head at position 0.  This is the order of `EncodeOut::reserve` and
-//! `EncodeOut::replace_head` in `worker/src/web/encode.rs`.  With
+//! `EncodeOut::replace_head` in `encoder/src/web/encode.rs`.  With
 //! `Order::MoovLast`, the caller writes the tail (the `moov`) after the
 //! last packet.
 
@@ -112,7 +112,7 @@ pub struct Gapless {
 pub enum Order {
     /// `moov` before `mdat`, so a reader needs no seek to the end.
     FastStart,
-    /// `moov` after `mdat`.  The AAC save of `stem-worker` uses it, since
+    /// `moov` after `mdat`.  The AAC save of `encode-worker` uses it, since
     /// the packet count of an AAC encode is known only at its end.  Its head
     /// is `ftyp` and the `mdat` header only, so its length does not depend
     /// on the packets.

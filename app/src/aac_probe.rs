@@ -3,7 +3,7 @@
 //! "M4A (AAC 256 kbps)".  It runs once at start, on the page, with no
 //! message to the worker.  It passes when four things hold:
 //! `AudioEncoder` exists, `isConfigSupported` passes for
-//! `stem_protocol::AAC_ENCODER`, an encode of 4096 frames, then a flush,
+//! `stem_protocol::encode::AAC_ENCODER`, an encode of 4096 frames, then a flush,
 //! gives a packet within a time limit, and the encoder gives no error.
 
 use wasm_bindgen::prelude::*;
@@ -55,7 +55,7 @@ pub const PROBE_MS: u32 = 5_000;
 /// Whether this browser can save AAC: `Ok(())`, or why not.  It never
 /// throws.
 pub async fn aac_encoder(ms: u32) -> Result<(), String> {
-    let config = stem_protocol::AAC_ENCODER.to_js(44_100);
+    let config = stem_protocol::encode::AAC_ENCODER.to_js(44_100);
     let result = js_sys::Array::from(&aac_probe_js(&config, ms).await);
     if result.get(0).as_bool() == Some(true) {
         Ok(())

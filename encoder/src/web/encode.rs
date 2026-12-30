@@ -16,16 +16,15 @@
 //! (MEM-5).  It replies with the path ([`Encoded::Stored`]).  At the end of
 //! a stored encode, the worker removes the WAV file, also when the encode
 //! fails.  A failed stored encode also removes its output, and replies with
-//! the reason ([`Encoded::Failed`]), not with `error`.  So the page knows
-//! which save failed.  A malformed request gives `error` with its `out`,
+//! the reason ([`Encoded::Failed`]), not with `encode-error`.  So the page knows
+//! which save failed.  A malformed request gives `encode-error` with its `out`,
 //! and the worker removes nothing.  So does a WAV outside `saves/`, or an
 //! output outside `saves/` and `encodes/`, the folder of the encodes of an
 //! extension of the page.
 //!
 //! A FLAC encode first reserves the length of its stream header with zeros,
-//! since the frame count is not known yet.  It then puts each frame as it
-//! is encoded, then the final header in place of the reserve.  It holds no
-//! list of encoded parts.
+//! since the frame count is not known yet.  It then puts each frame as it is
+//! encoded, then the final header in place of the reserve.  It holds no list of encoded parts.
 //!
 //! An ALAC encode writes an M4A with its head first (fast start): `ftyp`,
 //! `moov` and the `mdat` header.  The `m4a` crate gives the length of the
@@ -47,8 +46,7 @@
 //! writes the packets to the output file after `finish()`, as `next_packet`
 //! gives them, so the Info frame is first at every rate.
 //!
-//! The encodes do not wait for the worker's turn: they run beside a
-//! separation.  After each encode, the worker logs a `memory: encode` line
+//! After each encode, the worker logs a `memory: encode` line
 //! with its WebAssembly memory before and after (D9 of the M8 plan).
 
 use flacenc::component::{BitRepr, Stream, StreamInfo};
@@ -56,13 +54,14 @@ use flacenc::error::Verify;
 use flacenc::source::{Context, Fill, FrameBuf};
 use js_sys::{Float32Array, Uint8Array};
 use m4a::{AlacEncoder, FRAMES_PER_PACKET, Layout, MAX_PACKET_BYTES, Order, SampleEntry};
-use stem_protocol::{ENCODES, Encode, Encoded, MP3_DELAY, Reply, SAVES};
+use stem_protocol::browser::{blob_range, file_at, js_text, wasm_bytes};
+use stem_protocol::encode::{ENCODES, Encode, EncodeReply, Encoded, MP3_DELAY, SAVES};
+use stem_protocol::pcm16;
 use wasm_bindgen::prelude::*;
 use web_sys::Blob;
 
 use super::aac::aac_into;
-use super::mix::mix_file;
-use super::{blob_range, js_text, log, pcm16, send};
+use super::{log, send};
 
 #[wasm_bindgen(inline_js = r#"
 async function folder_and_name(path) {
@@ -126,10 +125,14 @@ extern "C" {
 /// frames, 72 KB for each channel of floats.
 pub(super) const MP3_BLOCK: usize = 1152 * 16;
 
-/// Frames of each channel in one FLAC frame, and that a FLAC encode reads
-/// at a time.  RFC 9639's streamable subset allows 4,608 at 48 kHz or
-/// less, so every player reads the file.
+/// Frames of each channel in one FLAC frame.  RFC 9639's streamable subset
+/// allows 4,608 at 48 kHz or less, so every player reads the file.
 pub(super) const FLAC_BLOCK: usize = 4096;
+
+/// FLAC frames that an encode reads at a time.  Each read has a fixed cost,
+/// and reads of one frame took about a tenth of an encode.  The bytes of a
+/// read stay outside WebAssembly memory, which gets one frame at a time.
+pub(super) const FLAC_BATCH: usize = 8;
 
 /// Bytes of the header of a 16-bit stereo WAV that the page writes.
 const WAV_HEADER_BYTES: usize = 44;
@@ -153,10 +156,10 @@ pub(super) enum Codec {
 impl Codec {
     pub(super) fn kind(self) -> &'static str {
         match self {
-            Codec::Mp3 { .. } => stem_protocol::kind::MP3,
-            Codec::Flac => stem_protocol::kind::FLAC,
-            Codec::Alac => stem_protocol::kind::ALAC,
-            Codec::Aac => stem_protocol::kind::AAC,
+            Codec::Mp3 { .. } => stem_protocol::encode::kind::MP3,
+            Codec::Flac => stem_protocol::encode::kind::FLAC,
+            Codec::Alac => stem_protocol::encode::kind::ALAC,
+            Codec::Aac => stem_protocol::encode::kind::AAC,
         }
     }
 
@@ -170,12 +173,12 @@ impl Codec {
         }
     }
 
-    fn reply(self, name: String, file: Encoded) -> Reply {
+    fn reply(self, name: String, file: Encoded) -> EncodeReply {
         match self {
-            Codec::Mp3 { .. } => Reply::Mp3 { name, file },
-            Codec::Flac => Reply::Flac { name, file },
-            Codec::Alac => Reply::Alac { name, file },
-            Codec::Aac => Reply::Aac { name, file },
+            Codec::Mp3 { .. } => EncodeReply::Mp3 { name, file },
+            Codec::Flac => EncodeReply::Flac { name, file },
+            Codec::Alac => EncodeReply::Alac { name, file },
+            Codec::Aac => EncodeReply::Aac { name, file },
         }
     }
 }
@@ -196,7 +199,7 @@ impl Input {
     /// frames.
     #[cfg_attr(mutants, mutants::skip)]
     async fn wav(path: &str, frames: usize) -> Result<Self, String> {
-        let file = mix_file(path)
+        let file = file_at(path)
             .await
             .map_err(|e| format!("the WAV file could not be opened: {}", js_text(&e)))?;
         // In f64: the bytes of a long song do not fit a wasm32 usize.
@@ -227,12 +230,20 @@ impl Input {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), String> {
-        let n = left.len();
+        self.part(at, left.len())?.copy_to(0, left, right);
+        Ok(())
+    }
+
+    /// The `n` frames from `at`, held outside WebAssembly memory.
+    #[cfg_attr(mutants, mutants::skip)]
+    fn part(&self, at: usize, n: usize) -> Result<Part, String> {
         match self {
             Self::Arrays([l, r]) => {
                 let (start, end) = (at as u32, (at + n) as u32);
-                l.subarray(start, end).copy_to(left);
-                r.subarray(start, end).copy_to(right);
+                Ok(Part::Arrays([
+                    l.subarray(start, end),
+                    r.subarray(start, end),
+                ]))
             }
             Self::Wav { file, .. } => {
                 let byte =
@@ -247,11 +258,37 @@ impl Input {
                         WAV_FRAME_BYTES * n
                     ));
                 }
+                Ok(Part::Pcm(bytes))
+            }
+        }
+    }
+}
+
+/// Frames of an [`Input`], in JS arrays.
+enum Part {
+    Arrays([Float32Array; 2]),
+    /// The bytes of 16-bit stereo frames.
+    Pcm(Uint8Array),
+}
+
+impl Part {
+    /// Copies the frames from `at` of the part into `left` and `right`, which
+    /// have the same length.
+    #[cfg_attr(mutants, mutants::skip)]
+    fn copy_to(&self, at: usize, left: &mut [f32], right: &mut [f32]) {
+        let end = at + left.len();
+        match self {
+            Self::Arrays([l, r]) => {
+                l.subarray(at as u32, end as u32).copy_to(left);
+                r.subarray(at as u32, end as u32).copy_to(right);
+            }
+            Self::Pcm(bytes) => {
+                let byte = |frame: usize| (WAV_FRAME_BYTES * frame) as u32;
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "MEM-1: one block of the WAV file, not the song"
                 )]
-                let bytes = bytes.to_vec();
+                let bytes = bytes.subarray(byte(at), byte(end)).to_vec();
                 let sample = |k: usize| f32::from(i16::from_le_bytes([bytes[k], bytes[k + 1]]));
                 for (f, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
                     *l = sample(WAV_FRAME_BYTES * f) / 32768.0;
@@ -259,7 +296,6 @@ impl Input {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -441,7 +477,8 @@ impl From<String> for Failure {
 
 /// Encodes one stem or mix (`{type: "mp3"}`, `{type: "flac"}`,
 /// `{type: "alac"}` or `{type: "aac"}`) and replies with its file.  An error is a malformed
-/// request, or a failed encode on the memory path, for an `error` reply.
+/// request, or a failed encode on the memory path, for an
+/// `encode-error` reply.
 #[cfg_attr(mutants, mutants::skip)]
 pub(super) async fn encode(
     codec: Codec,
@@ -656,9 +693,9 @@ async fn flac_blob(input: &Input, rate: u32) -> Result<Blob, String> {
 
 /// Encodes `input` as a 16-bit FLAC into `out`: a reserve of the stream
 /// header's length, each frame as soon as it is encoded, then the final
-/// stream header in place of the reserve.  It reads one FLAC frame of
-/// `input` at a time, so WebAssembly memory never holds the samples or the
-/// file (MEM-1, MEM-4).
+/// stream header in place of the reserve.  It reads [`FLAC_BATCH`] frames at
+/// a time, and WebAssembly memory holds one of them.  So it never holds the
+/// samples or the file (MEM-1, MEM-4).
 #[cfg_attr(mutants, mutants::skip)]
 async fn flac_into(input: &Input, rate: u32, out: &mut EncodeOut) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Debug| format!("FLAC encoder: {e:?}");
@@ -680,25 +717,32 @@ async fn flac_into(input: &Input, rate: u32, out: &mut EncodeOut) -> Result<(), 
     out.reserve(header_bytes).await?;
     let mut block = FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| fail(&e))?;
     let mut md5 = Context::new(16, 2);
+    let batch = FLAC_BATCH * FLAC_BLOCK;
     let (mut l, mut r) = (vec![0.0; FLAC_BLOCK], vec![0.0; FLAC_BLOCK]);
     let mut interleaved = Vec::with_capacity(2 * FLAC_BLOCK);
-    for (number, at) in (0..frames).step_by(FLAC_BLOCK).enumerate() {
-        let n = FLAC_BLOCK.min(frames - at);
-        input.read(at, &mut l[..n], &mut r[..n])?;
-        interleaved.clear();
-        for (a, b) in l[..n].iter().zip(&r[..n]) {
-            interleaved.push(pcm16(*a));
-            interleaved.push(pcm16(*b));
+    let mut number = 0;
+    for start in (0..frames).step_by(batch) {
+        let held = batch.min(frames - start);
+        let part = input.part(start, held)?;
+        for at in (0..held).step_by(FLAC_BLOCK) {
+            let n = FLAC_BLOCK.min(held - at);
+            part.copy_to(at, &mut l[..n], &mut r[..n]);
+            interleaved.clear();
+            for (a, b) in l[..n].iter().zip(&r[..n]) {
+                interleaved.push(pcm16(*a));
+                interleaved.push(pcm16(*b));
+            }
+            (&mut block, &mut md5)
+                .fill_interleaved(&interleaved)
+                .map_err(|e| fail(&e))?;
+            let frame = flacenc::encode_fixed_size_frame(&config, &block, number, &info)
+                .map_err(|e| fail(&e))?;
+            number += 1;
+            info.update_frame_info(&frame);
+            sink.clear();
+            frame.write(&mut sink).map_err(|e| fail(&e))?;
+            out.put(sink.as_slice()).await?;
         }
-        (&mut block, &mut md5)
-            .fill_interleaved(&interleaved)
-            .map_err(|e| fail(&e))?;
-        let frame = flacenc::encode_fixed_size_frame(&config, &block, number, &info)
-            .map_err(|e| fail(&e))?;
-        info.update_frame_info(&frame);
-        sink.clear();
-        frame.write(&mut sink).map_err(|e| fail(&e))?;
-        out.put(sink.as_slice()).await?;
     }
     info.set_md5_digest(&md5.md5_digest());
     // flacenc gives a short last block as the minimum, which RFC 9639 (8.2)
@@ -835,9 +879,23 @@ async fn alac_packets(
     Ok((sizes, encoder.cookie()))
 }
 
-/// Bytes of this worker's WebAssembly memory, which only ever grows.
-fn wasm_bytes() -> f64 {
-    super::wasm_bytes()
+/// The `fma` that `f64::mul_add` calls in this worker (decision 0039).
+/// wasm32 has no instruction for it, so the compiler's library gives a
+/// software one, which rounds once.  That took most of the time of a FLAC
+/// encode.  This one is a product and a sum, so it rounds twice.
+///
+/// DANGER: each new caller of `f64::mul_add` in this worker, also in a crate
+/// that it uses, gets the two roundings.  Code that needs one rounding gives
+/// wrong results.  So this worker does the encodes and nothing else.  Today
+/// only the LPC step of `flacenc` calls it.  There the predictor can differ
+/// in its last bits.  So the bytes of a FLAC can differ, as in two of six
+/// measured files, but each stays lossless.
+///
+/// The library's symbol is weak, so that a program can replace it.  The name
+/// holds for the whole WebAssembly module, not for one crate of it.
+#[unsafe(no_mangle)]
+extern "C" fn fma(a: f64, b: f64, c: f64) -> f64 {
+    a * b + c
 }
 
 /// Logs `memory: encode <codec> <what>: wasm <before> to <after> bytes,

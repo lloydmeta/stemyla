@@ -1322,7 +1322,6 @@ async fn each_failure_of_the_job_shows_the_song_of_before_paused() {
                 let (reply, _) = Reply::Error {
                     of: stem_protocol::kind::SEPARATE.into(),
                     text: "the GPU is lost".into(),
-                    path: None,
                 }
                 .to_js();
                 sep::deliver(

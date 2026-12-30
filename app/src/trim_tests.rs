@@ -439,9 +439,8 @@ async fn a_rename_in_the_frame_that_closes_a_copy_keeps_its_lock() {
 async fn the_trim_keeps_a_copy_until_its_encode_ends() {
     store::test_wipe().await;
     let mut app = page().await;
-    let url = built("stem-worker_loader.js").await;
-    let separator = separator::Separator::at(&url, egui::Context::default());
-    app.separator = Some(separator.expect("a worker"));
+    let url = built("encode-worker_loader.js").await;
+    app.encodes.set_url_for_test(&url);
     let id = opened(&mut app, &["drums"]).await;
     assert_eq!(give(&mut app, &id, 0, 200_000).await, Ok(()));
     seen(&mut app);

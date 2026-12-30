@@ -1045,8 +1045,8 @@ extern "C" {
 
 /// Finding 3-1 of review round 3 of M7: a lane that arrives during a save,
 /// such as classic drums from the decode worker, keeps the save.  The job
-/// holds clones of the lanes, so it stays valid.  A FLAC save with no
-/// worker runs its whole job, then says that the worker is not running.
+/// holds clones of the lanes, so it stays valid.  A FLAC save after the end of
+/// the encodes runs its whole job, then says that the worker is not running.
 #[wasm_bindgen_test]
 async fn a_lane_added_during_a_save_keeps_the_save() {
     let mut app = StemApp {
@@ -1054,7 +1054,7 @@ async fn a_lane_added_during_a_save_keeps_the_save() {
         ..StemApp::default()
     };
     app.load_demo();
-    app.separator = None;
+    app.encodes.end();
     app.start_save(None, export::Format::Flac);
     let started = app.saving.is_some();
     let frames = app.song.as_ref().expect("a song").frames;

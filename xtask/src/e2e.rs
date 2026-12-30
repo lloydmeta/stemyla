@@ -48,7 +48,7 @@
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).
-//! * `flac`: the release worker encodes a 5-minute stem as a FLAC, from
+//! * `flac`: the release encode worker encodes a 5-minute stem as a FLAC, from
 //!   two arrays and from a stored 16-bit WAV in `saves/` (M8).  The stored
 //!   case's file equals the arrays case's file, byte for byte, and the
 //!   worker removes the WAV.  Logs the times.
@@ -2026,11 +2026,13 @@ struct MemoryPeak {
 }
 
 impl MemoryPeak {
-    /// The sum of the parts' peaks, and the write worker's
-    /// [`WRITE_WORKER_WASM_MB`]: at least the peak of their sum, so a
+    /// The sum of the parts' peaks, the write worker's
+    /// [`WRITE_WORKER_WASM_MB`] and the encode worker's
+    /// [`ENCODE_WORKER_WASM_MB`]: at least the peak of their sum, so a
     /// budget on it is safe.
     fn total(&self) -> f64 {
-        self.page_wasm + self.worker_wasm + self.decoder_wasm + self.gpu_live + WRITE_WORKER_WASM_MB
+        let logged = self.page_wasm + self.worker_wasm + self.decoder_wasm + self.gpu_live;
+        logged + WRITE_WORKER_WASM_MB + ENCODE_WORKER_WASM_MB
     }
 }
 
@@ -2040,6 +2042,13 @@ impl MemoryPeak {
 /// 2026-11-14).  It holds only each request's paths in Rust; the bytes
 /// stay in JS.  So 2 pages more than its start bound it: 1.25 MB.
 const WRITE_WORKER_WASM_MB: f64 = 1.25;
+
+/// The WebAssembly memory of the encode worker with no encode, in MB.  The
+/// page starts it when a song shows, and `memory-budget` runs no encode, so
+/// no log line gives it.  Its module starts with 18 pages of 64 KiB, and
+/// its first encode started from at most 21 (1,376,256 bytes) on
+/// 2026-12-30.  So 21 pages: 1.38 MB.
+const ENCODE_WORKER_WASM_MB: f64 = 1.38;
 
 /// The largest value of each part in the `memory: ...` lines of `log`, or
 /// `None` if a part never appears.
@@ -2226,7 +2235,8 @@ const WORKER_HEADROOM_MB: f64 = -19.0;
 
 /// MEM-4's budget for the tab during a separation, in MB: page wasm,
 /// worker wasm, decoder wasm, the write worker's wasm
-/// ([`WRITE_WORKER_WASM_MB`]) and GPU live bytes.  It is the 1,100 MB of
+/// ([`WRITE_WORKER_WASM_MB`]), the idle encode worker's wasm
+/// ([`ENCODE_WORKER_WASM_MB`]) and GPU live bytes.  It is the 1,100 MB of
 /// M10 of `plans/completed/stream-from-storage.md`, less an MP3 save's
 /// frames (141 MB) and a save's page memory (16 MB), since
 /// `memory-budget` runs no save.  The 1,100 MB leaves about 950 MB under
@@ -2368,8 +2378,8 @@ fn working_set_check(growth: Option<f64>, query: &str, log: &[String]) -> (Optio
 }
 
 /// Check 4 of M1: a tab total for the iPhone (MEM-4).  The sum of the
-/// four peaks and the write worker's memory ([`MemoryPeak::total`]) is at
-/// most [`TAB_BUDGET_MB`].  It
+/// four peaks and the memory of the write worker and of the idle encode
+/// worker ([`MemoryPeak::total`]) is at most [`TAB_BUDGET_MB`].  It
 /// gives `None`, not checked, for a log with f32 weights, since the
 /// budget assumes f16 weights (TD-63).
 fn tab_total_check(peak: Option<MemoryPeak>, log: &[String]) -> (Option<bool>, String) {
@@ -2386,7 +2396,7 @@ fn tab_total_check(peak: Option<MemoryPeak>, log: &[String]) -> (Option<bool>, S
         Some(p) => (
             Some(p.total() <= TAB_BUDGET_MB),
             format!(
-                "the tab total is {:.0} MB (page wasm {:.0}, worker wasm {:.0}, decoder wasm {:.0}, write worker wasm {WRITE_WORKER_WASM_MB}, GPU live {:.0}), at most {TAB_BUDGET_MB} MB (margin {:.0} MB)",
+                "the tab total is {:.0} MB (page wasm {:.0}, worker wasm {:.0}, decoder wasm {:.0}, write worker wasm {WRITE_WORKER_WASM_MB}, encode worker wasm {ENCODE_WORKER_WASM_MB}, GPU live {:.0}), at most {TAB_BUDGET_MB} MB (margin {:.0} MB)",
                 p.total(),
                 p.page_wasm,
                 p.worker_wasm,
@@ -3522,7 +3532,7 @@ const FLAC_SECONDS: u32 = 300;
 const FLAC_WAV: &str = "saves/e2e-1.wav";
 const FLAC_OUT: &str = "saves/e2e-1.flac";
 
-/// The release worker encodes a 5-minute stereo stem as a FLAC, from a
+/// The release encode worker encodes a 5-minute stereo stem as a FLAC, from a
 /// blank page that posts the requests by hand.  The arrays case sends the
 /// two channels.  Its reply is a `Blob` that starts with `fLaC` and is
 /// smaller than the stem's 16-bit PCM.  The stored case writes the stem
@@ -3562,10 +3572,10 @@ fn flac(o: &Opts) -> Result<()> {
         }
         await e2e.plant_at(wav_path, wav);
         const digest = async (bytes) => e2e.base64(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-        const w = await e2e.start();
+        const w = await e2e.start('encode-worker');
         const ask = (msg, transfer) => new Promise((resolve) => {
           w.onmessage = (e) => {
-            if (e.data.type === 'flac' || e.data.type === 'error') resolve(e.data);
+            if (e.data.type === 'flac' || e.data.type === 'encode-error') resolve(e.data);
           };
           w.postMessage(msg, transfer);
         });
@@ -3581,7 +3591,7 @@ fn flac(o: &Opts) -> Result<()> {
         t0 = performance.now();
         const s = await ask({ type: 'flac', name: 'tone.flac', wav: wav_path, frames: n, out, rate }, []);
         const stored = { ms: Math.round(performance.now() - t0), type: s.type, name: s.name,
-          path: s.path, failed: s.failed, error: s.type === 'error' ? s.text : undefined };
+          path: s.path, failed: s.failed, error: s.type === 'encode-error' ? s.text : undefined };
         w.terminate();
         const file = s.path ? await e2e.read(s.path) : null;
         if (file) Object.assign(stored, { size: file.length,
@@ -5245,7 +5255,8 @@ mod tests {
 
     /// Check 4 of M1: the tab total under the iPhone's budget.  Since
     /// M5.1, it also counts the write worker's WebAssembly memory, which
-    /// no log line gives ([`WRITE_WORKER_WASM_MB`]).
+    /// no log line gives ([`WRITE_WORKER_WASM_MB`]).  It counts the idle
+    /// encode worker's too ([`ENCODE_WORKER_WASM_MB`]).
     #[test]
     fn the_tab_total_must_fit_the_budget() {
         let log = chunk_log(&[92.0, 125.0], 125.0);
@@ -5255,11 +5266,12 @@ mod tests {
             decoder_wasm: 6.0,
             gpu_live,
         };
-        let (ok, what) = tab_total_check(Some(peak(777.75)), &log);
+        let (ok, what) = tab_total_check(Some(peak(776.35)), &log);
         assert_eq!(ok, Some(true), "943 passes: {what}");
-        let (ok, what) = tab_total_check(Some(peak(777.85)), &log);
+        let (ok, what) = tab_total_check(Some(peak(776.45)), &log);
         assert_eq!(ok, Some(false), "943.1 fails: {what}");
         assert!(what.contains("write worker wasm 1.25"), "{what}");
+        assert!(what.contains("encode worker wasm 1.38"), "{what}");
         assert_eq!(
             tab_total_check(None, &log).0,
             Some(false),
@@ -5299,7 +5311,7 @@ mod tests {
                 gpu_live: 979.0
             }
         );
-        assert_eq!(peak.total(), 1559.0 + WRITE_WORKER_WASM_MB);
+        assert_eq!(peak.total(), 1559.0 + 1.25 + 1.38);
         assert_eq!(memory_peak(&log[..5]), None, "no decode worker line");
         assert_eq!(memory_peak(&log[..3]), None, "no page line yet");
     }

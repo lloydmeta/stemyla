@@ -55,12 +55,14 @@ window.e2e = {
     for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
     return btoa(s);
   },
-  // A started worker, once it says it is alive.
-  start() {
+  // A started worker, once it says it is alive: the stem worker, or the
+  // encode worker with "encode-worker".  The types are literals, so
+  // `e2e_messages_use_protocol_types` reads them.
+  start(name = "stem-worker") {
     return new Promise((resolve, reject) => {
-      const w = new Worker("/stem-worker_loader.js", { type: "module" });
+      const w = new Worker(`/${name}_loader.js`, { type: "module" });
       w.onerror = (e) => reject(new Error(`worker error: ${e.message}`));
-      w.onmessage = (e) => { if (e.data.type === "alive") resolve(w); };
+      w.onmessage = (e) => { if (e.data.type === "alive" || e.data.type === "encode-alive") resolve(w); };
     });
   },
   // Starts a fresh worker and sends `msgs`; resolves once there is one

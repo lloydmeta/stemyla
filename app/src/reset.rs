@@ -17,9 +17,10 @@ use eframe::egui;
 /// Trunk's names for each worker's files: the loader shim the app starts,
 /// the wasm-bindgen glue it imports and the wasm the glue fetches.  First
 /// the stem worker's, then the decode worker's (`decoder::FILES`), then
-/// the write worker's (`writer::FILES`).
+/// the write worker's (`writer::FILES`), then the encode worker's.
 pub const WORKER_LOADER: &str = "./stem-worker_loader.js";
-pub const WORKER_FILES: [&str; 9] = [
+pub const ENCODER_LOADER: &str = "./encode-worker_loader.js";
+pub const WORKER_FILES: [&str; 12] = [
     WORKER_LOADER,
     "./stem-worker.js",
     "./stem-worker_bg.wasm",
@@ -29,6 +30,9 @@ pub const WORKER_FILES: [&str; 9] = [
     crate::writer::FILES[0],
     crate::writer::FILES[1],
     crate::writer::FILES[2],
+    ENCODER_LOADER,
+    "./encode-worker.js",
+    "./encode-worker_bg.wasm",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,7 +341,12 @@ mod tests {
         let trunk = include_str!("../Trunk.toml");
         assert!(trunk.lines().any(|l| l.trim() == "filehash = false"));
         let index = include_str!("../index.html");
-        for bin in ["stem-worker", "decode-worker", "write-worker"] {
+        for bin in [
+            "stem-worker",
+            "decode-worker",
+            "write-worker",
+            "encode-worker",
+        ] {
             let worker_link = index
                 .lines()
                 .find(|l| l.contains(&format!("data-bin=\"{bin}\"")))
@@ -357,6 +366,9 @@ mod tests {
                 "./write-worker_loader.js",
                 "./write-worker.js",
                 "./write-worker_bg.wasm",
+                "./encode-worker_loader.js",
+                "./encode-worker.js",
+                "./encode-worker_bg.wasm",
             ][..]
         );
     }

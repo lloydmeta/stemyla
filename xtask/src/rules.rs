@@ -183,11 +183,17 @@ fn string_value(literal: &Literal) -> Option<String> {
 }
 
 /// The packages of the web app, one WebAssembly module each.
-pub const WEB_APP: [&str; 4] = ["app", "decode-worker", "stem-worker", "write-worker"];
+pub const WEB_APP: [&str; 5] = [
+    "app",
+    "decode-worker",
+    "encode-worker",
+    "stem-worker",
+    "write-worker",
+];
 
-/// The shells of the page side: the page, its decode worker and its write
-/// worker.
-pub const PAGE_SIDE: [&str; 3] = ["app", "decode-worker", "write-worker"];
+/// The shells of the page side: the page, its decode worker, its write worker
+/// and its encode worker.
+pub const PAGE_SIDE: [&str; 4] = ["app", "decode-worker", "write-worker", "encode-worker"];
 
 /// The shell of the worker side.
 pub const WORKER_SIDE: &str = "stem-worker";
@@ -255,6 +261,7 @@ fn manifest_of(package: &str) -> String {
         "stem-worker" => "worker/Cargo.toml".into(),
         "decode-worker" => "decoder/Cargo.toml".into(),
         "write-worker" => "writer/Cargo.toml".into(),
+        "encode-worker" => "encoder/Cargo.toml".into(),
         "stem-protocol" => "protocol/Cargo.toml".into(),
         _ => format!("{package}/Cargo.toml"),
     }
@@ -1990,7 +1997,7 @@ const THIRD_PARTY_HEADER: &str = "| Crate | Version | Licence | Source |";
 pub const THIRD_PARTY_EDGES: [&str; 2] = ["normal", "normal,dev"];
 
 /// The args of a command in `THIRD-PARTY.md`, in its order, after `cargo`.
-pub fn third_party_args(edges: &str) -> [&str; 17] {
+pub fn third_party_args(edges: &str) -> [&str; 19] {
     [
         "tree",
         "-p",
@@ -2001,6 +2008,8 @@ pub fn third_party_args(edges: &str) -> [&str; 17] {
         "decode-worker",
         "-p",
         "write-worker",
+        "-p",
+        "encode-worker",
         "--target",
         "wasm32-unknown-unknown",
         "-e",
@@ -3271,8 +3280,8 @@ fn js_tokens(text: &str) -> Vec<(usize, JsToken)> {
     tokens
 }
 
-/// The message types in `stem_protocol::kind` and `stem_protocol::decode::kind`:
-/// every string in each brace group after `mod kind`, at the top level of
+/// The message types in `stem_protocol::kind`, `stem_protocol::decode::kind` and
+/// `stem_protocol::encode::kind`: every string in each brace group after `mod kind`, at the top level of
 /// `protocol` (the text of one file, or of several joined).  The error says
 /// why there is none.
 fn protocol_kinds(protocol: &str) -> std::result::Result<BTreeSet<String>, String> {
@@ -3566,12 +3575,12 @@ fn rust_files_below(folder: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 /// PROTO-1: each message type that the e2e scripts write by hand is in
-/// `stem_protocol::kind` or `stem_protocol::decode::kind` (`protocol`
-/// holds both files), or `script_only` names it.  `scripts` holds the
+/// `stem_protocol::kind`, `stem_protocol::decode::kind` or
+/// `stem_protocol::encode::kind` (`protocol` holds the three files), or `script_only` names it.  `scripts` holds the
 /// `xtask/e2e/*.js` files; `e2e_rust` holds the files of
 /// [`e2e_rust_sources`].  Each problem in an e2e script names its own file
 /// and line.  A problem in `protocol` names `protocol/src/lib.rs`, with no
-/// line, also for `protocol/src/decode.rs` (finding 1-25).
+/// line, also for the other files of `protocol/src/` (finding 1-25).
 pub fn e2e_types_match_the_protocol(
     protocol: &str,
     scripts: &[(String, String)],
@@ -4211,6 +4220,7 @@ mod tests {
             ("stem-worker", "worker/Cargo.toml"),
             ("decode-worker", "decoder/Cargo.toml"),
             ("write-worker", "writer/Cargo.toml"),
+            ("encode-worker", "encoder/Cargo.toml"),
             ("stem-protocol", "protocol/Cargo.toml"),
         ] {
             assert_eq!(manifest_of(package), manifest, "{package}");
@@ -4600,6 +4610,7 @@ mod tests {
 | Shells | `app` | `dsp`, `engine`, `stem-protocol`, `synth` |
 | Shells | `decode-worker` | `dsp`, `engine`, `stem-protocol` |
 | Shells | `write-worker` | `stem-protocol` |
+| Shells | `encode-worker` | `stem-protocol` |
 | Shells | `stem-worker` | `roformer`, `roformer-gpu`, `stem-protocol` |
 | Tools | `xtask` | `dsp`, `engine`, `roformer`, `synth` |
 ";
@@ -4672,6 +4683,11 @@ mod tests {
                 krate(
                     "write-worker",
                     "writer/Cargo.toml",
+                    &[("stem-protocol", Normal)],
+                ),
+                krate(
+                    "encode-worker",
+                    "encoder/Cargo.toml",
                     &[("stem-protocol", Normal)],
                 ),
                 krate("synth", "synth/Cargo.toml", &[]),
@@ -5491,6 +5507,7 @@ mod tests {
                 shared("app", "test-support"),
                 shared("decode-worker", "test-support"),
                 shared("write-worker", "test-support"),
+                shared("encode-worker", "test-support"),
             ],
         );
     }
@@ -5574,7 +5591,7 @@ mod tests {
 
     #[test]
     fn a_missing_shell_is_a_problem() {
-        for shell in ["stem-worker", "app", "decode-worker", "write-worker"] {
+        for shell in WEB_APP {
             assert_problems(
                 shells(&without_crate(today(), shell)),
                 vec![layer1(
@@ -6864,8 +6881,8 @@ wgpu v30.0.1|MIT OR Apache-2.0|https://github.com/gfx-rs/wgpu (*)
         assert_eq!(
             commands(),
             [
-                "cargo tree -p app -p stem-worker -p decode-worker -p write-worker --target wasm32-unknown-unknown -e normal --prefix none -f \"{p}|{l}|{r}\"",
-                "cargo tree -p app -p stem-worker -p decode-worker -p write-worker --target wasm32-unknown-unknown -e normal,dev --prefix none -f \"{p}|{l}|{r}\"",
+                "cargo tree -p app -p stem-worker -p decode-worker -p write-worker -p encode-worker --target wasm32-unknown-unknown -e normal --prefix none -f \"{p}|{l}|{r}\"",
+                "cargo tree -p app -p stem-worker -p decode-worker -p write-worker -p encode-worker --target wasm32-unknown-unknown -e normal,dev --prefix none -f \"{p}|{l}|{r}\"",
             ]
         );
     }
@@ -8243,7 +8260,7 @@ mod mem1_tests {
     const CANARY: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn mem1_lint_is_on() {\n        #[expect(clippy::disallowed_methods, reason = \"MEM-1 canary\")]\n        let copy = [1.0_f32].to_vec();\n        assert_eq!(copy, [1.0]);\n    }\n}\n";
     const JS_CANARY: &str = "fn mem1_lint_is_on_for_js_arrays() {\n    #[expect(clippy::disallowed_methods, reason = \"c\")]\n    let a = [1.0_f32].to_vec();\n    #[expect(clippy::disallowed_methods, reason = \"c\")]\n    let b = js_sys::Uint8Array::from(&[2_u8][..]).to_vec();\n    #[expect(clippy::disallowed_methods, reason = \"c\")]\n    let c = js_sys::Float32Array::from(&[3.0_f32][..]).to_vec();\n}\n";
 
-    const JS_MEMBERS: [&str; 5] = ["app", "worker", "decoder", "writer", "protocol"];
+    const JS_MEMBERS: [&str; 6] = ["app", "worker", "decoder", "writer", "encoder", "protocol"];
 
     fn js_members() -> Vec<String> {
         JS_MEMBERS.map(str::to_string).into()

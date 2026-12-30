@@ -407,11 +407,6 @@ impl SaveNotes {
             None => String::new(),
         }
     }
-
-    /// Drops every note: after an encode fails, its reply never names it.
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
 }
 
 /// A test for [`ExportJob::run_while`]: true until `ms` milliseconds have
@@ -494,6 +489,30 @@ pub fn offered(aac: bool) -> impl Iterator<Item = Format> {
         .filter(move |format| aac || *format != Format::Aac)
 }
 
+/// The request that encodes `source` as `format` for a save named `name`: an
+/// MP3 at [`MP3_KBPS`].  `None` for a WAV, which the page makes itself.
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
+pub fn encode_request(
+    name: &str,
+    format: Format,
+    source: stem_protocol::encode::Encode,
+) -> Option<stem_protocol::encode::EncodeRequest> {
+    use stem_protocol::encode::EncodeRequest;
+    let name = Some(name.into());
+    match format {
+        Format::Wav => None,
+        Format::Flac => Some(EncodeRequest::Flac { name, source }),
+        Format::M4a => Some(EncodeRequest::Alac { name, source }),
+        Format::Mp3 => Some(EncodeRequest::Mp3 {
+            name,
+            kbps: MP3_KBPS,
+            source,
+        }),
+        Format::Aac => Some(EncodeRequest::Aac { name, source }),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use web::{JsChannels, JsSink, JsWav};
 
@@ -523,8 +542,8 @@ mod web {
         /// The channels, at `rate`, as the source of an encode request,
         /// which transfers them (MEM-2).
         #[cfg_attr(mutants, mutants::skip)]
-        pub fn into_encode(self, rate: u32) -> stem_protocol::Encode {
-            stem_protocol::Encode::Arrays {
+        pub fn into_encode(self, rate: u32) -> stem_protocol::encode::Encode {
+            stem_protocol::encode::Encode::Arrays {
                 left: self.left,
                 right: self.right,
                 rate: Some(rate),
@@ -1319,10 +1338,6 @@ mod tests {
             "the first reply of a name gets the first save's note"
         );
         assert_eq!(notes.take("lloyd - mix.flac"), "");
-
-        notes.push("lloyd - mix.flac", Some("  it clips.".into()));
-        notes.clear();
-        assert_eq!(notes.take("lloyd - mix.flac"), "");
     }
 
     #[test]
@@ -1785,10 +1800,10 @@ mod web_tests {
     }
 
     /// Finding 1-9 of review round 1 of M4: the label of the AAC item names
-    /// the bit rate that the save asks for, from `stem_protocol::AAC_ENCODER`.
+    /// the bit rate that the save asks for, from `stem_protocol::encode::AAC_ENCODER`.
     #[wasm_bindgen_test]
     fn the_aac_label_names_the_bit_rate_of_the_encoder() {
-        let kbps = stem_protocol::AAC_ENCODER.bitrate / 1000;
+        let kbps = stem_protocol::encode::AAC_ENCODER.bitrate / 1000;
         assert!(
             Format::Aac.label().contains(&format!("{kbps} kbps")),
             "{} names {kbps} kbps",

@@ -22,7 +22,8 @@
 //! og.png              the newest build's share image, where og:image points
 //! v/VERSIONS          the kept build ids, newest first
 //! v/<id>/index.html   that build's page
-//! v/<id>/app.js, app_bg.wasm, stem-worker*.{js,wasm}, decode-worker*.{js,wasm}, write-worker*.{js,wasm}, snippets/…
+//! v/<id>/app.js, app_bg.wasm, stem-worker*.{js,wasm}, decode-worker*.{js,wasm}, write-worker*.{js,wasm},
+//! encode-worker*.{js,wasm}, snippets/…
 //! v/<id>/icon.svg, favicon.ico, apple-touch-icon.png, og.png   from `xtask brand`
 //! ```
 //!
@@ -58,7 +59,7 @@
 //!    `target/pages/v/<id>`, with `STEMYLA_BUILD_ID=<id>` so the About menu
 //!    shows the id and links to its commit.  It removes Trunk's lock file
 //!    ([`TRUNK_LOCK`]) from the build, and checks the result: the page,
-//!    the wasm modules and loaders of the app and its three workers, no
+//!    the wasm modules and loaders of the app and its four workers, no
 //!    lock file, the base and asset paths under the build's URL, the preloads of `app.js` and
 //!    `app_bg.wasm` and of no wasm-bindgen snippet (decision 0037), and
 //!    the id in the app's wasm.  Then it compares HEAD and the lines of
@@ -1038,6 +1039,9 @@ pub fn check_build(dir: &Path, url: &str) -> Result<()> {
         "write-worker.js",
         "write-worker_bg.wasm",
         "write-worker_loader.js",
+        "encode-worker.js",
+        "encode-worker_bg.wasm",
+        "encode-worker_loader.js",
     ]
     .into_iter()
     .chain(brand::FILES);

@@ -21,6 +21,10 @@ pub mod assemble;
 #[cfg(any(target_arch = "wasm32", test))]
 mod copies;
 pub mod decoder;
+#[cfg(any(target_arch = "wasm32", test))]
+mod encode_turns;
+#[cfg(target_arch = "wasm32")]
+mod encode_worker;
 #[cfg(target_arch = "wasm32")]
 mod encodes;
 pub mod export;
@@ -857,12 +861,13 @@ struct EncodeFailure {
 /// The label of an encode of the request `kind` on the status line, as in
 /// "AAC encoding failed: ...".
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(mutants, mutants::skip)]
 fn encoding_label(kind: &str) -> &'static str {
     match kind {
-        stem_protocol::kind::MP3 => "MP3 encoding",
-        stem_protocol::kind::FLAC => "FLAC encoding",
-        stem_protocol::kind::ALAC => "M4A encoding",
-        stem_protocol::kind::AAC => "AAC encoding",
+        stem_protocol::encode::kind::MP3 => "MP3 encoding",
+        stem_protocol::encode::kind::FLAC => "FLAC encoding",
+        stem_protocol::encode::kind::ALAC => "M4A encoding",
+        stem_protocol::encode::kind::AAC => "AAC encoding",
         _ => "Encoding",
     }
 }
@@ -6347,7 +6352,7 @@ impl StemApp {
     }
 
     /// All of a reset before `reset::run`: the dialog shows its progress,
-    /// playback stops, and both workers end, so `store::close` waits for no
+    /// playback stops, and the workers end, so `store::close` waits for no
     /// decode (D9).
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
@@ -6360,14 +6365,15 @@ impl StemApp {
         self.stop_workers();
     }
 
-    /// Ends both workers before a reset (D9): first the decode worker, which
+    /// Ends the workers before a reset (D9): first the decode worker, which
     /// drops the guard of each decode, so `store::close` never waits for a
-    /// decode, then the separation worker.
+    /// decode, then the separation worker and the encode workers.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn stop_workers(&mut self) {
         self.decoder.stop();
         self.stop_separation();
+        self.encodes.end();
     }
 
     /// Stops playback and the worker, then runs the reset; the page reloads
@@ -6601,12 +6607,7 @@ impl StemApp {
         let mut finished = None;
         let mut stored = None;
         let mut unstored = None;
-        // Stored encodes that ended (D4 of M8), and whether the worker
-        // stopped.
-        let mut encoded = Vec::new();
-        let mut worker_stopped = false;
         for ev in sep.take_events() {
-            let encode_kind = ev.encode_kind().unwrap_or_default();
             match ev {
                 Event::ModelLoading => {
                     sep.model_loading = true;
@@ -6639,33 +6640,6 @@ impl StemApp {
                         self.status = "Self-test running (results in the browser console)…".into();
                     }
                 }
-                Event::Mp3 { name, file }
-                | Event::Flac { name, file }
-                | Event::Alac { name, file }
-                | Event::Aac { name, file } => match file {
-                    stem_protocol::Encoded::Bytes(bytes) => {
-                        store::download(&name, &bytes, "audio/mpeg");
-                        let note = self.save_notes.take(&name);
-                        self.status = format!("Saved {name}.{note}");
-                    }
-                    stem_protocol::Encoded::Blob(file) => {
-                        store::download_blob(&name, &file);
-                        let note = self.save_notes.take(&name);
-                        self.status = format!("Saved {name}.{note}");
-                    }
-                    stem_protocol::Encoded::Stored { path } => encoded.push((path, None)),
-                    stem_protocol::Encoded::Failed {
-                        path,
-                        text,
-                        in_encoder,
-                    } => encoded.push((
-                        path,
-                        Some(EncodeFailure {
-                            why: text,
-                            encoder: in_encoder.then(|| encoding_label(encode_kind)),
-                        }),
-                    )),
-                },
                 Event::Bench(text) => {
                     log::info!("separator: {text}");
                     self.status = text;
@@ -6723,14 +6697,6 @@ impl StemApp {
                             self.separating = None;
                             "Separation"
                         }
-                        stem_protocol::kind::MP3
-                        | stem_protocol::kind::FLAC
-                        | stem_protocol::kind::ALAC
-                        | stem_protocol::kind::AAC => {
-                            // The failed file's note never gets its reply.
-                            self.save_notes.clear();
-                            encoding_label(&of)
-                        }
                         stem_protocol::kind::SELFTEST => "Self-test",
                         stem_protocol::kind::BENCH => "Benchmark",
                         _ => "Worker request",
@@ -6748,15 +6714,8 @@ impl StemApp {
                         "The separation worker stopped ({reason}).  Reload the page; if that does not help, press Reset…"
                     );
                     sep.stopped = Some(reason);
-                    worker_stopped = true;
                 }
             }
-        }
-        for (path, failed) in encoded {
-            self.stored_encode_ended(path, failed);
-        }
-        if worker_stopped {
-            self.forget_posted_saves();
         }
         self.restore_before();
         if let Some((stems, secs)) = finished {
@@ -6789,6 +6748,70 @@ impl StemApp {
             .cloned();
         if let Some(core) = playable.filter(|_| self.saving.is_none()) {
             self.open_live_song(core);
+        }
+    }
+
+    /// Starts the encode worker once a song shows that can be saved, and
+    /// applies the ends of the saves that it encoded.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn poll_encodes(&mut self, ctx: &egui::Context) {
+        if self.song.is_some() && self.allowed().save {
+            self.encodes.prepare(ctx);
+        }
+        self.encodes_ended();
+    }
+
+    /// Applies the ends of the saves of the Save menu that an encode worker
+    /// had.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn encodes_ended(&mut self) {
+        use encode_worker::SaveEvent;
+        use stem_protocol::encode::Encoded;
+        let mut lost = Vec::new();
+        for event in self.encodes.take_events() {
+            match event {
+                SaveEvent::Ended { kind, name, file } => match file {
+                    Encoded::Bytes(bytes) => {
+                        store::download(&name, &bytes, "audio/mpeg");
+                        let note = self.save_notes.take(&name);
+                        self.status = format!("Saved {name}.{note}");
+                    }
+                    Encoded::Blob(file) => {
+                        store::download_blob(&name, &file);
+                        let note = self.save_notes.take(&name);
+                        self.status = format!("Saved {name}.{note}");
+                    }
+                    Encoded::Stored { path } => self.stored_encode_ended(path, None),
+                    Encoded::Failed {
+                        path,
+                        text,
+                        in_encoder,
+                    } => {
+                        let failure = EncodeFailure {
+                            why: text,
+                            encoder: in_encoder.then(|| encoding_label(kind)),
+                        };
+                        self.stored_encode_ended(path, Some(failure));
+                    }
+                },
+                SaveEvent::Refused { kind, text, save } => {
+                    log::error!("encoder: {kind}: {text}");
+                    if let Some(save) = &save {
+                        self.forget_save(save);
+                    }
+                    self.status = format!("{} failed: {text}", encoding_label(&kind));
+                }
+                // No second try in memory: browser storage did not fail.
+                SaveEvent::Lost { save, why } => {
+                    self.forget_save(&save);
+                    lost.push(format!("Could not save {}: {why}.", save.name));
+                }
+            }
+        }
+        if !lost.is_empty() {
+            self.report_save(lost.join("  "));
         }
     }
 
@@ -6913,8 +6936,7 @@ impl StemApp {
                     ui.separator();
                 }
                 for format in self.save_formats() {
-                    // A stopped worker counts as no worker.
-                    let can = !format.needs_worker() || self.can_encode();
+                    let can = !format.needs_worker() || self.encodes.can_encode();
                     if ui
                         .add_enabled(can, egui::Button::new(format.label()))
                         .clicked()
@@ -6950,14 +6972,6 @@ impl StemApp {
             }
             kept.set(Some(result.is_ok()));
         }
-    }
-
-    /// Whether the worker can encode a FLAC, an M4A or an MP3 now: it runs,
-    /// and it has not stopped.
-    #[cfg(target_arch = "wasm32")]
-    #[cfg_attr(mutants, mutants::skip)]
-    fn can_encode(&self) -> bool {
-        self.separator.as_ref().is_some_and(|s| s.stopped.is_none())
     }
 
     /// Starts saving a stem, or the mix as heard when `stem` is `None`.
@@ -7175,37 +7189,29 @@ impl StemApp {
     #[cfg_attr(mutants, mutants::skip)]
     fn end_stored_save(&mut self, order: SaveOrder, wav: String, note: Option<String>) {
         let name = order.name.clone();
-        let encode: fn(&separator::Separator, &str, stem_protocol::Encode) = match order.format {
-            export::Format::Wav => {
-                offer_save_file(name.clone(), wav, order.format);
-                self.status = format!("Saved {name}.{}", note.unwrap_or_default());
-                return;
-            }
-            export::Format::Flac => separator::Separator::encode_flac,
-            export::Format::M4a => separator::Separator::encode_alac,
-            export::Format::Mp3 => separator::Separator::encode_mp3,
-            export::Format::Aac => separator::Separator::encode_aac,
-        };
-        let sep = self.separator.as_ref().filter(|s| s.stopped.is_none());
-        let Some(sep) = sep else {
-            wasm_bindgen_futures::spawn_local(async move {
-                store::remove_file(&wav).await;
-            });
-            self.status = format!("Could not save {name}: the encoding worker is not running.");
+        if order.format == export::Format::Wav {
+            offer_save_file(name.clone(), wav, order.format);
+            self.status = format!("Saved {name}.{}", note.unwrap_or_default());
             return;
-        };
+        }
         let out = format!(
             "{}.{}",
             wav.trim_end_matches(".wav"),
             order.format.extension()
         );
-        let source = stem_protocol::Encode::Stored {
+        let source = stem_protocol::encode::Encode::Stored {
             wav: wav.clone(),
             frames: order.what.frames,
             out: out.clone(),
             rate: order.what.rate,
         };
-        encode(sep, &name, source);
+        if let Err(why) = self.post_save(&name, order.format, source) {
+            wasm_bindgen_futures::spawn_local(async move {
+                store::remove_file(&wav).await;
+            });
+            self.status = format!("Could not save {name}: {why}");
+            return;
+        }
         self.status = format!("Encoding {name}…");
         self.posted_saves.insert(
             out,
@@ -7217,6 +7223,29 @@ impl StemApp {
                 order: Some(order),
             },
         );
+    }
+
+    /// Sends the save `name` to the encode worker.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn post_save(
+        &self,
+        name: &str,
+        format: export::Format,
+        source: stem_protocol::encode::Encode,
+    ) -> Result<(), String> {
+        let out = match &source {
+            stem_protocol::encode::Encode::Stored { out, .. } => Some(out.clone()),
+            stem_protocol::encode::Encode::Arrays { .. } => None,
+        };
+        let request = export::encode_request(name, format, source)
+            .ok_or_else(|| format!("{} needs no encode.", format.label()))?;
+        let save = encode_worker::Save {
+            kind: request.kind(),
+            name: name.into(),
+            out,
+        };
+        self.encodes.save(&request, save)
     }
 
     /// The end of a save on the memory path: it offers a WAV's bytes, or
@@ -7241,35 +7270,22 @@ impl StemApp {
             return;
         };
         let rate = order.what.rate;
-        let sep = self.separator.as_ref().filter(|s| s.stopped.is_none());
-        self.status = match (sink, sep) {
-            (JsSink::Wav(wav), _) => {
+        let source = match sink {
+            JsSink::Wav(wav) => {
                 store::download(&name, &wav.into_bytes(), "audio/wav");
-                format!("Saved {name}.{}{held}", note.unwrap_or_default())
+                self.status = format!("Saved {name}.{}{held}", note.unwrap_or_default());
+                return;
             }
-            (JsSink::Flac(c), Some(sep)) => {
-                sep.encode_flac(&name, c.into_encode(rate));
+            JsSink::Flac(c) | JsSink::Mp3(c) | JsSink::M4a(c) | JsSink::Aac(c) => {
+                c.into_encode(rate)
+            }
+        };
+        self.status = match self.post_save(&name, order.format, source) {
+            Ok(()) => {
                 self.save_notes.push(&name, note);
                 format!("Encoding {name}…{held}")
             }
-            (JsSink::Mp3(c), Some(sep)) => {
-                sep.encode_mp3(&name, c.into_encode(rate));
-                self.save_notes.push(&name, note);
-                format!("Encoding {name}…{held}")
-            }
-            (JsSink::M4a(c), Some(sep)) => {
-                sep.encode_alac(&name, c.into_encode(rate));
-                self.save_notes.push(&name, note);
-                format!("Encoding {name}…{held}")
-            }
-            (JsSink::Aac(c), Some(sep)) => {
-                sep.encode_aac(&name, c.into_encode(rate));
-                self.save_notes.push(&name, note);
-                format!("Encoding {name}…{held}")
-            }
-            (JsSink::Flac(_) | JsSink::M4a(_) | JsSink::Mp3(_) | JsSink::Aac(_), None) => {
-                format!("Could not save {name}: the encoding worker is not running.")
-            }
+            Err(why) => format!("Could not save {name}: {why}"),
         };
     }
 
@@ -7417,18 +7433,18 @@ impl StemApp {
         }
     }
 
-    /// The worker stopped: it answers no stored encode.  Removes the WAV
-    /// and the output of each, trying again while the worker's handles may
-    /// still hold them (D7 of M8).
+    /// No answer of the worker comes for `save`.  Removes its WAV and its
+    /// output, trying again while the worker's handles may still hold them
+    /// (D7 of M8), and its note.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
-    fn forget_posted_saves(&mut self) {
-        let paths: Vec<String> = self
-            .posted_saves
-            .drain()
-            .flat_map(|(out, posted)| [posted.wav, out])
-            .collect();
-        if !paths.is_empty() {
+    fn forget_save(&mut self, save: &encode_worker::Save) {
+        let Some(out) = &save.out else {
+            self.save_notes.take(&save.name);
+            return;
+        };
+        if let Some(posted) = self.posted_saves.remove(out) {
+            let paths = vec![posted.wav, out.clone()];
             wasm_bindgen_futures::spawn_local(async move {
                 store::remove_files_retrying(paths).await;
             });
@@ -7743,6 +7759,8 @@ impl eframe::App for StemApp {
         self.poll_separator(&ctx);
         #[cfg(target_arch = "wasm32")]
         self.apply_inbox(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.poll_encodes(&ctx);
         let dt = ctx.input(|i| i.stable_dt);
         self.pump_silent(dt);
         for line in self.audio_stats_lines(dt) {
@@ -11841,7 +11859,6 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
                     let (reply, _) = Reply::Error {
                         of: stem_protocol::kind::SEPARATE.into(),
                         text: "the GPU is lost".into(),
-                        path: None,
                     }
                     .to_js();
                     deliver(
@@ -11890,7 +11907,6 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         let (reply, _) = Reply::Error {
             of: stem_protocol::kind::SEPARATE.into(),
             text: "the GPU is lost".into(),
-            path: None,
         }
         .to_js();
         deliver(
