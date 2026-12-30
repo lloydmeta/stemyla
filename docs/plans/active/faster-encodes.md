@@ -32,6 +32,7 @@ None is open before M1.  M1 brings one of these only if the numbers support it:
 
 * A new or changed dependency, such as another FLAC encoder, or `flacenc` with a product and a sum in place of `mul_add`.
 * A change of the wire format or of its meaning, such as an encode straight from the stem file.
+* 2026-12-30: the maintainer chose the plain `fma`, and then a worker crate of its own for the encodes (M3).
 * A loss of old browsers.  A module with `simd128` does not start in a browser without it, such as Safari before 16.4 ([WebKit](https://webkit.org/blog/13966/webkit-features-in-safari-16-4/)).  A flag in Cargo's config reaches the app and its three workers.  M1 finds out if the flag can stay on the stem worker, and if Trunk's `wasm-opt` accepts the module.
 
 ## Plan of work
@@ -97,6 +98,73 @@ Acceptance, on the M2 Pro in Chrome, each against `main` in the same session:
 
 Each FLAC decodes to the same samples as its WAV, bit for bit.
 
+### M3: a worker crate of its own for the encodes
+
+The maintainer chose this on 2026-12-30.  The plain `fma` holds for a whole WebAssembly module.  In the stem worker, it would hold for the separation too.  In a module that only encodes, it reaches only the encodes.
+
+The crate is `encoder/`, package `encode-worker`, built by Trunk as `decoder/` and `writer/` are.
+
+What moves, with its tests:
+
+* `encode.rs` and `aac.rs` go from `worker/src/web/` to `encoder/src/web/`.  So all four formats go: FLAC, ALAC, AAC and MP3.
+* `flacenc`, `rusty_mp3` and `m4a` go from the dependencies of `stem-worker` to those of `encode-worker`.  No crate is new.
+* `Encoder` and `EncodeWorker` go from `app/src/separator.rs` to `app/src/encode_worker.rs`.
+* The stem worker keeps none of it, so its `fma` is Rust's own.
+
+What the workers share goes to a new module of `stem-protocol`, `browser`: `js_text`, `blob_range`, the open of a file by its path, `wasm_bytes` and `pcm16`.  `stem-protocol` is the one crate that LAYER-1 lets the two sides share, and no code is in two workers.  The copies of `js_text` in `decoder/` and `app/` go too.
+
+Layers (LAYER-1): `encode-worker` is a shell on the page side.  It depends on `m4a` and `stem-protocol`.  `stem-worker` drops `m4a`.
+
+Messages (PROTO-1): a new module `stem_protocol::encode` has `EncodeRequest` and `EncodeReply`.
+
+* The four requests and their four replies keep their fields.  They leave `Request` and `Reply`, so the type system refuses an encode for the stem worker.
+* The worker says `encode-alive` once it listens.  It sends `encode-log` and `encode-error`.
+* No `init` and no settings go to it.
+
+When a worker starts and ends.  `Encodes` owns the first encode worker, for the Save menu and for the queue:
+
+* It starts when a song shows, since only then a person can save.  So its script is in memory before the first save, which must also work with no network, or after a new publish removed the files of this build.  A page with no song holds no encode worker.
+* It then stays, but not after an MP3.  An MP3 leaves its memory in the worker for good (TD-59).  Until now, a later separation used that memory again, since both ran in the stem worker.  In two workers, the two would add up, which matters on a phone (MEM-4).  So the page replaces the worker once an MP3 ran in it, no encode runs in it and no order waits.  It starts the new one first, and drops the old one when the new one listens.  If the new one does not start, the old one stays, so the next save works with no network too.
+* A count tells whether an encode runs in it.  The count goes up when an order starts (before its WAV) and when a save is posted.  It goes down with each reply, refusal or reply that cannot be read.
+* An order takes its worker when it starts, not at the call.
+* The second one is the helper of M2, with the same rules.
+* A reset ends both, and no other one starts after that.
+
+What happens when a worker does not start, or ends by itself:
+
+* Each encode in it ends with an error.  An order gives its own answer.  A save of the Save menu gives its name in the status line.
+* The page removes the WAV and the output of each stored encode, as today.
+* No encode runs again by itself.  The end of the worker is not a failure of browser storage, so a short song does not save again in memory (D8 of M8).
+* The next encode starts a new worker, if none is there.  Until now, a save needed a reload after that.
+* The waiting encodes of the helper still go to the first worker.
+* The end of the stem worker no longer ends a save, and the end of an encode worker does not end a separation.
+
+A cancel does not change: no user can cancel an encode, and the drop of a future does not stop it.
+
+An encode can run beside a separation, as today, also on a phone.  The memory of the two together grows by the module, and by what an encode could use again in the stem worker after a separation.  The stem worker holds 87 MB then.  So a long MP3 after a separation can hold up to about 57 MB more than now, for the time of the encode.  Step 5 measures it.
+
+Lists that get the crate: the workspace, `app/index.html`, `app/Trunk.toml`, `app/src/reset.rs`, `xtask` (`check` with its strict paths, `publish`, `review` with its routes, `rules`, `web_test`, and the pages of `e2e` that post an encode), `.cargo/mutants.toml`, `encoder/clippy.toml` with its canary, the CI clippy line, `THIRD-PARTY.md`, `docs/ARCHITECTURE.md`, `docs/invariants.md`, `docs/README.md`, `docs/references/browser-quirks.md` and `docs/tech-debt.md`.  `CLAUDE.md` and `.claude/rules/` get it as a diff that the orchestrator applies.
+
+Steps:
+
+1. The module `browser` of `stem-protocol`, used by the workers and the page.  No behaviour changes.
+2. The messages, the crate with the moved code and tests, the page on it, and the removal of the old code.  They are one commit, since each part alone breaks the build or a save.  New tests, which fail first on an assert:
+   * an encode after the end of the first worker starts a new one;
+   * the first save works when the script is refused after a song shows;
+   * after an MP3, a new worker takes the place of the first one, only when no encode runs in it and none waits;
+   * a save after an MP3 works when the script is refused by then;
+   * the end of the stem worker leaves a save alone, and the end of the encode worker leaves a separation alone;
+   * a worker that ends names each save in the status line, and posts nothing again;
+   * a script that does not load gives each encode its own error;
+   * a reset with one encode that runs and two that wait starts no worker;
+   * the built `encode-worker` exports `fma`, and the built `stem-worker` does not.
+3. Decision 0039 and the docs.
+4. The measurements again in Chrome and Safari, against `main`: the table of times, the memory of each worker and of the tab, playback, the idle memory, the peak of the whole tab with an MP3 after a separation, and the size of each module before and after, plain and with gzip.
+
+Acceptance: the table of M2 holds.  `e2e weights` gives the stem hashes of `main`.  `web-test`, `e2e save`, `e2e flac` and `e2e memory-budget` pass.  The first encode worker holds at most 5 MB of WebAssembly memory with no encode.
+
+A module of its own also makes `simd128` possible later for the encodes only.  It stays out of this plan.
+
 ### What a caller of `Host::encode` can show
 
 An extension can show "stem N of 6" with the present API, also when encodes run at once and end out of order:
@@ -130,9 +198,13 @@ Each step can run again.  Each part of the choice is its own commit, so `git rev
 * [x] 2026-12-30: M1, measured.  The maintainer has not chosen yet.
 * [ ] M2: the choice, in the app.
   * [x] 2026-12-30: reads of 8 FLAC frames, and two encodes at once.  Their native and browser tests failed first on an assert, and pass.
-  * [ ] The plain `fma`: a diff is ready, and waits for the maintainer.
+  * [x] 2026-12-30: the plain `fma` as a diff on the stem worker, with a check of the built module.  M3 puts it in the encode worker.
   * [x] 2026-12-30: `web-test`, `e2e save` and `e2e flac` pass in Chrome.  The tables of Chrome and Safari are below.
-  * [ ] Tier `push` and the review rounds, once the maintainer has answered on the plain `fma`.
+* [ ] M3: a worker crate of its own for the encodes.
+  * [x] 2026-12-30: a plan review with one blocker, nine should-fix and four nits.  The plan has the fixes.
+  * [x] 2026-12-30: steps 1 to 3.  Each new test fails when the code that it covers is broken.
+  * [ ] Step 4, the measurements.
+  * [ ] The checks on the final code, and the review rounds.
 
 ## Surprises and discoveries
 
@@ -148,7 +220,7 @@ The measurements of M1, on 2026-12-30, on the M2 Pro in Chrome 159.  The stems a
 * Browser storage holds the planted song too, 1,630 MB.  The page's WebAssembly memory is 41, 45 and 49 MB with one, two and three at once.  The peak RSS has much noise from garbage collection: 746 to 1,004 MB.
 * The split of `main`: the encoder takes 127.4 s, the reads 18.3 s, the MD5 with the conversion 6.8 s, the WAV writes 3.8 s, the frame writer 1.7 s, and the output writes 1.4 s.  These are 99 % of the total.  So the next WAV during an encode gains almost nothing, and that case was not built.
 * The cause is the software `fma`.  With a product and a sum in its place, the encoder alone is 3.6 times faster in Node.  A plain `fma` function in the stem worker and a changed `flacenc` give the same speed (6.63 s and 6.66 s for six stems of 6 minutes).
-* No release of `flacenc` avoids it: 0.5.1 is the newest, and its `main` branch has the same loop.  No compiler flag of stable Rust avoids it.
+* No release of `flacenc` avoids it: 0.5.1 is the newest, and its `main` branch has the same loop.  The one compiler flag tried is `-C target-feature=+simd128`, and the calls stay.  `relaxed-simd` was not tried.  It is out in any case, since it needs newer browsers than `simd128`: Chrome 114, Firefox 145 and Safari 27.3 ([WebAssembly](https://webassembly.org/features/)).
 * `simd128` with stock `flacenc` gains 7 %.  With the plain `fma`, it brings 42.5 s to 34.4 s, and two at once to 20.2 s.  Trunk's `wasm-opt` accepts the module.  `wasm-opt` 3 in place of `z` gains nothing.
 * LPC order 8 and 6 make the files 2.1 % and 4.7 % larger, for 1.18 and 1.43 times the speed.  No fixed predictors: 1.2 % larger, 1.09 times.  All three are out.
 * Reads of 1, 4, 8 and 16 FLAC frames take 4.8 s, 1.4 s, 0.8 s and 0.6 s for six stems of 6 minutes.  With 16, the worker's memory grows by 1 MiB, the limit.
@@ -181,7 +253,7 @@ The branch against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stem
 
 ## Decision log
 
-* 2026-12-29, agent: normal mode, not orchestrated.  The plan has 2 milestones and one decision point.
+* 2026-12-29, agent: normal mode, not orchestrated.  The plan had 2 milestones and one decision point.  M3 came on 2026-12-30.
 * 2026-12-29, agent: the measurement code stays out of the repo.  Reason: a new `e2e` scenario for one comparison is more machinery than the question needs.
 * 2026-12-29, agent: a plan review found the `mul_add` loop, a biased song, and gaps in the memory and playback limits.  The code confirmed them, and the plan has them now.
 * 2026-12-30, maintainer: measure several encodes at once in any case, not only below a factor of 2.
@@ -194,6 +266,10 @@ The branch against `main`, on 2026-12-30, on the M2 Pro.  Each case has six stem
 * 2026-12-30, agent: the second worker ends after the last encode.  Reason: its memory is free again, about 2.5 MB of WebAssembly memory and its script.  It stays while any encode runs, so a caller that asks for the next encode at each end does not start it again.
 * 2026-12-30, agent: a separation and the Save menu change nothing.  A separation goes on in the stem worker beside the first encode, as before.  A save of the Save menu always goes to the stem worker, beside the encode there.  So three encodes can run at most, on a desktop.
 
+* 2026-12-30, maintainer: a plain `fma` for the encodes.  Reason: it gives the speed now, in a few lines, with no dependency.  A changed `flacenc` lost, since it is a fork to keep.  A wait for a fix in `flacenc` lost, since outside pull requests wait there since June.
+* 2026-12-30, maintainer: the encodes get a worker crate of their own, in this branch, and the plain `fma` is in it (decision 0039).  Reason: the plain `fma` then reaches only the encodes, and never the separation.  A clippy rule against `f64::mul_add` in the stem worker lost: it does not see a call in a dependency.
+* 2026-12-30, orchestrator: the first save, and a save after an MP3, must work with no network, as on `main`.  So the first encode worker starts when a song shows, and an MP3's worker goes only when the new one listens.
+* 2026-12-30, orchestrator: an MP3 stays alone, and the limit of 100 MB stays.
 * 2026-12-30, agent: an MP3 runs alone.  Reason: two at once hold 134 MB more than `main`, and the limit is 100 MB.  So the time of an MP3 stays as on `main`.
 
 ## Outcomes and retrospective

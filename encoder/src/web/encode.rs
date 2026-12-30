@@ -16,8 +16,8 @@
 //! (MEM-5).  It replies with the path ([`Encoded::Stored`]).  At the end of
 //! a stored encode, the worker removes the WAV file, also when the encode
 //! fails.  A failed stored encode also removes its output, and replies with
-//! the reason ([`Encoded::Failed`]), not with `error`.  So the page knows
-//! which save failed.  A malformed request gives `error` with its `out`,
+//! the reason ([`Encoded::Failed`]), not with `encode-error`.  So the page knows
+//! which save failed.  A malformed request gives `encode-error` with its `out`,
 //! and the worker removes nothing.  So does a WAV outside `saves/`, or an
 //! output outside `saves/` and `encodes/`, the folder of the encodes of an
 //! extension of the page.
@@ -46,8 +46,7 @@
 //! writes the packets to the output file after `finish()`, as `next_packet`
 //! gives them, so the Info frame is first at every rate.
 //!
-//! The encodes do not wait for the worker's turn: they run beside a
-//! separation.  After each encode, the worker logs a `memory: encode` line
+//! After each encode, the worker logs a `memory: encode` line
 //! with its WebAssembly memory before and after (D9 of the M8 plan).
 
 use flacenc::component::{BitRepr, Stream, StreamInfo};
@@ -56,8 +55,8 @@ use flacenc::source::{Context, Fill, FrameBuf};
 use js_sys::{Float32Array, Uint8Array};
 use m4a::{AlacEncoder, FRAMES_PER_PACKET, Layout, MAX_PACKET_BYTES, Order, SampleEntry};
 use stem_protocol::browser::{blob_range, file_at, js_text, wasm_bytes};
+use stem_protocol::encode::{ENCODES, Encode, EncodeReply, Encoded, MP3_DELAY, SAVES};
 use stem_protocol::pcm16;
-use stem_protocol::{ENCODES, Encode, Encoded, MP3_DELAY, Reply, SAVES};
 use wasm_bindgen::prelude::*;
 use web_sys::Blob;
 
@@ -157,10 +156,10 @@ pub(super) enum Codec {
 impl Codec {
     pub(super) fn kind(self) -> &'static str {
         match self {
-            Codec::Mp3 { .. } => stem_protocol::kind::MP3,
-            Codec::Flac => stem_protocol::kind::FLAC,
-            Codec::Alac => stem_protocol::kind::ALAC,
-            Codec::Aac => stem_protocol::kind::AAC,
+            Codec::Mp3 { .. } => stem_protocol::encode::kind::MP3,
+            Codec::Flac => stem_protocol::encode::kind::FLAC,
+            Codec::Alac => stem_protocol::encode::kind::ALAC,
+            Codec::Aac => stem_protocol::encode::kind::AAC,
         }
     }
 
@@ -174,12 +173,12 @@ impl Codec {
         }
     }
 
-    fn reply(self, name: String, file: Encoded) -> Reply {
+    fn reply(self, name: String, file: Encoded) -> EncodeReply {
         match self {
-            Codec::Mp3 { .. } => Reply::Mp3 { name, file },
-            Codec::Flac => Reply::Flac { name, file },
-            Codec::Alac => Reply::Alac { name, file },
-            Codec::Aac => Reply::Aac { name, file },
+            Codec::Mp3 { .. } => EncodeReply::Mp3 { name, file },
+            Codec::Flac => EncodeReply::Flac { name, file },
+            Codec::Alac => EncodeReply::Alac { name, file },
+            Codec::Aac => EncodeReply::Aac { name, file },
         }
     }
 }
@@ -877,6 +876,25 @@ async fn alac_packets(
         packet.clear();
     }
     Ok((sizes, encoder.cookie()))
+}
+
+/// The `fma` that `f64::mul_add` calls in this worker (decision 0039).
+/// wasm32 has no instruction for it, so the compiler's library gives a
+/// software one, which rounds once.  That took most of the time of a FLAC
+/// encode.  This one is a product and a sum, so it rounds twice.
+///
+/// DANGER: each new caller of `f64::mul_add` in this worker, also in a crate
+/// that it uses, gets the two roundings.  Code that needs one rounding gives
+/// wrong results.  So this worker does the encodes and nothing else.  Today
+/// only the LPC step of `flacenc` calls it.  There the predictor can differ
+/// in its last bits.  So the bytes of a FLAC can differ, as in two of six
+/// measured files, but each stays lossless.
+///
+/// The library's symbol is weak, so that a program can replace it.  The name
+/// holds for the whole WebAssembly module, not for one crate of it.
+#[unsafe(no_mangle)]
+extern "C" fn fma(a: f64, b: f64, c: f64) -> f64 {
+    a * b + c
 }
 
 /// Logs `memory: encode <codec> <what>: wasm <before> to <after> bytes,

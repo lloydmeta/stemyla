@@ -48,7 +48,7 @@
 //! * `storage`: the worker's model storage across messages and workers:
 //!   queue order, the cross-tab lock, stalled downloads, `?model_url=`;
 //!   with `--weights`, also the paths that load a real model (GPU).
-//! * `flac`: the release worker encodes a 5-minute stem as a FLAC, from
+//! * `flac`: the release encode worker encodes a 5-minute stem as a FLAC, from
 //!   two arrays and from a stored 16-bit WAV in `saves/` (M8).  The stored
 //!   case's file equals the arrays case's file, byte for byte, and the
 //!   worker removes the WAV.  Logs the times.
@@ -3522,7 +3522,7 @@ const FLAC_SECONDS: u32 = 300;
 const FLAC_WAV: &str = "saves/e2e-1.wav";
 const FLAC_OUT: &str = "saves/e2e-1.flac";
 
-/// The release worker encodes a 5-minute stereo stem as a FLAC, from a
+/// The release encode worker encodes a 5-minute stereo stem as a FLAC, from a
 /// blank page that posts the requests by hand.  The arrays case sends the
 /// two channels.  Its reply is a `Blob` that starts with `fLaC` and is
 /// smaller than the stem's 16-bit PCM.  The stored case writes the stem
@@ -3562,10 +3562,10 @@ fn flac(o: &Opts) -> Result<()> {
         }
         await e2e.plant_at(wav_path, wav);
         const digest = async (bytes) => e2e.base64(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-        const w = await e2e.start();
+        const w = await e2e.start('encode-worker', 'encode-alive');
         const ask = (msg, transfer) => new Promise((resolve) => {
           w.onmessage = (e) => {
-            if (e.data.type === 'flac' || e.data.type === 'error') resolve(e.data);
+            if (e.data.type === 'flac' || e.data.type === 'encode-error') resolve(e.data);
           };
           w.postMessage(msg, transfer);
         });
@@ -3581,7 +3581,7 @@ fn flac(o: &Opts) -> Result<()> {
         t0 = performance.now();
         const s = await ask({ type: 'flac', name: 'tone.flac', wav: wav_path, frames: n, out, rate }, []);
         const stored = { ms: Math.round(performance.now() - t0), type: s.type, name: s.name,
-          path: s.path, failed: s.failed, error: s.type === 'error' ? s.text : undefined };
+          path: s.path, failed: s.failed, error: s.type === 'encode-error' ? s.text : undefined };
         w.terminate();
         const file = s.path ? await e2e.read(s.path) : null;
         if (file) Object.assign(stored, { size: file.length,

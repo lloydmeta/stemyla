@@ -50,38 +50,6 @@
 //! * `{type: "selftest", base?: string}`: compare GPU results with the CPU
 //!   port's reference files (`xtask roformer-selftest`).
 //! * `{type: "bench"}`: time the GPU kernels.
-//! * `{type: "mp3", name, left, right, rate?}`: encode one stem or mix as a
-//!   192 kbps MP3 (buffers transferred, the memory path of a save).  The
-//!   worker takes 44,100 Hz with no `rate`.
-//! * `{type: "flac", name, left, right, rate?}`: encode one stem or mix as
-//!   a 16-bit FLAC (buffers transferred, the memory path of a save).  The
-//!   worker takes 44,100 Hz with no `rate`.
-//! * `{type: "alac", name, left, right, rate?}`: encode one stem or mix as
-//!   a 16-bit Apple Lossless (ALAC) M4A (buffers transferred, the memory
-//!   path of a save).  The worker takes 44,100 Hz with no `rate`.
-//! * `{type: "aac", name, left, right, rate?}`: encode one stem or mix as
-//!   an AAC-LC M4A at 256 kbit/s, with the browser's `AudioEncoder`
-//!   ([`AAC_ENCODER`]).  The buffers are transferred (the memory path of a
-//!   save).  The worker takes 44,100 Hz with no `rate`.
-//! * Each `mp3` request also has `kbps`, the bitrate of the file in
-//!   kbit/s: a whole number from 1 to [`MP3_MOST_KBPS`].  The decoded file
-//!   starts [`MP3_DELAY`] frames late, and holds each frame of the audio.
-//! * `{type: "mp3", "flac", "alac" or "aac", name, wav, frames, out, rate}`:
-//!   encode the 16-bit stereo WAV file at `wav`, of `frames` frames, into
-//!   the file at `out` ([`Encode::Stored`], the storage path of a save).
-//!   Both paths are from the root of the private file system.  `wav` is in
-//!   its folder [`SAVES`], and `out` is in [`SAVES`] or [`ENCODES`].  The
-//!   page makes the folder of `out`.
-//!   No samples cross.  The worker removes the WAV file at the end, also
-//!   when the encode fails.  A request with both arrays and `wav`, or
-//!   neither, with `out` or `frames` but no `wav`, with no `out` or no
-//!   `rate`, or with `frames` that is not a whole number from 0 to
-//!   `usize::MAX`, is refused.  A request of either form with a `rate` that
-//!   is not a whole number from 1 to `u32::MAX` is refused.  The worker
-//!   also refuses a `wav` or `out`
-//!   outside those folders, and a `wav` equal to `out`.  Each refusal gives
-//!   `error` with the `out` of the request, if it has one, and the worker
-//!   removes nothing.
 //!
 //! Replies ([`Reply`], worker to page):
 //! * `{type: "alive"}` once the worker listens.
@@ -128,26 +96,12 @@
 //!   mix (missing, of the wrong size, or not readable).  The worker
 //!   stopped the separation and removed its partial stem files.  It ends
 //!   the request, as `done` and `error` do.
-//! * `{type: "done", secs}`, or `{type: "error", of, text, path?}` where
-//!   `of` is the request's type.  `path` is the `out` of a stored encode
-//!   that the worker refused, so the page knows which encode it was.  No
-//!   other `error` has it.  A separation stops with an error as soon as
+//! * `{type: "done", secs}`, or `{type: "error", of, text}` where
+//!   `of` is the request's type.  A separation stops with an error as soon as
 //!   WebGPU reports one (an invalid kernel would otherwise produce silent
 //!   garbage).
 //! * `{type: "status", text}`, `{type: "log", text}`,
 //!   `{type: "selftest", ok, text}`, `{type: "bench", text}`.
-//! * `{type: "mp3", name, bytes}` (buffer transferred).
-//! * `{type: "flac", "alac" or "aac", name, file: Blob}`: a `Blob` crosses
-//!   as a reference, so the file is not copied.
-//! * `{type: "mp3", "flac", "alac" or "aac", name, path}`: a stored encode
-//!   wrote its file at `path`, the request's `out` ([`Encoded::Stored`]).
-//! * `{type: "mp3", "flac", "alac" or "aac", name, path, failed: text,
-//!   in_encoder?: bool}`: a stored encode failed, for the reason `text`
-//!   ([`Encoded::Failed`]).  `in_encoder: true` says that the encoder
-//!   failed, not browser storage.  A reply without it is a failure of
-//!   browser storage.  The worker removed the file at `path` and the WAV
-//!   file.  A stored encode that the worker started replies with one of
-//!   these two, not with `error`, so the page knows which save failed.
 
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -156,49 +110,11 @@ use web_sys::Blob;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 pub mod decode;
+pub mod encode;
 pub mod peaks;
 pub mod write;
 
 pub use peaks::{PEAK_COLUMN_FRAMES, PeakColumns};
-
-/// The config of the WebCodecs `AudioEncoder` of an AAC save, without its
-/// rate: the codec, the channels, the bit rate and the bit rate mode.  The
-/// stem worker encodes with it, and the page probes the encoder with it
-/// (LAYER-1).  A save is stereo by construction: the worker reads two
-/// channels, and asserts that `channels` is 2.  The page's label of the
-/// format names `bitrate`, and a browser test keeps the two the same.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AacEncoderConfig {
-    /// The codec string of AAC-LC.
-    pub codec: &'static str,
-    pub channels: u32,
-    /// The bit rate in bits each second.
-    pub bitrate: u32,
-    /// `constant`, since Safari's `variable` mode gave 72 kbit/s for a
-    /// target of 256 kbit/s (M4 of `plans/completed/m4a.md`).
-    pub bitrate_mode: &'static str,
-}
-
-/// The AAC encoder config of a save: AAC-LC in stereo at 256 kbit/s.
-pub const AAC_ENCODER: AacEncoderConfig = AacEncoderConfig {
-    codec: "mp4a.40.2",
-    channels: 2,
-    bitrate: 256_000,
-    bitrate_mode: "constant",
-};
-
-impl AacEncoderConfig {
-    /// The `AudioEncoderConfig` at `rate` Hz, as a JS object.
-    pub fn to_js(&self, rate: u32) -> Object {
-        let o = Object::new();
-        set(&o, "codec", self.codec);
-        set(&o, "sampleRate", rate);
-        set(&o, "numberOfChannels", self.channels);
-        set(&o, "bitrate", self.bitrate);
-        set(&o, "bitrateMode", self.bitrate_mode);
-        o
-    }
-}
 
 /// The text of the `error` of a capture's separation that the page
 /// cancelled: the capture kept nothing, its session is gone, or the write
@@ -215,10 +131,6 @@ pub mod kind {
     pub const CAPTURE_GROW: &str = "capture_grow";
     pub const SELFTEST: &str = "selftest";
     pub const BENCH: &str = "bench";
-    pub const MP3: &str = "mp3";
-    pub const FLAC: &str = "flac";
-    pub const ALAC: &str = "alac";
-    pub const AAC: &str = "aac";
     pub const ALIVE: &str = "alive";
     pub const PROGRESS: &str = "progress";
     pub const SEGMENT: &str = "segment";
@@ -239,8 +151,6 @@ mod field {
     pub const RIGHT: &str = "right";
     pub const BASE: &str = "base";
     pub const NAME: &str = "name";
-    pub const RATE: &str = "rate";
-    pub const KBPS: &str = "kbps";
     pub const OK: &str = "ok";
     pub const LOADED: &str = "loaded";
     pub const STORED: &str = "stored";
@@ -255,11 +165,6 @@ mod field {
     pub const SESSION: &str = "session";
     pub const MIX: &str = "mix";
     pub const OF: &str = "of";
-    pub const WAV: &str = "wav";
-    pub const OUT: &str = "out";
-    pub const PATH: &str = "path";
-    pub const FAILED: &str = "failed";
-    pub const IN_ENCODER: &str = "in_encoder";
     pub const CHUNK: &str = "chunk";
     pub const OVERLAP: &str = "overlap";
     pub const MAX_ELEMS: &str = "max_elems";
@@ -458,31 +363,16 @@ pub fn capture_path(session: &str) -> String {
     format!("{session}/{CAPTURE_FILE}")
 }
 
-/// A sample as 16 bits, rounded and clipped at full scale, as
-/// `engine::wav::encode_pcm16` does.
-pub fn pcm16(x: f32) -> i32 {
-    (x * 32768.0).round().clamp(-32768.0, 32767.0) as i32
-}
-
-/// The folder of the save files, at the root of the private file system.
-pub const SAVES: &str = "saves";
-
-/// The folder of the files that an extension of the page encodes, at the
-/// root of the private file system.
-pub const ENCODES: &str = "encodes";
-
 /// Whether `name` names a file in a folder, and no other place.
 pub fn is_file_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && name != "." && name != ".."
 }
 
-/// The frames of silence at the start of a decoded MP3 of the app: the
-/// delay of its encoder and of a decoder.  The worker encodes as many
-/// frames of silence after the audio, so a decode loses no frame of it.
-pub const MP3_DELAY: usize = 1_057;
-
-/// The highest bitrate of an MP3, in kbit/s.
-pub const MP3_MOST_KBPS: u32 = 320;
+/// A sample as 16 bits, rounded and clipped at full scale, as
+/// `engine::wav::encode_pcm16` does.
+pub fn pcm16(x: f32) -> i32 {
+    (x * 32768.0).round().clamp(-32768.0, 32767.0) as i32
+}
 
 /// The file name of the stem `name` in a session's `stems` folder: the
 /// name with letters, digits, spaces and dashes only, then `.wav`.  The
@@ -529,49 +419,6 @@ pub enum Mix {
     Capture { capture: u32 },
 }
 
-/// The audio that an MP3, FLAC, ALAC or AAC encode reads.
-#[derive(Clone, Debug)]
-pub enum Encode {
-    /// Both channels, transferred with the request (the memory path of a
-    /// save).
-    /// `rate`: the sample rate in Hz; the worker takes 44.1 kHz with none.
-    Arrays {
-        left: Float32Array,
-        right: Float32Array,
-        rate: Option<u32>,
-    },
-    /// A 16-bit stereo WAV file of `frames` frames at `wav`, encoded into
-    /// the file at `out` (the storage path of a save).  Both are paths from
-    /// the root of the private file system.  `rate` is required.
-    Stored {
-        wav: String,
-        frames: usize,
-        out: String,
-        rate: u32,
-    },
-}
-
-/// The file that an MP3, FLAC, ALAC or AAC encode gives.
-#[derive(Clone, Debug)]
-pub enum Encoded {
-    /// The MP3 of an [`Encode::Arrays`] (transferred).
-    Bytes(Uint8Array),
-    /// The FLAC, or the ALAC or AAC M4A, of an [`Encode::Arrays`] (a
-    /// reference, not a copy).
-    Blob(Blob),
-    /// A stored encode wrote its file at `path`.
-    Stored { path: String },
-    /// A stored encode failed, for the reason `text`.  The worker removed
-    /// the file at `path` and the WAV file.  `in_encoder` tells a failure
-    /// of the encoder from a failure of browser storage: a second encode
-    /// in memory fails the same way.  Only an AAC encode sets it.
-    Failed {
-        path: String,
-        text: String,
-        in_encoder: bool,
-    },
-}
-
 /// A request from the page to the worker.
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -602,24 +449,6 @@ pub enum Request {
         base: Option<String>,
     },
     Bench,
-    Mp3 {
-        name: Option<String>,
-        /// The bitrate of the file, in kbit/s.
-        kbps: u32,
-        source: Encode,
-    },
-    Flac {
-        name: Option<String>,
-        source: Encode,
-    },
-    Alac {
-        name: Option<String>,
-        source: Encode,
-    },
-    Aac {
-        name: Option<String>,
-        source: Encode,
-    },
 }
 
 /// A request and the settings sent with it.
@@ -634,12 +463,6 @@ pub struct ToWorker {
 pub struct Malformed {
     pub kind: String,
     pub text: String,
-}
-
-/// The `out` of a request, also of one that cannot be read: the file that
-/// its refusal names.
-pub fn out_of(msg: &JsValue) -> Option<String> {
-    string(msg, field::OUT)
 }
 
 /// The `type` of a message, or `""`.
@@ -658,10 +481,6 @@ impl Request {
             Self::CaptureGrow { .. } => kind::CAPTURE_GROW,
             Self::Selftest { .. } => kind::SELFTEST,
             Self::Bench => kind::BENCH,
-            Self::Mp3 { .. } => kind::MP3,
-            Self::Flac { .. } => kind::FLAC,
-            Self::Alac { .. } => kind::ALAC,
-            Self::Aac { .. } => kind::AAC,
         }
     }
 
@@ -714,36 +533,6 @@ impl Request {
                     set(&o, field::BASE, b.as_str());
                 }
             }
-            Self::Mp3 { name, source, .. }
-            | Self::Flac { name, source }
-            | Self::Alac { name, source }
-            | Self::Aac { name, source } => {
-                if let Self::Mp3 { kbps, .. } = self {
-                    set(&o, field::KBPS, *kbps);
-                }
-                if let Some(n) = name {
-                    set(&o, field::NAME, n.as_str());
-                }
-                match source {
-                    Encode::Arrays { left, right, rate } => {
-                        put_stereo(&o, &transfer, left, right);
-                        if let Some(r) = rate {
-                            set(&o, field::RATE, *r);
-                        }
-                    }
-                    Encode::Stored {
-                        wav,
-                        frames,
-                        out,
-                        rate,
-                    } => {
-                        set(&o, field::WAV, wav.as_str());
-                        set(&o, field::FRAMES, *frames as f64);
-                        set(&o, field::OUT, out.as_str());
-                        set(&o, field::RATE, *rate);
-                    }
-                }
-            }
         }
         (o, transfer)
     }
@@ -787,23 +576,6 @@ impl ToWorker {
                 base: string(msg, field::BASE),
             },
             kind::BENCH => Request::Bench,
-            kind::MP3 => Request::Mp3 {
-                name: string(msg, field::NAME),
-                source: encode_source(msg).map_err(bad)?,
-                kbps: mp3_kbps(msg).map_err(bad)?,
-            },
-            kind::FLAC => Request::Flac {
-                name: string(msg, field::NAME),
-                source: encode_source(msg).map_err(bad)?,
-            },
-            kind::ALAC => Request::Alac {
-                name: string(msg, field::NAME),
-                source: encode_source(msg).map_err(bad)?,
-            },
-            kind::AAC => Request::Aac {
-                name: string(msg, field::NAME),
-                source: encode_source(msg).map_err(bad)?,
-            },
             other => return Err(bad(format!("unknown message {other}"))),
         };
         Ok(Self {
@@ -904,12 +676,10 @@ pub enum Reply {
     Done {
         secs: f64,
     },
-    /// The request of type `of` failed.  `path` is the `out` of a stored
-    /// encode that the worker refused.  The worker removed nothing.
+    /// The request of type `of` failed.
     Error {
         of: String,
         text: String,
-        path: Option<String>,
     },
     Status(String),
     Log(String),
@@ -918,22 +688,6 @@ pub enum Reply {
         text: String,
     },
     Bench(String),
-    Mp3 {
-        name: String,
-        file: Encoded,
-    },
-    Flac {
-        name: String,
-        file: Encoded,
-    },
-    Alac {
-        name: String,
-        file: Encoded,
-    },
-    Aac {
-        name: String,
-        file: Encoded,
-    },
 }
 
 impl Reply {
@@ -952,10 +706,6 @@ impl Reply {
             Self::Log(_) => kind::LOG,
             Self::Selftest { .. } => kind::SELFTEST,
             Self::Bench(_) => kind::BENCH,
-            Self::Mp3 { .. } => kind::MP3,
-            Self::Flac { .. } => kind::FLAC,
-            Self::Alac { .. } => kind::ALAC,
-            Self::Aac { .. } => kind::AAC,
         }
     }
 
@@ -1022,12 +772,9 @@ impl Reply {
             }
             Self::Unstored { text } => set(&o, field::TEXT, text.as_str()),
             Self::Done { secs } => set(&o, field::SECS, *secs),
-            Self::Error { of, text, path } => {
+            Self::Error { of, text } => {
                 set(&o, field::OF, of.as_str());
                 set(&o, field::TEXT, text.as_str());
-                if let Some(path) = path {
-                    set(&o, field::PATH, path.as_str());
-                }
             }
             Self::Status(text) | Self::Log(text) | Self::Bench(text) => {
                 set(&o, field::TEXT, text.as_str())
@@ -1035,29 +782,6 @@ impl Reply {
             Self::Selftest { ok, text } => {
                 set(&o, field::OK, *ok);
                 set(&o, field::TEXT, text.as_str());
-            }
-            Self::Mp3 { name, file }
-            | Self::Flac { name, file }
-            | Self::Alac { name, file }
-            | Self::Aac { name, file } => {
-                set(&o, field::NAME, name.as_str());
-                match file {
-                    Encoded::Bytes(bytes) => {
-                        set(&o, field::BYTES, bytes);
-                        transfer.push(&bytes.buffer());
-                    }
-                    Encoded::Blob(blob) => set(&o, field::FILE, blob),
-                    Encoded::Stored { path } => set(&o, field::PATH, path.as_str()),
-                    Encoded::Failed {
-                        path,
-                        text,
-                        in_encoder,
-                    } => {
-                        set(&o, field::PATH, path.as_str());
-                        set(&o, field::FAILED, text.as_str());
-                        set(&o, field::IN_ENCODER, *in_encoder);
-                    }
-                }
             }
         }
         (o, transfer)
@@ -1146,7 +870,6 @@ impl Reply {
             kind::ERROR => Self::Error {
                 of: string(msg, field::OF).unwrap_or_default(),
                 text: text(),
-                path: string(msg, field::PATH),
             },
             kind::STATUS => Self::Status(text()),
             kind::LOG => Self::Log(text()),
@@ -1155,22 +878,6 @@ impl Reply {
                 text: text(),
             },
             kind::BENCH => Self::Bench(text()),
-            kind::MP3 => Self::Mp3 {
-                name: string(msg, field::NAME).unwrap_or_default(),
-                file: encoded(msg, &kind).map_err(bad)?,
-            },
-            kind::FLAC => Self::Flac {
-                name: string(msg, field::NAME).unwrap_or_default(),
-                file: encoded(msg, &kind).map_err(bad)?,
-            },
-            kind::ALAC => Self::Alac {
-                name: string(msg, field::NAME).unwrap_or_default(),
-                file: encoded(msg, &kind).map_err(bad)?,
-            },
-            kind::AAC => Self::Aac {
-                name: string(msg, field::NAME).unwrap_or_default(),
-                file: encoded(msg, &kind).map_err(bad)?,
-            },
             other => return Err(bad(&format!("unknown type {other:?}"))),
         })
     }
@@ -1353,106 +1060,6 @@ fn whole_frames(msg: &JsValue) -> Result<usize, String> {
     Ok(frames as usize)
 }
 
-/// The source of an `mp3`, `flac`, `alac` or `aac` request: a stored WAV
-/// if it has `wav`, else the two arrays.  A missing field is refused, not read as a
-/// default (TD-16).
-fn encode_source(msg: &JsValue) -> Result<Encode, String> {
-    let has = |k| !get(msg, k).is_undefined();
-    if !has(field::WAV) {
-        if has(field::OUT) || has(field::FRAMES) {
-            return Err("an encode with out or frames names its wav".into());
-        }
-        let (left, right) = stereo(msg)?;
-        let rate = if has(field::RATE) {
-            Some(whole_rate(msg)?)
-        } else {
-            None
-        };
-        return Ok(Encode::Arrays { left, right, rate });
-    }
-    if has(field::LEFT) || has(field::RIGHT) {
-        return Err("an encode names a stored WAV or two arrays, not both".into());
-    }
-    let wav = string(msg, field::WAV).ok_or("wav must be a path")?;
-    let frames = whole_frames(msg)?;
-    if !has(field::OUT) {
-        return Err("a stored encode names its out file".into());
-    }
-    let out = string(msg, field::OUT).ok_or("out must be a path")?;
-    if !has(field::RATE) {
-        return Err("a stored encode names its rate".into());
-    }
-    let rate = whole_rate(msg)?;
-    Ok(Encode::Stored {
-        wav,
-        frames,
-        out,
-        rate,
-    })
-}
-
-/// The `rate` of a message: a whole number of hertz from 1 to `u32::MAX`
-/// (nit 2-8 of review round 2 of M8).
-fn whole_rate(msg: &JsValue) -> Result<u32, String> {
-    number(msg, field::RATE)
-        .filter(|r| r.is_finite() && *r >= 1.0 && r.fract() == 0.0 && *r <= f64::from(u32::MAX))
-        .map(|r| r as u32)
-        .ok_or_else(|| {
-            format!(
-                "rate must be a whole number of hertz from 1 to {}",
-                u32::MAX
-            )
-        })
-}
-
-/// The `kbps` of an `mp3` request: a whole number from 1 to
-/// [`MP3_MOST_KBPS`].
-fn mp3_kbps(msg: &JsValue) -> Result<u32, String> {
-    number(msg, field::KBPS)
-        .filter(|k| *k >= 1.0 && k.fract() == 0.0 && *k <= f64::from(MP3_MOST_KBPS))
-        .map(|k| k as u32)
-        .ok_or_else(|| format!("kbps must be a whole number from 1 to {MP3_MOST_KBPS}"))
-}
-
-/// The file of an `mp3`, `flac`, `alac` or `aac` reply: a stored file if
-/// it has `path`, else the bytes of an MP3, or the `Blob` of a FLAC or an M4A.
-fn encoded(msg: &JsValue, kind: &str) -> Result<Encoded, &'static str> {
-    let path = get(msg, field::PATH);
-    if !path.is_undefined() {
-        let path = path.as_string().ok_or("path must be a path")?;
-        let failed = get(msg, field::FAILED);
-        if failed.is_undefined() {
-            return Ok(Encoded::Stored { path });
-        }
-        let text = failed.as_string().ok_or("failed must be text")?;
-        // A reply of an older worker has no `in_encoder`: a failure of
-        // browser storage, as before (TD-16).
-        let in_encoder = get(msg, field::IN_ENCODER);
-        let in_encoder = if in_encoder.is_undefined() {
-            false
-        } else {
-            in_encoder
-                .as_bool()
-                .ok_or("in_encoder must be true or false")?
-        };
-        return Ok(Encoded::Failed {
-            path,
-            text,
-            in_encoder,
-        });
-    }
-    if kind == kind::MP3 {
-        return get(msg, field::BYTES)
-            .dyn_into()
-            .map(Encoded::Bytes)
-            .map_err(|_| "no bytes");
-    }
-    get(msg, field::FILE)
-        .dyn_into()
-        .map(Encoded::Blob)
-        .map_err(|_| "no file")
-}
-
 fn stereo(msg: &JsValue) -> Result<(Float32Array, Float32Array), String> {
     let channel = |k: &str| {
         get(msg, k)
@@ -1466,8 +1073,7 @@ fn stereo(msg: &JsValue) -> Result<(Float32Array, Float32Array), String> {
 mod tests {
     use super::*;
 
-    /// Each reply's `type`.  `mp3`, `flac`, `alac` and `aac` carry JS values,
-    /// which a native test cannot make; the browser tests cover them.
+    /// Each reply's `type`.
     #[test]
     fn each_reply_names_its_type() {
         let text = || "t".to_string();
@@ -1506,7 +1112,6 @@ mod tests {
             Reply::Error {
                 of: kind::SEPARATE.into(),
                 text: text(),
-                path: None,
             },
             Reply::Status(text()),
             Reply::Log(text()),
@@ -1530,17 +1135,10 @@ mod tests {
 
     /// Findings 1-11 and 1-12 of review round 1 of M3: each request's
     /// `type`, for the requests that a native test can make.  The arrays of
-    /// a mix, an encode and a model file are JS values, so the browser tests
+    /// a mix and a model file are JS values, so the browser tests
     /// cover those forms.
     #[test]
     fn each_request_names_its_type() {
-        let stored = || Encode::Stored {
-            wav: "saves/1-1.wav".into(),
-            frames: 4,
-            out: "saves/1-1.out".into(),
-            rate: 44_100,
-        };
-        let name = || Some("lloyd - mix".to_string());
         let kinds: Vec<&str> = [
             Request::Init,
             Request::Model(None),
@@ -1565,19 +1163,6 @@ mod tests {
             },
             Request::Selftest { base: None },
             Request::Bench,
-            Request::Mp3 {
-                name: name(),
-                kbps: 192,
-                source: stored(),
-            },
-            Request::Flac {
-                name: name(),
-                source: stored(),
-            },
-            Request::Alac {
-                name: name(),
-                source: stored(),
-            },
         ]
         .iter()
         .map(Request::kind)
@@ -1593,10 +1178,7 @@ mod tests {
                 "separate",
                 "capture_grow",
                 "selftest",
-                "bench",
-                "mp3",
-                "flac",
-                "alac"
+                "bench"
             ]
         );
     }

@@ -112,11 +112,12 @@ const GPU_TESTS: usize = 11;
 const TRUNK: usize = 12;
 
 /// The packages of the wasm32 clippy line.
-const WASM_PACKAGES: [&str; 6] = [
+const WASM_PACKAGES: [&str; 7] = [
     "app",
     "stem-worker",
     "decode-worker",
     "write-worker",
+    "encode-worker",
     "stem-protocol",
     "engine",
 ];
@@ -270,9 +271,11 @@ pub const STRICT_PATHS: &[(&str, &[&str])] = &[
             "app/src/separator.rs",
             "app/src/decoder/client.rs",
             "app/src/writer/client.rs",
+            "app/src/encode_worker.rs",
             "worker/src/web.rs",
             "decoder/src/web.rs",
             "writer/src/web.rs",
+            "encoder/src/web.rs",
         ],
     ),
     (
@@ -298,10 +301,10 @@ pub const STRICT_PATHS: &[(&str, &[&str])] = &[
             "app/src/export.rs",
             "app/src/streamtest.rs",
             "worker/src/web.rs",
-            "worker/src/web/encode.rs",
             "worker/src/web/stems.rs",
             "decoder/src/web.rs",
             "writer/src/web.rs",
+            "encoder/src/web/encode.rs",
         ],
     ),
     (
@@ -708,12 +711,11 @@ fn commit_choices(paths: &[String], graph: &Graph) -> Vec<Choice> {
 /// features of that member can reach the dependencies of `engine`.  It
 /// cannot see a member in the closure of `engine` whose dependents are all
 /// in the family, such as `dsp`.  `m4a` is in the closure too, since
-/// `engine` takes it for its tests.  From M3 of `plans/completed/m4a.md`, its
-/// dependent `stem-worker` is outside the family, so a change of `m4a` runs
-/// `engine` alone.  `stem-protocol` is in the closure too, since `engine`
-/// takes its peak columns.  Its dependents `stem-worker` and
-/// `write-worker` are outside the family, so a change of `stem-protocol`
-/// also runs `engine` alone.  The test
+/// `engine` takes it for its tests.  Its dependent `encode-worker` is outside
+/// the family, so a change of `m4a` runs `engine` alone.  `stem-protocol` is
+/// in the closure too, since `engine` takes its peak columns.  Its dependents
+/// `stem-worker`, `write-worker` and `encode-worker` are outside the family,
+/// so a change of `stem-protocol` also runs `engine` alone.  The test
 /// `the_symphonia_features_of_the_tests_of_m4a_are_engines` and tier
 /// `push` also cover the features of the tests of `m4a`.  A dependent of
 /// `engine` can also turn on features of `engine`: `app` turns on
@@ -1219,7 +1221,7 @@ mod tests {
     const SYNTH: &str = "cargo clippy -p synth --all-targets -- -D warnings";
     const APP: &str = "cargo clippy -p app -- -D warnings";
     const APP_ALL: &str = "cargo clippy -p app --all-targets -- -D warnings";
-    const WASM: &str = "cargo clippy --target wasm32-unknown-unknown -p app -p stem-worker -p decode-worker -p write-worker -p stem-protocol -p engine --all-targets -- -D warnings";
+    const WASM: &str = "cargo clippy --target wasm32-unknown-unknown -p app -p stem-worker -p decode-worker -p write-worker -p encode-worker -p stem-protocol -p engine --all-targets -- -D warnings";
     const XTASK_REPO: &str =
         "cargo test -p xtask --lib --test rules --test docs --test review --test brand";
     const TESTS: &str = "cargo test --workspace --exclude roformer-gpu";
@@ -1235,7 +1237,7 @@ mod tests {
     const NIGHTLY_DOC: &str = "cargo +nightly-2026-10-30 test -p roformer-gpu --doc";
     const PUBLISH: &str = "cargo run -p xtask --release -- publish";
 
-    /// The 13 members of this repo and their real edges, of all kinds.
+    /// The 14 members of this repo and their real edges, of all kinds.
     fn fixture() -> Graph {
         Graph::new(&[
             (
@@ -1249,6 +1251,11 @@ mod tests {
                 &["dsp", "engine", "m4a", "stem-protocol"],
             ),
             ("dsp", "dsp", &[]),
+            (
+                "encoder",
+                "encode-worker",
+                &["m4a", "stem-protocol", "test-support"],
+            ),
             ("engine", "engine", &["dsp", "m4a", "stem-protocol"]),
             ("m4a", "m4a", &[]),
             ("protocol", "stem-protocol", &[]),
@@ -1263,13 +1270,7 @@ mod tests {
             (
                 "worker",
                 "stem-worker",
-                &[
-                    "m4a",
-                    "roformer",
-                    "roformer-gpu",
-                    "stem-protocol",
-                    "test-support",
-                ],
+                &["roformer", "roformer-gpu", "stem-protocol", "test-support"],
             ),
             ("writer", "write-worker", &["stem-protocol"]),
             (
@@ -1653,10 +1654,9 @@ mod tests {
     }
 
     /// `m4a` is in the closure of `engine`, since `engine` takes it for
-    /// its tests.  From M3 of `plans/completed/m4a.md`, `stem-worker` takes it
-    /// too, and `stem-worker` is outside the family of `engine`.  So the
-    /// crate tests of `m4a` merge features into `engine`, and run `engine`
-    /// alone.
+    /// its tests.  `encode-worker` takes it too, and `encode-worker` is
+    /// outside the family of `engine`.  So the crate tests of `m4a` merge
+    /// features into `engine`, and run `engine` alone.
     #[test]
     fn crate_tests_of_m4a_run_engine_alone() {
         let head = vec![
@@ -1668,7 +1668,7 @@ mod tests {
             run(APP_ALL),
             run(WASM),
             skip(XTASK_REPO),
-            run("cargo test -p app -p decode-worker -p engine -p m4a -p stem-worker -p xtask"),
+            run("cargo test -p app -p decode-worker -p encode-worker -p engine -p m4a -p xtask"),
             skip(TESTS),
             run(ENGINE),
             skip(GPU_LIB),
@@ -1678,8 +1678,8 @@ mod tests {
         assert_eq!(decisions(&plan), with_tail(head, commit_tail()));
     }
 
-    /// `engine` takes `stem-protocol`, whose dependents `stem-worker` and
-    /// `write-worker` are outside the family of `engine`.  So the crate
+    /// `engine` takes `stem-protocol`, whose dependents `stem-worker`,
+    /// `write-worker` and `encode-worker` are outside the family of `engine`.  So the crate
     /// tests of a change of `stem-protocol` can merge features into
     /// `engine`, and the check also runs `cargo test -p engine` alone.  The
     /// path is not a strict path of the member.
@@ -1695,7 +1695,7 @@ mod tests {
             run(WASM),
             skip(XTASK_REPO),
             run(
-                "cargo test -p app -p decode-worker -p engine -p stem-protocol -p stem-worker -p write-worker -p xtask",
+                "cargo test -p app -p decode-worker -p encode-worker -p engine -p stem-protocol -p stem-worker -p write-worker -p xtask",
             ),
             skip(TESTS),
             run(ENGINE),
@@ -2558,9 +2558,11 @@ mod tests {
                 "app/src/separator.rs",
                 "app/src/decoder/client.rs",
                 "app/src/writer/client.rs",
+                "app/src/encode_worker.rs",
                 "worker/src/web.rs",
                 "decoder/src/web.rs",
                 "writer/src/web.rs",
+                "encoder/src/web.rs",
             ],
             &[
                 "app/src/decoder/x.rs",
@@ -2605,10 +2607,10 @@ mod tests {
                 "app/src/export.rs",
                 "app/src/streamtest.rs",
                 "worker/src/web.rs",
-                "worker/src/web/encode.rs",
                 "worker/src/web/stems.rs",
                 "decoder/src/web.rs",
                 "writer/src/web.rs",
+                "encoder/src/web/encode.rs",
             ],
             &[
                 "app/src/reset.rs",

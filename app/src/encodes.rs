@@ -2,17 +2,24 @@
 //! lane of the shown song into a file of the folder `encodes/` of browser
 //! storage.  Web only.
 //!
+//! It also owns the encode workers of the page, which the Save menu uses too
+//! ([`crate::encode_worker`]).
+//!
 //! The page writes the 16-bit WAV of the lane as a save file, in a task loop
-//! ([`crate::save_task`]).  Then the stem worker encodes it, as it does for
+//! ([`crate::save_task`]).  Then an encode worker encodes it, as it does for
 //! the Save menu.  The encodes start in the order of the calls, two at once
 //! where the browser has a fine main pointer ([`crate::encode_turns`]).  The
-//! second one runs in a worker of its own, which ends after the last encode.
+//! second one runs in the helper, a worker that ends after the last encode.
 //! Each encode has its own task.  It goes on from the ends of reads and
 //! writes and from the replies of its worker, never from a frame.  So a
-//! hidden tab encodes too.
+//! hidden tab encodes too.  An encode can run beside a separation.
 //!
-//! An encode can run beside a separation, or beside a save of the Save menu,
-//! which stays in the stem worker.
+//! The first worker starts when a song shows ([`Encodes::prepare`]).  So its
+//! script is in memory before the first save, which then works with no
+//! network too.  The worker stays, but an MP3 leaves its memory in it (TD-59).
+//! So after an MP3, a new worker takes its place, once nothing encodes or
+//! waits.  The old one ends when the new one listens, never before.  A worker
+//! that ended by itself has no successor until the next encode.
 //!
 //! An order holds its lane until the WAV is written, and guards its session
 //! until the encode ends.  So the encode goes on when another song opens, and
@@ -23,16 +30,17 @@
 //! WebAssembly memory (TD-59).
 
 use crate::encode_turns::{Place, Turns, most_at_once};
+use crate::encode_worker::{EncodeWorker, Encoder, Save, SaveEvent, SaveEvents};
 use crate::export::{ExportJob, Finish, StoredWav};
 use crate::extension::{Answer, LaneFormat, answer};
 use crate::lane_store::{LaneStore, OpfsStore, WakingStore};
 use crate::lanes::LaneAudio;
-use crate::separator::{EncodeWorker, Encoder, WORKER_URL};
 use crate::{SAVE_BUDGET, SaveSource, save_task, store};
+use eframe::egui;
 use std::cell::RefCell;
 use std::future::Future;
 use std::rc::{Rc, Weak};
-use stem_protocol::{Encode, Request};
+use stem_protocol::encode::{ENCODES, Encode, EncodeRequest};
 
 /// One encode that waits or runs.
 pub(crate) struct Order {
@@ -43,15 +51,22 @@ pub(crate) struct Order {
     pub format: LaneFormat,
     /// The file name in the folder `encodes/`.
     pub name: String,
-    /// The stem worker.
-    pub worker: Rc<Encoder>,
 }
 
-/// The orders of the page, and the worker of the second encode at once.
+/// The orders of the page, and its encode workers.
 struct Queue {
     turns: Turns<(Order, Answer<String>)>,
+    first: Option<EncodeWorker>,
+    /// Takes the place of `first` once it listens.
+    next: Option<EncodeWorker>,
+    /// The worker of the second encode at once.
     helper: Option<EncodeWorker>,
-    /// The script of the helper.
+    /// [`Encodes::prepare`] ran.
+    prepared: bool,
+    /// A reset ended the workers: no other one starts.
+    ended: bool,
+    events: Rc<SaveEvents>,
+    /// The script of the workers.
     url: String,
     /// The most encodes at once, in a test.  Else the browser decides.
     most: Option<usize>,
@@ -59,6 +74,9 @@ struct Queue {
 
 impl Queue {
     fn most(&self) -> usize {
+        if self.ended {
+            return 1;
+        }
         self.most.unwrap_or_else(|| most_at_once(fine_pointer()))
     }
 }
@@ -76,14 +94,58 @@ impl Default for Encodes {
     fn default() -> Self {
         Self(Rc::new(RefCell::new(Queue {
             turns: Turns::default(),
+            first: None,
+            next: None,
             helper: None,
-            url: WORKER_URL.into(),
+            prepared: false,
+            ended: false,
+            events: Rc::default(),
+            url: crate::reset::ENCODER_LOADER.into(),
             most: None,
         })))
     }
 }
 
+impl Drop for Encodes {
+    /// An order that runs holds the queue, and it ends with its worker.
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 impl Encodes {
+    /// Starts the first worker, at the first call only.  The page calls it
+    /// while a song shows.  `ctx` gets a repaint for each [`SaveEvent`].
+    pub(crate) fn prepare(&self, ctx: &egui::Context) {
+        let mut queue = self.0.borrow_mut();
+        if queue.prepared || queue.ended {
+            return;
+        }
+        queue.prepared = true;
+        queue.events.repaint_with(ctx);
+        if let Err(why) = first_worker(&mut queue, &self.0) {
+            log::warn!("encoder: no worker: {why}");
+        }
+    }
+
+    /// Whether the page can encode: until a reset.
+    pub(crate) fn can_encode(&self) -> bool {
+        !self.0.borrow().ended
+    }
+
+    /// Posts `request`, the encode of a save of the Save menu.  `Err` if no
+    /// worker can take it.  Its end is a [`SaveEvent`].
+    pub(crate) fn save(&self, request: &EncodeRequest, save: Save) -> Result<(), String> {
+        let worker = first_worker(&mut self.0.borrow_mut(), &self.0)?;
+        worker.save(request, save);
+        Ok(())
+    }
+
+    /// The ends of the saves since the last call.
+    pub(crate) fn take_events(&self) -> Vec<SaveEvent> {
+        self.0.borrow().events.take()
+    }
+
     /// Runs `order` once its turn comes: the path of the file.
     pub(crate) fn push(
         &self,
@@ -101,49 +163,124 @@ impl Encodes {
         result
     }
 
-    /// Ends the helper and its encode before a reset, so `store::close`
-    /// does not wait for them.
-    pub(crate) fn stop_helper(&self) {
+    /// Ends the workers and their encodes, for a reset: `store::close` then
+    /// does not wait for them, and no other worker starts.
+    pub(crate) fn end(&self) {
         let mut queue = self.0.borrow_mut();
+        queue.ended = true;
         queue.turns.helper_ended();
-        queue.helper = None;
+        // Dropped after the borrow ends.
+        let workers = (queue.first.take(), queue.next.take(), queue.helper.take());
+        drop(queue);
+        drop(workers);
     }
 
-    /// Runs `most` encodes at once, with the helper script at `url`.
+    /// Runs `most` encodes at once.
     #[cfg(test)]
-    pub(crate) fn set_for_test(&self, most: usize, url: &str) {
-        let mut queue = self.0.borrow_mut();
-        queue.most = Some(most);
-        queue.url = url.into();
+    pub(crate) fn set_most_for_test(&self, most: usize) {
+        self.0.borrow_mut().most = Some(most);
     }
 
-    /// The helper, while it is there.
+    /// The workers that start from now on have their script at `url`.
     #[cfg(test)]
-    pub(crate) fn helper_for_test(&self) -> Option<web_sys::Worker> {
+    pub(crate) fn set_url_for_test(&self, url: &str) {
+        self.0.borrow_mut().url = url.into();
+    }
+
+    /// Whether the first worker is there, and did not stop.
+    #[cfg(test)]
+    pub(crate) fn first_runs_for_test(&self) -> bool {
         let queue = self.0.borrow();
-        queue.helper.as_ref().map(|h| h.encoder().worker().clone())
+        let runs = |worker: &EncodeWorker| !worker.encoder().is_stopped();
+        queue.first.as_ref().is_some_and(runs)
+    }
+
+    /// Waits until the first worker listens, or 10 s.
+    #[cfg(test)]
+    pub(crate) async fn first_listens_for_test(&self) {
+        let listens = |worker: &EncodeWorker| worker.encoder().is_alive();
+        for _ in 0..500 {
+            if self.0.borrow().first.as_ref().is_some_and(listens) {
+                return;
+            }
+            crate::separation_tests::sleep(20).await;
+        }
+    }
+
+    /// The first worker, the one that takes its place, and the helper, while
+    /// they are there.
+    #[cfg(test)]
+    pub(crate) fn workers_for_test(&self) -> [Option<web_sys::Worker>; 3] {
+        let queue = self.0.borrow();
+        [&queue.first, &queue.next, &queue.helper]
+            .map(|worker| Some(worker.as_ref()?.encoder().worker().clone()))
     }
 }
 
-/// Starts each encode whose turn it is.  Then starts or ends the helper, as
-/// the orders need it.  Call it after each change of the queue.
+/// The worker of the next encode in the first place.  It starts one if there
+/// is none, or if the last one ended.
+fn first_worker(q: &mut Queue, queue: &Rc<RefCell<Queue>>) -> Result<Rc<Encoder>, String> {
+    let stopped = |worker: &EncodeWorker| worker.encoder().is_stopped();
+    if q.first.as_ref().is_none_or(stopped) {
+        q.first = q.next.take().filter(|next| !stopped(next));
+    }
+    if let Some(first) = &q.first {
+        return Ok(Rc::clone(first.encoder()));
+    }
+    if q.ended {
+        return Err("The encoding worker is not running.".into());
+    }
+    let first = start_worker(q, queue)?;
+    let encoder = Rc::clone(first.encoder());
+    q.first = Some(first);
+    Ok(encoder)
+}
+
+/// Starts a worker of `queue`.  Its handlers go on in a task of their own,
+/// since [`go_on`] can drop the worker.
+fn start_worker(q: &Queue, queue: &Rc<RefCell<Queue>>) -> Result<EncodeWorker, String> {
+    let queue = Rc::downgrade(queue);
+    EncodeWorker::start(&q.url, Rc::clone(&q.events), move || {
+        let queue = Weak::clone(&queue);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(queue) = queue.upgrade() {
+                go_on(&queue);
+            }
+        });
+    })
+}
+
+/// Starts each encode whose turn it is.  Then starts or ends the workers, as
+/// the orders need them.  Call it after each change of the queue or of a
+/// worker.
 fn go_on(queue: &Rc<RefCell<Queue>>) {
     let mut q = queue.borrow_mut();
+    if let Some(helper) = q.helper.as_ref().map(|h| Rc::clone(h.encoder())) {
+        if helper.is_stopped() {
+            q.turns.helper_ended();
+        } else if helper.is_alive() {
+            q.turns.helper_listens();
+        }
+    }
     let most = q.most();
     while let Some((place, (order, given))) = q.turns.start(most) {
         let worker = match (place, &q.helper) {
-            (Place::Helper, Some(helper)) => helper.encoder(),
-            _ => Rc::clone(&order.worker),
+            (Place::Helper, Some(helper)) => Ok(Rc::clone(helper.encoder())),
+            _ => first_worker(&mut q, queue),
         };
         let queue = Rc::clone(queue);
         wasm_bindgen_futures::spawn_local(async move {
-            given.give(encode(order, &worker).await);
+            let result = match worker {
+                Ok(worker) => encode(order, &worker).await,
+                Err(why) => Err(why),
+            };
+            given.give(result);
             queue.borrow_mut().turns.ended(place);
             go_on(&queue);
         });
     }
     if q.turns.wants_helper(most) {
-        match start_helper(&q.url, Rc::downgrade(queue)) {
+        match start_worker(&q, queue) {
             Ok(helper) => q.helper = Some(helper),
             Err(why) => {
                 log::warn!("encoder: no second worker: {why}");
@@ -154,25 +291,30 @@ fn go_on(queue: &Rc<RefCell<Queue>>) {
     if q.turns.frees_helper() {
         q.helper = None;
     }
+    replace_first(&mut q, queue);
 }
 
-/// Starts the helper of `queue`.  Its handlers go on in a task of their own,
-/// since [`go_on`] can drop the helper.
-fn start_helper(url: &str, queue: Weak<RefCell<Queue>>) -> Result<EncodeWorker, String> {
-    let after = |change: fn(&mut Turns<(Order, Answer<String>)>)| {
-        let queue = Weak::clone(&queue);
-        move || {
-            if let Some(queue) = queue.upgrade() {
-                change(&mut queue.borrow_mut().turns);
-                wasm_bindgen_futures::spawn_local(async move { go_on(&queue) });
-            }
-        }
+/// Puts a new worker in the place of the first one after an MP3.  While
+/// something encodes or waits, the first one stays.  It also stays if the new
+/// one does not start, so the next save works with no network.
+fn replace_first(q: &mut Queue, queue: &Rc<RefCell<Queue>>) {
+    if q.next.as_ref().is_some_and(|n| n.encoder().is_stopped()) {
+        q.next = None;
+    }
+    let Some(first) = q.first.as_ref().map(|first| Rc::clone(first.encoder())) else {
+        return;
     };
-    EncodeWorker::start(
-        url,
-        after(Turns::helper_listens),
-        after(Turns::helper_ended),
-    )
+    if first.is_stopped() || first.has_saves() || !q.turns.is_idle() {
+        return;
+    }
+    if let Some(next) = q.next.take_if(|next| next.encoder().is_alive()) {
+        q.first = Some(next);
+    } else if q.next.is_none() && first.take_had_mp3() {
+        match start_worker(q, queue) {
+            Ok(next) => q.next = Some(next),
+            Err(why) => log::warn!("encoder: no new worker after an MP3: {why}"),
+        }
+    }
 }
 
 /// Encodes one lane in `worker`: the path of its file.  A failure of the worker
@@ -183,16 +325,15 @@ async fn encode(order: Order, worker: &Encoder) -> Result<String, String> {
         _guard,
         format,
         name,
-        worker: _,
     } = order;
     worker.check()?;
-    store::make_folder(stem_protocol::ENCODES).await?;
+    store::make_folder(ENCODES).await?;
     let wav = format!("{}.wav", store::new_save_path());
     let (frames, rate) = (source.frames, source.rate);
     write_wav(&source, &wav).await?;
     // The worker reads the WAV, so the samples of the lane can go (MEM-4).
     drop(source);
-    let out = format!("{}/{}", stem_protocol::ENCODES, name);
+    let out = format!("{}/{}", ENCODES, name);
     let source = Encode::Stored {
         wav: wav.clone(),
         frames,
@@ -201,9 +342,9 @@ async fn encode(order: Order, worker: &Encoder) -> Result<String, String> {
     };
     let name = Some(name);
     let request = match format {
-        LaneFormat::Flac => Request::Flac { name, source },
-        LaneFormat::Aac => Request::Aac { name, source },
-        LaneFormat::Mp3 { kbps } => Request::Mp3 { name, kbps, source },
+        LaneFormat::Flac => EncodeRequest::Flac { name, source },
+        LaneFormat::Aac => EncodeRequest::Aac { name, source },
+        LaneFormat::Mp3 { kbps } => EncodeRequest::Mp3 { name, kbps, source },
     };
     match worker.encode(&request, &out).await {
         Ok(()) => Ok(out),

@@ -129,6 +129,9 @@ fn write_build(build: &Path, public_url: &str, id: &str, version: &str) {
         "write-worker.js",
         "write-worker_bg.wasm",
         "write-worker_loader.js",
+        "encode-worker.js",
+        "encode-worker_bg.wasm",
+        "encode-worker_loader.js",
     ] {
         std::fs::write(build.join(f), format!("{id} {version}")).unwrap();
     }
@@ -330,7 +333,7 @@ fn keeps_the_newest_three_builds() {
         assert_eq!(ls(&r, "gh-pages", "v/"), folders);
         assert_eq!(
             ls(&r, "gh-pages", "v/0123456789ab/").len(),
-            if n < KEPT_BUILDS { 17 } else { 0 },
+            if n < KEPT_BUILDS { 20 } else { 0 },
             "the oldest build is dropped only once three newer ones exist"
         );
         assert_eq!(
@@ -867,6 +870,15 @@ fn checks_the_build() {
         "the write worker's loader is needed: {missing:?}"
     );
     std::fs::write(build.join("write-worker_loader.js"), "x").unwrap();
+    std::fs::remove_file(build.join("encode-worker_bg.wasm")).unwrap();
+    let missing = check_build(&build, &url).err().map(|e| e.to_string());
+    assert!(
+        missing
+            .as_deref()
+            .is_some_and(|e| e.contains("encode-worker_bg.wasm")),
+        "the encode worker's module is needed: {missing:?}"
+    );
+    std::fs::write(build.join("encode-worker_bg.wasm"), "x").unwrap();
     for f in brand::FILES {
         std::fs::remove_file(build.join(f)).unwrap();
         let missing = check_build(&build, &url).err().map(|e| e.to_string());

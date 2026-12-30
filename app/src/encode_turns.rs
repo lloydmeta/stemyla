@@ -3,10 +3,10 @@
 //! run natively.  [`crate::encodes`] does the work.
 //!
 //! The encodes start in the order of the calls.  The first one runs in the
-//! stem worker.  Where [`most_at_once`] allows two, the next one runs in a
-//! helper: a second stem worker, which only encodes.  An encode starts there
-//! only once the helper listens.  So a helper that does not start ends no
-//! encode: the waiting ones run in the stem worker, one at a time.
+//! first worker, which the Save menu uses too.  Where [`most_at_once`] allows
+//! two, the next one runs in a second worker, the helper.  An encode starts
+//! there only once the helper listens.  So a helper that does not start ends
+//! no encode: the waiting ones run in the first worker, one at a time.
 
 use std::collections::VecDeque;
 
@@ -20,7 +20,7 @@ pub fn most_at_once(fine_pointer: Option<bool>) -> usize {
 /// The worker of an encode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
-    Stem,
+    First,
     Helper,
 }
 
@@ -43,7 +43,7 @@ struct Waits<T> {
     alone: bool,
 }
 
-/// The encode in the stem worker.
+/// The encode in the first worker.
 struct Runs {
     name: String,
     alone: bool,
@@ -52,7 +52,7 @@ struct Runs {
 /// The encodes that wait, and what runs.
 pub struct Turns<T> {
     waiting: VecDeque<Waits<T>>,
-    stem: Option<Runs>,
+    first: Option<Runs>,
     /// The file of the encode in the helper.
     in_helper: Option<String>,
     helper: Helper,
@@ -62,7 +62,7 @@ impl<T> Default for Turns<T> {
     fn default() -> Self {
         Self {
             waiting: VecDeque::new(),
-            stem: None,
+            first: None,
             in_helper: None,
             helper: Helper::None,
         }
@@ -87,8 +87,8 @@ impl<T> Turns<T> {
     pub fn start(&mut self, most: usize) -> Option<(Place, T)> {
         let next = self.waiting.front()?;
         let beside_helper = |name: &String| !next.alone && *name != next.name;
-        let place = if self.stem.is_none() && self.in_helper.as_ref().is_none_or(beside_helper) {
-            Place::Stem
+        let place = if self.first.is_none() && self.in_helper.as_ref().is_none_or(beside_helper) {
+            Place::First
         } else if self.may_share(most) && self.helper == Helper::Listens && self.in_helper.is_none()
         {
             Place::Helper
@@ -97,16 +97,16 @@ impl<T> Turns<T> {
         };
         let Waits { order, name, alone } = self.waiting.pop_front()?;
         match place {
-            Place::Stem => self.stem = Some(Runs { name, alone }),
+            Place::First => self.first = Some(Runs { name, alone }),
             Place::Helper => self.in_helper = Some(name),
         }
         Some((place, order))
     }
 
-    /// Whether the first order that waits may run beside the one in the stem
+    /// Whether the first order that waits may run beside the one in the first
     /// worker.
     fn may_share(&self, most: usize) -> bool {
-        let (Some(runs), Some(next)) = (&self.stem, self.waiting.front()) else {
+        let (Some(runs), Some(next)) = (&self.first, self.waiting.front()) else {
             return false;
         };
         most > 1 && !runs.alone && !next.alone && runs.name != next.name
@@ -139,23 +139,27 @@ impl<T> Turns<T> {
     /// The encode in `place` ended, well or not.
     pub fn ended(&mut self, place: Place) {
         match place {
-            Place::Stem => self.stem = None,
+            Place::First => self.first = None,
             Place::Helper => self.in_helper = None,
         }
+    }
+
+    /// No encode waits or runs.
+    pub fn is_idle(&self) -> bool {
+        self.waiting.is_empty() && self.first.is_none() && self.in_helper.is_none()
     }
 
     /// Whether the caller must end the helper now: no encode waits or runs.
     /// So its memory is free after the encodes, and it stays for a caller
     /// that asks for the next encode when one ends.
     pub fn frees_helper(&mut self) -> bool {
-        let idle = self.waiting.is_empty() && self.stem.is_none() && self.in_helper.is_none();
-        idle && std::mem::take(&mut self.helper) != Helper::None
+        self.is_idle() && std::mem::take(&mut self.helper) != Helper::None
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Place::{Helper, Stem};
+    use super::Place::{First, Helper};
     use super::*;
 
     /// Turns with the orders 0 to `n`, which can share.
@@ -178,7 +182,7 @@ mod tests {
     #[test]
     fn at_most_two_encodes_run_and_they_start_in_order() {
         let mut turns = turns(5);
-        assert_eq!(turns.start(2), Some((Stem, 0)));
+        assert_eq!(turns.start(2), Some((First, 0)));
         assert_eq!(turns.start(2), None, "no helper listens");
         assert!(turns.wants_helper(2));
         assert!(!turns.wants_helper(2), "one helper starts");
@@ -188,22 +192,22 @@ mod tests {
         assert_eq!(turns.start(2), None, "two run");
         turns.ended(Helper);
         assert_eq!(turns.start(2), Some((Helper, 2)));
-        turns.ended(Stem);
-        assert_eq!(turns.start(2), Some((Stem, 3)));
+        turns.ended(First);
+        assert_eq!(turns.start(2), Some((First, 3)));
         assert_eq!(turns.start(2), None, "two run");
-        turns.ended(Stem);
-        assert_eq!(turns.start(2), Some((Stem, 4)));
+        turns.ended(First);
+        assert_eq!(turns.start(2), Some((First, 4)));
         assert_eq!(turns.start(2), None, "none waits");
     }
 
     #[test]
     fn one_encode_at_a_time_starts_no_helper() {
         let mut turns = turns(2);
-        assert_eq!(turns.start(1), Some((Stem, 0)));
+        assert_eq!(turns.start(1), Some((First, 0)));
         assert!(!turns.wants_helper(1));
         assert_eq!(turns.start(1), None);
-        turns.ended(Stem);
-        assert_eq!(turns.start(1), Some((Stem, 1)));
+        turns.ended(First);
+        assert_eq!(turns.start(1), Some((First, 1)));
     }
 
     /// No other encode runs beside one that must run alone, whichever starts
@@ -213,17 +217,17 @@ mod tests {
         let mut turns = turns(2);
         turns.push(2, "2", true);
         turns.push(3, "3", false);
-        assert_eq!(turns.start(2), Some((Stem, 0)));
+        assert_eq!(turns.start(2), Some((First, 0)));
         assert!(turns.wants_helper(2));
         turns.helper_listens();
         assert_eq!(turns.start(2), Some((Helper, 1)));
-        turns.ended(Stem);
+        turns.ended(First);
         assert_eq!(turns.start(2), None, "the helper still encodes");
         turns.ended(Helper);
-        assert_eq!(turns.start(2), Some((Stem, 2)));
+        assert_eq!(turns.start(2), Some((First, 2)));
         assert_eq!(turns.start(2), None, "2 runs alone");
-        turns.ended(Stem);
-        assert_eq!(turns.start(2), Some((Stem, 3)));
+        turns.ended(First);
+        assert_eq!(turns.start(2), Some((First, 3)));
     }
 
     #[test]
@@ -232,18 +236,18 @@ mod tests {
             let mut turns = Turns::default();
             turns.push(0, "0", first);
             turns.push(1, "1", second);
-            assert_eq!(turns.start(2), Some((Stem, 0)));
+            assert_eq!(turns.start(2), Some((First, 0)));
             assert!(!turns.wants_helper(2), "{first} then {second}");
         }
     }
 
     /// A helper that does not start, or that stops, takes no order, and no
-    /// other one starts for these encodes.  The stem worker runs the rest.
+    /// other one starts for these encodes.  The first worker runs the rest.
     #[test]
     fn a_helper_that_ends_blocks_no_encode() {
         for listens in [false, true] {
             let mut turns = turns(3);
-            assert_eq!(turns.start(2), Some((Stem, 0)));
+            assert_eq!(turns.start(2), Some((First, 0)));
             assert!(turns.wants_helper(2));
             if listens {
                 turns.helper_listens();
@@ -256,9 +260,9 @@ mod tests {
             turns.helper_listens();
             assert_eq!(turns.start(2), None, "it is not there");
             assert!(!turns.wants_helper(2), "no second one");
-            turns.ended(Stem);
+            turns.ended(First);
             let next = if listens { 2 } else { 1 };
-            assert_eq!(turns.start(2), Some((Stem, next)));
+            assert_eq!(turns.start(2), Some((First, next)));
         }
     }
 
@@ -269,18 +273,18 @@ mod tests {
         for (order, name) in ["a", "a", "b", "b", "c"].into_iter().enumerate() {
             turns.push(order, name, false);
         }
-        assert_eq!(turns.start(2), Some((Stem, 0)));
+        assert_eq!(turns.start(2), Some((First, 0)));
         assert!(!turns.wants_helper(2), "1 waits for the file of 0");
         assert_eq!(turns.start(2), None);
-        turns.ended(Stem);
-        assert_eq!(turns.start(2), Some((Stem, 1)));
+        turns.ended(First);
+        assert_eq!(turns.start(2), Some((First, 1)));
         assert!(turns.wants_helper(2));
         turns.helper_listens();
         assert_eq!(turns.start(2), Some((Helper, 2)));
-        turns.ended(Stem);
+        turns.ended(First);
         assert_eq!(turns.start(2), None, "3 waits for the file of 2");
         turns.ended(Helper);
-        assert_eq!(turns.start(2), Some((Stem, 3)));
+        assert_eq!(turns.start(2), Some((First, 3)));
         assert_eq!(turns.start(2), Some((Helper, 4)));
     }
 
@@ -295,10 +299,10 @@ mod tests {
         turns.helper_listens();
         assert_eq!(turns.start(2), Some((Helper, 1)));
         turns.ended(Helper);
-        assert!(!turns.frees_helper(), "the stem worker encodes");
+        assert!(!turns.frees_helper(), "the first worker encodes");
         turns.push(2, "2", false);
         assert_eq!(turns.start(2), Some((Helper, 2)), "the same helper");
-        turns.ended(Stem);
+        turns.ended(First);
         assert!(!turns.frees_helper(), "it encodes");
         turns.ended(Helper);
         assert!(turns.frees_helper());
@@ -314,12 +318,12 @@ mod tests {
         assert!(turns.wants_helper(2));
         turns.helper_ended();
         for _ in 0..2 {
-            turns.ended(Stem);
+            turns.ended(First);
             assert!(!turns.frees_helper(), "an encode waits");
             turns.start(2);
             assert!(!turns.wants_helper(2), "no second one");
         }
-        turns.ended(Stem);
+        turns.ended(First);
         assert!(turns.frees_helper(), "the caller drops what is left of it");
         turns.push(3, "3", false);
         turns.push(4, "4", false);

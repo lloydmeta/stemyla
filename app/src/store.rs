@@ -2125,7 +2125,7 @@ pub fn download_blob(name: &str, blob: &web_sys::Blob) {
 }
 
 /// The folder of the save files, at the root (D1 and D7 of M8).
-pub const SAVES: &str = stem_protocol::SAVES;
+pub const SAVES: &str = stem_protocol::encode::SAVES;
 /// How long an offered save file stays, in ms.  A download reads the file
 /// after the click, and the page cannot know when it ends (D7 of M8).
 pub const OFFERED_MS: u32 = 10 * 60 * 1000;

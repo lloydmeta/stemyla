@@ -515,12 +515,13 @@ fn e2e_messages_use_protocol_types() {
         "the scripts do not include xtask/e2e/worker.js"
     );
     let problems = xtask::rules::e2e_types_match_the_protocol(
-        // The stem worker's kinds and the decode worker's, each file's own
-        // `mod kind`.
+        // The kinds of the stem worker, the decode worker and the encode
+        // worker, each file's own `mod kind`.
         &format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             read("protocol/src/lib.rs"),
-            read("protocol/src/decode.rs")
+            read("protocol/src/decode.rs"),
+            read("protocol/src/encode.rs")
         ),
         &scripts,
         &xtask::rules::e2e_rust_sources(&root).expect("the scenarios can be read"),

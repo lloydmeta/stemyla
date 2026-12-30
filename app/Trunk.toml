@@ -1,6 +1,6 @@
 [build]
 # The app spawns each worker by a fixed name (stem-worker_loader.js,
-# decode-worker_loader.js, write-worker_loader.js).
+# decode-worker_loader.js, write-worker_loader.js, encode-worker_loader.js).
 filehash = false
 # Trunk 0.22.2 puts the output of wasm-bindgen for the app and each worker
 # in one folder.  Its default preloads every snippet in that folder at the

@@ -11,7 +11,7 @@ use eframe::egui;
 pub use web::*;
 
 /// The frames that a decoded MP3 of the app starts late.
-pub use stem_protocol::MP3_DELAY;
+pub use stem_protocol::encode::MP3_DELAY;
 
 /// What a page adds to the app.
 pub trait Extension {
@@ -390,7 +390,7 @@ mod web {
         /// first.  A lane whose samples are in memory runs alone, and so
         /// does an MP3.  Two encodes with one name never run at once.
         ///
-        /// The encode replaces a file with that name.  A failure of the stem
+        /// The encode replaces a file with that name.  A failure of the encode
         /// worker removes the file.  An earlier failure leaves an older file
         /// with that name.  Two tabs share the folder, so each needs names of
         /// its own.
@@ -419,7 +419,7 @@ mod web {
                 return Err(format!("{name:?} is not a file name"));
             }
             if let LaneFormat::Mp3 { kbps } = format
-                && !(1..=stem_protocol::MP3_MOST_KBPS).contains(&kbps)
+                && !(1..=stem_protocol::encode::MP3_MOST_KBPS).contains(&kbps)
             {
                 return Err(format!("an MP3 has no bitrate of {kbps} kbit/s"));
             }
@@ -439,9 +439,6 @@ mod web {
             if matches!(audio, LaneAudio::Arriving(_)) {
                 return Err("The stem did not arrive.".into());
             }
-            let Some(worker) = &app.separator else {
-                return Err("The encoding worker is not running.".into());
-            };
             Ok(Order {
                 source: SaveSource {
                     audio: vec![audio],
@@ -453,7 +450,6 @@ mod web {
                 _guard: app.shown_session().map(crate::store::OpenGuard::new),
                 format,
                 name: name.into(),
-                worker: worker.encoder(),
             })
         }
     }

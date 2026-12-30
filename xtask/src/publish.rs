@@ -22,7 +22,8 @@
 //! og.png              the newest build's share image, where og:image points
 //! v/VERSIONS          the kept build ids, newest first
 //! v/<id>/index.html   that build's page
-//! v/<id>/app.js, app_bg.wasm, stem-worker*.{js,wasm}, decode-worker*.{js,wasm}, write-worker*.{js,wasm}, snippets/…
+//! v/<id>/app.js, app_bg.wasm, stem-worker*.{js,wasm}, decode-worker*.{js,wasm}, write-worker*.{js,wasm},
+//! encode-worker*.{js,wasm}, snippets/…
 //! v/<id>/icon.svg, favicon.ico, apple-touch-icon.png, og.png   from `xtask brand`
 //! ```
 //!
@@ -1038,6 +1039,9 @@ pub fn check_build(dir: &Path, url: &str) -> Result<()> {
         "write-worker.js",
         "write-worker_bg.wasm",
         "write-worker_loader.js",
+        "encode-worker.js",
+        "encode-worker_bg.wasm",
+        "encode-worker_loader.js",
     ]
     .into_iter()
     .chain(brand::FILES);

@@ -132,6 +132,7 @@ What each doc is for and when to read it.  `CLAUDE.md` at the root is the map lo
 * `decisions/0036-engine-takes-stem-protocol.md`: `engine` takes `stem-protocol` for the peak columns, so the page and the stem worker make them with one code (accepted).
 * `decisions/0037-preload-only-the-apps-module.md`: the page preloads only `app.js` and `app_bg.wasm`, since Trunk preloads the snippets of a shared folder in the order that the builds end (accepted).
 * `decisions/0038-an-extension-point-for-another-page.md`: a page of another crate extends the app through one trait and a `Host`, and a song whose stems arrive later is a session with a key file (accepted).
+* `decisions/0039-an-encode-worker-crate.md`: a page-side worker crate has all the encodes, with a plain `fma` that makes a FLAC encode about three times as fast (accepted).
 * `reviews/`: the log of the review rounds of each PR branch, one file for each branch, which step 11 of the `review-rounds` skill writes.  Read it to see what a review found and what it cost.  Beside the branch logs, `reviews/replay.md` records harness phase 3's replay of six old review rounds (M5), with its ground truth.
 
 ## References

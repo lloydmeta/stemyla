@@ -32,7 +32,7 @@
 
 use js_sys::{Array, Uint8Array};
 use m4a::{AacConfig, Edit, Gapless, Layout, MAX_CONFIG_LEN, Order, SampleEntry};
-use stem_protocol::AAC_ENCODER;
+use stem_protocol::encode::AAC_ENCODER;
 use wasm_bindgen::prelude::*;
 
 use super::encode::{EncodeOut, Failure, Input};

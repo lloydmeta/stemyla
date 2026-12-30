@@ -3,6 +3,7 @@
 //! of `app` (song sessions in browser storage, with the page-side fake
 //! of the write worker behind `fake-writer`), `stem-worker` (model
 //! storage, message handling), `decode-worker`, `write-worker`,
+//! `encode-worker`,
 //! `stem-protocol` and `engine` (the resampler with a 32-bit `usize`),
 //! compiled for wasm32 and
 //! run in a real browser by `wasm-bindgen-test-runner`.  It keeps the
@@ -104,7 +105,7 @@ pub const HANG_EXIT_CODE: i32 = 75;
 /// `app` has.  The app's run turns on `fake-writer`, the page-side fake
 /// of the write worker, so the tests that write files can watch the write
 /// streams and refuse them.
-const CRATE_RUNS: [(&str, &[&str]); 6] = [
+const CRATE_RUNS: [(&str, &[&str]); 7] = [
     (
         "app",
         &[
@@ -122,6 +123,7 @@ const CRATE_RUNS: [(&str, &[&str]); 6] = [
     ("stem-worker", &["--lib"]),
     ("decode-worker", &["--lib"]),
     ("write-worker", &["--lib"]),
+    ("encode-worker", &["--lib"]),
     ("stem-protocol", &["--test", "web"]),
     ("engine", &["--lib"]),
 ];

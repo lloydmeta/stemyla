@@ -11,6 +11,7 @@
 
 use super::*;
 use export::{ExportJob, Finish, SAVE_WRITE_BYTES, Sink, StoredWav};
+use stem_protocol::encode::{Encode, EncodeReply, EncodeRequest, Encoded};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -469,7 +470,7 @@ export function sv_silent_script() {
 export function sv_error_event() { return new Event("error"); }
 "#)]
 extern "C" {
-    fn sv_spy_posts(worker: &web_sys::Worker) -> js_sys::Array;
+    pub(crate) fn sv_spy_posts(worker: &web_sys::Worker) -> js_sys::Array;
     pub(crate) fn sv_deliver(worker: &web_sys::Worker, data: &JsValue);
     /// The URL of a worker script that starts and does nothing.
     pub(crate) fn sv_silent_script() -> String;
@@ -495,7 +496,7 @@ impl FakeWorker {
 }
 
 /// A page with no audio device that shows `shown` as session `id`, named
-/// "lloyd", with a fake worker or none.
+/// "lloyd", with a fake encode worker or none.
 pub(crate) fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Option<FakeWorker>) {
     let mut app = StemApp {
         want_device: false,
@@ -505,17 +506,22 @@ pub(crate) fn page(id: &str, shown: lanes::Shown, worker: bool) -> (StemApp, Opt
     app.open_song(shown);
     app.song_name = Some("lloyd".into());
     app.separator = None;
+    // The test page has no worker script, so its error would stop it.
+    app.encodes.set_url_for_test(&sv_silent_script());
     let fake = worker.then(|| {
-        let sep = separator::Separator::new(egui::Context::default()).expect("a worker");
-        // The test page has no worker script, so its error would stop it.
-        let fake = FakeWorker::of(sep.worker());
-        sv_deliver(sep.worker(), &stem_protocol::Reply::Alive.to_js().0);
-        // The `init` that the page posts then.
-        fake.posts.set_length(0);
-        app.separator = Some(sep);
+        app.encodes.prepare(&egui::Context::default());
+        let first = first_worker(&app);
+        let fake = FakeWorker::of(&first);
+        sv_deliver(&first, &EncodeReply::Alive.to_js().0);
         fake
     });
     (app, fake)
+}
+
+/// The first encode worker of the page.
+pub(crate) fn first_worker(app: &StemApp) -> web_sys::Worker {
+    let [first, ..] = app.encodes.workers_for_test();
+    first.expect("a first worker")
 }
 
 /// Steps the page's save, with an await between frames, until it ends.
@@ -555,15 +561,15 @@ async fn bytes_of(blob: &web_sys::Blob) -> Vec<u8> {
 
 /// Each request that the page posted to `worker` since the last call, with
 /// its transfer list, as the worker reads it.
-pub(crate) fn requests(worker: &FakeWorker) -> Vec<(stem_protocol::Request, js_sys::Array)> {
+pub(crate) fn requests(worker: &FakeWorker) -> Vec<(EncodeRequest, js_sys::Array)> {
     let out = worker
         .posts
         .iter()
         .map(|post| {
             let field =
                 |k: &str| js_sys::Reflect::get(&post, &k.into()).unwrap_or(JsValue::UNDEFINED);
-            let request = stem_protocol::ToWorker::from_js(&field("data")).expect("a request");
-            (request.request, field("transfer").unchecked_into())
+            let request = EncodeRequest::from_js(&field("data")).expect("a request");
+            (request, field("transfer").unchecked_into())
         })
         .collect();
     worker.posts.set_length(0);
@@ -571,10 +577,9 @@ pub(crate) fn requests(worker: &FakeWorker) -> Vec<(stem_protocol::Request, js_s
 }
 
 /// Delivers `reply` from the worker, then a frame.
-fn reply(app: &mut StemApp, reply: stem_protocol::Reply) {
-    let sep = app.separator.as_ref().expect("a separator");
-    sv_deliver(sep.worker(), &reply.to_js().0);
-    app.poll_separator(&egui::Context::default());
+fn reply(app: &mut StemApp, reply: EncodeReply) {
+    sv_deliver(&first_worker(app), &reply.to_js().0);
+    app.poll_encodes(&egui::Context::default());
 }
 
 /// The files in `saves/` after the page's spawned removals ran.
@@ -644,39 +649,42 @@ async fn worker_saves_post_paths_then_offer_the_workers_file() {
         let encoding = app.status.clone();
         let (request, transfer) = posted.into_iter().next().expect("a request");
         let kind = request.kind();
+        let kbps = match &request {
+            EncodeRequest::Mp3 { kbps, .. } => Some(*kbps),
+            _ => None,
+        };
         let (name, wav, out, sent_frames) = match request {
-            stem_protocol::Request::Flac { name, source, .. }
-            | stem_protocol::Request::Alac { name, source, .. }
-            | stem_protocol::Request::Aac { name, source, .. }
-            | stem_protocol::Request::Mp3 { name, source, .. } => match source {
-                stem_protocol::Encode::Stored {
+            EncodeRequest::Flac { name, source, .. }
+            | EncodeRequest::Alac { name, source, .. }
+            | EncodeRequest::Aac { name, source, .. }
+            | EncodeRequest::Mp3 { name, source, .. } => match source {
+                Encode::Stored {
                     wav, frames, out, ..
                 } => (name, wav, out, frames),
                 other => panic!("{other:?}"),
             },
-            other => panic!("{other:?}"),
         };
         let wav_size = store::test_read(&wav).await.map(|b| b.len());
         store::test_write(&out, b"encoded").await.expect("planted");
         sv_spy_links();
         let name = name.expect("a name");
-        let file = stem_protocol::Encoded::Stored { path: out.clone() };
+        let file = Encoded::Stored { path: out.clone() };
         reply(
             &mut app,
             match format {
-                export::Format::Flac => stem_protocol::Reply::Flac {
+                export::Format::Flac => EncodeReply::Flac {
                     name: name.clone(),
                     file,
                 },
-                export::Format::M4a => stem_protocol::Reply::Alac {
+                export::Format::M4a => EncodeReply::Alac {
                     name: name.clone(),
                     file,
                 },
-                export::Format::Aac => stem_protocol::Reply::Aac {
+                export::Format::Aac => EncodeReply::Aac {
                     name: name.clone(),
                     file,
                 },
-                _ => stem_protocol::Reply::Mp3 {
+                _ => EncodeReply::Mp3 {
                     name: name.clone(),
                     file,
                 },
@@ -687,6 +695,7 @@ async fn worker_saves_post_paths_then_offer_the_workers_file() {
         outcomes.push((
             format,
             kind,
+            kbps,
             name,
             transfer.length(),
             sent_frames,
@@ -700,7 +709,7 @@ async fn worker_saves_post_paths_then_offer_the_workers_file() {
     app.load_demo();
     store::test_remove(store::SAVES).await;
     store::test_remove(&format!("sessions/{id}")).await;
-    for (format, kind, name, transfer, sent_frames, wav_size, out, encoding, status, got) in
+    for (format, kind, kbps, name, transfer, sent_frames, wav_size, out, encoding, status, got) in
         outcomes
     {
         let ext = format.extension();
@@ -712,6 +721,8 @@ async fn worker_saves_post_paths_then_offer_the_workers_file() {
         };
         assert_eq!(kind, want_kind, "{format:?}: the request of the format");
         assert_eq!(name, format!("lloyd - drums.{ext}"));
+        let mp3 = format == export::Format::Mp3;
+        assert_eq!(kbps, mp3.then_some(192), "{ext}: the bitrate");
         assert_eq!(transfer, 0, "{ext}: no samples cross");
         assert_eq!(sent_frames, frames);
         assert_eq!(
@@ -877,9 +888,9 @@ async fn posted_flac(app: &mut StemApp, worker: &FakeWorker) -> (String, String)
     run_save(app).await;
     match requests(worker).pop() {
         Some((
-            stem_protocol::Request::Flac {
+            EncodeRequest::Flac {
                 name,
-                source: stem_protocol::Encode::Stored { out, .. },
+                source: Encode::Stored { out, .. },
                 ..
             },
             _,
@@ -888,10 +899,10 @@ async fn posted_flac(app: &mut StemApp, worker: &FakeWorker) -> (String, String)
     }
 }
 
-fn failed(name: &str, out: &str) -> stem_protocol::Reply {
-    stem_protocol::Reply::Flac {
+fn failed(name: &str, out: &str) -> EncodeReply {
+    EncodeReply::Flac {
         name: name.into(),
-        file: stem_protocol::Encoded::Failed {
+        file: Encoded::Failed {
             path: out.into(),
             text: "QuotaExceededError: the disk is full".into(),
             in_encoder: false,
@@ -900,10 +911,10 @@ fn failed(name: &str, out: &str) -> stem_protocol::Reply {
 }
 
 /// The left channel that an arrays FLAC request sends, as floats.
-fn left_of(request: &stem_protocol::Request) -> Vec<f32> {
+fn left_of(request: &EncodeRequest) -> Vec<f32> {
     match request {
-        stem_protocol::Request::Flac {
-            source: stem_protocol::Encode::Arrays { left, .. },
+        EncodeRequest::Flac {
+            source: Encode::Arrays { left, .. },
             ..
         } => left.to_vec(),
         other => panic!("{other:?}"),
@@ -959,8 +970,8 @@ async fn a_failed_stored_encode_saves_again_in_memory_only_for_a_short_song() {
     assert!(
         matches!(
             &posted[0].0,
-            stem_protocol::Request::Flac {
-                source: stem_protocol::Encode::Arrays {
+            EncodeRequest::Flac {
+                source: Encode::Arrays {
                     rate: Some(44_100),
                     ..
                 },
@@ -1040,8 +1051,8 @@ async fn a_failed_encode_waits_for_the_save_in_progress_and_not_for_a_new_song()
     assert_eq!(posted.len(), 1, "an arrays request");
     assert!(matches!(
         posted[0].0,
-        stem_protocol::Request::Flac {
-            source: stem_protocol::Encode::Arrays { .. },
+        EncodeRequest::Flac {
+            source: Encode::Arrays { .. },
             ..
         }
     ));
@@ -1059,12 +1070,19 @@ async fn a_failed_encode_waits_for_the_save_in_progress_and_not_for_a_new_song()
     );
 }
 
-/// D7 and D8 of M8: when the worker stops, the page removes the WAV and
-/// the output of each stored encode with no reply.  A stopped worker
-/// counts as no worker: the menu offers no FLAC, M4A or MP3, and a save
-/// in progress removes its WAV and posts nothing.
+/// Runs the `onerror` handler of `worker`, as when its script fails.
+fn stop(worker: &FakeWorker) {
+    worker
+        .stop
+        .call1(&JsValue::NULL, &sv_error_event())
+        .expect("stopped");
+}
+
+/// D7 of M8: when the encode worker stops, the page names each save that it
+/// had, and removes the WAV and the output.  It posts none of them again,
+/// also for a short song.  The save in progress goes to a new worker.
 #[wasm_bindgen_test]
-async fn a_stopped_worker_leaves_no_save_files_and_takes_no_encode() {
+async fn a_stopped_worker_names_its_saves_and_the_next_save_gets_a_new_one() {
     let id = "m8-stopped";
     let (shown, _) = stored_song(id, 10 * SECOND, 2).await;
     store::test_remove(store::SAVES).await;
@@ -1073,17 +1091,21 @@ async fn a_stopped_worker_leaves_no_save_files_and_takes_no_encode() {
     let (out, _) = posted_flac(&mut app, &worker).await;
     store::test_write(&out, b"part").await.expect("planted");
     let before = save_files().await;
-    let could = app.can_encode();
-    app.start_save(None, export::Format::Mp3);
-    worker
-        .stop
-        .call1(&JsValue::NULL, &sv_error_event())
-        .expect("stopped");
-    app.poll_separator(&egui::Context::default());
-    let can = app.can_encode();
+    // One of the memory path, too.
+    store::tests::refuse_next_writable();
+    app.start_save(Some(0), export::Format::Flac);
     run_save(&mut app).await;
+    let in_memory = requests(&worker).len();
+    stop(&worker);
+    app.poll_encodes(&egui::Context::default());
     let status = app.status.clone();
-    let posts = requests(&worker).len();
+    let again = (app.saving.is_some(), app.save_queue.len());
+    app.start_save(None, export::Format::Mp3);
+    run_save(&mut app).await;
+    let next = FakeWorker::of(&first_worker(&app));
+    sv_deliver(&first_worker(&app), &EncodeReply::Alive.to_js().0);
+    let posted: Vec<_> = requests(&next).iter().map(|(r, _)| r.kind()).collect();
+    let old = requests(&worker).len();
     sv_sleep(500).await;
     let after = save_files().await;
     app.load_demo();
@@ -1094,13 +1116,246 @@ async fn a_stopped_worker_leaves_no_save_files_and_takes_no_encode() {
         2,
         "a WAV and an output: {before}"
     );
-    assert!(could && !can, "a stopped worker counts as no worker");
+    assert_eq!(in_memory, 1, "a request with the samples");
+    for name in ["mix", "bass"] {
+        let text = format!("lloyd - {name}.flac: the encoding worker stopped");
+        assert!(status.contains(&text), "{name}: {status}");
+    }
+    assert_eq!(again, (false, 0), "no save starts again");
+    assert_eq!(posted, ["mp3"], "a new worker gets the next save only");
+    assert_eq!(old, 0, "the old one gets nothing");
     assert!(
-        status.contains("the encoding worker is not running"),
-        "{status}"
+        after.ends_with(".wav") && !after.contains(' '),
+        "only the WAV of the MP3 stays: {after}"
     );
-    assert_eq!(posts, 0, "no encode request");
-    assert_eq!(after, "", "no save file stays");
+}
+
+/// The separation and the encodes have workers of their own: the end of one
+/// leaves the other alone.
+#[wasm_bindgen_test]
+async fn the_end_of_one_worker_leaves_the_other_alone() {
+    let id = "encode-apart";
+    let (shown, _) = stored_song(id, 2 * SECOND, 2).await;
+    store::test_remove(store::SAVES).await;
+    let (mut app, worker) = page(id, shown, true);
+    let worker = worker.expect("a worker");
+    let separator = || {
+        let separator = separator::Separator::new(egui::Context::default()).expect("a worker");
+        let stop = separator.onerror_for_test();
+        separator.worker().set_onerror(None);
+        (separator, stop)
+    };
+    let (first, stop_it) = separator();
+    app.separator = Some(first);
+    let (out, name) = posted_flac(&mut app, &worker).await;
+    stop_it
+        .call1(&JsValue::NULL, &sv_error_event())
+        .expect("stopped");
+    app.poll_separator(&egui::Context::default());
+    let stopped = app.separator.as_ref().is_some_and(|s| s.stopped.is_some());
+    store::test_write(&out, b"encoded").await.expect("planted");
+    sv_spy_links();
+    let file = Encoded::Stored { path: out };
+    reply(&mut app, EncodeReply::Flac { name, file });
+    let saved = app.status.clone();
+    sv_links().await;
+
+    let (second, _) = separator();
+    app.separator = Some(second);
+    stop(&worker);
+    app.poll_encodes(&egui::Context::default());
+    app.poll_separator(&egui::Context::default());
+    let runs = app.separator.as_ref().is_some_and(|s| s.stopped.is_none());
+    app.load_demo();
+    store::test_remove(store::SAVES).await;
+    store::test_remove(&format!("sessions/{id}")).await;
+    assert!(stopped, "the separation worker stopped");
+    assert!(saved.starts_with("Saved lloyd - mix.flac."), "{saved}");
+    assert!(runs, "the separation worker runs");
+}
+
+/// A script that does not load gives the save its reason.  The page starts no
+/// other worker until the next save, and a reply that cannot be read ends its
+/// save too.
+#[wasm_bindgen_test]
+async fn a_save_with_no_answer_of_its_worker_says_why() {
+    let id = "encode-no-answer";
+    let (shown, _) = stored_song(id, 2 * SECOND, 2).await;
+    store::test_remove(store::SAVES).await;
+    let (mut app, _) = page(id, shown, false);
+    let ctx = egui::Context::default();
+    app.encodes.set_url_for_test("./no-such-encode-worker.js");
+    app.poll_encodes(&ctx);
+    app.start_save(None, export::Format::Flac);
+    run_save(&mut app).await;
+    for _ in 0..500 {
+        app.poll_encodes(&ctx);
+        if !app.status.starts_with("Encoding") {
+            break;
+        }
+        sv_sleep(20).await;
+    }
+    let no_script = app.status.clone();
+    app.poll_encodes(&ctx);
+    let first = app.encodes.first_runs_for_test();
+
+    app.encodes.set_url_for_test(&sv_silent_script());
+    app.start_save(None, export::Format::Flac);
+    run_save(&mut app).await;
+    let bad = js_sys::JSON::parse(r#"{"type": "flac", "name": "x", "path": 1}"#).expect("json");
+    sv_deliver(&first_worker(&app), &bad);
+    app.poll_encodes(&ctx);
+    let unreadable = app.status.clone();
+    sv_sleep(500).await;
+    let files = save_files().await;
+    app.load_demo();
+    store::test_remove(store::SAVES).await;
+    store::test_remove(&format!("sessions/{id}")).await;
+    // Each browser has its own text for a script that does not load.
+    assert!(
+        no_script.starts_with("Could not save lloyd - mix.flac: the encoding worker stopped ("),
+        "{no_script}"
+    );
+    assert!(!first, "no other worker starts by itself");
+    assert_eq!(
+        unreadable,
+        "Could not save lloyd - mix.flac: flac message: path must be a path."
+    );
+    assert_eq!(files, "", "no save file stays");
+}
+
+/// A stored MP3 save that the worker ends well.
+async fn save_mp3(app: &mut StemApp, worker: &FakeWorker) {
+    let (out, name) = posted_save(app, worker, export::Format::Mp3).await;
+    let file = Encoded::Stored { path: out };
+    reply(app, EncodeReply::Mp3 { name, file });
+}
+
+/// An MP3 leaves its memory in its worker (TD-59), so a new worker takes the
+/// place of it.  The old one stays until the new one listens and no save
+/// waits.  It stays for good if the new one does not start.
+#[wasm_bindgen_test]
+async fn a_new_worker_takes_the_place_of_one_that_encoded_an_mp3() {
+    let id = "encode-after-mp3";
+    let (shown, _) = stored_song(id, 2 * SECOND, 2).await;
+    store::test_remove(store::SAVES).await;
+    let (mut app, worker) = page(id, shown, true);
+    let worker = worker.expect("a worker");
+    sv_spy_links();
+    let old = first_worker(&app);
+    let next = |app: &StemApp| app.encodes.workers_for_test()[1].clone();
+    let is_old = |app: &StemApp| js_sys::Object::is(&first_worker(app), &old);
+    let (flac, name) = posted_flac(&mut app, &worker).await;
+    save_mp3(&mut app, &worker).await;
+    sv_sleep(20).await;
+    let while_it_encodes = next(&app).is_none();
+    let file = Encoded::Stored { path: flac };
+    reply(&mut app, EncodeReply::Flac { name, file });
+    sv_sleep(20).await;
+    let new = next(&app).expect("a new worker");
+    let before_it_listens = is_old(&app);
+    let fails = FakeWorker::of(&new);
+    stop(&fails);
+    sv_sleep(20).await;
+    let after_it_failed = (is_old(&app), next(&app).is_none());
+
+    save_mp3(&mut app, &worker).await;
+    sv_sleep(20).await;
+    let new = next(&app).expect("a new worker");
+    FakeWorker::of(&new);
+    let (flac, name) = posted_flac(&mut app, &worker).await;
+    let file = Encoded::Stored { path: flac };
+    reply(&mut app, EncodeReply::Flac { name, file });
+    sv_sleep(20).await;
+    let after_a_save_before_it_listens = is_old(&app);
+    let (flac, name) = posted_flac(&mut app, &worker).await;
+    sv_deliver(&new, &EncodeReply::Alive.to_js().0);
+    sv_sleep(20).await;
+    let while_a_save_waits = is_old(&app);
+    let file = Encoded::Stored { path: flac };
+    reply(&mut app, EncodeReply::Flac { name, file });
+    sv_sleep(20).await;
+    let after = (
+        js_sys::Object::is(&first_worker(&app), &new),
+        next(&app).is_none(),
+    );
+    sv_links().await;
+    app.load_demo();
+    store::test_remove(store::SAVES).await;
+    store::test_remove(&format!("sessions/{id}")).await;
+    assert!(while_it_encodes, "no new worker while a save waits");
+    assert!(before_it_listens, "the old one stays until then");
+    assert_eq!(after_it_failed, (true, true), "the old one stays");
+    assert!(
+        after_a_save_before_it_listens,
+        "the old one stays until the new one listens"
+    );
+    assert!(while_a_save_waits, "the old one has a save");
+    assert_eq!(after, (true, true), "the new one takes its place");
+}
+
+/// With the encode worker of the built page: the first save, and each save
+/// after an MP3, work when no script of the page loads any more.
+#[wasm_bindgen_test]
+async fn the_first_save_and_a_save_after_an_mp3_need_no_script() {
+    let id = "encode-no-network";
+    let (shown, _) = stored_song(id, SECOND, 2).await;
+    store::test_remove(store::SAVES).await;
+    let url = extension_tests::built("encode-worker_loader.js").await;
+    let (mut app, _) = page(id, shown, false);
+    let ctx = egui::Context::default();
+    let gone = "./no-such-encode-worker.js";
+    sv_spy_links();
+    app.encodes.set_url_for_test(&url);
+    // The frame in which the song shows.
+    app.poll_encodes(&ctx);
+    let start = first_worker(&app);
+    app.encodes.first_listens_for_test().await;
+    app.encodes.set_url_for_test(gone);
+    let mut ends = Vec::new();
+    for format in [
+        export::Format::Flac,
+        export::Format::Mp3,
+        export::Format::Flac,
+    ] {
+        ends.push(whole_save(&mut app, format).await);
+        // The worker that takes the place of the first one fails meanwhile.
+        sv_sleep(200).await;
+    }
+    let same = js_sys::Object::is(&first_worker(&app), &start);
+    app.encodes.set_url_for_test(&url);
+    ends.push(whole_save(&mut app, export::Format::Mp3).await);
+    for _ in 0..500 {
+        if !js_sys::Object::is(&first_worker(&app), &start) {
+            break;
+        }
+        sv_sleep(20).await;
+    }
+    let replaced = !js_sys::Object::is(&first_worker(&app), &start);
+    app.encodes.set_url_for_test(gone);
+    ends.push(whole_save(&mut app, export::Format::Flac).await);
+    sv_links().await;
+    app.load_demo();
+    store::test_remove(store::SAVES).await;
+    store::test_remove(&format!("sessions/{id}")).await;
+    let want = ["flac", "mp3", "flac", "mp3", "flac"].map(|e| format!("Saved lloyd - mix.{e}."));
+    assert_eq!(ends, want);
+    assert!(same, "the first worker stays when no other one starts");
+    assert!(replaced, "a new one takes its place after an MP3");
+}
+
+/// Saves the mix as `format`: the status at its end, or after 10 s.
+async fn whole_save(app: &mut StemApp, format: export::Format) -> String {
+    app.start_save(None, format);
+    run_save(app).await;
+    for _ in 0..500 {
+        app.poll_encodes(&egui::Context::default());
+        if !app.status.starts_with("Encoding") {
+            break;
+        }
+        sv_sleep(20).await;
+    }
+    app.status.clone()
 }
 
 /// Finding 1-1 of review round 1 of M8: a save dropped after its file
@@ -1190,8 +1445,8 @@ async fn a_waiting_failed_encode_is_not_left_when_the_save_in_progress_fails() {
         matches!(
             posted.as_slice(),
             [(
-                stem_protocol::Request::Flac {
-                    source: stem_protocol::Encode::Arrays { .. },
+                EncodeRequest::Flac {
+                    source: Encode::Arrays { .. },
                     ..
                 },
                 _
@@ -1375,9 +1630,9 @@ async fn posted_flac_of(
     run_save(app).await;
     match requests(worker).pop() {
         Some((
-            stem_protocol::Request::Flac {
+            EncodeRequest::Flac {
                 name,
-                source: stem_protocol::Encode::Stored { out, rate, .. },
+                source: Encode::Stored { out, rate, .. },
             },
             _,
         )) => {
@@ -1441,8 +1696,8 @@ async fn an_m4a_encode_error_names_m4a_encoding() {
     let (mut app, _worker) = page(id, shown, true);
     reply(
         &mut app,
-        stem_protocol::Reply::Error {
-            of: stem_protocol::kind::ALAC.into(),
+        EncodeReply::Error {
+            of: stem_protocol::encode::kind::ALAC.into(),
             text: "ALAC encoder: the stem has no samples".into(),
             path: None,
         },
@@ -1498,16 +1753,13 @@ async fn a_memory_save_posts_the_arrays_of_its_format() {
             "{format:?}: the request of the format"
         );
         let (name, left, right) = match request {
-            stem_protocol::Request::Flac { name, source }
-            | stem_protocol::Request::Alac { name, source }
-            | stem_protocol::Request::Aac { name, source }
-            | stem_protocol::Request::Mp3 { name, source, .. } => match source {
-                stem_protocol::Encode::Arrays { left, right, .. } => {
-                    (name.clone(), left.clone(), right.clone())
-                }
+            EncodeRequest::Flac { name, source }
+            | EncodeRequest::Alac { name, source }
+            | EncodeRequest::Aac { name, source }
+            | EncodeRequest::Mp3 { name, source, .. } => match source {
+                Encode::Arrays { left, right, .. } => (name.clone(), left.clone(), right.clone()),
                 other => panic!("{ext}: {other:?}"),
             },
-            other => panic!("{ext}: {other:?}"),
         };
         assert_eq!(name, Some(format!("lloyd - mix.{ext}")));
         assert_eq!(left.length() as usize, frames, "{ext}: the left array");
@@ -1535,8 +1787,8 @@ async fn an_aac_encode_error_names_aac_encoding() {
     let (mut app, _worker) = page(id, shown, true);
     reply(
         &mut app,
-        stem_protocol::Reply::Error {
-            of: stem_protocol::kind::AAC.into(),
+        EncodeReply::Error {
+            of: stem_protocol::encode::kind::AAC.into(),
             text: "AAC encoder: this browser has no AAC encoder".into(),
             path: None,
         },
@@ -1561,13 +1813,13 @@ async fn posted_save(
     run_save(app).await;
     match requests(worker).pop() {
         Some((
-            stem_protocol::Request::Flac { name, source }
-            | stem_protocol::Request::Alac { name, source }
-            | stem_protocol::Request::Aac { name, source }
-            | stem_protocol::Request::Mp3 { name, source, .. },
+            EncodeRequest::Flac { name, source }
+            | EncodeRequest::Alac { name, source }
+            | EncodeRequest::Aac { name, source }
+            | EncodeRequest::Mp3 { name, source, .. },
             _,
         )) => match source {
-            stem_protocol::Encode::Stored { out, .. } => (out, name.expect("a name")),
+            Encode::Stored { out, .. } => (out, name.expect("a name")),
             other => panic!("{other:?}"),
         },
         other => panic!("{other:?}"),
@@ -1593,9 +1845,9 @@ async fn a_failed_aac_encoder_says_so_and_does_not_encode_again() {
         let (out, name) = posted_save(&mut app, &worker, export::Format::Aac).await;
         reply(
             &mut app,
-            stem_protocol::Reply::Aac {
+            EncodeReply::Aac {
                 name,
-                file: stem_protocol::Encoded::Failed {
+                file: Encoded::Failed {
                     path: out,
                     text: text.into(),
                     in_encoder: true,
