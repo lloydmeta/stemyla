@@ -97,7 +97,7 @@ Each milestone is one commit, and `git revert` takes it back.  The change writes
 * [x] 2027-01-02: review round 2, with fixes of five nits.
 * [x] 2027-01-02: review round 3, with fixes of two weak tests.  The tests now look for the result in the first frame with no work.
 * [x] 2027-01-02: review round 4, with a test of the time between a download and its answer.
-* [ ] More review rounds.
+* [x] 2027-01-02: review round 5, with no finding.  It was the last round.
 
 ## Surprises and discoveries
 
@@ -113,4 +113,9 @@ Each milestone is one commit, and `git revert` takes it back.  The change writes
 
 ## Outcomes and retrospective
 
-Not done yet.
+* `Host::unfinished` gives the eight kinds.  The repair of two faults of the app came with it.
+* Checks: `web-test` passed in headless Chrome at c7277aa, with 808 tests.  It passed in Safari at f58ec60, with 808 tests.  The tests that changed after that passed in Safari too.
+* Wrong changes: about 45 changes by hand of the method, its guards and its tasks.  The first tests let some of them pass, so those tests now check more, and each change now fails a test.
+* Not checked: the file picker needs a click of a person.  No test uses a real hidden tab, an iPhone or a page with an extension that leaves the tab.
+* Three nits stay open (4-2, 4-3 and 4-4 of `docs/reviews/unfinished-work.md`).
+* The lesson: a test that work ends must read the result in the same frame, with no wait.  Else work that ends too early passes it.
