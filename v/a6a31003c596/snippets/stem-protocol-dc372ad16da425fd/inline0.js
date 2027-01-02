@@ -1,5 +1,8 @@
 
-export async function mix_file(path) {
+export function blob_range(blob, start, end) {
+  return new Uint8Array(new FileReaderSync().readAsArrayBuffer(blob.slice(start, end)));
+}
+export async function file_at(path) {
   const parts = path.split("/").filter((s) => s);
   const name = parts.pop();
   let d = await navigator.storage.getDirectory();
