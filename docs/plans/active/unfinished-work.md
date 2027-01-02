@@ -96,6 +96,7 @@ Each milestone is one commit, and `git revert` takes it back.  The change writes
 * [x] 2027-01-02: review round 1, with fixes.
 * [x] 2027-01-02: review round 2, with fixes of five nits.
 * [x] 2027-01-02: review round 3, with fixes of two weak tests.  The tests now look for the result in the first frame with no work.
+* [x] 2027-01-02: review round 4, with a test of the time between a download and its answer.
 * [ ] More review rounds.
 
 ## Surprises and discoveries

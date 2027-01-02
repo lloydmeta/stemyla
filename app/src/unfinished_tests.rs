@@ -493,6 +493,9 @@ async fn a_new_model_is_work_and_a_stored_one_is_not() {
     work(&mut app);
     separator(&mut app).download_model();
     let downloading = work(&mut app);
+    let (done, total) = (10.0, 10.0);
+    from_separator(&app, Reply::Download { done, total });
+    let downloaded = work(&mut app);
     model(&app, false);
     let failed = work(&mut app);
     let mut files = Vec::new();
@@ -512,7 +515,9 @@ async fn a_new_model_is_work_and_a_stored_one_is_not() {
     let removing = work(&mut app);
     finish(app, &id).await;
     assert_eq!(at_the_start, []);
-    assert_eq!((downloading, failed), (vec![NewModel], vec![]));
+    assert_eq!(downloading, [NewModel]);
+    assert_eq!(downloaded, [NewModel], "the worker loads it now");
+    assert_eq!(failed, []);
     let each = [vec![NewModel], vec![], vec![NewModel], vec![]];
     assert_eq!(files, [each.clone(), each]);
     assert_eq!(removing, []);
