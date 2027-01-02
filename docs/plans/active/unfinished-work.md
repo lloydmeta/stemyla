@@ -58,7 +58,7 @@ The method reads the fields that exist, where they are exact.  For the work with
 * `StoringStems`: a `Work` in the tasks of `apply_separated` and `separation_stored`.
 * `Save`: `saving`, `Encodes::has_saves` (new, from `Encoder::has_saves`), and a `Work` in `offer_save_file`.  `save_queue` waits only while `saving` is set.
 * `ClassicDrums`: `classic_request`.
-* `NewModel`: a new field of `Separator`, on for a download and for a file that the person chose, but not for the load of the stored model.  The method reads it only while the worker runs.
+* `NewModel`: a new field of `Separator`.  It is on for a download and for a file that the person chose.  It is off for the load of the stored model.  The method reads it only while the worker runs.
 * `Rename`: a `Work` in `rename_song`.
 
 After the start of a reset, the list is empty.  The reset stopped all work, and its dialog stays until the page reloads, also after a failure.
@@ -74,7 +74,7 @@ Acceptance: `cargo run -p xtask -- web-test --browser chrome` passes the new tes
 
 ### M2: the review agents build features apart
 
-Each file of `.claude/agents/`, but not the frozen `baseline.md`, says that a build with other features goes only into the target folder of a worktree of the agent's own.  `xtask review clean` removes that folder with the worktree.  A test in `xtask/tests/rules.rs` keeps the line.
+Each file of `.claude/agents/` says that a build with other features goes only into the target folder of a worktree of the agent's own.  The frozen `baseline.md` does not.  `xtask review clean` removes that folder with the worktree.  A test in `xtask/tests/rules.rs` keeps the line.
 
 Acceptance: `cargo run -p xtask -- docs-check` passes, and the 7 files have the rule.
 
@@ -95,6 +95,7 @@ Each milestone is one commit, and `git revert` takes it back.  The change writes
 * [x] 2027-01-02, M2: the review agents build features apart.
 * [x] 2027-01-02: review round 1, with fixes.
 * [x] 2027-01-02: review round 2, with fixes of five nits.
+* [x] 2027-01-02: review round 3, with fixes of two weak tests.  The tests now look for the result in the first frame with no work.
 * [ ] More review rounds.
 
 ## Surprises and discoveries

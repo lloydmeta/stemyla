@@ -26,8 +26,8 @@ pub enum Unfinished {
     /// The Save menu makes a file.
     Save,
     ClassicDrums,
-    /// The app downloads a model, or loads one from a file that the person
-    /// chose.
+    /// The app downloads and loads a model, or loads one from a file that
+    /// the person chose.
     NewModel,
     /// A kept song gets a new name.
     Rename,

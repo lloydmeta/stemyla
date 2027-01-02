@@ -31,10 +31,13 @@ pub(crate) fn work(app: &mut StemApp) -> Vec<Unfinished> {
 }
 
 /// The answers of the next frames, with no repeats, up to the first one with
-/// no work, or for 10 s.
+/// no work, or for 10 s.  The frames come as fast as the browser gives them.
+/// So work that ends before its result is safe ends this before the result
+/// is there.
 pub(crate) async fn until_none(app: &mut StemApp) -> Vec<Vec<Unfinished>> {
     let mut seen: Vec<Vec<Unfinished>> = Vec::new();
-    for _ in 0..1_000 {
+    let start = js_sys::Date::now();
+    while js_sys::Date::now() - start < 10_000.0 {
         let now = work(app);
         let ended = now.is_empty();
         if seen.last() != Some(&now) {
@@ -43,7 +46,7 @@ pub(crate) async fn until_none(app: &mut StemApp) -> Vec<Vec<Unfinished>> {
         if ended {
             break;
         }
-        sleep(10).await;
+        sleep(0).await;
     }
     seen
 }
@@ -130,7 +133,7 @@ async fn chosen_files_are_work_until_their_song_is_current() {
         app.opens.set(token);
         decode_ends(&fake, 0).await;
         let to_the_end = until_none(&mut app).await;
-        let (shown, current) = (app.session.clone(), store::current().await);
+        let (shown, current) = (app.session.clone(), store::test_made_current());
         app.load_demo();
         store::test_wipe().await;
         assert_eq!(at_once, [Opening], "pick {pick}");
@@ -173,11 +176,17 @@ async fn a_stored_song_is_work_while_it_opens() {
             store::forget(&id).await;
         }
         let before = work(&mut app);
+        store::make_current("acme").await;
+        let serial = app.song_serial;
         drop(app.open_from_storage(id.clone()));
         let to_the_end = until_none(&mut app).await;
+        let (shows, status) = (app.song_serial != serial, app.status.clone());
+        let current = store::test_made_current();
         finish(app, &id).await;
         assert_eq!(before, [], "gone {gone}");
         assert_eq!(to_the_end, [vec![Opening], vec![]], "gone {gone}");
+        assert_eq!(shows, !gone, "gone {gone}: {status}");
+        assert_eq!(current.is_some_and(|now| now == id), !gone, "gone {gone}");
     }
 }
 
@@ -217,15 +226,18 @@ async fn the_song_of_a_stopped_capture_is_work_until_it_opens() {
     decode_ends(&fake, 0).await;
     sleep(200).await;
     let decoded = work(&mut app);
+    store::make_current("acme").await;
     link.fail();
     let to_the_end = until_none(&mut app).await;
     let grows = app.growing.is_some();
+    let current = store::test_made_current();
     finish(app, &id).await;
     assert_eq!(recording, [], "the capture itself is the work");
     assert_eq!(stopped, [Opening]);
     assert_eq!(decoded, [Opening]);
     assert_eq!(to_the_end, [vec![Opening], vec![]]);
     assert!(!grows, "the song opened");
+    assert_eq!(current, Some(id));
 }
 
 /// A separation on the storage path, then the store of its stems, with no
@@ -246,12 +258,14 @@ async fn a_separation_is_work_until_its_stems_are_stored() {
     let running = work(&mut app);
     separation_tests::deliver_stored_and_done(&mut app);
     let to_the_end = until_none(&mut app).await;
+    let lanes = app.song.as_ref().map(|song| song.lanes.len());
     let kept = separation_tests::meta_of(&id).await.stems;
     finish(app, &id).await;
     assert_eq!(starting, [Separation]);
     assert_eq!(running, [Separation]);
     assert_eq!(to_the_end, [vec![StoringStems], vec![]]);
     assert_eq!(kept, NAMES, "the stems are in browser storage");
+    assert_eq!(lanes, Some(1 + NAMES.len()), "the stems show");
 }
 
 /// The stems of the memory path are work until browser storage has them, or
@@ -277,8 +291,16 @@ async fn the_stems_of_the_memory_path_are_work_until_they_are_stored() {
             .collect();
         app.apply_separated(job, stems, 2.0);
         let to_the_end = until_none(&mut app).await;
+        let status = app.status.clone();
+        let kept = separation_tests::meta_of(&id).await.stems;
         finish(app, &id).await;
         assert_eq!(to_the_end, [vec![StoringStems], vec![]], "gone {gone}");
+        assert_eq!(kept == NAMES, !gone, "{kept:?}");
+        assert_eq!(
+            status.starts_with("Stems not kept in browser storage"),
+            gone,
+            "{status}"
+        );
     }
 }
 
@@ -457,9 +479,10 @@ fn model(app: &StemApp, there: bool) {
     );
 }
 
-/// A model that is new to browser storage is work until the worker answers.
-/// The load of the stored model at the start, and the removal of a model,
-/// are no work.
+/// A model that the app downloads, or loads from a file that the person
+/// chose, is work until the worker answers.  So is a file while browser
+/// storage has a model already.  The load of the stored model at the start,
+/// and the removal of a model, are no work.
 #[wasm_bindgen_test]
 async fn a_new_model_is_work_and_a_stored_one_is_not() {
     let (mut app, _posts, id) = separation_tests::app_with_a_stored_song().await;
@@ -472,24 +495,27 @@ async fn a_new_model_is_work_and_a_stored_one_is_not() {
     let downloading = work(&mut app);
     model(&app, false);
     let failed = work(&mut app);
-    separator(&mut app).send_model_file(&file);
-    let dropped = work(&mut app);
-    model(&app, true);
-    let loaded = work(&mut app);
+    let mut files = Vec::new();
+    for stored in [false, true] {
+        model(&app, stored);
+        work(&mut app);
+        separator(&mut app).send_model_file(&file);
+        let dropped = work(&mut app);
+        model(&app, stored);
+        let loaded = work(&mut app);
+        separator(&mut app).push_for_test(Event::ModelLoading);
+        let picked = work(&mut app);
+        model(&app, stored);
+        files.push([dropped, loaded, picked, work(&mut app)]);
+    }
     separator(&mut app).forget_model();
     let removing = work(&mut app);
-    model(&app, false);
-    work(&mut app);
-    separator(&mut app).push_for_test(Event::ModelLoading);
-    let picked = work(&mut app);
-    model(&app, true);
-    let picked_loaded = work(&mut app);
     finish(app, &id).await;
     assert_eq!(at_the_start, []);
     assert_eq!((downloading, failed), (vec![NewModel], vec![]));
-    assert_eq!((dropped, loaded), (vec![NewModel], vec![]));
+    let each = [vec![NewModel], vec![], vec![NewModel], vec![]];
+    assert_eq!(files, [each.clone(), each]);
     assert_eq!(removing, []);
-    assert_eq!((picked, picked_loaded), (vec![NewModel], vec![]));
 }
 
 /// No model is work once the worker of the separations stopped: it does not

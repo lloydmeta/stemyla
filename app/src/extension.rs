@@ -312,8 +312,8 @@ mod web {
 
         /// Opens the song of session `id`.  `Err` if the song is not in
         /// browser storage any more, and while another stored song opens.
-        /// Also `Err` during a capture, until its song shows, and if a newer
-        /// open replaces this one, such as an open of files.
+        /// Also `Err` during a reset, during a capture until its song shows,
+        /// and if a newer open replaces this one, such as an open of files.
         pub fn open_kept(
             &mut self,
             id: &str,
@@ -328,8 +328,8 @@ mod web {
         /// it, and gives its session.  Its lanes draw at once, and the song
         /// plays with the stems that are here.
         ///
-        /// `Err` while another stored song opens, and during a capture,
-        /// until its song shows.  Also `Err` if a newer open replaces this
+        /// `Err` during a reset, while another stored song opens, and during
+        /// a capture, until its song shows.  Also `Err` if a newer open replaces this
         /// one, such as an open of files.  With an `Err`, no song stays.  A
         /// reset that keeps the songs can keep the copy too.
         pub fn open_copy(
