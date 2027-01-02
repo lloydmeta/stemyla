@@ -193,6 +193,8 @@ mod web {
     use std::rc::Rc;
     use std::task::{Poll, Waker};
 
+    pub use crate::unfinished::Unfinished;
+
     /// Why a call refuses while a reset runs: a delete of all data, or
     /// "Refresh app files and reload".
     const RESETTING: &str = "The page resets now.";
@@ -291,6 +293,21 @@ mod web {
                     })
                     .collect()
             })
+        }
+
+        /// The work of the app that a reload of the page loses now.  Each
+        /// kind is there one time, in the order of [`Unfinished`].  With no
+        /// work, the list is empty.  An extension can call it in each frame,
+        /// and a frame comes when the work ends.
+        ///
+        /// It has no work that the extension started and holds the future
+        /// of, except an open.  It also has no state that does not end by
+        /// itself, which a reload can lose too: a song with no
+        /// [`SongView::id`](super::SongView::id), stems that browser storage
+        /// did not take, and the lane of classic drums.  A reset stops all
+        /// work, so the list is empty after its start.
+        pub fn unfinished(&self) -> Vec<Unfinished> {
+            self.app.unfinished()
         }
 
         /// Opens the song of session `id`.  `Err` if the song is not in

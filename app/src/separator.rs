@@ -138,6 +138,9 @@ pub struct Separator {
     /// Whether browser storage holds a model file, usable or not.
     pub model_stored: bool,
     pub model_loading: bool,
+    /// Whether the worker downloads or loads a model that browser storage
+    /// did not have at the start of it.
+    pub new_model: bool,
     pub running: bool,
     /// Why the worker stopped, once it has.
     pub stopped: Option<String>,
@@ -585,6 +588,7 @@ impl Separator {
             model_stored: false,
             // The worker is asked for its stored model as soon as it starts.
             model_loading: true,
+            new_model: false,
             running: false,
             stopped: None,
             progress: (0, 0, 0.0),
@@ -600,6 +604,12 @@ impl Separator {
         self.events.borrow_mut().drain(..).collect()
     }
 
+    /// Gives the page `event` in its next frame.
+    #[cfg(test)]
+    pub(crate) fn push_for_test(&self, event: Event) {
+        self.events.borrow_mut().push_back(event);
+    }
+
     /// Hands a dropped model file to the worker, which reads it; false if
     /// the worker is busy with the model or a separation.
     pub fn send_model_file(&mut self, file: &web_sys::File) -> bool {
@@ -609,6 +619,7 @@ impl Separator {
         let request = Request::Model(Some(ModelSource::File(file.clone().into())));
         let sent = post(&self.worker, &request, &self.settings);
         self.model_loading |= sent;
+        self.new_model |= sent;
         sent
     }
 
@@ -650,6 +661,7 @@ impl Separator {
     pub fn download_model(&mut self) {
         if post(&self.worker, &Request::Download, &self.settings) {
             self.model_loading = true;
+            self.new_model = true;
             self.download = Some((0.0, 0.0));
         }
     }

@@ -33,6 +33,7 @@ export function sv_spy_links() {
   URL.createObjectURL = (b) => { const u = real_url(b); blobs.set(u, b); return u; };
   HTMLAnchorElement.prototype.click = function () { links.push({ name: this.download, blob: blobs.get(this.href) }); };
 }
+export function sv_links_now() { return links.length; }
 // The downloads offered since `sv_spy_links`, after the offers in flight.
 export async function sv_links() {
   await new Promise((r) => setTimeout(r, 200));
@@ -44,6 +45,8 @@ export async function sv_links() {
 extern "C" {
     async fn sv_sleep(ms: u32);
     pub(crate) fn sv_spy_links();
+    /// How many downloads the page offered since [`sv_spy_links`].
+    pub(crate) fn sv_links_now() -> u32;
     #[wasm_bindgen(js_name = sv_links)]
     async fn sv_links_js() -> JsValue;
 }
@@ -883,7 +886,7 @@ async fn reset_during_a_save_leaves_no_file_and_no_memory_save() {
 
 /// A FLAC save of the mix of `app`'s song, posted to `worker`: the output
 /// file that the request names, and its name.
-async fn posted_flac(app: &mut StemApp, worker: &FakeWorker) -> (String, String) {
+pub(crate) async fn posted_flac(app: &mut StemApp, worker: &FakeWorker) -> (String, String) {
     app.start_save(None, export::Format::Flac);
     run_save(app).await;
     match requests(worker).pop() {
@@ -1071,7 +1074,7 @@ async fn a_failed_encode_waits_for_the_save_in_progress_and_not_for_a_new_song()
 }
 
 /// Runs the `onerror` handler of `worker`, as when its script fails.
-fn stop(worker: &FakeWorker) {
+pub(crate) fn stop(worker: &FakeWorker) {
     worker
         .stop
         .call1(&JsValue::NULL, &sv_error_event())

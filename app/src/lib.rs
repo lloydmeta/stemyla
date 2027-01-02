@@ -47,6 +47,8 @@ pub mod store;
 pub mod store_meta;
 #[cfg(target_arch = "wasm32")]
 pub mod streamtest;
+#[cfg(target_arch = "wasm32")]
+mod unfinished;
 pub mod writer;
 
 /// Lanes that are not parts of the mix: computed from the others, or the
@@ -466,8 +468,9 @@ pub fn memory_lanes(stems: Vec<Stem>) -> Vec<ShownLane> {
 pub struct Inbox {
     /// The result of an open, with its token (D12 of the M7 plan).
     song: Option<(u64, anyhow::Result<Opened>)>,
-    /// The token of a Storage open that has finished, with or without a song.
-    open_done: Option<u64>,
+    /// The token of each Storage open that has finished, with or without a
+    /// song.  A hidden tab has no frames, so more than one can wait here.
+    open_done: Vec<u64>,
     status: Option<String>,
     /// Bytes used and available in browser storage.
     usage: Option<(f64, f64)>,
@@ -799,7 +802,7 @@ fn open_finished_capture(
             let mut inbox = pending.borrow_mut();
             inbox.status_of_open(token, opens.get(), None);
             inbox.put_song(token, opened);
-            inbox.open_done = Some(token);
+            inbox.open_done.push(token);
         }
         ctx.request_repaint();
         refresh_storage(&pending).await;
@@ -836,10 +839,11 @@ fn save_type(format: export::Format) -> &'static str {
 }
 
 /// Offers the save file at `path` as the download `name`, and removes it
-/// after [`store::OFFERED_MS`] (D6 and D7 of M8).
+/// after [`store::OFFERED_MS`] (D6 and D7 of M8).  `save` ends with the
+/// offer.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
-fn offer_save_file(name: String, path: String, format: export::Format) {
+fn offer_save_file(name: String, path: String, format: export::Format, save: unfinished::Work) {
     wasm_bindgen_futures::spawn_local(async move {
         let offered =
             store::download_file(&name, &path, save_type(format), store::OFFERED_MS).await;
@@ -847,6 +851,7 @@ fn offer_save_file(name: String, path: String, format: export::Format) {
             log::error!("save: {name}: the file could not be offered: {e}");
             store::remove_file(&path).await;
         }
+        drop(save);
     });
 }
 
@@ -1024,7 +1029,7 @@ fn log_page_memory(part: &str, when: &str) {
 /// fails, or browser storage fails in the decode, the page reads the files
 /// and decodes them itself, as before M5.  The new session becomes current
 /// once the song opens; a song that does not open forgets it.  The result
-/// arrives through the inbox.
+/// arrives through the inbox, and `opening` ends.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 async fn open_chosen(
@@ -1034,9 +1039,11 @@ async fn open_chosen(
     ctx: egui::Context,
     token: u64,
     memory_limit: usize,
+    opening: unfinished::Work,
 ) {
     let opened = open_chosen_now(&chosen, &decoder, memory_limit).await;
     pending.borrow_mut().put_song(token, opened);
+    drop(opening);
     ctx.request_repaint();
     refresh_storage(&pending).await;
 }
@@ -1178,7 +1185,7 @@ fn open_capture_if_due(
             let mut inbox = pending.borrow_mut();
             inbox.status_of_open(token, opens.get(), None);
             inbox.put_song(token, opened);
-            inbox.open_done = Some(token);
+            inbox.open_done.push(token);
         }
         ctx.request_repaint();
         refresh_storage(&pending).await;
@@ -1186,7 +1193,7 @@ fn open_capture_if_due(
 }
 
 /// Opens the files of a pick, with the pick's token, taken once files are
-/// chosen (D12 of the M7 plan).
+/// chosen (D12 of the M7 plan).  `opening` ends with the open.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(mutants, mutants::skip)]
 fn open_picked(
@@ -1196,6 +1203,7 @@ fn open_picked(
     ctx: &egui::Context,
     opens: &std::rc::Rc<std::cell::Cell<u64>>,
     memory_limit: usize,
+    opening: unfinished::Work,
 ) {
     let token = next_token(opens);
     // D12 of M5: before any read or save.
@@ -1215,6 +1223,7 @@ fn open_picked(
             inbox.status_of_open(token, opens.get(), None);
             inbox.put_song(token, opened);
         }
+        drop(opening);
         ctx.request_repaint();
         refresh_storage(&pending).await;
     });
@@ -1933,6 +1942,9 @@ pub struct StemApp {
     /// The encodes that the extension asked for.
     #[cfg(target_arch = "wasm32")]
     encodes: encodes::Encodes,
+    /// The tasks whose work a reload loses.
+    #[cfg(target_arch = "wasm32")]
+    tasks: unfinished::Tasks,
     /// What the page adds to the app: none for the page of this repo.
     extension: Option<Box<dyn extension::Extension>>,
 }
@@ -2720,6 +2732,8 @@ impl Default for StemApp {
             aac_encoder: std::rc::Rc::default(),
             #[cfg(target_arch = "wasm32")]
             encodes: encodes::Encodes::default(),
+            #[cfg(target_arch = "wasm32")]
+            tasks: unfinished::Tasks::default(),
             extension: None,
         }
     }
@@ -2758,6 +2772,7 @@ impl StemApp {
         #[cfg(target_arch = "wasm32")]
         {
             app.ctx = Some(cc.egui_ctx.clone());
+            app.tasks.repaint_with(&cc.egui_ctx);
             app.lane_store = Some(std::rc::Rc::new(lane_store::OpfsStore::new(Some(
                 cc.egui_ctx.clone(),
             ))));
@@ -3082,6 +3097,7 @@ impl StemApp {
             // Before the end of this frame, so another tab removes no copy
             // that this saves into.
             let save = store::save_stems(&id, SEPARATION_RATE, &stems);
+            let storing = self.tasks.start(extension::Unfinished::StoringStems);
             // M5 of listen-along: the inbox makes the text, so a rename
             // while the stems are saved shows in it.
             wasm_bindgen_futures::spawn_local(async move {
@@ -3094,6 +3110,7 @@ impl StemApp {
                     show_kept,
                     saved,
                 });
+                drop(storing);
                 refresh_storage(&pending).await;
             });
         }
@@ -4208,6 +4225,7 @@ impl StemApp {
             ctx.clone(),
             token,
             self.memory_limit,
+            self.tasks.start(extension::Unfinished::Opening),
         ));
     }
 
@@ -4264,7 +4282,7 @@ impl StemApp {
             };
             {
                 let mut inbox = pending.borrow_mut();
-                inbox.open_done = Some(token);
+                inbox.open_done.push(token);
                 match r {
                     None => inbox.put_song(token, Err(anyhow::anyhow!(GONE))),
                     Some(Ok((opened, meta, note))) => {
@@ -4313,6 +4331,7 @@ impl StemApp {
         // Before the end of this frame, so another tab removes no copy that
         // this writes into.
         let write = store::rename(id, &name);
+        let renaming = self.tasks.start(extension::Unfinished::Rename);
         let (pending, repaint, id) = (self.pending.clone(), self.ctx.clone(), id.to_string());
         wasm_bindgen_futures::spawn_local(async move {
             let new = match write.await {
@@ -4320,6 +4339,7 @@ impl StemApp {
                 Err(e) => Err(format!("{e:#}")),
             };
             pending.borrow_mut().renamed.push(Renamed { id, old, new });
+            drop(renaming);
             if let Some(ctx) = &repaint {
                 ctx.request_repaint();
             }
@@ -4551,13 +4571,22 @@ impl StemApp {
     fn pick_song(&mut self, ctx: &egui::Context) {
         let (pending, ctx) = (self.pending.clone(), ctx.clone());
         let (decoder, opens) = (self.decoder.clone(), self.opens.clone());
-        let memory_limit = self.memory_limit;
+        let (memory_limit, tasks) = (self.memory_limit, self.tasks.clone());
         picker::pick_files(SONG_FILES, true, move |files| {
             if files.is_empty() {
                 return;
             }
             let chosen: Chosen = files.into_iter().map(|f| (f.name(), f)).collect();
-            open_picked(chosen, &decoder, &pending, &ctx, &opens, memory_limit);
+            let opening = tasks.start(extension::Unfinished::Opening);
+            open_picked(
+                chosen,
+                &decoder,
+                &pending,
+                &ctx,
+                &opens,
+                memory_limit,
+                opening,
+            );
         });
     }
 
@@ -4899,10 +4928,7 @@ impl StemApp {
             return;
         }
         let Some(song) = self.song.clone().filter(|_| serial == self.song_serial) else {
-            self.separating = None;
-            self.status =
-                "Separation not started: another song was opened meanwhile.  Press Separate again."
-                    .into();
+            self.separation_lost_its_song();
             return;
         };
         let has_session = self.session.is_some();
@@ -5013,10 +5039,7 @@ impl StemApp {
             .filter(|_| serial == self.song_serial)
             .map(|s| (s.frames, lanes_of(s)))
         else {
-            self.separating = None;
-            self.status =
-                "Separation not started: another song was opened meanwhile.  Press Separate again."
-                    .into();
+            self.separation_lost_its_song();
             return;
         };
         let Err(e) = written else {
@@ -5134,17 +5157,31 @@ impl StemApp {
         });
     }
 
+    /// Ends a separation that the worker does not have yet, since its song
+    /// does not show any more.
+    #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(mutants, mutants::skip)]
+    fn separation_lost_its_song(&mut self) {
+        self.separating = None;
+        self.status =
+            "Separation not started: another song was opened meanwhile.  Press Separate again."
+                .into();
+    }
+
     /// The memory path's input arrived: posts it, if the separation that
     /// asked for it still waits for it.
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn memory_input_read(&mut self, input: MemoryInput) {
-        let waiting = input.serial == self.song_serial
-            && self
-                .separating
-                .as_ref()
-                .is_some_and(|j| j.serial == input.serial);
+        let waiting = self
+            .separating
+            .as_ref()
+            .is_some_and(|j| j.serial == input.serial);
         if !waiting {
+            return;
+        }
+        if input.serial != self.song_serial {
+            self.separation_lost_its_song();
             return;
         }
         let channels = match input.read {
@@ -5328,6 +5365,7 @@ impl StemApp {
                 }
                 None => Box::pin(store::keep_stored_stems(&id, &names)),
             };
+        let storing = self.tasks.start(extension::Unfinished::StoringStems);
         wasm_bindgen_futures::spawn_local(async move {
             let stored = keep.await;
             let kept = stored.kept.is_ok();
@@ -5367,6 +5405,7 @@ impl StemApp {
                 not_kept,
                 _guard: guard,
             });
+            drop(storing);
             ctx.request_repaint();
             if let Some(link) = &capture {
                 open_capture_if_due(link, &decoder, &pending, &ctx, &opens, memory_limit);
@@ -6477,8 +6516,10 @@ impl StemApp {
                     // current.  D12 of M5: the "kept" line comes only then,
                     // so an e2e check that reloads at it finds the song.
                     if let Some(id) = self.session.clone() {
+                        let opening = self.tasks.start(extension::Unfinished::Opening);
                         wasm_bindgen_futures::spawn_local(async move {
                             let current = store::make_current(&id).await;
+                            drop(opening);
                             if current {
                                 // `e2e save` waits for this line: this
                                 // write of `sessions/current` named the
@@ -6514,8 +6555,10 @@ impl StemApp {
         for saved in inbox.memory_saved {
             self.memory_stems_saved(saved);
         }
-        if let Some(token) = inbox.open_done
-            && self.opening.as_ref().is_some_and(|(t, _)| *t == token)
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|(token, _)| inbox.open_done.contains(token))
         {
             self.opening = None;
             // Held stems that this open did not show (it failed): say
@@ -6611,6 +6654,7 @@ impl StemApp {
             match ev {
                 Event::ModelLoading => {
                     sep.model_loading = true;
+                    sep.new_model = true;
                     self.status = "Loading model…".into();
                 }
                 Event::Download { done, total } => {
@@ -6625,6 +6669,7 @@ impl StemApp {
                     sep.model_ready = loaded;
                     sep.model_stored = stored;
                     sep.model_loading = false;
+                    sep.new_model = false;
                     sep.download = None;
                     let pending = self.pending.clone();
                     wasm_bindgen_futures::spawn_local(async move {
@@ -7190,7 +7235,8 @@ impl StemApp {
     fn end_stored_save(&mut self, order: SaveOrder, wav: String, note: Option<String>) {
         let name = order.name.clone();
         if order.format == export::Format::Wav {
-            offer_save_file(name.clone(), wav, order.format);
+            let save = self.tasks.start(extension::Unfinished::Save);
+            offer_save_file(name.clone(), wav, order.format, save);
             self.status = format!("Saved {name}.{}", note.unwrap_or_default());
             return;
         }
@@ -7333,7 +7379,8 @@ impl StemApp {
             ..
         } = posted;
         let Some(EncodeFailure { why, encoder }) = failed else {
-            offer_save_file(name.clone(), path, format);
+            let save = self.tasks.start(extension::Unfinished::Save);
+            offer_save_file(name.clone(), path, format, save);
             self.status = format!("Saved {name}.{}", note.unwrap_or_default());
             return;
         };
@@ -12431,7 +12478,7 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
         {
             let mut pending = app.pending.borrow_mut();
             pending.song = Some((app.opens.get(), Ok(opened)));
-            pending.open_done = Some(1);
+            pending.open_done = vec![1];
         }
         app.apply_inbox(&egui::Context::default());
         let lanes = app.song.as_ref().map(|s| s.lanes.len());
@@ -13153,6 +13200,10 @@ mod extension_tests;
 /// Browser tests of a copy whose stems arrive, with a fake extension.
 #[cfg(all(test, target_arch = "wasm32"))]
 mod copy_tests;
+
+/// Browser tests of the work that a reload loses, as an extension sees it.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod unfinished_tests;
 
 /// Browser tests of the trim of the copies.
 #[cfg(all(test, target_arch = "wasm32"))]

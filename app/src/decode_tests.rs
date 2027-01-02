@@ -124,7 +124,7 @@ impl Fake {
     }
 
     /// The `n`th request posted (from 0), once it is posted.
-    async fn request(&self, n: u32) -> DecodeRequest {
+    pub(crate) async fn request(&self, n: u32) -> DecodeRequest {
         for _ in 0..250 {
             if self.posts.length() > n {
                 break;
@@ -196,7 +196,7 @@ fn tone(frames: usize, seed: usize) -> Vec<f32> {
 }
 
 /// A stereo 16-bit WAV file named `name` of `frames` frames.
-fn wav_file(name: &str, frames: usize, seed: usize) -> (String, web_sys::File) {
+pub(crate) fn wav_file(name: &str, frames: usize, seed: usize) -> (String, web_sys::File) {
     let wav = engine::wav::encode_pcm16(&tone(frames, seed), &tone(frames, seed + 7), 44_100);
     (name.to_string(), dt_file(&wav, name))
 }
@@ -1876,7 +1876,7 @@ async fn apply_the_open(app: &mut StemApp) {
 }
 
 /// The decode of a late open ends: the worker's files, then `decoded`.
-async fn decode_ends(fake: &Fake, n: u32) {
+pub(crate) async fn decode_ends(fake: &Fake, n: u32) {
     let req = fake.request(n).await;
     let frames = 1_000;
     plant_parts(&req, frames, &planted(&req, frames, &[false]), true).await;
@@ -1915,6 +1915,7 @@ async fn a_late_drop_does_not_show_over_a_newer_song() {
                 &ctx,
                 &opens,
                 MEMORY_PATH_MAX_FRAMES,
+                app.tasks.start(extension::Unfinished::Opening),
             );
         } else {
             app.open_files(chosen, &ctx);
@@ -1963,6 +1964,7 @@ async fn an_older_pick_does_not_clear_the_text_of_a_newer_one() {
         &ctx,
         &opens,
         MEMORY_PATH_MAX_FRAMES,
+        app.tasks.start(extension::Unfinished::Opening),
     );
     fake.request(0).await;
     let newer = vec![wav_file("acme.wav", 100, 2)];
@@ -1974,6 +1976,7 @@ async fn an_older_pick_does_not_clear_the_text_of_a_newer_one() {
         &ctx,
         &opens,
         MEMORY_PATH_MAX_FRAMES,
+        app.tasks.start(extension::Unfinished::Opening),
     );
     decode_ends(&fake, 0).await;
     for _ in 0..250 {
