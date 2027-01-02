@@ -312,8 +312,8 @@ mod web {
 
         /// Opens the song of session `id`.  `Err` if the song is not in
         /// browser storage any more, and while another stored song opens.
-        /// Also `Err` if a newer open replaces this one, such as an open of
-        /// files.
+        /// Also `Err` during a capture, until its song shows, and if a newer
+        /// open replaces this one, such as an open of files.
         pub fn open_kept(
             &mut self,
             id: &str,
@@ -328,9 +328,9 @@ mod web {
         /// it, and gives its session.  Its lanes draw at once, and the song
         /// plays with the stems that are here.
         ///
-        /// `Err` while another stored song opens, and if a newer open
-        /// replaces this one, such as an open of files.  With an `Err`, no
-        /// song stays.  A reset that keeps the songs can keep the copy too.
+        /// `Err` while another stored song opens, during a capture until its
+        /// song shows, and if a newer open replaces this one, such as an
+        /// open of files.  With an `Err`, no song stays.  A reset that keeps the songs can keep the copy too.
         pub fn open_copy(
             &mut self,
             copy: NewCopy,
@@ -385,6 +385,10 @@ mod web {
         /// Why no song opens now.
         fn may_open(&self) -> Result<(), String> {
             self.may_store()?;
+            // After its stop, the song of a capture that grows still opens.
+            if !self.app.allowed().open {
+                return Err(crate::listen::LISTENING_HOVER.into());
+            }
             match self.app.opening {
                 Some(_) => Err("Another song opens now.".into()),
                 None => Ok(()),

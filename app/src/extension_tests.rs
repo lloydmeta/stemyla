@@ -176,12 +176,19 @@ async fn an_extension_opens_no_song_during_a_capture_or_a_delete() {
     app.listen = ListenStage::Starting(listen::Source::Tab);
     let listening = open(&mut app).await;
     app.listen = ListenStage::Closed;
+    // After the stop, the song of a capture that grows still opens.
+    let link = unfinished_tests::capture_link();
+    link.stop();
+    app.growing = Some(listen::growing::LiveSong::Capture(link));
+    let stopped = open(&mut app).await;
+    app.growing = None;
     let met = open(&mut app);
     app.prepare_reset();
     let met = met.await;
     let after = open(&mut app).await;
     finish(app, &id).await;
     assert_eq!(listening, Err(listen::LISTENING_HOVER.into()));
+    assert_eq!(stopped, Err(listen::LISTENING_HOVER.into()));
     assert!(met.is_err(), "an open that a delete meets");
     assert_eq!(after, Err("The page resets now.".into()));
 }
@@ -205,7 +212,7 @@ const FRAMES: usize = 50_000;
 
 /// A page with a stored song of three stems, a fake encode worker, and no
 /// `encodes` folder.
-async fn encode_page(id: &str) -> (StemApp, FakeWorker) {
+pub(crate) async fn encode_page(id: &str) -> (StemApp, FakeWorker) {
     encode_page_of(id, 1).await
 }
 
@@ -227,10 +234,10 @@ fn helper_of(app: &StemApp) -> Option<web_sys::Worker> {
 
 /// What a request to encode names: its kind, its bitrate, its WAV and its
 /// output.
-type Asked = (&'static str, Option<u32>, String, String);
+pub(crate) type Asked = (&'static str, Option<u32>, String, String);
 
 /// The one request that the page posts in the next 10 s, with no frame.
-async fn asked(worker: &FakeWorker) -> Option<Asked> {
+pub(crate) async fn asked(worker: &FakeWorker) -> Option<Asked> {
     for _ in 0..500 {
         let mut posted = requests(worker);
         assert!(posted.len() < 2, "a worker has one encode at a time");

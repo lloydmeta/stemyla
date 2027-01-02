@@ -20,7 +20,8 @@ pub enum Unfinished {
     Opening,
     /// A song separates into stems.
     Separation,
-    /// The stems of a separation go to browser storage.
+    /// The stems of a separation go to browser storage, and the app makes
+    /// their overviews.
     StoringStems,
     /// The Save menu makes a file.
     Save,
@@ -63,11 +64,11 @@ pub(crate) struct Work {
     tasks: Tasks,
 }
 
-#[cfg_attr(mutants, mutants::skip)]
 impl Tasks {
-    /// `ctx` gets a repaint at each end of work.
+    /// `ctx` of the page gets a repaint at each end of work.  Each frame
+    /// calls it, and the first call counts.
     pub(crate) fn repaint_with(&self, ctx: &egui::Context) {
-        *self.0.ctx.borrow_mut() = Some(ctx.clone());
+        self.0.ctx.borrow_mut().get_or_insert_with(|| ctx.clone());
     }
 
     /// Work of `kind`, which runs until the caller drops it.
@@ -84,7 +85,6 @@ impl Tasks {
     }
 }
 
-#[cfg_attr(mutants, mutants::skip)]
 impl Drop for Work {
     fn drop(&mut self) {
         let mut kinds = self.tasks.0.kinds.borrow_mut();
@@ -97,7 +97,6 @@ impl Drop for Work {
     }
 }
 
-#[cfg_attr(mutants, mutants::skip)]
 impl StemApp {
     /// Each kind of work that runs now, one time, in the order of
     /// [`Unfinished`].  A reset stops all work and reloads the page, or

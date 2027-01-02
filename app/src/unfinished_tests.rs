@@ -56,6 +56,18 @@ fn empty_page() -> StemApp {
     }
 }
 
+/// The link of a capture whose song grows.
+pub(crate) fn capture_link() -> std::rc::Rc<listen::growing::CaptureLink> {
+    std::rc::Rc::new(listen::growing::CaptureLink::new(
+        listen::growing::StemGrowth::new(7, playback::Start::Cancelled),
+        None,
+        None,
+        None,
+        16_384,
+        listen::Source::Tab,
+    ))
+}
+
 fn page_with(fake: &Fake) -> StemApp {
     let mut app = empty_page();
     app.decoder = fake.client.clone();
@@ -195,14 +207,7 @@ async fn the_song_of_a_stopped_capture_is_work_until_it_opens() {
     let fake = Fake::new();
     let (mut app, _posts, id) = separation_tests::app_with_a_stored_song().await;
     app.decoder = fake.client.clone();
-    let link = std::rc::Rc::new(listen::growing::CaptureLink::new(
-        listen::growing::StemGrowth::new(7, playback::Start::Cancelled),
-        None,
-        None,
-        None,
-        16_384,
-        listen::Source::Tab,
-    ));
+    let link = capture_link();
     link.first_sound(&id, None);
     app.growing = Some(listen::growing::LiveSong::Capture(link.clone()));
     let recording = work(&mut app);
@@ -390,21 +395,49 @@ async fn a_save_that_ends_early_is_no_work() {
     assert_eq!(dropped, []);
 }
 
-/// Classic drums are work until their answer, here a failure.
+/// Classic drums are work until their answer, a failure or the lane.
 #[wasm_bindgen_test]
 async fn classic_drums_are_work_until_their_answer() {
-    let (mut app, id, worker, _requests) = separation_tests::app_with_a_stored_lane().await;
-    app.start_classic_drums();
-    let running = work(&mut app);
-    sleep(100).await;
-    let text = "a test".into();
-    separation_tests::deliver(&worker, &DecodeReply::Unstored { text }.to_js().0);
-    let to_the_end = until_none(&mut app).await;
-    let status = app.status.clone();
-    finish(app, &id).await;
-    assert_eq!(running, [ClassicDrums]);
-    assert_eq!(to_the_end, [vec![ClassicDrums], vec![]]);
-    assert!(status.starts_with("Classic drums failed"), "{status}");
+    for made in [false, true] {
+        let (mut app, id, worker, requests) = separation_tests::app_with_a_stored_lane().await;
+        app.start_classic_drums();
+        let running = work(&mut app);
+        let request = separation_tests::classic_request_of(&requests).await;
+        let reply = if made {
+            separation_tests::plant_classic(&request).await;
+            DecodeReply::ClassicMade
+        } else {
+            DecodeReply::Unstored {
+                text: "a test".into(),
+            }
+        };
+        separation_tests::deliver(&worker, &reply.to_js().0);
+        let to_the_end = until_none(&mut app).await;
+        let lanes = app.song.as_ref().map(|song| song.lanes.len());
+        let failed = app.status.starts_with("Classic drums failed");
+        finish(app, &id).await;
+        assert_eq!(running, [ClassicDrums], "made: {made}");
+        assert_eq!(to_the_end, [vec![ClassicDrums], vec![]], "made: {made}");
+        assert_eq!((lanes, failed), (Some(1 + usize::from(made)), !made));
+    }
+}
+
+/// An extension holds the future of its own encode, so it is no work of
+/// the app.
+#[wasm_bindgen_test]
+async fn the_encode_of_an_extension_is_no_work() {
+    let id = "unfinished-encode";
+    let (mut app, worker) = extension_tests::encode_page(id).await;
+    let call = in_frame(&mut app, |host| {
+        host.encode(0, extension::LaneFormat::Flac, "acme.flac")
+    });
+    let asked = extension_tests::asked(&worker).await;
+    let encoding = work(&mut app);
+    drop(call);
+    app.load_demo();
+    end_save_page(id).await;
+    assert!(asked.is_some(), "the encode runs");
+    assert_eq!(encoding, []);
 }
 
 fn separator(app: &mut StemApp) -> &mut Separator {
@@ -499,7 +532,7 @@ async fn a_rename_is_work_until_it_is_stored() {
 fn the_list_has_each_kind_one_time() {
     let mut app = empty_page();
     let ctx = egui::Context::default();
-    app.tasks.repaint_with(&ctx);
+    app.apply_inbox(&ctx);
     app.listen = ListenStage::Starting(listen::Source::Tab);
     let first = app.tasks.start(StoringStems);
     let second = app.tasks.start(StoringStems);

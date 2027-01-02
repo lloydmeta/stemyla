@@ -2772,7 +2772,6 @@ impl StemApp {
         #[cfg(target_arch = "wasm32")]
         {
             app.ctx = Some(cc.egui_ctx.clone());
-            app.tasks.repaint_with(&cc.egui_ctx);
             app.lane_store = Some(std::rc::Rc::new(lane_store::OpfsStore::new(Some(
                 cc.egui_ctx.clone(),
             ))));
@@ -6442,6 +6441,7 @@ impl StemApp {
     #[cfg(target_arch = "wasm32")]
     #[cfg_attr(mutants, mutants::skip)]
     fn apply_inbox(&mut self, ctx: &egui::Context) {
+        self.tasks.repaint_with(ctx);
         let inbox = std::mem::take(&mut *self.pending.borrow_mut());
         // What the status line says after a song shows, after the inbox's
         // status: the open's notes, and the note of D2 (finding 1-11 of
@@ -11307,7 +11307,9 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
     }
 
     /// The first request posted to the decode worker, a `classic` one.
-    async fn classic_request_of(requests: &js_sys::Array) -> stem_protocol::decode::ClassicRequest {
+    pub(crate) async fn classic_request_of(
+        requests: &js_sys::Array,
+    ) -> stem_protocol::decode::ClassicRequest {
         for _ in 0..250 {
             if requests.length() > 0 {
                 break;
@@ -11322,7 +11324,9 @@ export function allow_writes() { FileSystemWritableFileStream.prototype.write = 
 
     /// Plants the part files of `req` as the worker writes them, and gives
     /// the overview's columns.
-    async fn plant_classic(req: &stem_protocol::decode::ClassicRequest) -> Vec<(f32, f32)> {
+    pub(crate) async fn plant_classic(
+        req: &stem_protocol::decode::ClassicRequest,
+    ) -> Vec<(f32, f32)> {
         let side: Vec<f32> = tone(FRAMES).iter().map(|v| 0.5 * v).collect();
         let wav = engine::wav::encode_pcm16(&side, &side, 44_100);
         let decoded = engine::decode::decode_bytes(wav.clone(), Some("wav")).expect("a WAV");

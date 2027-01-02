@@ -139,7 +139,8 @@ pub struct Separator {
     pub model_stored: bool,
     pub model_loading: bool,
     /// Whether the worker downloads or loads a model that browser storage
-    /// did not have at the start of it.
+    /// did not have at the start of it.  It has no meaning once the worker
+    /// stopped.
     pub new_model: bool,
     pub running: bool,
     /// Why the worker stopped, once it has.
