@@ -1347,13 +1347,12 @@ fn each_reviewer_reads_the_late_scope() {
     );
 }
 
-/// The rule that keeps the builds of the shared target folder the same: a
+/// The rule that keeps the builds of the shared target folder the same.  A
 /// build with other features can replace a program that a test of another
 /// agent runs.
-const FEATURES_APART: &str = "* Use `--features` or `--all-features` only with the target folder of a worktree of your own, as above.  This is also the rule for `HEAD` with no change.  In the shared folder, such a build can replace a program that a test of another agent runs.";
+const FEATURES_APART: &str = "* Use `--features`, `--all-features` or `--no-default-features` only with the target folder of a worktree of your own, as above.  This is also the rule for `HEAD` with no change.  In the shared folder, such a build can replace a program that a test of another agent runs.";
 
-/// Each agent that builds in the shared target folder has the rule.  The
-/// frozen `baseline.md` does not.
+/// Each review agent but the frozen `baseline.md` has the rule.
 #[test]
 fn each_review_agent_builds_features_apart() {
     let root = xtask::workspace_root();

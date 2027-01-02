@@ -41,7 +41,7 @@ You do not get the other output of the reviewer.  Do not look for it.
 * If `git worktree add` fails, do not use that path.  Add 1 to `<n>`, and run it again.  Many validators run at the same time.  Never use or remove a worktree that you did not make.
 * Do not build a changed worktree into the target folder of the input.  Cargo gives a test program the same name in each worktree, so parallel agents would run the test programs of other agents.
 * To test `HEAD` with no change, run cargo in the main checkout with `--target-dir <the target folder of the input>`.  All agents build the same code there, with the default features.
-* Use `--features` or `--all-features` only with the target folder of a worktree of your own, as above.  This is also the rule for `HEAD` with no change.  In the shared folder, such a build can replace a program that a test of another agent runs.
+* Use `--features`, `--all-features` or `--no-default-features` only with the target folder of a worktree of your own, as above.  This is also the rule for `HEAD` with no change.  In the shared folder, such a build can replace a program that a test of another agent runs.
 * A guard refuses some Bash commands.  Its message starts with "read-only guard:".
   * If it refuses a command because the agent is read only, do not try another form of the command.  Say in the output what you could not check.
   * If it refuses a command for `backtick` or `unclosed quote`, the limit is in the guard's parse.  Write the command again.

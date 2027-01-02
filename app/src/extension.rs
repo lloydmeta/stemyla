@@ -328,9 +328,10 @@ mod web {
         /// it, and gives its session.  Its lanes draw at once, and the song
         /// plays with the stems that are here.
         ///
-        /// `Err` while another stored song opens, during a capture until its
-        /// song shows, and if a newer open replaces this one, such as an
-        /// open of files.  With an `Err`, no song stays.  A reset that keeps the songs can keep the copy too.
+        /// `Err` while another stored song opens, and during a capture,
+        /// until its song shows.  Also `Err` if a newer open replaces this
+        /// one, such as an open of files.  With an `Err`, no song stays.  A
+        /// reset that keeps the songs can keep the copy too.
         pub fn open_copy(
             &mut self,
             copy: NewCopy,
