@@ -1,0 +1,45 @@
+# Review log
+
+## Findings
+
+| Date | Round | Commit | Finding | Reviewers | Severity | Significant | Kind | Rule | Where | Claim | Verdict | Repeat of | Action |
+| - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| 2027-01-02 | 1 | 0ae6083 | 1-1 | reviewer | should-fix | yes | bug | none | app/src/extension.rs:386 | After the stop of a capture whose song grows, an extension can open another song, so `Opening` can stay for ever or be missing | confirmed | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-2 | wire-reviewer | should-fix | no | weak-test | VERIFY-1 | app/src/encodes.rs:147 | No test checks that the encode of an extension is not a `Save` | confirmed | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-3 | reviewer | should-fix | yes | weak-test | VERIFY-1 | app/src/lib.rs:2775 | No test fails if the page does not give its context to `Tasks` | confirmed | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-4 | docs-reviewer, memory-reviewer, reviewer | should-fix | no | doc | DOC-1 | docs/plans/active/unfinished-work.md:32 | The plan says that the restore at the start gives no kind, but the write of the current song after it gives `Opening` | confirmed | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-5 | docs-reviewer, reviewer | should-fix | no | weak-test | VERIFY-1 | app/src/unfinished_tests.rs:393 | No test of the list has a good end of classic drums | confirmed | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-6 | gpu-reviewer, supply-chain-reviewer | nit | - | rule | none | .claude/agents/reviewer.md:45 | The rule names only `--features`, so `--all-features` can go into the shared folder | unvalidated | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-7 | supply-chain-reviewer | nit | - | weak-test | VERIFY-1 | xtask/tests/rules.rs:1323 | No test keeps the new rule in the 7 agent files | unvalidated | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-8 | wire-reviewer, docs-reviewer | nit | - | doc | none | app/src/separator.rs:141 | `new_model` stays true after the worker stopped, and its doc and the plan say otherwise | unvalidated | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-9 | wire-reviewer | nit | - | bug | none | app/src/separator.rs:637 | With two model requests in the worker, the first answer ends `NewModel` while the second runs | unvalidated | none | no change: the controls of the model are off while one loads, and `model_loading` has the same limit with a picker that was open before |
+| 2027-01-02 | 1 | 0ae6083 | 1-10 | docs-reviewer | nit | - | doc | DOC-1 | docs/plans/active/unfinished-work.md:9 | "Nothing that a person sees in the app changes" is not true with the two repairs | unvalidated | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-11 | docs-reviewer | nit | - | doc | none | .claude/agents/reviewer.md:26 | The input section names the shared folder for `HEAD` with no exception for features | unvalidated | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-12 | docs-reviewer | nit | - | doc | none | .claude/agents/reviewer.md:45 | The first sentence of the new rule has 26 words and two instructions | unvalidated | none | ac0ca61 review round 1 fixes |
+| 2027-01-02 | 1 | 0ae6083 | 1-13 | memory-reviewer | nit | - | other | none | app/src/lib.rs:5368 | `StoringStems` stays until the overviews are made, after the stems are safe | unvalidated | none | ac0ca61 review round 1 fixes, in the doc of the kind |
+| 2027-01-02 | 1 | 0ae6083 | 1-14 | cargo-mutants | should-fix | - | weak-test | VERIFY-1 | app/src/unfinished_tests.rs | no test fails with this mutant: each of the 36 missed lines, all in this file, which compiles only for wasm32 | refuted | none | refuted |
+| 2027-01-02 | 2 | ac0ca61 | 2-1 | docs-reviewer, gpu-reviewer, memory-reviewer, reviewer, supply-chain-reviewer | nit | - | doc | none | app/src/extension.rs:331 | The doc of `Host::open_copy` has a sentence of 27 words and a line of 110 columns | unvalidated | none | f58ec60 review round 2 fixes |
+| 2027-01-02 | 2 | ac0ca61 | 2-2 | docs-reviewer, reviewer, supply-chain-reviewer | nit | - | rule | none | .claude/agents/reviewer.md:45 | The rule does not name `--no-default-features`, which also changes the features | unvalidated | none | f58ec60 review round 2 fixes |
+| 2027-01-02 | 2 | ac0ca61 | 2-3 | wire-reviewer | nit | - | doc | none | app/src/separator.rs:141 | `new_model` is also on for a download or a chosen file while browser storage has a model | unvalidated | none | f58ec60 review round 2 fixes |
+| 2027-01-02 | 2 | ac0ca61 | 2-4 | docs-reviewer | nit | - | doc | none | docs/plans/active/unfinished-work.md:77 | After the new sentence about a test, "removes it" reads as the line, not the folder | unvalidated | none | f58ec60 review round 2 fixes |
+| 2027-01-02 | 2 | ac0ca61 | 2-5 | docs-reviewer | nit | - | doc | none | xtask/tests/rules.rs:1350 | The comment of `FEATURES_APART` has 29 words, and the comment of the test contradicts itself on `baseline.md` | unvalidated | none | f58ec60 review round 2 fixes |
+| 2027-01-02 | 3 | f58ec60 | 3-1 | wire-reviewer | should-fix | no | weak-test | VERIFY-1 | app/src/unfinished_tests.rs:464 | No test has a chosen model file while browser storage has a model already | pre-existing | none | 0680dde review round 3 fixes |
+| 2027-01-02 | 3 | f58ec60 | 3-2 | reviewer | should-fix | yes | weak-test | VERIFY-1 | app/src/unfinished_tests.rs:257 | A `Work` of the memory path that ends before the save passes the test | confirmed | none | 0680dde review round 3 fixes |
+| 2027-01-02 | 3 | f58ec60 | 3-3 | docs-reviewer, wire-reviewer | nit | - | doc | none | app/src/unfinished_tests.rs:460 | The doc of the test keeps the old meaning of `NewModel` | unvalidated | none | 0680dde review round 3 fixes |
+| 2027-01-02 | 3 | f58ec60 | 3-4 | wire-reviewer | nit | - | doc | none | app/src/separator.rs:141 | The new text leaves out the load of the downloaded model | unvalidated | none | 0680dde review round 3 fixes |
+| 2027-01-02 | 3 | f58ec60 | 3-5 | docs-reviewer | nit | - | doc | none | app/src/extension.rs:313 | The docs of `Host::open_kept` and `Host::open_copy` leave out the `Err` during a reset | unvalidated | none | 0680dde review round 3 fixes |
+| 2027-01-02 | 3 | f58ec60 | 3-6 | docs-reviewer | nit | - | rule | none | docs/plans/active/unfinished-work.md:61 | Two sentences of the plan have more than 25 words | unvalidated | none | 0680dde review round 3 fixes |
+| 2027-01-02 | 4 | 0680dde | 4-1 | wire-reviewer | should-fix | no | weak-test | VERIFY-1 | app/src/unfinished_tests.rs:494 | No test has the time between the end of a download and the answer of the worker | confirmed | none | c7277aa review round 4 fixes |
+| 2027-01-02 | 4 | 0680dde | 4-2 | reviewer | nit | - | weak-test | VERIFY-1 | app/src/unfinished_tests.rs:546 | The test of a rename reads its result after a wait, so an early end of the work could pass | unvalidated | none | reported, not fixed |
+| 2027-01-02 | 4 | 0680dde | 4-3 | reviewer, memory-reviewer | nit | - | doc | none | docs/plans/active/unfinished-work.md:77 | A sentence says "each file", and the next one names an exception | unvalidated | none | reported, not fixed |
+| 2027-01-02 | 4 | 0680dde | 4-4 | reviewer, memory-reviewer, wire-reviewer | nit | - | other | none | app/src/separator.rs:142 | Two doc lines are longer than the lines around them, and "It" is not clear in one | unvalidated | none | reported, not fixed |
+
+## Rounds
+
+| Round | Agents | Tokens | Wall minutes | Interventions | Late review commands | Approvals | Mutants | Baseline agents | Baseline tokens | Baseline wall minutes | Baseline interventions | Baseline approvals | Baseline found |
+| - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| 1 | 12 | 1266167 | 11.1 | 0 | 2 | 0 (auto mode; a fallback prompt is not counted) | mutants: full: tested 37 (caught 1, missed 36, unviable 0), timeouts 0, not tested 0, known 0 | - | - | - | - | - | - |
+| 2 | 6 | 928680 | 4.9 | 0 | 2 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 3 | 8 | 788970 | 8.2 | 0 | 2 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 4 | 4 | 613181 | 8.6 | 0 | 2 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |
+| 5 | 2 | 200504 | 1.6 | 0 | 2 | 0 (auto mode; a fallback prompt is not counted) | mutants: none: tested 0 (caught 0, missed 0, unviable 0), timeouts 0, not tested 0, known 0; no mutants in the diff | - | - | - | - | - | - |

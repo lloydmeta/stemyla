@@ -1469,6 +1469,51 @@ async fn a_refresh_during_a_capture_keeps_its_session() {
     store::test_wipe().await;
 }
 
+/// A capture is work that a reload loses while it runs and while its writes
+/// end.  Then the open of its song is, with no gap.
+#[wasm_bindgen_test]
+async fn a_capture_is_work_until_its_song_opens() {
+    use crate::extension::Unfinished;
+    use crate::unfinished_tests::{until_none, work};
+    if held_back_by_the_browser().await {
+        return;
+    }
+    store::test_wipe().await;
+    let (left, right) = tone(2 * RATE as usize, 0.25);
+    let Some(source) = running_source(&left, &right).await else {
+        return;
+    };
+    let running = capture(&source, options(usize::MAX, usize::MAX)).await;
+    let mut app = crate::StemApp {
+        want_device: false,
+        ..crate::StemApp::default()
+    };
+    app.decoder = crate::decoder::DecodeClient::new("./no-such-decode-worker.js");
+    app.pending.borrow_mut().listen_started = Some(Ok(running.clone()));
+    let quiet = work(&mut app);
+    lt_play(&source);
+    let named = audio_within(
+        &source,
+        wall_cap_ms(2_000),
+        || running.session().is_some(),
+        || format!("no session: {:?}", running.listening()),
+    )
+    .await;
+    running.stop();
+    let to_the_end = until_none(&mut app).await;
+    lt_close(&source).await;
+    let (shown, session) = (app.session.clone(), running.session());
+    app.load_demo();
+    store::test_wipe().await;
+    assert_eq!(quiet, [Unfinished::Capture]);
+    if !named.came() {
+        return;
+    }
+    let kinds = [vec![Unfinished::Capture], vec![Unfinished::Opening], vec![]];
+    assert_eq!(to_the_end, kinds);
+    assert!(shown.is_some() && shown == session, "{shown:?}");
+}
+
 /// A capture whose state a failed assert left borrowed does not make the
 /// next test's cleanup panic: the cleanup closes its context and ends its
 /// file (findings 4-7, 5-2 and 5-4).

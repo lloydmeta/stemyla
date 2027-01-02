@@ -1347,6 +1347,30 @@ fn each_reviewer_reads_the_late_scope() {
     );
 }
 
+/// The rule that keeps the builds of the shared target folder the same.  A
+/// build with other features can replace a program that a test of another
+/// agent runs.
+const FEATURES_APART: &str = "* Use `--features`, `--all-features` or `--no-default-features` only with the target folder of a worktree of your own, as above.  This is also the rule for `HEAD` with no change.  In the shared folder, such a build can replace a program that a test of another agent runs.";
+
+/// Each review agent but the frozen `baseline.md` has the rule.
+#[test]
+fn each_review_agent_builds_features_apart() {
+    let root = xtask::workspace_root();
+    let without: Vec<&str> = xtask::review::REVIEWERS
+        .iter()
+        .map(|reviewer| reviewer.name)
+        .chain(["validator"])
+        .filter(|name| {
+            !std::fs::read_to_string(root.join(format!(".claude/agents/{name}.md")))
+                .is_ok_and(|text| text.lines().any(|line| line == FEATURES_APART))
+        })
+        .collect();
+    assert!(
+        without.is_empty(),
+        "the agent files of {without:?} in .claude/agents/ have no line `{FEATURES_APART}`.  Fix: put it below the line of the shared target folder."
+    );
+}
+
 /// The `git hash-object --no-filters` of `.claude/agents/baseline.md`.
 const BASELINE_HASH: &str = "abfa256fe04826fc47165e101c18cbbbf03edac7";
 

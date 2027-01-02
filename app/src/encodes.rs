@@ -143,6 +143,13 @@ impl Encodes {
         Ok(())
     }
 
+    /// Whether a save of the Save menu waits for its answer.
+    pub(crate) fn has_saves(&self) -> bool {
+        let queue = self.0.borrow();
+        let has = |worker: &EncodeWorker| worker.encoder().has_saves();
+        queue.first.as_ref().is_some_and(has)
+    }
+
     /// The ends of the saves since the last call.
     pub(crate) fn take_events(&self) -> Vec<SaveEvent> {
         self.0.borrow().events.take()

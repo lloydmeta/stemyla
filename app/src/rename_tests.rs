@@ -414,7 +414,7 @@ async fn held_stems_of_a_failed_open_name_the_new_name() {
     {
         let mut pending = app.pending.borrow_mut();
         pending.put_song(token, Err(anyhow::anyhow!("the test fails the open")));
-        pending.open_done = Some(token);
+        pending.open_done = vec![token];
     }
     app.apply_inbox(&egui::Context::default());
     let status = app.status.clone();

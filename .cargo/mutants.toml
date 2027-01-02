@@ -34,6 +34,8 @@ exclude_globs = [
     "app/src/store/copies.rs",
     "app/src/streamtest.rs",
     "app/src/trim_tests.rs",
+    "app/src/unfinished.rs",
+    "app/src/unfinished_tests.rs",
     "app/src/writer/client.rs",
     "app/src/writer/client/tests.rs",
     "app/src/writer/fake.rs",
